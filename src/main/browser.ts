@@ -156,6 +156,10 @@ import {
   removeBookmarksForUrl,
 } from "./bookmarks";
 import { showBrowserContextMenu } from "./context-menu";
+import {
+  dispatchExtensionCommand,
+  dispatchExtensionOmniboxInput,
+} from "./extension-api-host";
 import { translateInPlace } from "./translation-service";
 import { getBrowserTranslationTarget } from "./browser-persistence";
 import { isShowingPdf, printPdf } from "./pdf-viewer";
@@ -2741,6 +2745,10 @@ function createTabView(
     return { action: "deny" };
   });
   contents.on("before-input-event", (event, inputEvent) => {
+    if (dispatchExtensionCommand(inputEvent)) {
+      event.preventDefault();
+      return;
+    }
     if (isFocusAddressShortcut(inputEvent)) {
       event.preventDefault();
       sendFocusAddressToVisibleRenderer(tab.win.window);
@@ -6453,6 +6461,9 @@ async function navigateTabTo(
     )
       ? { ok: true }
       : { ok: false, reason: "cancelled" };
+  // An extension's omnibox keyword ("yomi word") is handed to its own listener, which opens the
+  // page it wants through tabs.create. No local navigation happens here.
+  if (dispatchExtensionOmniboxInput(input)) return { ok: true };
   const url = resolveAddressInput(input, engine);
   if (!url) return { ok: false, reason: "invalid" };
   if (!tab) return { ok: false, reason: "cancelled" };

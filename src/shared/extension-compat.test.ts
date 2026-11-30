@@ -56,28 +56,64 @@ test("an MHN-shaped extension is Supported, with Surffish shims listed", () => {
   assert.equal(result.manifestVersion, 3);
 });
 
-test("missing APIs make an extension Partial with the gaps listed", () => {
+test("shimmed UI APIs are listed as shims, while genuinely missing APIs stay gaps", () => {
   const result = analyzeExtensionCompatibility(
     {
       ...MHN_LIKE_MANIFEST,
       permissions: ["storage", "contextMenus", "notifications"],
       commands: { open: {} },
+      omnibox: { keyword: "yomi" },
     },
     [
       {
         path: "bg.js",
         content:
-          'chrome.contextMenus.create({}); chrome.windows.create({}); chrome.action.setBadgeText({text:"1"})',
+          'chrome.contextMenus.create({}); chrome.windows.create({}); chrome.action.setBadgeText({text:"1"}); chrome.permissions.request({}); chrome.tabs.captureVisibleTab(-2, {}); chrome.tabs.getCurrent(() => {})',
       },
     ],
   );
   assert.equal(result.level, "partial");
   assert.deepEqual(result.blockers, []);
-  assert.ok(result.gaps.some((gap) => gap.includes("contextMenus")));
-  assert.ok(result.gaps.some((gap) => gap.includes("notifications")));
-  assert.ok(result.gaps.some((gap) => gap.includes("keyboard shortcuts")));
-  assert.ok(result.gaps.some((gap) => gap.includes("chrome.windows")));
-  assert.ok(result.gaps.some((gap) => gap.includes("badge")));
+  assert.deepEqual(result.gaps, [
+    "Desktop notifications from the extension are not shown",
+  ]);
+  for (const label of [
+    "contextMenus",
+    "commands",
+    "omnibox",
+    "permissions",
+    "badge",
+    "captureVisibleTab",
+    "windows",
+    "tabs.getCurrent",
+  ])
+    assert.ok(
+      result.shimmed.some((entry) => entry.includes(label)),
+      `expected a shim label for ${label}`,
+    );
+});
+
+test("JSDoc types, URLs and local variables are not reported as missing APIs", () => {
+  const result = analyzeExtensionCompatibility(MHN_LIKE_MANIFEST, [
+    {
+      path: "bg.js",
+      content: [
+        "// @see https://developer.chrome.com/docs/extensions/reference/offscreen/",
+        "/** @param {chrome.tabs.Tab} tab */",
+        "/** @returns {chrome.windows.Window} */",
+        "const browser = navigator.userAgent; if (browser.includes('Firefox')) {}",
+        "chrome.tabs.getZoom(1, () => {});",
+      ].join("\n"),
+    },
+  ]);
+  assert.ok(!result.gaps.some((gap) => gap.includes("chrome.com")));
+  assert.ok(!result.gaps.some((gap) => gap.includes("chrome.includes")));
+  assert.ok(!result.gaps.some((gap) => gap.includes(".Tab is not available")));
+  assert.ok(
+    !result.gaps.some((gap) => gap.includes(".Window is not available")),
+  );
+  // getZoom is a real runtime API now shimmed from Surffish's page zoom.
+  assert.ok(result.shimmed.some((entry) => entry.includes("getZoom")));
 });
 
 test("hard blockers make an extension Unsupported", () => {

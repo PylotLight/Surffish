@@ -55,6 +55,8 @@ export interface ContextMenuTemplateOptions {
   canGoBack: boolean;
   canGoForward: boolean;
   translationTarget?: string;
+  /** Extra entries contributed by loaded extensions' chrome.contextMenus API. */
+  extensionItems?: MenuItemConstructorOptions[];
 }
 
 export interface ContextMenuActions {
@@ -595,6 +597,11 @@ export function buildBrowserContextMenuTemplate(
     flags.canSelectAll
   ) {
     items.push({ label: "Select All", click: () => actions.selectAll() });
+  }
+
+  if (options.extensionItems && options.extensionItems.length > 0) {
+    addSeparator(items);
+    items.push(...options.extensionItems);
   }
 
   while (items[items.length - 1]?.type === "separator") items.pop();

@@ -123,6 +123,7 @@ import {
   webStoreTabsCallerForSender,
 } from "./web-store-extensions";
 import { handleExtensionTabsCall } from "./extension-tabs-host";
+import { handleExtensionApiCall } from "./extension-bridge";
 import { registerNetworkToolsIpc } from "./network-tools-ipc";
 import { registerSplitViewIpc } from "./split-view-ipc";
 import { registerSpacesIpc } from "./spaces-ipc";
@@ -762,6 +763,18 @@ export function registerIpc(): void {
       );
     return openOptionsFromExtensionPage(entry);
   });
+  // Shims for APIs whose state lives in main (badge text, context menus, screenshots from pages).
+  ipcMain.handle(
+    "browser:extensions:host-api",
+    (event, method: unknown, args: unknown) => {
+      const entry = webStoreExtensionForSender(event.sender, event.senderFrame);
+      if (!entry)
+        throw new Error(
+          "Only an installed extension’s own page can use this bridge.",
+        );
+      return handleExtensionApiCall(entry.extension.id, method, args);
+    },
+  );
   // "Add to Surffish" on a chromewebstore.google.com detail page (web-store-page.cjs).
   ipcMain.handle("browser:extensions:store-page-install", async (event) => {
     await installFromStorePage(event.sender, event.senderFrame);

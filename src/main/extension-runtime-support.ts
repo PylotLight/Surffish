@@ -12,9 +12,16 @@ import {
 } from "./extension-dnr";
 import {
   disposeExtensionBridges,
+  sendExtensionEvent,
   startExtensionBridge,
   stopExtensionBridge,
 } from "./extension-bridge";
+import {
+  clearExtensionApiState,
+  setExtensionCommands,
+  setExtensionEventDispatcher,
+  setExtensionOmniboxKeywords,
+} from "./extension-api-host";
 
 export interface ExtensionRuntimeOptions {
   id: string;
@@ -24,6 +31,7 @@ export interface ExtensionRuntimeOptions {
   session: Session;
   statePath: string;
   isTab(contents: WebContents): boolean;
+  createTab?(url: string): Record<string, unknown> | undefined;
 }
 
 function hasServiceWorker(manifest: Record<string, unknown>): boolean {
@@ -41,6 +49,7 @@ export function startExtensionRuntimeSupport(
   const permissions = Array.isArray(options.manifest.permissions)
     ? options.manifest.permissions
     : [];
+  setExtensionEventDispatcher(sendExtensionEvent);
   registerExtensionDnr(
     options.session,
     options.id,
@@ -56,14 +65,25 @@ export function startExtensionRuntimeSupport(
     dnr: manifestUsesDnr(options.manifest),
     serviceWorker: hasServiceWorker(options.manifest),
     isTab: options.isTab,
+    createTab: options.createTab,
   });
+  setExtensionCommands(options.id, options.manifest.commands);
+  const omnibox = options.manifest.omnibox;
+  setExtensionOmniboxKeywords(
+    options.id,
+    omnibox && typeof omnibox === "object"
+      ? (omnibox as Record<string, unknown>).keyword
+      : null,
+  );
 }
 
 export function stopExtensionRuntimeSupport(id: string): void {
   stopExtensionBridge(id);
   unregisterExtensionDnr(id);
+  clearExtensionApiState(id);
 }
 
 export function disposeExtensionRuntimeSupport(): void {
   disposeExtensionBridges();
+  setExtensionEventDispatcher(null);
 }

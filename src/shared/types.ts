@@ -472,6 +472,8 @@ export interface WebStoreExtensionSummary {
   iconDataUrl: string | null;
   hasPopup: boolean;
   hasOptions: boolean;
+  /** Latest action.setBadgeText value from the extension, when any. */
+  badge?: { text: string; backgroundColor?: string };
   compatibility: WebStoreExtensionCompatLevel;
   gaps: string[];
   shimmed: string[];

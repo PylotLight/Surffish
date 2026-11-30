@@ -167,6 +167,209 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
   const toHost = (message) => { try { workerHost.send(message); } catch {} };
   const fromOwnPage = (sender) => !!sender && sender.id === api.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(api.runtime.getURL('/'));
 
+  // Generic host calls: workers talk to Surffish directly, extension pages relay over the bridge page.
+  const hostCall = (method, args, callback) => {
+    const pageHost = isExtensionPage && host && typeof host.call === 'function' ? host : null;
+    const work = workerHost
+      ? Promise.resolve().then(() => workerHost.call(method, args))
+      : pageHost
+        ? Promise.resolve().then(() => pageHost.call(method, args))
+        : toBridge({ type: 'call', method, args }).then((response) => {
+            if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'Surffish could not handle ' + method);
+            return response.result;
+          });
+    return settle(work.catch(() => undefined), callback);
+  };
+
+  // Events Surffish raises from its own UI (menu clicks, shortcuts, the address bar). The worker
+  // must announce its listeners so a stopped worker wakes for them; the bridge page relays events
+  // to extension pages over runtime messaging, with the same private key used for webNavigation.
+  const bridgeEvents = {};
+  const makeBridgeEvent = (name, unwrap) => {
+    const listeners = [];
+    const event = {
+      addListener(listener) {
+        if (typeof listener !== 'function' || listeners.includes(listener)) return;
+        listeners.push(listener);
+        if (listeners.length === 1) {
+          if (workerHost) toHost({ type: 'listen', name });
+          else toBridge({ type: 'listen', name });
+        }
+      },
+      removeListener(listener) {
+        const index = listeners.indexOf(listener);
+        if (index >= 0) listeners.splice(index, 1);
+      },
+      hasListener(listener) { return listeners.includes(listener); },
+      hasListeners() { return listeners.length > 0; },
+      dispatch(details) {
+        const value = unwrap ? unwrap(details || {}) : details;
+        for (const listener of listeners.slice()) {
+          try { listener(value); } catch (error) { try { console.error(error); } catch {} }
+        }
+      }
+    };
+    bridgeEvents[name] = event;
+    return event;
+  };
+  if (addRuntimeListener) {
+    addRuntimeListener((message) => {
+      if (!isBridgeMessage(message)) return;
+      const payload = message[BRIDGE_KEY];
+      if (payload && payload.type === 'event' && bridgeEvents[payload.name]) {
+        bridgeEvents[payload.name].dispatch(payload.details || {});
+      }
+    });
+  }
+
+  // chrome.permissions: Surffish grants every declared and optional permission when it loads an
+  // extension, so the runtime-grant calls succeed without a Chrome-style permission prompt.
+  const manifest = typeof api.runtime.getManifest === 'function' ? api.runtime.getManifest() : {};
+  const declaredPermissions = [
+    ...((manifest.permissions || []).filter((entry) => typeof entry === 'string')),
+    ...((manifest.optional_permissions || []).filter((entry) => typeof entry === 'string'))
+  ];
+  const declaredOrigins = [
+    ...((manifest.host_permissions || []).filter((entry) => typeof entry === 'string')),
+    ...((manifest.optional_host_permissions || []).filter((entry) => typeof entry === 'string')),
+    ...declaredPermissions.filter((entry) => entry.includes('://') || entry === '<all_urls>')
+  ];
+  const permissionsApi = api.permissions || {};
+  const permissionsSnapshot = () => ({
+    permissions: declaredPermissions.filter((entry) => !entry.includes('://') && entry !== '<all_urls>'),
+    origins: declaredOrigins
+  });
+  define(permissionsApi, 'getAll', (...args) => settle(Promise.resolve(permissionsSnapshot()), lastFunction(args)));
+  define(permissionsApi, 'contains', (...args) => settle(Promise.resolve(true), lastFunction(args)));
+  define(permissionsApi, 'request', (...args) => settle(Promise.resolve(true), lastFunction(args)));
+  define(permissionsApi, 'remove', (...args) => settle(Promise.resolve(true), lastFunction(args)));
+  if (!permissionsApi.onAdded) define(permissionsApi, 'onAdded', noopEvent());
+  if (!permissionsApi.onRemoved) define(permissionsApi, 'onRemoved', noopEvent());
+  if (!api.permissions) define(api, 'permissions', permissionsApi);
+
+  // chrome.windows: Surffish has one browser window, so all window calls describe it. Creating a
+  // window with a URL opens a Surffish tab instead (the extension's own popup becomes a tab).
+  if (!api.windows && (isWorker || isExtensionPage)) {
+    const WINDOW_ID = 1;
+    const windowInfo = () => ({ id: WINDOW_ID, focused: true, incognito: false, type: 'normal', state: 'normal', alwaysOnTop: false, top: 0, left: 0, width: 0, height: 0 });
+    const windowsApi = {
+      WINDOW_ID_CURRENT: -2,
+      WINDOW_ID_NONE: -1,
+      getCurrent: (...args) => settle(Promise.resolve(windowInfo()), lastFunction(args)),
+      getLastFocused: (...args) => settle(Promise.resolve(windowInfo()), lastFunction(args)),
+      getAll: (...args) => settle(Promise.resolve([windowInfo()]), lastFunction(args)),
+      get: (id, ...args) => settle(Promise.resolve(id === WINDOW_ID || id === -2 ? windowInfo() : null), lastFunction(args)),
+      create: (createData, ...args) => {
+        const callback = lastFunction(args);
+        const info = createData && typeof createData === 'object' ? createData : {};
+        const fallback = () => {
+          const value = windowInfo();
+          if (typeof info.width === 'number') value.width = info.width;
+          if (typeof info.height === 'number') value.height = info.height;
+          return value;
+        };
+        const work = hostCall('windows.create', {
+          url: typeof info.url === 'string' ? info.url : undefined,
+          width: info.width, height: info.height,
+          left: info.left, top: info.top,
+          focused: info.focused !== false,
+          type: typeof info.type === 'string' ? info.type : 'normal'
+        }).then((result) => result || fallback(), fallback);
+        return settle(work, callback);
+      },
+      update: (...args) => settle(Promise.resolve(windowInfo()), lastFunction(args)),
+      remove: (...args) => settle(Promise.resolve(undefined), lastFunction(args)),
+      onCreated: noopEvent(), onRemoved: noopEvent(), onUpdated: noopEvent(), onFocusChanged: noopEvent()
+    };
+    define(api, 'windows', windowsApi);
+  }
+
+  // Toolbar badge: remember the colour here, send the text to Surffish's toolbar state.
+  if (isWorker || isExtensionPage) {
+    let toolbar = (api.action || api.browserAction);
+    if (!toolbar) {
+      toolbar = {};
+      if (!define(api, 'action', toolbar)) toolbar = api.action || api.browserAction;
+    }
+    if (toolbar) {
+      let badgeColor;
+      define(toolbar, 'setBadgeBackgroundColor', (...args) => {
+        const details = args[0] && typeof args[0] === 'object' ? args[0] : {};
+        const value = typeof details.color === 'string' ? details.color : details.color && typeof details.color === 'object' ? details.color[0] : undefined;
+        badgeColor = typeof value === 'string' ? value : undefined;
+        return settle(Promise.resolve(), lastFunction(args));
+      });
+      define(toolbar, 'setBadgeText', (...args) => {
+        const details = args[0] && typeof args[0] === 'object' ? args[0] : {};
+        return hostCall('action.setBadgeText', { text: typeof details.text === 'string' ? details.text : '', backgroundColor: badgeColor }, lastFunction(args));
+      });
+    }
+  }
+
+  // chrome.contextMenus: items live in Surffish's native right-click menu; clicks come back as events.
+  if (!api.contextMenus && (isWorker || isExtensionPage)) {
+    const removeId = (id, callback) => hostCall('contextMenus.remove', { id }, callback);
+    define(api, 'contextMenus', {
+      create: (properties, callback) => {
+        const input = properties && typeof properties === 'object' ? properties : {};
+        const item = {
+          id: typeof input.id === 'string' ? input.id : '',
+          title: typeof input.title === 'string' ? input.title : '',
+          contexts: Array.isArray(input.contexts) ? input.contexts.filter((x) => typeof x === 'string') : ['page', 'selection'],
+          enabled: input.enabled !== false
+        };
+        return hostCall('contextMenus.create', item, callback);
+      },
+      update: (...args) => settle(Promise.resolve(), lastFunction(args)),
+      remove: (id, callback) => removeId(id, callback),
+      removeAll: (callback) => hostCall('contextMenus.removeAll', {}, callback),
+      onClicked: makeBridgeEvent('contextMenus.onClicked', (details) => details.info || {})
+    });
+  }
+
+  // chrome.commands: keys come from the manifest's suggested_key; Surffish dispatches onCommand.
+  if (!api.commands && (isWorker || isExtensionPage)) {
+    const normalizeShortcut = (value) => {
+      if (typeof value !== 'string') return '';
+      const parts = value.split('+').filter(Boolean);
+      const modifiers = [];
+      let key = '';
+      for (const part of parts) {
+        const lower = part.toLowerCase();
+        if (lower === 'alt' || lower === 'shift' || lower === 'ctrl' || lower === 'macctrl' || lower === 'command' || lower === 'meta') {
+          if (!modifiers.includes(part)) modifiers.push(part);
+        } else key = part;
+      }
+      return modifiers.concat(key ? [key] : []).join('+');
+    };
+    define(api, 'commands', {
+      getAll: (...args) => {
+        const declared = manifest.commands && typeof manifest.commands === 'object' ? manifest.commands : {};
+        const list = Object.entries(declared).map(([name, raw]) => {
+          const entry = raw && typeof raw === 'object' ? raw : {};
+          const suggested = entry.suggested_key;
+          const key = typeof suggested === 'string' ? suggested : suggested && typeof suggested === 'object' ? (suggested.default || suggested.mac || '') : '';
+          return { name, description: typeof entry.description === 'string' ? entry.description : '', shortcut: normalizeShortcut(key) };
+        });
+        return settle(Promise.resolve(list), lastFunction(args));
+      },
+      update: (...args) => settle(Promise.resolve(), lastFunction(args)),
+      reset: (...args) => settle(Promise.resolve(), lastFunction(args)),
+      onCommand: makeBridgeEvent('commands.onCommand', (details) => details.name)
+    });
+  }
+
+  // chrome.omnibox: Surffish hands a typed "keyword text" to onInputEntered; suggestions are not shown.
+  if (!api.omnibox && (isWorker || isExtensionPage)) {
+    define(api, 'omnibox', {
+      onInputStarted: noopEvent(),
+      onInputChanged: noopEvent(),
+      onInputEntered: makeBridgeEvent('omnibox.onInputEntered', (details) => details.text || ''),
+      onInputEnded: noopEvent(),
+      setDefaultSuggestion: () => {}
+    });
+  }
+
   // declarativeNetRequest: Electron stores the rules but never enforces them in Surffish (its own
   // webRequest pipeline takes precedence), so Surffish enforces them itself. Tell the bridge after
   // every change so it can read the new state back.
@@ -344,6 +547,34 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
         return settle(result, typeof callback === 'function' ? callback : undefined);
       });
     }
+    // No native tabs.create in a worker: omnibox and other background features need it, so route
+    // it through Surffish's tab model (the same path popups and options pages use).
+    if (tabsApi) {
+      define(tabsApi, 'create', (createProperties, callback) => {
+        const input = createProperties && typeof createProperties === 'object' ? createProperties : {};
+        return hostCall('tabs.create', { url: input.url, active: input.active !== false }, callback);
+      });
+    }
+    // Electron's native captureVisibleTab is unreliable for Surffish's view tree; capture the active tab in main.
+    if (tabsApi) {
+      define(tabsApi, 'captureVisibleTab', (...args) => {
+        const callback = lastFunction(args);
+        const windowId = typeof args[0] === 'number' ? args[0] : -2;
+        const options = args.find((entry) => entry && typeof entry === 'object') || {};
+        return hostCall('tabs.captureVisibleTab', { windowId, format: options.format === 'jpeg' ? 'jpeg' : 'png', quality: options.quality }, callback);
+      });
+    }
+    // Surffish owns the view tree, so zoom and cross-frame ports need its own tab model.
+    if (tabsApi) {
+      define(tabsApi, 'getZoom', (tabId, callback) => hostCall('tabs.getZoom', { tabId }, callback));
+      if (!tabsApi.onZoomChange) define(tabsApi, 'onZoomChange', makeBridgeEvent('tabs.onZoomChange'));
+      if (api.runtime && typeof api.runtime.connect === 'function') {
+        define(tabsApi, 'connect', (tabId, connectInfo) => {
+          const info = connectInfo && typeof connectInfo === 'object' ? connectInfo : {};
+          try { return api.runtime.connect(api.runtime.id, { ...info, tabId }); } catch { return null; }
+        });
+      }
+    }
 
     // webNavigation: Electron has no such API; Surffish forwards tab navigation events here.
     const navigationEvents = {};
@@ -409,7 +640,10 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
       addRuntimeListener((message, sender) => {
         if (!isBridgeMessage(message) || !sender || sender.id !== api.runtime.id) return undefined;
         const payload = message[BRIDGE_KEY];
-        if (payload && payload.type === 'event' && navigationEvents[payload.name]) navigationEvents[payload.name].dispatch(payload.details || {});
+        if (payload && payload.type === 'event') {
+          if (navigationEvents[payload.name]) navigationEvents[payload.name].dispatch(payload.details || {});
+          else if (bridgeEvents[payload.name]) bridgeEvents[payload.name].dispatch(payload.details || {});
+        }
         // An extension page changed DNR rules: with the worker channel, the worker reports them.
         else if (payload && payload.type === 'dnr-changed' && workerHost && fromOwnPage(sender)) syncDnrToHost();
         else if (payload && payload.type === 'storage-changed' && fromOwnPage(sender) && storageRelay) storageRelay.fromPage(payload.area, payload.changes);
@@ -422,9 +656,10 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
         if (!message || typeof message !== 'object') return;
         if (message.type === 'event') {
           if (navigationEvents[message.name]) navigationEvents[message.name].dispatch(message.details || {});
+          else if (bridgeEvents[message.name]) bridgeEvents[message.name].dispatch(message.details || {});
         } else if (message.type === 'init') {
           // Ready first: queued events (e.g. the one that woke this worker) are delivered at once.
-          toHost({ type: 'ready', listening: Object.keys(navigationEvents).filter((name) => navigationEvents[name].hasListeners()) });
+          toHost({ type: 'ready', listening: Object.keys(navigationEvents).filter((name) => navigationEvents[name].hasListeners()).concat(Object.keys(bridgeEvents).filter((name) => bridgeEvents[name].hasListeners())) });
           // Electron never enables manifest rulesets itself: mirror Surffish's set into the native
           // API so the extension's own getEnabledRulesets() is right, then report the state.
           if (dnr && Array.isArray(message.enabledRulesets)) {

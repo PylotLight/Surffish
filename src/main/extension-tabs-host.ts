@@ -1,10 +1,11 @@
-import type { WebContents } from "electron";
+import { webContents as allWebContents, type WebContents } from "electron";
 import {
   filterTabsForQuery,
   isAllowedExtensionTabUrl,
   toChromeTab,
   type ExtensionAccess,
 } from "../shared/extension-tabs";
+import { getActiveTabWebContents } from "./browser";
 import {
   createExtensionTab,
   getExtensionTab,
@@ -112,6 +113,29 @@ export function handleExtensionTabsCall(
       if (!reloadExtensionTab(tabId, payload.bypassCache === true))
         throw new Error(`No tab with id: ${String(payload.tabId)}.`);
       return undefined;
+    case "getZoom": {
+      const contents =
+        tabId === undefined
+          ? getActiveTabWebContents()
+          : allWebContents.fromId(tabId);
+      if (!contents || contents.isDestroyed()) return 1;
+      return contents.getZoomFactor();
+    }
+    case "captureVisibleTab": {
+      const contents = getActiveTabWebContents();
+      if (!contents || contents.isDestroyed())
+        throw new Error("No active tab to capture.");
+      const quality =
+        typeof payload.quality === "number"
+          ? Math.max(0, Math.min(100, payload.quality))
+          : 80;
+      return contents.capturePage().then((image) => {
+        if (image.isEmpty()) return "";
+        return payload.format === "jpeg"
+          ? `data:image/jpeg;base64,${image.toJPEG(quality).toString("base64")}`
+          : image.toDataURL();
+      });
+    }
     case "remove": {
       const ids = Array.isArray(payload.tabIds)
         ? payload.tabIds.filter(

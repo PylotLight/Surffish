@@ -45,6 +45,9 @@ const SUPPORTED_PERMISSIONS = new Set([
   "declarativeNetRequestWithHostAccess",
   // Events forwarded by Surffish's extension bridge (main/extension-bridge.ts).
   "webNavigation",
+  // Surffish puts these in its own menu / shortcut / permission state (see extension-api-host.ts).
+  "contextMenus",
+  "commands",
 ]);
 
 /** Declared permissions whose API Electron lacks; the rest of the extension can still run. */
@@ -54,8 +57,6 @@ const GAP_PERMISSIONS: Record<string, string> = {
   bookmarks:
     "chrome.bookmarks is not available (Surffish has no extension bookmark API)",
   browsingData: "chrome.browsingData is not available",
-  commands: "Extension keyboard shortcuts (commands) are not registered",
-  contextMenus: "Right-click menu entries (contextMenus) are not shown",
   cookies: "chrome.cookies is not available",
   declarativeContent: "declarativeContent rules are ignored",
   declarativeNetRequestFeedback:
@@ -65,9 +66,11 @@ const GAP_PERMISSIONS: Record<string, string> = {
   history: "chrome.history is not available",
   identity: "chrome.identity sign-in (OAuth) is not available",
   idle: "chrome.idle is not available",
-  nativeMessaging: "Native messaging to desktop apps is not available",
+  nativeMessaging:
+    "Native messaging to desktop apps is not available (AnkiConnect over HTTP still works)",
   notifications: "Desktop notifications from the extension are not shown",
-  offscreen: "Offscreen documents are not available",
+  offscreen:
+    "Offscreen documents are not available (extensions with a non-offscreen fallback still work)",
   sessions: "chrome.sessions is not available",
   sidePanel: "The side panel is not shown",
   tabCapture: "Tab capture is not available",
@@ -134,6 +137,21 @@ const DNR_SHIM_LABEL =
   "declarativeNetRequest (Surffish enforces the extension’s rules)";
 const WEB_NAVIGATION_SHIM_LABEL =
   "webNavigation (Surffish forwards tab navigation events)";
+const CONTEXT_MENUS_SHIM_LABEL =
+  "contextMenus (entries appear in Surffish’s right-click menu)";
+const COMMANDS_SHIM_LABEL =
+  "commands (suggested shortcuts are registered in Surffish)";
+const OMNIBOX_SHIM_LABEL =
+  "omnibox keyword (typed in the address bar, without suggestions)";
+const PERMISSIONS_SHIM_LABEL =
+  "chrome.permissions (declared and optional permissions are granted)";
+const BADGE_SHIM_LABEL =
+  "action.setBadgeText (badge shown on the toolbar button)";
+const SCREENSHOT_SHIM_LABEL =
+  "tabs.captureVisibleTab (captures the active Surffish tab)";
+const WINDOWS_SHIM_LABEL = "chrome.windows (Surffish's single window)";
+const ZOOM_SHIM_LABEL = "tabs.getZoom / onZoomChange (Surffish's page zoom)";
+const CONNECT_SHIM_LABEL = "tabs.connect (routed through runtime.connect)";
 
 const SHIMMED_APIS: ReadonlyArray<{ prefix: string; label: string }> = [
   { prefix: "declarativeNetRequest", label: DNR_SHIM_LABEL },
@@ -173,6 +191,23 @@ const SHIMMED_APIS: ReadonlyArray<{ prefix: string; label: string }> = [
     label:
       "runtime.openOptionsPage (opens a Surffish tab, or switches to it when open)",
   },
+  { prefix: "contextMenus", label: CONTEXT_MENUS_SHIM_LABEL },
+  { prefix: "commands", label: COMMANDS_SHIM_LABEL },
+  { prefix: "omnibox", label: OMNIBOX_SHIM_LABEL },
+  { prefix: "permissions", label: PERMISSIONS_SHIM_LABEL },
+  { prefix: "action.setBadgeText", label: BADGE_SHIM_LABEL },
+  { prefix: "action.setBadgeBackgroundColor", label: BADGE_SHIM_LABEL },
+  { prefix: "browserAction.setBadgeText", label: BADGE_SHIM_LABEL },
+  { prefix: "browserAction.setBadgeBackgroundColor", label: BADGE_SHIM_LABEL },
+  { prefix: "tabs.captureVisibleTab", label: SCREENSHOT_SHIM_LABEL },
+  { prefix: "tabs.getZoom", label: ZOOM_SHIM_LABEL },
+  { prefix: "tabs.onZoomChange", label: ZOOM_SHIM_LABEL },
+  { prefix: "tabs.connect", label: CONNECT_SHIM_LABEL },
+  { prefix: "windows", label: WINDOWS_SHIM_LABEL },
+  {
+    prefix: "tabs.getCurrent",
+    label: "tabs.getCurrent (extension pages)",
+  },
 ];
 
 const GAP_API_LABELS: Record<string, string> = {
@@ -180,26 +215,15 @@ const GAP_API_LABELS: Record<string, string> = {
     "Matched-rule feedback (declarativeNetRequest.getMatchedRules, onRuleMatchedDebug) is not available",
   "declarativeNetRequest.onRuleMatchedDebug":
     "Matched-rule feedback (declarativeNetRequest.getMatchedRules, onRuleMatchedDebug) is not available",
-  "declarativeNetRequest.setExtensionActionOptions":
-    "Toolbar badge text is not displayed",
-  "action.setBadgeText": "Toolbar badge text is not displayed",
-  "action.setBadgeBackgroundColor": "Toolbar badge text is not displayed",
   "action.setIcon": "Dynamic toolbar icons are not displayed",
   "action.openPopup":
     "Programmatic popup opening (action.openPopup) is not available",
-  "browserAction.setBadgeText": "Toolbar badge text is not displayed",
   "browserAction.setIcon": "Dynamic toolbar icons are not displayed",
-  windows: "chrome.windows is not available (single Surffish window)",
-  permissions:
-    "Runtime permission requests (chrome.permissions) are not available",
-  "tabs.captureVisibleTab":
-    "Screenshots (tabs.captureVisibleTab) are not available",
   "tabs.group": "Tab groups are not available",
   "tabs.discard": "tabs.discard is not available",
   "tabs.duplicate": "tabs.duplicate is not available",
   "tabs.move": "tabs.move is not available",
   "tabs.highlight": "tabs.highlight is not available",
-  "tabs.getCurrent": "tabs.getCurrent is not available",
   "storage.managed": "Managed (policy) storage is not available",
 };
 
@@ -299,7 +323,7 @@ export function analyzeExtensionCompatibility(
     stringList(manifest.optional_permissions).length > 0 ||
     stringList(manifest.optional_host_permissions).length > 0
   ) {
-    gaps.add("Optional permissions cannot be granted at runtime");
+    shimmed.add(PERMISSIONS_SHIM_LABEL);
   }
   const usesDnr =
     permissions.includes("declarativeNetRequest") ||
@@ -327,9 +351,12 @@ export function analyzeExtensionCompatibility(
   }
   if (permissions.includes("webNavigation"))
     shimmed.add(WEB_NAVIGATION_SHIM_LABEL);
+  if (permissions.includes("contextMenus"))
+    shimmed.add(CONTEXT_MENUS_SHIM_LABEL);
+  if (permissions.includes("commands")) shimmed.add(COMMANDS_SHIM_LABEL);
 
   if (Object.keys(record(manifest.commands)).length > 0)
-    gaps.add(GAP_PERMISSIONS.commands as string);
+    shimmed.add(COMMANDS_SHIM_LABEL);
   if (record(manifest.chrome_url_overrides).newtab !== undefined)
     gaps.add("New Tab page overrides are ignored");
   if (
@@ -340,8 +367,7 @@ export function analyzeExtensionCompatibility(
     gaps.add("Bookmarks/history page overrides are ignored");
   if (manifest.side_panel !== undefined)
     gaps.add(GAP_PERMISSIONS.sidePanel as string);
-  if (manifest.omnibox !== undefined)
-    gaps.add("Address-bar keywords (omnibox) are not available");
+  if (manifest.omnibox !== undefined) shimmed.add(OMNIBOX_SHIM_LABEL);
   if (manifest.devtools_page !== undefined)
     gaps.add("DevTools panels are not shown");
   if (manifest.externally_connectable !== undefined)

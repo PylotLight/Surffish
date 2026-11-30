@@ -159,6 +159,68 @@ function isRuntimeObservedApi(
 }
 
 /**
+ * Namespaces of the Chrome/Firefox extension APIs. A `chrome.foo` match whose first part is not one
+ * of these is prose, a URL (`developer.chrome.com`), or a local variable (`browser.includes()`), not
+ * an API reference. Member names are lowerCamelCase at runtime; uppercase starts (`tabs.Tab`,
+ * `windows.Window`) are JSDoc type annotations.
+ */
+const WEB_EXTENSION_NAMESPACES = new Set([
+  "action",
+  "alarms",
+  "bookmarks",
+  "browserAction",
+  "browsingData",
+  "commands",
+  "contentScripts",
+  "contextMenus",
+  "cookies",
+  "debugger",
+  "declarativeContent",
+  "declarativeNetRequest",
+  "devtools",
+  "downloads",
+  "extension",
+  "favicon",
+  "fontSettings",
+  "history",
+  "i18n",
+  "identity",
+  "idle",
+  "management",
+  "nativeMessaging",
+  "notifications",
+  "offscreen",
+  "omnibox",
+  "pageAction",
+  "permissions",
+  "privacy",
+  "proxy",
+  "runtime",
+  "scripting",
+  "search",
+  "sessions",
+  "sidePanel",
+  "storage",
+  "system",
+  "tabCapture",
+  "tabGroups",
+  "tabs",
+  "topSites",
+  "tts",
+  "webNavigation",
+  "webRequest",
+  "windows",
+]);
+
+function isExtensionApiPath(path: string): boolean {
+  const parts = path.split(".");
+  return (
+    WEB_EXTENSION_NAMESPACES.has(parts[0] ?? "") &&
+    parts.every((part) => /^[a-z]/.test(part))
+  );
+}
+
+/**
  * Extracts only static references to the common WebExtension API namespaces.
  * This does not parse or execute extension code; computed property names and
  * aliased imports can be missed, and minified code can produce extra hints.
@@ -178,7 +240,8 @@ export function findExtensionApiReferences(
         .replace(/^\./, "")
         .replace(/\s/g, "")
         .replaceAll("?.", ".");
-      if (namespace && path) references.add(`${namespace}.${path}`);
+      if (namespace && path && isExtensionApiPath(path))
+        references.add(`${namespace}.${path}`);
     }
   }
 

@@ -914,3 +914,152 @@ test("shim (page): relays native storage changes to the worker, large values as 
     ]);
   }
 });
+
+test("worker shim fills in permissions, windows, badges, menus, commands and omnibox", async () => {
+  const calls: Array<{ method: string; args: unknown }> = [];
+  const sent: unknown[] = [];
+  const hostRef: { onMessage: ((message: unknown) => void) | null } = {
+    onMessage: null,
+  };
+  const event = () => ({
+    addListener() {},
+    removeListener() {},
+    hasListener: () => false,
+    hasListeners: () => false,
+  });
+  const chrome = {
+    runtime: {
+      id: ID,
+      getURL: (path: string) => `chrome-extension://${ID}${path}`,
+      getManifest: () => ({
+        permissions: ["storage", "declarativeNetRequest"],
+        optional_permissions: ["nativeMessaging"],
+        host_permissions: ["<all_urls>"],
+        commands: { openSearch: { suggested_key: { default: "Alt+Insert" } } },
+      }),
+      onMessage: event(),
+      sendMessage: () => Promise.resolve(undefined),
+      connect: (id: string, info: unknown) => ({ id, info }),
+    },
+    storage: { local: { get: () => Promise.resolve({}) } },
+    action: {},
+    tabs: {},
+  };
+  const host = {
+    send: (message: unknown) => sent.push(message),
+    call: (method: string, args: unknown) => {
+      calls.push({ method, args });
+      return Promise.resolve("item");
+    },
+    onMessage: (listener: (message: unknown) => void) => {
+      hostRef.onMessage = listener;
+    },
+  };
+  const context = {
+    chrome,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    surffishExtensionWorker: host,
+  };
+  runInNewContext(EXTENSION_SHIM_SOURCE, context);
+  const api = context.chrome as Record<string, any>;
+  const allPermissions = await api.permissions.getAll();
+  assert.deepEqual(JSON.parse(JSON.stringify(allPermissions.permissions)), [
+    "storage",
+    "declarativeNetRequest",
+    "nativeMessaging",
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(allPermissions.origins)), [
+    "<all_urls>",
+  ]);
+  assert.equal(await api.permissions.request({ permissions: ["x"] }), true);
+  await api.windows.create({
+    url: "chrome-extension://" + ID + "/search.html",
+    width: 520,
+    height: 640,
+    type: "popup",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), {
+    method: "windows.create",
+    args: {
+      url: "chrome-extension://" + ID + "/search.html",
+      width: 520,
+      height: 640,
+      focused: true,
+      type: "popup",
+    },
+  });
+  assert.equal((await api.windows.getCurrent()).id, 1);
+  assert.deepEqual(
+    JSON.parse(
+      JSON.stringify((await api.windows.getAll()).map((w: any) => w.id)),
+    ),
+    [1],
+  );
+  assert.equal((await api.commands.getAll())[0]?.shortcut, "Alt+Insert");
+  const commandNames: string[] = [];
+  api.commands.onCommand.addListener((name: string) => commandNames.push(name));
+  assert.ok(
+    sent.some(
+      (message: any) =>
+        message.type === "listen" && message.name === "commands.onCommand",
+    ),
+  );
+  await hostRef.onMessage?.({
+    type: "event",
+    name: "commands.onCommand",
+    details: { name: "openSearch" },
+  });
+  assert.deepEqual(commandNames, ["openSearch"]);
+
+  const clicked: unknown[] = [];
+  api.contextMenus.onClicked.addListener((info: unknown) => clicked.push(info));
+  assert.equal(
+    await api.contextMenus.create({
+      id: "lookup",
+      title: "Lookup",
+      contexts: ["selection"],
+    }),
+    "item",
+  );
+  assert.ok(calls.some((call) => call.method === "contextMenus.create"));
+  await hostRef.onMessage?.({
+    type: "event",
+    name: "contextMenus.onClicked",
+    details: { info: { menuItemId: "lookup" } },
+  });
+  assert.deepEqual(clicked, [{ menuItemId: "lookup" }]);
+
+  await api.action.setBadgeText({ text: "4" });
+  const badgeCall = JSON.parse(JSON.stringify(calls.at(-1)));
+  assert.equal(badgeCall.method, "action.setBadgeText");
+  assert.equal(badgeCall.args.text, "4");
+
+  const inputs: string[] = [];
+  api.omnibox.onInputEntered.addListener((text: string) => inputs.push(text));
+  await hostRef.onMessage?.({
+    type: "event",
+    name: "omnibox.onInputEntered",
+    details: { text: "猫" },
+  });
+  assert.deepEqual(inputs, ["猫"]);
+
+  const zoomed: unknown[] = [];
+  api.tabs.onZoomChange.addListener((details: unknown) => zoomed.push(details));
+  await api.tabs.getZoom(7);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), {
+    method: "tabs.getZoom",
+    args: { tabId: 7 },
+  });
+  await hostRef.onMessage?.({
+    type: "event",
+    name: "tabs.onZoomChange",
+    details: { tabId: 7, newZoomFactor: 1.5 },
+  });
+  assert.equal((zoomed[0] as any).newZoomFactor, 1.5);
+  const port = api.tabs.connect(7, { frameId: 1, name: "cross" });
+  assert.equal(port.info.tabId, 7);
+  assert.equal(port.info.frameId, 1);
+});

@@ -12,6 +12,9 @@ if (
     Object.freeze({
       tabs: (op, payload) =>
         ipcRenderer.invoke("browser:extensions:host-tabs", op, payload),
+      // Shims whose state lives in main (badge text, context menus) use the same checked IPC.
+      call: (method, args) =>
+        ipcRenderer.invoke("browser:extensions:host-api", method, args),
       openOptionsPage: () =>
         ipcRenderer.invoke("browser:extensions:host-options"),
     }),

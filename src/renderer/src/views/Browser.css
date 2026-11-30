@@ -3060,6 +3060,31 @@
   font-weight: 700;
   line-height: 1;
 }
+.extension-toolbar-button {
+  position: relative;
+}
+.extension-toolbar-badge {
+  position: absolute;
+  right: -6px;
+  bottom: -5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: #d9485f;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.extensions-menu-row > .extension-toolbar-badge {
+  position: static;
+  min-width: 16px;
+  height: 16px;
+  line-height: 16px;
+}
 .store-add-button {
   flex: 0 0 auto;
   min-height: 26px;

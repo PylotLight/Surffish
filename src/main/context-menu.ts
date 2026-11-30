@@ -15,6 +15,10 @@ import {
   type ReadAloudMenuTarget,
 } from "./context-menu-template";
 import type { SearchEngineId } from "../shared/types";
+import {
+  clickExtensionMenuItem,
+  extensionMenuItems,
+} from "./extension-api-host";
 
 interface ContextMenuEvent {
   preventDefault(): void;
@@ -156,6 +160,46 @@ export function showBrowserContextMenu(
   if (options.window.isDestroyed() || contents.isDestroyed()) return false;
   const params = normalizeContextMenuParams(rawParams) as ContextMenuParams;
 
+  // chrome.contextMenus entries registered by extensions, filtered to the right-clicked context.
+  const extensionItems = extensionMenuItems()
+    .filter((item) =>
+      item.contexts.some((context) => {
+        switch (context) {
+          case "all":
+            return true;
+          case "selection":
+            return Boolean(params.selectionText?.trim());
+          case "link":
+            return Boolean(params.linkURL);
+          case "image":
+            return Boolean(params.srcURL) && params.mediaType === "image";
+          case "video":
+          case "audio":
+            return params.mediaType === context;
+          case "editable":
+            return Boolean(params.isEditable);
+          case "page":
+            return !params.isEditable;
+          default:
+            return false;
+        }
+      }),
+    )
+    .map((item) => ({
+      label: item.title || item.id,
+      enabled: item.enabled !== false,
+      click: () =>
+        clickExtensionMenuItem(item, {
+          menuItemId: item.id,
+          ...(params.selectionText
+            ? { selectionText: params.selectionText }
+            : {}),
+          ...(params.linkURL ? { linkUrl: params.linkURL } : {}),
+          ...(params.pageURL ? { pageUrl: params.pageURL } : {}),
+          editable: Boolean(params.isEditable),
+        }),
+    }));
+
   const items = buildBrowserContextMenuTemplate(
     params,
     {
@@ -175,6 +219,7 @@ export function showBrowserContextMenu(
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       translationTarget: options.translationTarget,
+      extensionItems,
     },
     {
       undo: () => contents.undo(),

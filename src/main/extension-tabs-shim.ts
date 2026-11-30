@@ -48,5 +48,12 @@ export const EXTENSION_PAGE_TABS_SHIM = `function installSurffishExtensionTabs(a
     return run('reload', { tabId, bypassCache: !!(options && options.bypassCache) }, callback);
   });
   define(tabs, 'remove', (tabIds, callback) => run('remove', { tabIds: Array.isArray(tabIds) ? tabIds : [tabIds] }, callback));
+  define(tabs, 'getZoom', (tabId, callback) => run('getZoom', { tabId }, callback));
+  define(tabs, 'captureVisibleTab', (...args) => {
+    const callback = lastFunction(args);
+    const windowId = typeof args[0] === 'number' ? args[0] : -2;
+    const options = args.find((entry) => entry && typeof entry === 'object') || {};
+    return run('captureVisibleTab', { windowId, format: options.format === 'jpeg' ? 'jpeg' : 'png', quality: options.quality }, callback);
+  });
   return true;
 }`;

@@ -45,6 +45,13 @@ import {
   forgetExtensionDnrTab,
   updateExtensionDnrState,
 } from "./extension-dnr";
+import {
+  extensionMenuItems,
+  setExtensionBadge,
+  setExtensionMenuItems,
+  removeExtensionMenuItems,
+  type ExtensionMenuItem,
+} from "./extension-api-host";
 import { EXTENSION_BRIDGE_PAGE } from "./web-store-extension-adapter";
 import {
   BRIDGE_RELOAD_LIMIT,
@@ -83,6 +90,8 @@ interface BridgeOptions {
   serviceWorker?: boolean;
   /** Is this webContents one of the user's (non-private) tabs? */
   isTab(contents: WebContents): boolean;
+  /** Open a tab for a worker-side tabs.create / windows.create call. */
+  createTab?(url: string): Record<string, unknown> | undefined;
 }
 
 interface PageTransport {
@@ -538,11 +547,144 @@ function frameDetails(contents: WebContents, frame: WebFrameMain): JsonRecord {
   };
 }
 
-/** webNavigation.getFrame / getAllFrames, from either transport. */
+/** The active Surffish tab visible to this extension (for tabs.captureVisibleTab). */
+function activeTabContents(bridge: Bridge): WebContents | null {
+  const tabs = allWebContents
+    .getAllWebContents()
+    .filter(
+      (contents) =>
+        !contents.isDestroyed() &&
+        contents.session === bridge.session &&
+        bridge.isTab(contents),
+    );
+  return tabs.find((contents) => contents.isFocused()) ?? tabs[0] ?? null;
+}
+
+function menuItem(input: JsonRecord, extensionId: string): ExtensionMenuItem {
+  return {
+    extensionId,
+    id: String(input.id ?? ""),
+    title:
+      typeof input.title === "string" ? input.title : String(input.title ?? ""),
+    contexts: Array.isArray(input.contexts)
+      ? input.contexts.filter(
+          (entry): entry is string => typeof entry === "string",
+        )
+      : ["page", "selection"],
+    enabled: input.enabled !== false,
+  };
+}
+
+/** Calls from the extension shim that need Surffish's own state, from either transport. */
 function bridgeCall(bridge: Bridge, method: unknown, args: unknown): unknown {
-  if (!bridge.webNavigation) throw new Error("Not available.");
   const input =
     typeof args === "object" && args !== null ? (args as JsonRecord) : {};
+  if (method === "tabs.getZoom") {
+    const contents =
+      typeof input.tabId === "number"
+        ? allWebContents.fromId(input.tabId)
+        : activeTabContents(bridge);
+    if (
+      !contents ||
+      contents.isDestroyed() ||
+      contents.session !== bridge.session ||
+      !bridge.isTab(contents)
+    )
+      return 1;
+    return contents.getZoomFactor();
+  }
+  if (method === "tabs.create" && bridge.createTab) {
+    if (typeof input.url !== "string")
+      throw new Error("A URL is required to open a tab.");
+    return bridge.createTab(input.url);
+  }
+  if (method === "windows.create") {
+    // Surffish has one window, but an extension asking for a popup window still needs a real tab
+    // back (Yomitan waits for `tabs[0].id` before switching it into popup mode). Open that tab and
+    // report the requested size on the single window it lives in.
+    const tab =
+      typeof input.url === "string" && bridge.createTab
+        ? bridge.createTab(input.url)
+        : null;
+    const size = (value: unknown, fallback: number): number =>
+      typeof value === "number" && Number.isFinite(value) && value > 0
+        ? Math.round(value)
+        : fallback;
+    return {
+      id: 1,
+      focused: true,
+      incognito: false,
+      type: typeof input.type === "string" ? input.type : "normal",
+      state: "normal",
+      alwaysOnTop: false,
+      width: size(input.width, 1000),
+      height: size(input.height, 700),
+      left: typeof input.left === "number" ? Math.round(input.left) : 0,
+      top: typeof input.top === "number" ? Math.round(input.top) : 0,
+      tabs: tab
+        ? [
+            {
+              id: (tab as JsonRecord).id,
+              index: 0,
+              windowId: 1,
+              active: true,
+              ...(typeof (tab as JsonRecord).url === "string"
+                ? { url: (tab as JsonRecord).url }
+                : {}),
+            },
+          ]
+        : [],
+    };
+  }
+  if (method === "action.setBadgeText") {
+    setExtensionBadge(bridge.id, {
+      text: typeof input.text === "string" ? input.text : "",
+      backgroundColor:
+        typeof input.backgroundColor === "string"
+          ? input.backgroundColor
+          : undefined,
+    });
+    return undefined;
+  }
+  if (method === "contextMenus.create") {
+    const item = menuItem(input, bridge.id);
+    if (item.id) {
+      const existing = extensionMenuItems().filter(
+        (entry) => entry.extensionId === bridge.id,
+      );
+      setExtensionMenuItems(bridge.id, [...existing, item]);
+    }
+    return item.id;
+  }
+  if (method === "contextMenus.remove") {
+    const ids = Array.isArray(input.ids)
+      ? input.ids
+      : [input.menuItemId ?? input.id];
+    removeExtensionMenuItems(
+      bridge.id,
+      ids.filter((id): id is string => typeof id === "string"),
+    );
+    return undefined;
+  }
+  if (method === "contextMenus.removeAll") {
+    setExtensionMenuItems(bridge.id, []);
+    return undefined;
+  }
+  if (method === "tabs.captureVisibleTab") {
+    const contents = activeTabContents(bridge);
+    if (!contents) throw new Error("No active tab to capture.");
+    const quality =
+      typeof input.quality === "number"
+        ? Math.max(0, Math.min(100, input.quality))
+        : 80;
+    return contents.capturePage().then((image) => {
+      if (image.isEmpty()) return "";
+      return input.format === "jpeg"
+        ? `data:image/jpeg;base64,${image.toJPEG(quality).toString("base64")}`
+        : image.toDataURL();
+    });
+  }
+  if (!bridge.webNavigation) throw new Error("Not available.");
   const tabId = typeof input.tabId === "number" ? input.tabId : -1;
   const contents = allWebContents.fromId(tabId);
   if (
@@ -663,6 +805,12 @@ function dispatch(
   }
 }
 
+/** A shimmed extension event from Surffish's own state (not tied to webNavigation permissions). */
+function dispatchToAll(name: string, details: JsonRecord): void {
+  for (const bridge of bridges.values())
+    send(bridge, { type: "event", name, details });
+}
+
 function frameFromIds(
   processId: number,
   routingId: number,
@@ -682,6 +830,19 @@ function watchContents(contents: WebContents): void {
   if (watchedContents.has(contents)) return;
   watchedContents.add(contents);
   const lastUrlByFrame = new Map<number, string>();
+  let lastZoom = contents.getZoomFactor();
+  contents.on("zoom-changed", () => {
+    const newZoom = contents.getZoomFactor();
+    if (newZoom === lastZoom) return;
+    const oldZoom = lastZoom;
+    lastZoom = newZoom;
+    dispatchToAll("tabs.onZoomChange", {
+      tabId: contents.id,
+      oldZoomFactor: oldZoom,
+      newZoomFactor: newZoom,
+      zoomMode: "manual",
+    });
+  });
   contents.on("did-start-navigation", (details) => {
     if (details.isSameDocument || !isTrackedUrl(details.url)) return;
     const frame = details.frame;
@@ -832,7 +993,7 @@ function hookContents(session: Electron.Session): void {
 export function startExtensionBridge(options: BridgeOptions): void {
   stopExtensionBridge(options.id);
   if (!options.webNavigation && !options.dnr) return;
-  if (options.webNavigation) hookContents(options.session);
+  hookContents(options.session);
   const kind: ExtensionBridgeTransport = chooseBridgeTransport({
     hasServiceWorker: options.serviceWorker === true,
     workerPreloadActive: workerPreloadActive(options.session),
@@ -848,6 +1009,27 @@ export function startExtensionBridge(options: BridgeOptions): void {
   bridges.set(options.id, bridge);
   if (kind === "worker") startWorkerTransport(bridge);
   else startPageTransport(bridge);
+}
+
+/** API calls from an extension's own popup/options page (checked by the host IPC). */
+export function handleExtensionApiCall(
+  id: string,
+  method: unknown,
+  args: unknown,
+): unknown {
+  const bridge = bridges.get(id);
+  if (!bridge) throw new Error("Not available.");
+  return bridgeCall(bridge, method, args);
+}
+
+/** Send a shimmed extension event (context menu click, command, omnibox) to the right extension. */
+export function sendExtensionEvent(
+  id: string,
+  name: string,
+  details: Record<string, unknown>,
+): void {
+  const bridge = bridges.get(id);
+  if (bridge) send(bridge, { type: "event", name, details });
 }
 
 export function stopExtensionBridge(id: string): void {

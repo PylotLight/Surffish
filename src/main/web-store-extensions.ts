@@ -47,6 +47,10 @@ import {
   type ExtensionAccess,
 } from "../shared/extension-tabs";
 import type { ExtensionTabsCaller } from "./extension-tabs-host";
+import {
+  getExtensionBadge,
+  onExtensionBadgeChanged,
+} from "./extension-api-host";
 import { anchoredPopupBounds } from "../shared/window-geometry";
 import { getBrowserSession } from "./browser-session";
 import {
@@ -242,6 +246,7 @@ function summary(record: InstalledRecord): WebStoreExtensionSummary {
       : null,
     hasPopup: manifestPopupPath(manifest) !== null,
     hasOptions: manifestOptionsPath(manifest) !== null,
+    badge: getExtensionBadge(record.id) ?? undefined,
     compatibility: record.compatibility,
     gaps: [...record.gaps],
     shimmed: [...record.shimmed],
@@ -315,11 +320,23 @@ let runtimeSupport: RuntimeSupport | null = null;
 const runtimeSupportIds = new Set<string>();
 
 function needsRuntimeSupport(manifest: JsonRecord): boolean {
-  const permissions = stringList(manifest.permissions);
+  const permissions = [
+    ...stringList(manifest.permissions),
+    ...stringList(manifest.optional_permissions),
+  ];
   return (
     permissions.includes("webNavigation") ||
     permissions.includes("declarativeNetRequest") ||
     permissions.includes("declarativeNetRequestWithHostAccess") ||
+    // Surffish shims these APIs from main (menu, shortcuts, badge, screenshots).
+    permissions.includes("contextMenus") ||
+    permissions.includes("tabs") ||
+    permissions.includes("activeTab") ||
+    (isRecord(manifest.commands) &&
+      Object.keys(manifest.commands).length > 0) ||
+    isRecord(manifest.omnibox) ||
+    isRecord(manifest.action) ||
+    isRecord(manifest.browser_action) ||
     (isRecord(manifest.declarative_net_request) &&
       Array.isArray(manifest.declarative_net_request.rule_resources))
   );
@@ -343,6 +360,24 @@ async function startRuntimeSupport(
       statePath: join(rootDirectory(), id, "dnr-state.json"),
       isTab: (contents) =>
         getBrowserTabUrlByWebContentsId(contents.id) !== null,
+      createTab: (url) => {
+        const entry = loaded.get(id);
+        if (!entry) throw new Error("The extension is no longer loaded.");
+        const ownPage = url.startsWith(entry.extension.url);
+        if (!ownPage && !/^https?:\/\//i.test(url))
+          throw new Error(
+            "Extensions can only open web pages or their own pages.",
+          );
+        const tab = ownPage
+          ? createExtensionTab(url, true, {
+              extensionUrl: entry.extension.url,
+              preloadPath: resolvePreload("extension-host.cjs"),
+              owner: "web-store",
+            })
+          : createExtensionTab(url, true);
+        if (!tab) throw new Error("Could not open a tab.");
+        return { id: tab.id, url: tab.url, active: true };
+      },
     });
   } catch (error) {
     console.warn(
@@ -449,6 +484,7 @@ function registerStorePagePreload(): void {
 /** Load every enabled installed extension. Call once after app ready, before tabs load pages. */
 export async function initializeWebStoreExtensions(): Promise<void> {
   registerStorePagePreload();
+  onExtensionBadgeChanged(publish);
   readRecords();
   for (const record of records.values()) {
     if (!record.enabled) continue;
@@ -1078,10 +1114,14 @@ export function openWebStoreExtensionPopup(
       window.show();
       window.focus();
       publish();
-      // Late layout (fonts, async rendering): fit once more.
-      setTimeout(() => {
-        void fit();
-      }, 250);
+      // Late layout: fonts, async options/dictionary loading (Yomitan sets data-loaded after its
+      // dictionaries open) can enlarge the popup well after did-finish-load. Re-fit a few times so
+      // the window doesn't stay at the size of the initial "Loading..." state.
+      for (const delay of [250, 750, 1500, 3000]) {
+        setTimeout(() => {
+          void fit();
+        }, delay);
+      }
     });
   });
   void window.loadURL(pageUrl).catch((error: unknown) => {

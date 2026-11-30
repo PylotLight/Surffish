@@ -168,6 +168,16 @@ export function ExtensionToolbarButtons({
             onClick={(event) => openExtension(extension, event.currentTarget)}
           >
             <ExtensionIcon extension={extension} />
+            {extension.badge?.text && (
+              <span
+                className="extension-toolbar-badge"
+                style={{
+                  backgroundColor: extension.badge.backgroundColor,
+                }}
+              >
+                {extension.badge.text}
+              </span>
+            )}
           </button>
         ))}
       <div className="extension-overflow-control">
@@ -272,6 +282,16 @@ export function ExtensionToolbarButtons({
                       }}
                     >
                       <ExtensionIcon extension={extension} />
+                      {extension.badge?.text && (
+                        <span
+                          className="extension-toolbar-badge"
+                          style={{
+                            backgroundColor: extension.badge.backgroundColor,
+                          }}
+                        >
+                          {extension.badge.text}
+                        </span>
+                      )}
                       <span className="extensions-menu-name">
                         {extension.name}
                         <small>
