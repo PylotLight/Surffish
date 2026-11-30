@@ -52,6 +52,10 @@ import {
   onExtensionBadgeChanged,
 } from "./extension-api-host";
 import { anchoredPopupBounds } from "../shared/window-geometry";
+import {
+  clampExtensionPopupSize,
+  EXTENSION_POPUP_MAX,
+} from "../shared/extension-popup-size";
 import { getBrowserSession } from "./browser-session";
 import {
   closeExtensionPageTabs,
@@ -89,8 +93,6 @@ import {
 const EXTENSIONS_DIRECTORY = "extensions";
 const RECORDS_FILE = "installed.json";
 const MAX_CRX_BYTES = 64 * 1024 * 1024;
-const POPUP_MIN = { width: 25, height: 25 };
-const POPUP_MAX = { width: 800, height: 600 };
 const mainDirectory = dirname(fileURLToPath(import.meta.url));
 
 type JsonRecord = Record<string, unknown>;
@@ -966,6 +968,7 @@ function popupBounds(
  * Chrome-style preferred size: an explicit html/body width wins; otherwise shrink-to-fit the body
  * within the current (800px max) viewport. Height is the laid-out content height.
  */
+/** Reads raw layout numbers from the extension page; sizing happens in shared/extension-popup-size. */
 const MEASURE_POPUP_SCRIPT = `(() => {
   const root = document.documentElement;
   const body = document.body;
@@ -973,41 +976,27 @@ const MEASURE_POPUP_SCRIPT = `(() => {
   const style = body ? getComputedStyle(body) : null;
   const marginX = style ? (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0) : 0;
   const marginBottom = style ? parseFloat(style.marginBottom) || 0 : 0;
-  let width = root.getBoundingClientRect().width;
-  if (width >= viewport - 1 && body) {
-    const bodyWidth = body.getBoundingClientRect().width + marginX;
-    if (bodyWidth < viewport - 1) {
-      width = bodyWidth;
-    } else {
-      const previous = body.style.display;
-      body.style.display = 'inline-block';
-      width = body.getBoundingClientRect().width + marginX;
-      body.style.display = previous;
-    }
+  const html = root.getBoundingClientRect();
+  const rect = body ? body.getBoundingClientRect() : null;
+  const bodyWidth = rect ? rect.width : 0;
+  let shrinkWrappedBodyWidth = null;
+  if (rect && html.width >= viewport - 1 && bodyWidth >= viewport - 1) {
+    const previous = body.style.display;
+    body.style.display = 'inline-block';
+    shrinkWrappedBodyWidth = body.getBoundingClientRect().width;
+    body.style.display = previous;
   }
-  const height = Math.max(root.getBoundingClientRect().height, body ? body.getBoundingClientRect().bottom + marginBottom : 0);
-  return { width: Math.ceil(width), height: Math.ceil(height) };
-})()`;
-
-function clampPopupSize(value: unknown): { width: number; height: number } {
-  const size = isRecord(value) ? value : {};
-  const width =
-    typeof size.width === "number" && Number.isFinite(size.width)
-      ? size.width
-      : 360;
-  const height =
-    typeof size.height === "number" && Number.isFinite(size.height)
-      ? size.height
-      : 240;
   return {
-    width: Math.round(
-      Math.min(POPUP_MAX.width, Math.max(POPUP_MIN.width, width)),
-    ),
-    height: Math.round(
-      Math.min(POPUP_MAX.height, Math.max(POPUP_MIN.height, height)),
-    ),
+    viewportWidth: viewport,
+    htmlWidth: html.width,
+    htmlHeight: html.height,
+    bodyWidth,
+    bodyBottom: rect ? rect.bottom : 0,
+    shrinkWrappedBodyWidth,
+    marginX,
+    marginBottom
   };
-}
+})()`;
 
 export function openWebStoreExtensionPopup(
   id: unknown,
@@ -1039,7 +1028,7 @@ export function openWebStoreExtensionPopup(
   const pageUrl = `${extensionUrl}${popupPath}`;
   const window = new BrowserWindow({
     title: entry.extension.name,
-    ...popupBounds(anchor, POPUP_MAX),
+    ...popupBounds(anchor, EXTENSION_POPUP_MAX),
     useContentSize: true,
     frame: false,
     resizable: false,
@@ -1100,7 +1089,7 @@ export function openWebStoreExtensionPopup(
   });
   const fit = async (): Promise<void> => {
     if (window.isDestroyed()) return;
-    const size = clampPopupSize(
+    const size = clampExtensionPopupSize(
       await contents
         .executeJavaScript(MEASURE_POPUP_SCRIPT, true)
         .catch(() => null),
