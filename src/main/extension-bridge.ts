@@ -1049,11 +1049,10 @@ function hookContents(session: Electron.Session): void {
 // ---------------------------------------------------------------------------
 // Lifecycle
 
-/** Start (or restart) the bridge for a loaded extension. No-op when it needs neither feature. */
+/** Start (or restart) the bridge for a loaded extension. */
 export function startExtensionBridge(options: BridgeOptions): void {
   stopExtensionBridge(options.id);
-  if (!options.webNavigation && !options.dnr) return;
-  hookContents(options.session);
+  if (options.webNavigation) hookContents(options.session);
   const kind: ExtensionBridgeTransport = chooseBridgeTransport({
     hasServiceWorker: options.serviceWorker === true,
     workerPreloadActive: workerPreloadActive(options.session),
