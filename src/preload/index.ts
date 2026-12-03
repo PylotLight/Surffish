@@ -717,6 +717,11 @@ const api = {
         ipcRenderer.invoke("browser:extensions:open-popup", id, anchor),
       openOptions: (id: string): Promise<WebStoreExtensionsState> =>
         ipcRenderer.invoke("browser:extensions:open-options", id),
+      showMenu: (
+        id: string,
+        options: { pinned: boolean; canPin: boolean },
+      ): Promise<"toggle-pin" | "manage" | null> =>
+        ipcRenderer.invoke("browser:extensions:show-menu", id, options),
       onChange: (
         callback: (state: WebStoreExtensionsState) => void,
       ): (() => void) => {

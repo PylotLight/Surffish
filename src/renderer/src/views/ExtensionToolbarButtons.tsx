@@ -86,8 +86,11 @@ export function ExtensionToolbarButtons({
   );
   const pinned = active.filter(
     (extension) =>
-      (extension.hasPopup || extension.hasOptions) &&
-      pins.isPinned(extension.id, extension.hasPopup),
+      (extension.hasPopup || extension.hasOptions || extension.hasSidePanel) &&
+      pins.isPinned(
+        extension.id,
+        extension.hasPopup || Boolean(extension.hasSidePanel),
+      ),
   );
 
   useEffect(() => {
@@ -106,7 +109,7 @@ export function ExtensionToolbarButtons({
     extension: WebStoreExtensionSummary,
     anchorEl: HTMLElement,
   ): void => {
-    if (!extension.hasPopup) {
+    if (!extension.hasPopup && !extension.hasSidePanel) {
       if (extension.hasOptions)
         void runExtensionAction(
           () => window.api.browser.extensions.openOptions(extension.id),
@@ -127,6 +130,19 @@ export function ExtensionToolbarButtons({
       setState,
       state,
     );
+  };
+
+  const showExtensionMenu = async (
+    extension: WebStoreExtensionSummary,
+    pinnedState: boolean,
+    canPin: boolean,
+  ): Promise<void> => {
+    const action = await window.api.browser.extensions.showMenu(extension.id, {
+      pinned: pinnedState,
+      canPin,
+    });
+    if (action === "toggle-pin") pins.setPinned(extension.id, !pinnedState);
+    else if (action === "manage") onManage();
   };
 
   if (active.length === 0 && !bramble) return null;
@@ -151,21 +167,20 @@ export function ExtensionToolbarButtons({
                 ? state.popupOpenId === extension.id
                 : undefined
             }
-            title={
-              extension.hasPopup
-                ? `${extension.name}${extension.hasOptions ? " · right-click for options" : ""}`
-                : `${extension.name} options`
-            }
+            title={`${extension.name} · Alt-click or right-click for menu`}
             onContextMenu={(event) => {
-              if (!extension.hasOptions) return;
               event.preventDefault();
-              void runExtensionAction(
-                () => window.api.browser.extensions.openOptions(extension.id),
-                setState,
-                state,
-              );
+              event.stopPropagation();
+              void showExtensionMenu(extension, true, true);
             }}
-            onClick={(event) => openExtension(extension, event.currentTarget)}
+            onClick={(event) => {
+              if (event.altKey) {
+                event.preventDefault();
+                void showExtensionMenu(extension, true, true);
+                return;
+              }
+              openExtension(extension, event.currentTarget);
+            }}
           >
             <ExtensionIcon extension={extension} />
             {extension.badge?.text && (
@@ -256,9 +271,16 @@ export function ExtensionToolbarButtons({
                   );
                 })()}
               {active.map((extension) => {
-                const canPin = extension.hasPopup || extension.hasOptions;
+                const canPin =
+                  extension.hasPopup ||
+                  extension.hasOptions ||
+                  Boolean(extension.hasSidePanel);
                 const isPinned =
-                  canPin && pins.isPinned(extension.id, extension.hasPopup);
+                  canPin &&
+                  pins.isPinned(
+                    extension.id,
+                    extension.hasPopup || Boolean(extension.hasSidePanel),
+                  );
                 return (
                   <li className="extensions-menu-row" key={extension.id}>
                     <button
@@ -271,8 +293,19 @@ export function ExtensionToolbarButtons({
                           ? `Open ${extension.name}`
                           : `${extension.name} runs in the background`
                       }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setMenuOpen(false);
+                        void showExtensionMenu(extension, isPinned, canPin);
+                      }}
                       onClick={(event) => {
                         setMenuOpen(false);
+                        if (event.altKey) {
+                          event.preventDefault();
+                          void showExtensionMenu(extension, isPinned, canPin);
+                          return;
+                        }
                         openExtension(
                           extension,
                           (folded

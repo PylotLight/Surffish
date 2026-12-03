@@ -168,9 +168,9 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
   const fromOwnPage = (sender) => !!sender && sender.id === api.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(api.runtime.getURL('/'));
 
   // Generic host calls: workers talk to Surffish directly, extension pages relay over the bridge page.
-  const hostCall = (method, args, callback) => {
+  const invokeHost = (method, args) => {
     const pageHost = isExtensionPage && host && typeof host.call === 'function' ? host : null;
-    const work = workerHost
+    return workerHost
       ? Promise.resolve().then(() => workerHost.call(method, args))
       : pageHost
         ? Promise.resolve().then(() => pageHost.call(method, args))
@@ -178,8 +178,9 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
             if (!response || !response.ok) throw new Error(response && response.error ? response.error : 'Surffish could not handle ' + method);
             return response.result;
           });
-    return settle(work.catch(() => undefined), callback);
   };
+  const hostCall = (method, args, callback) => settle(invokeHost(method, args).catch(() => undefined), callback);
+  const hostCallStrict = (method, args, callback) => settle(invokeHost(method, args), callback);
 
   // Events Surffish raises from its own UI (menu clicks, shortcuts, the address bar). The worker
   // must announce its listeners so a stopped worker wakes for them; the bridge page relays events
@@ -303,6 +304,10 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
         const details = args[0] && typeof args[0] === 'object' ? args[0] : {};
         return hostCall('action.setBadgeText', { text: typeof details.text === 'string' ? details.text : '', backgroundColor: badgeColor }, lastFunction(args));
       });
+      define(toolbar, 'openPopup', (...args) => {
+        const details = args[0] && typeof args[0] === 'object' ? args[0] : {};
+        return hostCallStrict('action.openPopup', { windowId: details.windowId }, lastFunction(args));
+      });
     }
   }
 
@@ -367,6 +372,55 @@ export const EXTENSION_SHIM_SOURCE = `(() => {
       onInputEntered: makeBridgeEvent('omnibox.onInputEntered', (details) => details.text || ''),
       onInputEnded: noopEvent(),
       setDefaultSuggestion: () => {}
+    });
+  }
+
+  // chrome.sidePanel: Surffish opens the extension's side panel in a docked window alongside the
+  // main browser window, so it stays open while the user interacts with pages.
+  if (!api.sidePanel && (isWorker || isExtensionPage)) {
+    const manifestPanel = manifest.side_panel && typeof manifest.side_panel === 'object' ? manifest.side_panel : {};
+    const defaultPath = typeof manifestPanel.default_path === 'string' ? manifestPanel.default_path : undefined;
+    const panelArgs = (args) => {
+      const callback = lastFunction(args);
+      const input = args[0] && typeof args[0] === 'object' ? args[0] : {};
+      return [input, callback];
+    };
+    define(api, 'sidePanel', {
+      open: (...args) => {
+        const [input, callback] = panelArgs(args);
+        return hostCallStrict('sidePanel.open', { windowId: input.windowId, tabId: input.tabId }, callback);
+      },
+      close: (...args) => {
+        const [input, callback] = panelArgs(args);
+        return hostCall('sidePanel.close', { windowId: input.windowId, tabId: input.tabId }, callback);
+      },
+      setOptions: (...args) => {
+        const [input, callback] = panelArgs(args);
+        return hostCall('sidePanel.setOptions', {
+          tabId: input.tabId,
+          path: typeof input.path === 'string' ? input.path : undefined,
+          enabled: typeof input.enabled === 'boolean' ? input.enabled : undefined
+        }, callback);
+      },
+      getOptions: (...args) => {
+        const [input, callback] = panelArgs(args);
+        return settle(invokeHost('sidePanel.getOptions', { tabId: input.tabId }).catch(() => ({
+          ...(defaultPath ? { path: defaultPath } : {}),
+          enabled: Boolean(defaultPath)
+        })), callback);
+      },
+      setPanelBehavior: (...args) => {
+        const [input, callback] = panelArgs(args);
+        return hostCall('sidePanel.setPanelBehavior', {
+          openPanelOnActionClick: typeof input.openPanelOnActionClick === 'boolean' ? input.openPanelOnActionClick : undefined
+        }, callback);
+      },
+      getPanelBehavior: (...args) => {
+        const callback = lastFunction(args);
+        return settle(invokeHost('sidePanel.getPanelBehavior', {}).catch(() => ({ openPanelOnActionClick: false })), callback);
+      },
+      onOpened: noopEvent(),
+      onClosed: noopEvent()
     });
   }
 
@@ -1131,6 +1185,11 @@ export function manifestOptionsPath(manifest: JsonRecord): string | null {
   return (
     safeRelativePath(optionsUi.page) ?? safeRelativePath(manifest.options_page)
   );
+}
+
+export function manifestSidePanelPath(manifest: JsonRecord): string | null {
+  const sidePanel = isRecord(manifest.side_panel) ? manifest.side_panel : {};
+  return safeRelativePath(sidePanel.default_path);
 }
 
 /** Scripts the staged background worker loads (wrapper, shim, original), for the fresh-worker stamp. */

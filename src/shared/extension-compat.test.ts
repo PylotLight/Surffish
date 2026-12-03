@@ -273,3 +273,25 @@ test("declarativeNetRequest gaps are precise: unenforceable rules and feedback A
   );
   assert.ok(result.gaps.some((gap) => gap.includes("getMatchedRules")));
 });
+
+test("sidePanel and action.openPopup are reported as shimmed, not gaps", () => {
+  const result = analyzeExtensionCompatibility(
+    {
+      ...MHN_LIKE_MANIFEST,
+      permissions: ["storage", "sidePanel"],
+      side_panel: { default_path: "sidepanel.html" },
+      commands: { open: { suggested_key: { default: "Alt+B" } } },
+    },
+    [
+      {
+        path: "bg.js",
+        content:
+          "chrome.sidePanel.open({ windowId: 1 }); chrome.action.openPopup();",
+      },
+    ],
+  );
+  assert.equal(result.level, "supported");
+  assert.deepEqual(result.gaps, []);
+  assert.ok(result.shimmed.some((entry) => entry.includes("sidePanel")));
+  assert.ok(result.shimmed.some((entry) => entry.includes("action.openPopup")));
+});

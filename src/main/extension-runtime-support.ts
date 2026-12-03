@@ -30,8 +30,12 @@ export interface ExtensionRuntimeOptions {
   extensionUrl: string;
   session: Session;
   statePath: string;
+  sidePanelDefaultPath?: string | null;
   isTab(contents: WebContents): boolean;
   createTab?(url: string): Record<string, unknown> | undefined;
+  openPopup?(): void;
+  openSidePanel?(path?: string): void;
+  closeSidePanel?(): void;
 }
 
 function hasServiceWorker(manifest: Record<string, unknown>): boolean {
@@ -64,8 +68,12 @@ export function startExtensionRuntimeSupport(
     webNavigation: permissions.includes("webNavigation"),
     dnr: manifestUsesDnr(options.manifest),
     serviceWorker: hasServiceWorker(options.manifest),
+    sidePanelDefaultPath: options.sidePanelDefaultPath,
     isTab: options.isTab,
     createTab: options.createTab,
+    openPopup: options.openPopup,
+    openSidePanel: options.openSidePanel,
+    closeSidePanel: options.closeSidePanel,
   });
   setExtensionCommands(options.id, options.manifest.commands);
   const omnibox = options.manifest.omnibox;

@@ -48,6 +48,7 @@ const SUPPORTED_PERMISSIONS = new Set([
   // Surffish puts these in its own menu / shortcut / permission state (see extension-api-host.ts).
   "contextMenus",
   "commands",
+  "sidePanel",
 ]);
 
 /** Declared permissions whose API Electron lacks; the rest of the extension can still run. */
@@ -72,7 +73,6 @@ const GAP_PERMISSIONS: Record<string, string> = {
   offscreen:
     "Offscreen documents are not available (extensions with a non-offscreen fallback still work)",
   sessions: "chrome.sessions is not available",
-  sidePanel: "The side panel is not shown",
   tabCapture: "Tab capture is not available",
   tabGroups: "Tab groups are not available",
   topSites: "chrome.topSites is not available",
@@ -152,6 +152,9 @@ const SCREENSHOT_SHIM_LABEL =
 const WINDOWS_SHIM_LABEL = "chrome.windows (Surffish's single window)";
 const ZOOM_SHIM_LABEL = "tabs.getZoom / onZoomChange (Surffish's page zoom)";
 const CONNECT_SHIM_LABEL = "tabs.connect (routed through runtime.connect)";
+const OPEN_POPUP_SHIM_LABEL = "action.openPopup (opens the extension’s popup)";
+const SIDE_PANEL_SHIM_LABEL =
+  "sidePanel (opens in a Surffish side panel window)";
 
 const SHIMMED_APIS: ReadonlyArray<{ prefix: string; label: string }> = [
   { prefix: "declarativeNetRequest", label: DNR_SHIM_LABEL },
@@ -197,8 +200,11 @@ const SHIMMED_APIS: ReadonlyArray<{ prefix: string; label: string }> = [
   { prefix: "permissions", label: PERMISSIONS_SHIM_LABEL },
   { prefix: "action.setBadgeText", label: BADGE_SHIM_LABEL },
   { prefix: "action.setBadgeBackgroundColor", label: BADGE_SHIM_LABEL },
+  { prefix: "action.openPopup", label: OPEN_POPUP_SHIM_LABEL },
   { prefix: "browserAction.setBadgeText", label: BADGE_SHIM_LABEL },
   { prefix: "browserAction.setBadgeBackgroundColor", label: BADGE_SHIM_LABEL },
+  { prefix: "browserAction.openPopup", label: OPEN_POPUP_SHIM_LABEL },
+  { prefix: "sidePanel", label: SIDE_PANEL_SHIM_LABEL },
   { prefix: "tabs.captureVisibleTab", label: SCREENSHOT_SHIM_LABEL },
   { prefix: "tabs.getZoom", label: ZOOM_SHIM_LABEL },
   { prefix: "tabs.onZoomChange", label: ZOOM_SHIM_LABEL },
@@ -216,8 +222,6 @@ const GAP_API_LABELS: Record<string, string> = {
   "declarativeNetRequest.onRuleMatchedDebug":
     "Matched-rule feedback (declarativeNetRequest.getMatchedRules, onRuleMatchedDebug) is not available",
   "action.setIcon": "Dynamic toolbar icons are not displayed",
-  "action.openPopup":
-    "Programmatic popup opening (action.openPopup) is not available",
   "browserAction.setIcon": "Dynamic toolbar icons are not displayed",
   "tabs.group": "Tab groups are not available",
   "tabs.discard": "tabs.discard is not available",
@@ -354,6 +358,8 @@ export function analyzeExtensionCompatibility(
   if (permissions.includes("contextMenus"))
     shimmed.add(CONTEXT_MENUS_SHIM_LABEL);
   if (permissions.includes("commands")) shimmed.add(COMMANDS_SHIM_LABEL);
+  if (permissions.includes("sidePanel") || manifest.side_panel !== undefined)
+    shimmed.add(SIDE_PANEL_SHIM_LABEL);
 
   if (Object.keys(record(manifest.commands)).length > 0)
     shimmed.add(COMMANDS_SHIM_LABEL);
@@ -365,8 +371,6 @@ export function analyzeExtensionCompatibility(
     )
   )
     gaps.add("Bookmarks/history page overrides are ignored");
-  if (manifest.side_panel !== undefined)
-    gaps.add(GAP_PERMISSIONS.sidePanel as string);
   if (manifest.omnibox !== undefined) shimmed.add(OMNIBOX_SHIM_LABEL);
   if (manifest.devtools_page !== undefined)
     gaps.add("DevTools panels are not shown");

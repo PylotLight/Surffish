@@ -1062,4 +1062,17 @@ test("worker shim fills in permissions, windows, badges, menus, commands and omn
   const port = api.tabs.connect(7, { frameId: 1, name: "cross" });
   assert.equal(port.info.tabId, 7);
   assert.equal(port.info.frameId, 1);
+
+  await api.action.openPopup();
+  assert.equal(calls.at(-1)?.method, "action.openPopup");
+
+  await api.sidePanel.setOptions({ path: "sidepanel.html", enabled: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), {
+    method: "sidePanel.setOptions",
+    args: { path: "sidepanel.html", enabled: true },
+  });
+  await api.sidePanel.open({ windowId: 1 });
+  assert.equal(calls.at(-1)?.method, "sidePanel.open");
+  await api.sidePanel.close({ windowId: 1 });
+  assert.equal(calls.at(-1)?.method, "sidePanel.close");
 });

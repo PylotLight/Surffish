@@ -47,8 +47,12 @@ import {
 } from "./extension-dnr";
 import {
   extensionMenuItems,
+  getExtensionSidePanelBehavior,
+  getExtensionSidePanelOptions,
   setExtensionBadge,
   setExtensionMenuItems,
+  setExtensionSidePanelBehavior,
+  setExtensionSidePanelOptions,
   removeExtensionMenuItems,
   type ExtensionMenuItem,
 } from "./extension-api-host";
@@ -88,10 +92,18 @@ interface BridgeOptions {
   dnr: boolean;
   /** The manifest declares background.service_worker (the worker transport needs one). */
   serviceWorker?: boolean;
+  /** Default side_panel.default_path from manifest, if any. */
+  sidePanelDefaultPath?: string | null;
   /** Is this webContents one of the user's (non-private) tabs? */
   isTab(contents: WebContents): boolean;
   /** Open a tab for a worker-side tabs.create / windows.create call. */
   createTab?(url: string): Record<string, unknown> | undefined;
+  /** Open the extension's toolbar popup programmatically (action.openPopup). */
+  openPopup?(): void;
+  /** Open the extension's side panel window (sidePanel.open). */
+  openSidePanel?(path?: string): void;
+  /** Close the extension's side panel window (sidePanel.close). */
+  closeSidePanel?(): void;
 }
 
 interface PageTransport {
@@ -645,6 +657,54 @@ function bridgeCall(bridge: Bridge, method: unknown, args: unknown): unknown {
           : undefined,
     });
     return undefined;
+  }
+  if (method === "action.openPopup") {
+    if (!bridge.openPopup) throw new Error("Popup opening is not available.");
+    bridge.openPopup();
+    return undefined;
+  }
+  if (method === "sidePanel.open") {
+    const options = getExtensionSidePanelOptions(
+      bridge.id,
+      bridge.sidePanelDefaultPath,
+    );
+    if (options.enabled === false || !options.path)
+      throw new Error("No side panel is enabled for this extension.");
+    if (!bridge.openSidePanel) throw new Error("Side panel is not available.");
+    bridge.openSidePanel(options.path);
+    return undefined;
+  }
+  if (method === "sidePanel.close") {
+    bridge.closeSidePanel?.();
+    return undefined;
+  }
+  if (method === "sidePanel.setOptions") {
+    setExtensionSidePanelOptions(
+      bridge.id,
+      {
+        ...(typeof input.path === "string" ? { path: input.path } : {}),
+        ...(typeof input.enabled === "boolean"
+          ? { enabled: input.enabled }
+          : {}),
+      },
+      bridge.sidePanelDefaultPath,
+    );
+    if (input.enabled === false) bridge.closeSidePanel?.();
+    return undefined;
+  }
+  if (method === "sidePanel.getOptions") {
+    return getExtensionSidePanelOptions(bridge.id, bridge.sidePanelDefaultPath);
+  }
+  if (method === "sidePanel.setPanelBehavior") {
+    setExtensionSidePanelBehavior(bridge.id, {
+      ...(typeof input.openPanelOnActionClick === "boolean"
+        ? { openPanelOnActionClick: input.openPanelOnActionClick }
+        : {}),
+    });
+    return undefined;
+  }
+  if (method === "sidePanel.getPanelBehavior") {
+    return getExtensionSidePanelBehavior(bridge.id);
   }
   if (method === "contextMenus.create") {
     const item = menuItem(input, bridge.id);

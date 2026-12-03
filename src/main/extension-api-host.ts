@@ -57,6 +57,11 @@ const badges = new Map<string, ExtensionBadge>();
 const menus = new Map<string, Map<string, ExtensionMenuItem>>();
 const commands = new Map<string, Map<string, ExtensionCommand>>();
 const keywords = new Map<string, string[]>();
+const sidePanelOptions = new Map<string, { path?: string; enabled: boolean }>();
+const sidePanelBehaviors = new Map<
+  string,
+  { openPanelOnActionClick: boolean }
+>();
 let badgeListener: (() => void) | null = null;
 let dispatch: EventDispatcher | null = null;
 
@@ -102,6 +107,8 @@ export function clearExtensionApiState(id: string): void {
   menus.delete(id);
   commands.delete(id);
   keywords.delete(id);
+  sidePanelOptions.delete(id);
+  sidePanelBehaviors.delete(id);
   badgeListener?.();
 }
 
@@ -228,4 +235,50 @@ export function dispatchExtensionOmniboxInput(input: string): boolean {
     handled = true;
   }
   return handled;
+}
+
+// ---------------------------------------------------------------------------
+// Side panel options & behavior
+
+export function setExtensionSidePanelOptions(
+  extensionId: string,
+  options: { path?: string; enabled?: boolean },
+  defaultPath?: string | null,
+): void {
+  const current = getExtensionSidePanelOptions(extensionId, defaultPath);
+  sidePanelOptions.set(extensionId, {
+    path: options.path ?? current.path,
+    enabled: options.enabled ?? current.enabled,
+  });
+}
+
+export function getExtensionSidePanelOptions(
+  extensionId: string,
+  defaultPath?: string | null,
+): { path?: string; enabled: boolean } {
+  const stored = sidePanelOptions.get(extensionId);
+  if (stored) return stored;
+  return {
+    ...(defaultPath ? { path: defaultPath } : {}),
+    enabled: Boolean(defaultPath),
+  };
+}
+
+export function setExtensionSidePanelBehavior(
+  extensionId: string,
+  behavior: { openPanelOnActionClick?: boolean },
+): void {
+  const current = getExtensionSidePanelBehavior(extensionId);
+  sidePanelBehaviors.set(extensionId, {
+    openPanelOnActionClick:
+      behavior.openPanelOnActionClick ?? current.openPanelOnActionClick,
+  });
+}
+
+export function getExtensionSidePanelBehavior(extensionId: string): {
+  openPanelOnActionClick: boolean;
+} {
+  return (
+    sidePanelBehaviors.get(extensionId) ?? { openPanelOnActionClick: false }
+  );
 }

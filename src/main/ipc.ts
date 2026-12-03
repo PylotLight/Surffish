@@ -117,6 +117,7 @@ import {
   openOptionsFromExtensionPage,
   openWebStoreExtensionOptions,
   openWebStoreExtensionPopup,
+  showWebStoreExtensionMenu,
   setWebStoreExtensionEnabled,
   uninstallWebStoreExtension,
   webStoreExtensionForSender,
@@ -740,6 +741,20 @@ export function registerIpc(): void {
     assertMainRenderer(event);
     return openWebStoreExtensionOptions(id);
   });
+  ipcMain.handle(
+    "browser:extensions:show-menu",
+    (event, id: unknown, options: unknown) => {
+      assertMainRenderer(event);
+      const input =
+        typeof options === "object" && options !== null
+          ? (options as Record<string, unknown>)
+          : {};
+      return showWebStoreExtensionMenu(id, {
+        pinned: input.pinned === true,
+        canPin: input.canPin !== false,
+      });
+    },
+  );
   // chrome.tabs from an extension's own popup/options page: Web Store extensions (extension-host.cjs)
   // and Bramble (bramble-poc.cjs). Each owner checks the sender is one of its extension's pages.
   ipcMain.handle(
