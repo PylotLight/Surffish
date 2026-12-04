@@ -20,6 +20,7 @@ import {
   BRAMBLE_BROWSER_ALIAS_FILE,
   BRAMBLE_BROWSER_ALIAS_SOURCE,
   adaptBrambleAutofillSettleDelay,
+  isBrambleDetachedPopoutUrl,
   adaptBramblePopupViewport,
   adaptBrambleFirefoxManifest,
   addBrambleQrJoin,
@@ -154,6 +155,38 @@ test("allows popup navigation only within the loaded Bramble extension origin", 
     false,
   );
   assert.equal(isBrambleExtensionUrl("not a URL", extensionUrl), false);
+});
+
+test("recognises only Bramble's detached pop-out URL", () => {
+  const extensionUrl = "chrome-extension://bramble-extension-id/";
+  assert.equal(
+    isBrambleDetachedPopoutUrl(
+      "chrome-extension://bramble-extension-id/popup.html?detached=1",
+      extensionUrl,
+    ),
+    true,
+  );
+  assert.equal(
+    isBrambleDetachedPopoutUrl(
+      "chrome-extension://bramble-extension-id/popup.html?detached=0",
+      extensionUrl,
+    ),
+    false,
+  );
+  assert.equal(
+    isBrambleDetachedPopoutUrl(
+      "chrome-extension://bramble-extension-id/popup.html",
+      extensionUrl,
+    ),
+    false,
+  );
+  assert.equal(
+    isBrambleDetachedPopoutUrl(
+      "chrome-extension://other-extension-id/popup.html?detached=1",
+      extensionUrl,
+    ),
+    false,
+  );
 });
 
 test("provides extension-context browser alias and wraps the original worker after alias setup", () => {
@@ -397,11 +430,16 @@ test("routes the Bramble toolbar to install for a missing profile instead of rep
 test("alias shims chrome.windows in the worker and forwards the pop-out to the offscreen page", async () => {
   const { runInNewContext } = await import("node:vm");
   const sent: unknown[] = [];
+  const workerMessages =
+    fakeEvent<
+      (message: unknown, sender: unknown, sendResponse: () => void) => unknown
+    >();
   const worker: Record<string, unknown> = {
     URL,
     chrome: {
       action: { openPopup: async () => undefined },
       runtime: {
+        onMessage: workerMessages,
         getURL: (path: string) => `chrome-extension://abc${path}`,
         sendMessage: (message: unknown) => {
           sent.push(message);
@@ -440,13 +478,26 @@ test("alias shims chrome.windows in the worker and forwards the pop-out to the o
       {
         __surffishBrambleWindows: "create",
         url: "chrome-extension://abc/popup.html?detached=1",
+        reason: "",
       },
-      { __surffishBrambleWindows: "remove" },
+      { __surffishBrambleWindows: "remove", reason: "" },
     ]),
   );
 
+  // An unlock-only pop-out is announced in Bramble's POPOUT_OPEN message; the hint is consumed
+  // by the next windows.create so main can keep the compact popup for Surffish's quick unlock.
+  workerMessages.fire(
+    { type: "POPOUT_OPEN", payload: { reason: "unlock" } },
+    { id: "abc" },
+    () => {},
+  );
+  await windows.create({ url: "popup.html?detached=1" });
+  assert.equal((sent.at(-1) as { reason: string }).reason, "unlock");
+  await windows.create({ url: "popup.html?detached=1" });
+  assert.equal((sent.at(-1) as { reason: string }).reason, "");
+
   const calls: string[] = [];
-  let listener: ((message: unknown) => unknown) | undefined;
+  const messages = fakeEvent<(message: unknown) => unknown>();
   const page: Record<string, unknown> = {
     document: {},
     navigator: {},
@@ -461,21 +512,15 @@ test("alias shims chrome.windows in the worker and forwards the pop-out to the o
     },
     chrome: {
       runtime: {
-        onMessage: {
-          addListener: (fn: (message: unknown) => unknown) => {
-            listener = fn;
-          },
-          removeListener: () => {},
-          hasListener: () => false,
-        },
+        onMessage: messages,
       },
     },
   };
   page.globalThis = page;
   runInNewContext(BRAMBLE_BROWSER_ALIAS_SOURCE, page);
-  listener?.(sent[0]);
-  listener?.(sent[1]);
-  listener?.({ type: "unrelated" });
+  messages.fire(sent[0]);
+  messages.fire(sent[1]);
+  messages.fire({ type: "unrelated" });
   assert.deepEqual(calls, [
     "open chrome-extension://abc/popup.html?detached=1",
     "close",
@@ -501,8 +546,8 @@ test("alias shims chrome.windows in the worker and forwards the pop-out to the o
   };
   popup.globalThis = popup;
   runInNewContext(BRAMBLE_BROWSER_ALIAS_SOURCE, popup);
-  listener?.(sent[0]);
-  listener?.(sent[1]);
+  messages.fire(sent[0]);
+  messages.fire(sent[1]);
   assert.deepEqual(popupCalls, []);
 });
 
@@ -791,4 +836,132 @@ test("alias gives Bramble’s popup and options pages chrome.tabs through Surffi
   for (const other of [page("/offscreen.html"), page("/", "https:")]) {
     assert.equal(other.chrome.tabs.create, undefined);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Native messaging bridge for Bramble's desktop-app link
+
+test("alias wires Bramble's permission and native port APIs to the Surffish bridge", async () => {
+  const key = "__surffishBrambleNative";
+  assert.match(BRAMBLE_BROWSER_ALIAS_SOURCE, /app\.bramble\.desktop/);
+  assert.ok(BRAMBLE_BROWSER_ALIAS_SOURCE.includes(key));
+
+  const sent: Array<Record<string, any>> = [];
+  const replies = new Map<string, (value: unknown) => void>();
+  const onMessage =
+    fakeEvent<
+      (
+        message: unknown,
+        sender: unknown,
+        sendResponse: (value: unknown) => void,
+      ) => unknown
+    >();
+  const chrome = {
+    runtime: {
+      id: "bramble",
+      getURL: (path: string) => `chrome-extension://bramble/${path}`,
+      onMessage,
+      sendMessage: (
+        message: Record<string, any>,
+        callback?: (value: unknown) => void,
+      ) => {
+        sent.push(message);
+        if (callback && typeof message.id === "string")
+          replies.set(message.id, callback);
+      },
+    },
+    storage: { onChanged: fakeEvent<() => void>() },
+  };
+  const context: Record<string, unknown> = {
+    chrome,
+    console,
+    setTimeout,
+    clearTimeout,
+  };
+  context.globalThis = context;
+  const { runInNewContext } = await import("node:vm");
+  runInNewContext(BRAMBLE_BROWSER_ALIAS_SOURCE, context);
+  const api = chrome as unknown as typeof chrome & {
+    permissions: {
+      contains: (query: unknown) => Promise<boolean>;
+      onRemoved: { addListener: (fn: (value: unknown) => void) => void };
+    };
+    runtime: typeof chrome.runtime & {
+      connectNative: (host: string) => {
+        error?: { message?: string };
+        postMessage: (frame: unknown) => void;
+        disconnect: () => void;
+        onMessage: { addListener: (fn: (frame: unknown) => void) => void };
+        onDisconnect: { addListener: (fn: () => void) => void };
+      };
+    };
+  };
+
+  const permitted = api.permissions.contains({
+    permissions: ["nativeMessaging"],
+  });
+  const containsCall = sent.find(
+    (message) => message[key] === "call" && message.op === "permissionContains",
+  );
+  assert.ok(containsCall, "the worker asks main through a runtime message");
+  replies.get(containsCall!.id)!({ ok: true, value: true });
+  assert.equal(await permitted, true);
+  assert.equal(
+    await api.permissions.contains({ permissions: ["privacy"] }),
+    false,
+    "unrelated permissions are never granted by this shim",
+  );
+  assert.equal(sent.filter((m) => m.op === "permissionContains").length, 1);
+
+  const removed: unknown[] = [];
+  api.permissions.onRemoved.addListener((value) => removed.push(value));
+  onMessage.fire(
+    { [key]: "event", event: { kind: "permission", granted: false } },
+    { id: "bramble" },
+    () => {},
+  );
+  assert.equal(
+    JSON.stringify(removed),
+    JSON.stringify([{ permissions: ["nativeMessaging"] }]),
+  );
+
+  const frames: unknown[] = [];
+  let reason: string | undefined;
+  const port = api.runtime.connectNative("app.bramble.desktop");
+  port.onMessage.addListener((frame) => frames.push(frame));
+  port.onDisconnect.addListener(() => {
+    reason = port.error?.message;
+  });
+  port.postMessage({ op: "hello" });
+  const open = sent.find((message) => message.op === "portOpen")!;
+  assert.equal(open.arg.host, "app.bramble.desktop");
+  const portId: string = open.arg.id;
+  assert.equal(
+    sent.filter((m) => m.op === "portPost").length,
+    0,
+    "frames posted before the host is up are queued",
+  );
+  replies.get(open.id)!({ ok: true, value: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    JSON.stringify(sent.find((m) => m.op === "portPost")?.arg.frame),
+    JSON.stringify({ op: "hello" }),
+  );
+
+  const broadcast = (event: unknown) =>
+    onMessage.fire({ [key]: "event", event }, { id: "bramble" }, () => {});
+  broadcast({ kind: "frame", portId, frame: { ok: true } });
+  assert.equal(JSON.stringify(frames), JSON.stringify([{ ok: true }]));
+  broadcast({
+    kind: "dead",
+    portId,
+    reason: "No such native application app.bramble.desktop",
+  });
+  assert.equal(reason, "No such native application app.bramble.desktop");
+  broadcast({ kind: "frame", portId, frame: { ok: false } });
+  assert.equal(
+    JSON.stringify(frames),
+    JSON.stringify([{ ok: true }]),
+    "a closed port hears nothing",
+  );
 });

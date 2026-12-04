@@ -81,6 +81,26 @@ export function isBrambleExtensionUrl(
 }
 
 /**
+ * A detached pop-out is Bramble's own window, not the compact toolbar popup: it is opened with
+ * `popup.html?detached=1` when the user asks to "Continue in a window", and must stay open while
+ * they switch to the desktop app.
+ */
+export function isBrambleDetachedPopoutUrl(
+  candidate: string,
+  extensionUrl: string,
+): boolean {
+  if (!isBrambleExtensionUrl(candidate, extensionUrl)) return false;
+  try {
+    const url = new URL(candidate);
+    return (
+      url.pathname === "/popup.html" && url.searchParams.get("detached") === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Convert Bramble's Firefox MV3 event-page build into the Electron MV3 shape.
  * This is intentionally narrow: it refuses arbitrary extensions and only adapts
  * Bramble's known Firefox bundle entry points. It does not emulate browser APIs
@@ -187,6 +207,13 @@ export const BRAMBLE_BROWSER_ALIAS_SOURCE = `(() => {
   const STORAGE_MAX_VALUE_CHARS = 64 * 1024;
   const isStorageRelay = (message) => !!message && typeof message === 'object' && Object.prototype.hasOwnProperty.call(message, STORAGE_MESSAGE);
   const extensionContext = typeof globalThis.document === 'undefined' || globalThis.location?.protocol === 'chrome-extension:';
+  const NATIVE_KEY = '__surffishBrambleNative';
+  const NATIVE_HOST = 'app.bramble.desktop';
+  const NATIVE_PERMISSION = 'nativeMessaging';
+  const workerContext = typeof globalThis.document === 'undefined';
+  const pageContext = !workerContext && !!globalThis.location && globalThis.location.protocol === 'chrome-extension:';
+  const offscreenContext = pageContext && globalThis.location.pathname === '/offscreen.html';
+  const nativeBridge = globalThis.surffishBramble;
   const runtimeOnMessage = extensionApi?.runtime?.onMessage;
   const addRuntimeListener = runtimeOnMessage && typeof runtimeOnMessage.addListener === 'function' ? runtimeOnMessage.addListener.bind(runtimeOnMessage) : null;
   if (extensionContext && addRuntimeListener && !runtimeOnMessage.__surffishStorageFiltered) {
@@ -276,10 +303,14 @@ export const BRAMBLE_BROWSER_ALIAS_SOURCE = `(() => {
   // forward create/remove to the offscreen page; in the offscreen page, hand them to Surffish.
   const WINDOWS_MESSAGE = '__surffishBrambleWindows';
   const POPOUT_WINDOW_ID = 1;
+  // Bramble's POPOUT_OPEN payload names an unlock-only window; that one still wants the compact
+  // popup (and Surffish's quick unlock overlay), not a detached settings window.
+  let lastPopoutReason = '';
   if (typeof globalThis.document === 'undefined' && extensionApi?.runtime && typeof extensionApi.windows === 'undefined') {
     const forward = (op, url) => {
       try {
-        const sent = extensionApi.runtime.sendMessage({ [WINDOWS_MESSAGE]: op, url });
+        const sent = extensionApi.runtime.sendMessage({ [WINDOWS_MESSAGE]: op, url, reason: lastPopoutReason });
+        lastPopoutReason = '';
         if (sent && typeof sent.catch === 'function') sent.catch(() => {});
       } catch {}
     };
@@ -325,7 +356,7 @@ export const BRAMBLE_BROWSER_ALIAS_SOURCE = `(() => {
       globalThis.location.pathname === '/offscreen.html' && extensionApi?.runtime?.onMessage && typeof brambleBridge?.openPopout === 'function') {
     extensionApi.runtime.onMessage.addListener((message) => {
       const op = message && message[WINDOWS_MESSAGE];
-      if (op === 'create') void brambleBridge.openPopout(typeof message.url === 'string' ? message.url : '').catch(() => {});
+      if (op === 'create') void brambleBridge.openPopout(typeof message.url === 'string' ? message.url : '', typeof message.reason === 'string' ? message.reason : '').catch(() => {});
       else if (op === 'remove') void brambleBridge.closePopout().catch(() => {});
       return false;
     });
@@ -355,6 +386,192 @@ export const BRAMBLE_BROWSER_ALIAS_SOURCE = `(() => {
         value: async () => brambleBridge.openOptionsPage()
       });
     } catch {}
+  }
+  // Bramble's desktop-app link needs two APIs Electron does not provide: an optional-permission
+  // prompt and a native messaging port. Pages can call the Surffish preload directly; the worker
+  // relays through Bramble's own runtime messaging to the always-running offscreen page, which
+  // holds the same preload. Events from main are broadcast from that page to every context.
+  if (extensionContext && extensionApi?.runtime) {
+    const nativePorts = new Map();
+    const nativePermissionListeners = { added: new Set(), removed: new Set() };
+    const pendingNativeCalls = new Map();
+    let nativeCallId = 0;
+    const eventObject = (listeners) => ({
+      addListener: (fn) => { if (typeof fn === 'function') listeners.add(fn); },
+      removeListener: (fn) => listeners.delete(fn),
+      hasListener: (fn) => listeners.has(fn),
+      hasListeners: () => listeners.size > 0
+    });
+    const fireListeners = (listeners, value) => {
+      for (const listener of [...listeners]) {
+        try { listener(value); } catch (error) { try { console.error(error); } catch {} }
+      }
+    };
+    const nativeCall = (op, arg) => {
+      if (nativeBridge && typeof nativeBridge.nativeCall === 'function')
+        return Promise.resolve(nativeBridge.nativeCall(op, arg || {}));
+      if (!workerContext || typeof extensionApi.runtime.sendMessage !== 'function')
+        return Promise.reject(new Error('Surffish native bridge unavailable.'));
+      return new Promise((resolve, reject) => {
+        const id = 'call-' + (++nativeCallId);
+        const timer = setTimeout(() => {
+          pendingNativeCalls.delete(id);
+          reject(new Error('Surffish native bridge did not answer.'));
+        }, 15000);
+        pendingNativeCalls.set(id, {
+          resolve: (result) => { clearTimeout(timer); resolve(result); },
+          reject: (error) => { clearTimeout(timer); reject(error); }
+        });
+        try {
+          extensionApi.runtime.sendMessage({ [NATIVE_KEY]: 'call', from: 'worker', id, op, arg: arg || {} }, (response) => {
+            const pending = pendingNativeCalls.get(id);
+            if (!pending) return;
+            pendingNativeCalls.delete(id);
+            if (response && response.ok === true) pending.resolve(response.value);
+            else pending.reject(new Error((response && response.error) || 'Surffish native bridge failed.'));
+          });
+        } catch (error) {
+          clearTimeout(timer);
+          pendingNativeCalls.delete(id);
+          reject(error);
+        }
+      });
+    };
+    const failNativePort = (id, reason) => {
+      const port = nativePorts.get(id);
+      if (!port || port.disconnected) return;
+      port.error = { message: reason || 'disconnected' };
+      port.disconnected = true;
+      nativePorts.delete(id);
+      fireListeners(port.disconnects);
+    };
+    const handleNativeEvent = (event) => {
+      if (!event || typeof event !== 'object') return;
+      if (event.kind === 'permission') {
+        fireListeners(event.granted ? nativePermissionListeners.added : nativePermissionListeners.removed, { permissions: [NATIVE_PERMISSION] });
+        return;
+      }
+      if (typeof event.portId !== 'string') return;
+      if (event.kind === 'dead') { failNativePort(event.portId, event.reason); return; }
+      if (event.kind === 'frame') {
+        const port = nativePorts.get(event.portId);
+        if (port && !port.disconnected) fireListeners(port.messages, event.frame);
+      }
+    };
+    const nativePermissionQuery = (query) =>
+      !!query && Array.isArray(query.permissions) && query.permissions.indexOf(NATIVE_PERMISSION) !== -1;
+    try {
+      Object.defineProperty(extensionApi, 'permissions', {
+        configurable: true,
+        value: {
+          contains: async (query) => {
+            if (!nativePermissionQuery(query)) return false;
+            try { return !!(await nativeCall('permissionContains')); } catch { return false; }
+          },
+          request: async (query) => {
+            if (!nativePermissionQuery(query)) return false;
+            const allowed = !!(await nativeCall('permissionRequest'));
+            if (allowed) fireListeners(nativePermissionListeners.added, { permissions: [NATIVE_PERMISSION] });
+            return allowed;
+          },
+          remove: async (query) => {
+            if (!nativePermissionQuery(query)) return;
+            await nativeCall('permissionRemove');
+            fireListeners(nativePermissionListeners.removed, { permissions: [NATIVE_PERMISSION] });
+          },
+          getAll: async () => ({
+            permissions: (await nativeCall('permissionContains')) ? [NATIVE_PERMISSION] : [],
+            origins: []
+          }),
+          onAdded: eventObject(nativePermissionListeners.added),
+          onRemoved: eventObject(nativePermissionListeners.removed)
+        }
+      });
+    } catch {}
+    if (typeof extensionApi.runtime.connectNative !== 'function') {
+      try {
+        Object.defineProperty(extensionApi.runtime, 'connectNative', {
+          configurable: true,
+          value: (host) => {
+            const portId = 'native-' + (++nativeCallId) + '-' + Math.random().toString(36).slice(2);
+            const messages = new Set();
+            const disconnects = new Set();
+            const port = {
+              name: host,
+              error: undefined,
+              disconnected: false,
+              ready: false,
+              early: [],
+              messages,
+              disconnects,
+              onMessage: eventObject(messages),
+              onDisconnect: eventObject(disconnects),
+              postMessage: (frame) => {
+                if (port.disconnected) throw new Error('Attempt to use a disconnected port object.');
+                if (!port.ready) { port.early.push(frame); return; }
+                void nativeCall('portPost', { id: portId, frame })
+                  .catch(() => failNativePort(portId, 'The native messaging host disconnected.'));
+              },
+              disconnect: () => {
+                if (port.disconnected) return;
+                port.disconnected = true;
+                nativePorts.delete(portId);
+                void nativeCall('portClose', { id: portId }).catch(() => {});
+                fireListeners(disconnects);
+              }
+            };
+            nativePorts.set(portId, port);
+            void nativeCall('portOpen', { id: portId, host }).then(() => {
+              if (port.disconnected) { void nativeCall('portClose', { id: portId }).catch(() => {}); return; }
+              port.ready = true;
+              for (const frame of port.early.splice(0))
+                void nativeCall('portPost', { id: portId, frame })
+                  .catch(() => failNativePort(portId, 'The native messaging host disconnected.'));
+            }).catch((error) => failNativePort(portId, error && error.message ? error.message : 'Native host unavailable'));
+            return port;
+          }
+        });
+      } catch {}
+    }
+    if (typeof extensionApi.runtime.sendNativeMessage !== 'function') {
+      try {
+        Object.defineProperty(extensionApi.runtime, 'sendNativeMessage', {
+          configurable: true,
+          value: async (host, message) => {
+            const port = extensionApi.runtime.connectNative(host);
+            const replies = [];
+            let answer;
+            const reply = new Promise((resolve) => { answer = resolve; });
+            port.onMessage.addListener((frame) => replies.push(frame));
+            port.onDisconnect.addListener(() => answer(replies[0] ?? null));
+            port.postMessage(message);
+            return reply;
+          }
+        });
+      } catch {}
+    }
+    if (extensionApi.runtime.onMessage) {
+      extensionApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
+        if (!message || typeof message !== 'object') return false;
+        if (message.type === 'POPOUT_OPEN' && typeof message.payload?.reason === 'string')
+          lastPopoutReason = message.payload.reason;
+        if (message[NATIVE_KEY] === 'event') { handleNativeEvent(message.event); return false; }
+        if (message[NATIVE_KEY] !== 'call' || !offscreenContext) return false;
+        if (typeof message.id !== 'string' || typeof message.op !== 'string') return false;
+        if (!sender || sender.id !== extensionApi.runtime.id) return false;
+        Promise.resolve(nativeBridge && nativeBridge.nativeCall(message.op, message.arg || {}))
+          .then((result) => sendResponse({ ok: true, value: result }))
+          .catch((error) => sendResponse({ ok: false, error: error && error.message ? error.message : String(error) }));
+        return true;
+      });
+    }
+    if (offscreenContext && typeof nativeBridge?.onNativeEvent === 'function') {
+      nativeBridge.onNativeEvent((event) => {
+        try {
+          extensionApi.runtime.sendMessage({ [NATIVE_KEY]: 'event', from: 'offscreen', event });
+        } catch {}
+      });
+    }
   }
 })();
 `;

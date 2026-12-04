@@ -1,9 +1,24 @@
 // Electron sandboxed preloads must be CommonJS. Keep this bridge deliberately narrow to Bramble UI operations.
 const { contextBridge, ipcRenderer } = require("electron");
 
+const NATIVE_CALL = "browser:bramble:native:call";
+const NATIVE_EVENT = "browser:bramble:native:event";
+
 contextBridge.exposeInMainWorld(
   "surffishBramble",
   Object.freeze({
+    // Bramble's optional nativeMessaging permission and the bramble-proxy pipe: main owns both.
+    nativeCall: (op, arg) => ipcRenderer.invoke(NATIVE_CALL, op, arg),
+    onNativeEvent: (listener) => {
+      if (typeof listener !== "function") return () => {};
+      const wrapped = (_event, event) => {
+        try {
+          listener(event);
+        } catch {}
+      };
+      ipcRenderer.on(NATIVE_EVENT, wrapped);
+      return () => ipcRenderer.removeListener(NATIVE_EVENT, wrapped);
+    },
     openOptionsPage: () =>
       ipcRenderer.invoke("browser:bramble:open-options-from-ui"),
     writeClipboard: (text) =>
@@ -11,7 +26,8 @@ contextBridge.exposeInMainWorld(
     // Bramble's setup tab, once a vault was created / joined / restored (bramble-setup-close-page.cjs).
     closeSetupTab: () => ipcRenderer.invoke("browser:bramble:setup-done"),
     // Only honoured from Bramble's hidden offscreen page (see ipc.ts).
-    openPopout: (url) => ipcRenderer.invoke("browser:bramble:popout-open", url),
+    openPopout: (url, reason) =>
+      ipcRenderer.invoke("browser:bramble:popout-open", url, reason),
     closePopout: () => ipcRenderer.invoke("browser:bramble:popout-close"),
     biometrics:
       globalThis.location &&

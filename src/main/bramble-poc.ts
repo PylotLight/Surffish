@@ -33,6 +33,7 @@ import {
   adaptBrambleFirefoxManifest,
   BRAMBLE_BROWSER_ALIAS_FILE,
   BRAMBLE_BROWSER_ALIAS_SOURCE,
+  isBrambleDetachedPopoutUrl,
   isBrambleExtensionUrl,
   addBrambleQrJoin,
   isRecord,
@@ -109,6 +110,8 @@ let loadedExtension: LoadedBrambleExtension | null = null;
 // The permission policy allows the camera (video only) on these pages for the Join a device Scan QR.
 registerBrambleExtensionIdProvider(() => loadedExtension?.id ?? null);
 let popupWindow: BrowserWindow | null = null;
+/** Bramble's own detached window ("Continue in a window"), kept apart from the compact popup. */
+let detachedWindow: BrowserWindow | null = null;
 /** Set while Surffish's quick unlock shows the Touch ID sheet, which takes focus from the popup. */
 let popupBlurHold = false;
 // Must match QUICK_UNLOCK_CONFIG_FILE in bramble-quick-unlock.ts (kept here so checking it never loads that module).
@@ -224,6 +227,11 @@ function updateState(patch: Partial<BrambleExtensionState>): void {
 
 export function getBramblePocState(): BrambleExtensionState {
   return { ...state };
+}
+
+/** The loaded Bramble extension's origin, for main-process bridges that only serve its pages. */
+export function brambleExtensionUrl(): string | null {
+  return loadedExtension?.url ?? null;
 }
 
 interface SavedBrambleConfig {
@@ -389,6 +397,67 @@ function disposeOffscreen(): void {
   if (current && !current.isDestroyed()) current.close();
 }
 
+function disposeDetached(): void {
+  const current = detachedWindow;
+  detachedWindow = null;
+  if (current && !current.isDestroyed()) current.close();
+}
+
+/**
+ * Bramble asks its worker for `popup.html?detached=1` when the user chooses "Continue in a window".
+ * That window has to outlive the popup and stay on screen while the desktop app is in front, so it
+ * cannot be routed to the toolbar popup like Bramble's unlock requests are.
+ */
+function showBrambleDetachedWindow(url: string): void {
+  if (detachedWindow && !detachedWindow.isDestroyed()) {
+    if (detachedWindow.webContents.getURL() !== url)
+      void detachedWindow.loadURL(url).catch(() => {});
+    if (detachedWindow.isMinimized()) detachedWindow.restore();
+    detachedWindow.show();
+    detachedWindow.focus();
+    return;
+  }
+  const owner = mainWindow();
+  const window = new BrowserWindow({
+    title: "Bramble",
+    width: 500,
+    height: 600,
+    minWidth: 360,
+    minHeight: 400,
+    show: false,
+    autoHideMenuBar: true,
+    parent: owner && !owner.isDestroyed() ? owner : undefined,
+    webPreferences: {
+      session: getBrowserSession(),
+      preload: resolveBramblePreload(),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+  detachedWindow = window;
+  window.on("closed", () => {
+    if (detachedWindow === window) detachedWindow = null;
+  });
+  void window
+    .loadURL(url)
+    .then(() => {
+      if (!window.isDestroyed()) {
+        window.show();
+        window.focus();
+      }
+    })
+    .catch((error: unknown) => {
+      if (detachedWindow === window) detachedWindow = null;
+      if (!window.isDestroyed()) window.close();
+      updateState({
+        error: `Could not open Bramble’s window: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    });
+}
+
 async function ensureOffscreenDocument(): Promise<void> {
   if (!loadedExtension) throw new Error("Bramble has not been loaded yet.");
   const extension = loadedExtension;
@@ -447,6 +516,7 @@ async function replaceStagedBrambleBuild(
   const browserSession = getBrowserSession();
 
   disposePopup();
+  disposeDetached();
   closeBrambleExtensionTabs();
   disposeOffscreen();
   try {
@@ -1171,13 +1241,21 @@ export function isBrambleOffscreenSource(
  */
 export async function openBramblePopoutFromBackground(
   requestedUrl: string,
+  reason = "",
 ): Promise<void> {
   const extension = loadedExtension;
   if (!extension) throw new Error("Bramble has not been loaded yet.");
-  // Show the same compact popup the toolbar opens (not Bramble's 500x600 detached layout);
-  // the unlock reason travels in Bramble's session storage, not the URL.
+  // Unlock-only windows stay compact so Surffish's quick unlock can sit over Bramble's form;
+  // settings and form windows are the "Continue in a window" case and need a real window.
   if (requestedUrl && !isBrambleExtensionUrl(requestedUrl, extension.url))
     throw new Error("Bramble can only open its own pages.");
+  if (
+    reason !== "unlock" &&
+    isBrambleDetachedPopoutUrl(requestedUrl, extension.url)
+  ) {
+    showBrambleDetachedWindow(requestedUrl);
+    return;
+  }
   const pageUrl = `${extension.url}popup.html`;
   const owner = mainWindow();
   if (owner && !owner.isDestroyed() && owner.isMinimized()) owner.restore();
@@ -1222,7 +1300,12 @@ export function setBramblePopupBlurHold(hold: boolean): void {
 
 export function disposeBramblePoc(): void {
   disposePopup();
+  disposeDetached();
   disposeOffscreen();
+  // A staged build going away takes its native pipes with it; they belong to this extension.
+  void import("./bramble-native-messaging")
+    .then((module) => module.closeAllBrambleNativePorts())
+    .catch(() => {});
 }
 
 // ---------------------------------------------------------------------------

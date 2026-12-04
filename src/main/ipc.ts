@@ -109,6 +109,8 @@ import {
   setBrambleToolbarAnchor,
   writeBrambleClipboardText,
 } from "./bramble-poc";
+// The native bridge is loaded on its first call, not at startup.
+const brambleNative = () => import("./bramble-native-messaging");
 import {
   checkWebStoreExtensionUpdate,
   getWebStoreExtensionsState,
@@ -584,19 +586,25 @@ export function registerIpc(): void {
   ipcMain.handle("browser:bramble:setup-done", (event) =>
     closeBrambleSetupTab(event.sender, event.senderFrame),
   );
-  ipcMain.handle("browser:bramble:popout-open", async (event, url: unknown) => {
-    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-    if (
-      event.senderFrame !== event.sender.mainFrame ||
-      !isBrambleOffscreenSource(sourceWindow, event.sender)
-    ) {
-      throw new Error(
-        "Only Bramble’s background host can open the Bramble pop-out.",
+  ipcMain.handle(
+    "browser:bramble:popout-open",
+    async (event, url: unknown, reason: unknown) => {
+      const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+      if (
+        event.senderFrame !== event.sender.mainFrame ||
+        !isBrambleOffscreenSource(sourceWindow, event.sender)
+      ) {
+        throw new Error(
+          "Only Bramble’s background host can open the Bramble pop-out.",
+        );
+      }
+      await openBramblePopoutFromBackground(
+        typeof url === "string" ? url : "",
+        typeof reason === "string" ? reason : "",
       );
-    }
-    await openBramblePopoutFromBackground(typeof url === "string" ? url : "");
-    return true;
-  });
+      return true;
+    },
+  );
   ipcMain.handle("browser:bramble:popout-close", (event) => {
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
     if (
@@ -667,6 +675,55 @@ export function registerIpc(): void {
         saltBase64,
         setBramblePopupBlurHold,
       );
+    },
+  );
+  // Bramble's desktop-app link: an optional-permission prompt and a bramble-proxy pipe. Only
+  // Bramble's own extension pages can ask, and every argument is checked before it reaches main.
+  ipcMain.handle(
+    "browser:bramble:native:call",
+    async (event, op: unknown, arg: unknown) => {
+      assertBrambleUiPage(event);
+      if (
+        typeof op !== "string" ||
+        typeof arg !== "object" ||
+        arg === null ||
+        Array.isArray(arg)
+      )
+        throw new Error("Invalid Bramble native bridge call.");
+      const input = arg as Record<string, unknown>;
+      const native = await brambleNative();
+      const portId = (): string => {
+        const id = input.id;
+        if (typeof id !== "string" || !/^[\w.-]{1,80}$/.test(id))
+          throw new Error("Invalid Bramble native port id.");
+        return id;
+      };
+      switch (op) {
+        case "permissionContains":
+          return native.isBrambleNativePermissionGranted();
+        case "permissionRequest":
+          return native.requestBrambleNativePermission(
+            native.brambleNativeOwner(event.sender),
+          );
+        case "permissionRemove":
+          native.setBrambleNativePermission(false);
+          return true;
+        case "portOpen":
+          if (input.host !== "app.bramble.desktop")
+            throw new Error(`No such native application ${String(input.host)}`);
+          await native.openBrambleNativePort(portId(), input.host);
+          return true;
+        case "portPost":
+          if (input.frame === undefined)
+            throw new Error("A native frame is required.");
+          await native.postBrambleNativeFrame(portId(), input.frame);
+          return true;
+        case "portClose":
+          await native.closeBrambleNativePort(portId());
+          return true;
+        default:
+          throw new Error("Unknown Bramble native bridge call.");
+      }
     },
   );
   // Quick unlock (PIN / Touch ID) for Bramble: the module loads on the first call, never at startup.
