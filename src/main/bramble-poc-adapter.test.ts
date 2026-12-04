@@ -965,3 +965,39 @@ test("alias wires Bramble's permission and native port APIs to the Surffish brid
     "a closed port hears nothing",
   );
 });
+
+test("detached Bramble pages get the read-only windows API their boot needs", async () => {
+  const { chrome } = fakeChrome();
+  const context: Record<string, unknown> = {
+    URL,
+    console,
+    document: {},
+    navigator: {},
+    location: {
+      protocol: "chrome-extension:",
+      pathname: "/popup.html",
+      search: "?detached=1",
+    },
+    chrome,
+  };
+  context.globalThis = context;
+  const { runInNewContext } = await import("node:vm");
+  runInNewContext(BRAMBLE_BROWSER_ALIAS_SOURCE, context);
+  const windows = (
+    chrome as unknown as {
+      windows: {
+        WINDOW_ID_NONE: number;
+        onFocusChanged: { addListener: (fn: () => void) => void };
+        getLastFocused: (query: unknown) => Promise<unknown>;
+        getAll: () => Promise<unknown[]>;
+      };
+    }
+  ).windows;
+  assert.equal(windows.WINDOW_ID_NONE, -1);
+  assert.equal(typeof windows.onFocusChanged.addListener, "function");
+  assert.equal(
+    await windows.getLastFocused({ windowTypes: ["normal"] }),
+    undefined,
+  );
+  assert.equal(JSON.stringify(await windows.getAll()), "[]");
+});

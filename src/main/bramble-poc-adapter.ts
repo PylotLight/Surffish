@@ -339,6 +339,32 @@ export const BRAMBLE_BROWSER_ALIAS_SOURCE = `(() => {
       });
     } catch {}
   }
+  // A detached Bramble page (popup.html?detached=1) calls followNormalWindowFocus(), which needs
+  // chrome.windows.onFocusChanged. Electron gives extension pages no windows API at all, so give
+  // them the read-only surface Bramble uses; the worker above owns the actual create/remove.
+  if (typeof globalThis.document !== 'undefined' && globalThis.location?.protocol === 'chrome-extension:' && extensionApi?.runtime && !extensionApi.windows) {
+    const noEvent = () => ({ addListener() {}, removeListener() {}, hasListener: () => false });
+    try {
+      Object.defineProperty(extensionApi, 'windows', {
+        configurable: true,
+        value: {
+          WINDOW_ID_NONE: -1,
+          WINDOW_ID_CURRENT: -2,
+          onFocusChanged: noEvent(),
+          onRemoved: noEvent(),
+          onCreated: noEvent(),
+          onBoundsChanged: noEvent(),
+          getLastFocused: async () => undefined,
+          getCurrent: async () => undefined,
+          get: async () => { throw new Error('No window with that id.'); },
+          getAll: async () => [],
+          update: async (id) => ({ id, focused: true }),
+          remove: async () => {},
+          create: async () => { throw new Error('windows.create is unavailable in Surffish pages.'); }
+        }
+      });
+    } catch {}
+  }
   // Electron's action.openPopup resolves without opening anything, so Bramble's passkey and
   // save prompts ("Unlock & Use") never fell back to windows.create. Reject so they do.
   if (typeof globalThis.document === 'undefined' && extensionApi?.action && typeof extensionApi.action.openPopup === 'function') {
