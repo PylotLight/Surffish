@@ -27,6 +27,53 @@ export interface ExtensionCompatibility {
 
 export type { ExtensionSourceFile };
 
+/**
+ * Permissions Surffish shims but that Electron does not accept in a manifest: it logs
+ * "Permission '…' is unknown" on every load even though the API works through the shim.
+ * Bramble's adapter does the same for `identity` and `privacy`.
+ */
+export const SHIMMED_PERMISSIONS_UNKNOWN_TO_ELECTRON = [
+  "contextMenus",
+  "sidePanel",
+] as const;
+
+/** Filter a staged manifest's permission list; null means "not a list, leave it alone". */
+export function filterStagedPermissions(permissions: unknown): string[] | null {
+  if (!Array.isArray(permissions)) return null;
+  return permissions.filter(
+    (permission): permission is string =>
+      typeof permission === "string" &&
+      !(SHIMMED_PERMISSIONS_UNKNOWN_TO_ELECTRON as readonly string[]).includes(
+        permission,
+      ),
+  );
+}
+
+/** Apply the filter to a staged manifest, returning whether it changed. */
+export function stripShimmedPermissions(
+  manifest: Record<string, unknown>,
+): boolean {
+  let changed = false;
+  const permissions = filterStagedPermissions(manifest.permissions);
+  if (
+    permissions &&
+    permissions.length !== (manifest.permissions as unknown[]).length
+  ) {
+    manifest.permissions = permissions;
+    changed = true;
+  }
+  const optional = filterStagedPermissions(manifest.optional_permissions);
+  if (
+    optional &&
+    optional.length !== (manifest.optional_permissions as unknown[]).length
+  ) {
+    if (optional.length === 0) delete manifest.optional_permissions;
+    else manifest.optional_permissions = optional;
+    changed = true;
+  }
+  return changed;
+}
+
 /** Permissions Electron 44 provides (or that need no API surface) for a typical content extension. */
 const SUPPORTED_PERMISSIONS = new Set([
   "activeTab",

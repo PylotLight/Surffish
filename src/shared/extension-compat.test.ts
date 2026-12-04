@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeExtensionCompatibility } from "./extension-compat.ts";
+import {
+  analyzeExtensionCompatibility,
+  filterStagedPermissions,
+  stripShimmedPermissions,
+} from "./extension-compat.ts";
 import { summarizeDnrRulesets } from "./dnr.ts";
 
 // Shaped like Modern for Hacker News 1.14 (manifest + the API calls it makes); no extension code is vendored.
@@ -22,6 +26,32 @@ const MHN_LIKE_MANIFEST = {
     },
   ],
 };
+test("staged manifests drop the shimmed permissions Electron warns about", () => {
+  assert.deepEqual(
+    filterStagedPermissions([
+      "activeTab",
+      "contextMenus",
+      "sidePanel",
+      "storage",
+    ]),
+    ["activeTab", "storage"],
+  );
+  assert.deepEqual(filterStagedPermissions(["sidePanel"]), []);
+  assert.equal(filterStagedPermissions(undefined), null);
+  assert.equal(filterStagedPermissions("contextMenus"), null);
+});
+
+test("stripShimmedPermissions rewrites a staged manifest in place", () => {
+  const manifest: Record<string, unknown> = {
+    permissions: ["storage", "sidePanel"],
+    optional_permissions: ["contextMenus"],
+  };
+  assert.equal(stripShimmedPermissions(manifest), true);
+  assert.deepEqual(manifest.permissions, ["storage"]);
+  assert.equal(manifest.optional_permissions, undefined);
+  assert.equal(stripShimmedPermissions(manifest), false);
+});
+
 const MHN_LIKE_SOURCES = [
   {
     path: "content.js",

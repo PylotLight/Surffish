@@ -17,7 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import type { ExtensionSourceFile } from "../shared/extension-compat";
+import {
+  stripShimmedPermissions,
+  type ExtensionSourceFile,
+} from "../shared/extension-compat";
 import { EXTENSION_PAGE_TABS_SHIM } from "./extension-tabs-shim.ts";
 
 export const EXTENSION_SHIM_FILE = "surffish-extension-shim.js";
@@ -854,6 +857,9 @@ export function adaptWebStoreManifest(
   const manifest = structuredClone(input) as JsonRecord;
   delete manifest.update_url;
   if (publicKeyBase64) manifest.key = publicKeyBase64;
+  // Surffish shims these APIs, but Electron warns about their names on every load. The original
+  // manifest is still what Settings reports and what the compatibility check analyses.
+  stripShimmedPermissions(manifest);
 
   let worker: AdaptedWebStoreManifest["worker"] = null;
   const background = isRecord(manifest.background)

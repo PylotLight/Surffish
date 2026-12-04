@@ -41,6 +41,7 @@ import {
 import {
   analyzeExtensionCompatibility,
   compatibilityLabel,
+  stripShimmedPermissions,
   type ExtensionCompatibility,
   type ExtensionDnrSummary,
 } from "../shared/extension-compat";
@@ -432,13 +433,28 @@ function prepareWorkerChannel(directory: string): void {
 
 async function loadInstalled(record: InstalledRecord): Promise<LoadedEntry> {
   const directory = extensionDirectory(record.id, record.version);
-  if (!existsSync(join(directory, "manifest.json")))
+  const manifestPath = join(directory, "manifest.json");
+  if (!existsSync(manifestPath))
     throw new Error(
       `The files for ${record.name} ${record.version} are missing. Reinstall it from the Chrome Web Store.`,
     );
   // Refresh Surffish's shim so fixes reach extensions staged by an older Surffish.
   writeExtensionShimFiles(directory);
+  let originalManifest: JsonRecord | null = null;
+  try {
+    originalManifest = JSON.parse(
+      readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""),
+    ) as JsonRecord;
+  } catch {
+    // Unreadable manifest: loading below reports the error.
+  }
   prepareWorkerChannel(directory);
+  // Electron warns on the shimmed permissions; drop them from the copy it reads, but keep the
+  // original for Surffish's own runtime support and compatibility checks.
+  if (originalManifest) {
+    const staged = { ...originalManifest } as JsonRecord;
+    if (stripShimmedPermissions(staged)) writeJsonAtomic(manifestPath, staged);
+  }
   const browserSession = getBrowserSession();
   const extension = await loadExtensionWithFreshWorker(
     browserSession,
@@ -452,9 +468,9 @@ async function loadInstalled(record: InstalledRecord): Promise<LoadedEntry> {
     browserSession.extensions.removeExtension(extension.id);
     throw error;
   }
-  const manifest = JSON.parse(
-    readFileSync(join(directory, "manifest.json"), "utf8"),
-  ) as JsonRecord;
+  const manifest =
+    originalManifest ??
+    (JSON.parse(readFileSync(manifestPath, "utf8")) as JsonRecord);
   const entry = { extension, directory, manifest };
   loaded.set(record.id, entry);
   loadErrors.delete(record.id);

@@ -32,6 +32,8 @@ const manifest = {
   manifest_version: 3,
   name: "Fixture",
   version: "1.14",
+  permissions: ["storage", "contextMenus", "sidePanel"],
+  optional_permissions: ["sidePanel"],
   action: { default_popup: "popup.html" },
   background: { service_worker: "background.js" },
   content_scripts: [
@@ -47,6 +49,13 @@ test("adapts the manifest: no update_url, store key, wrapped worker, shimmed iso
   );
   assert.equal(adapted.update_url, undefined);
   assert.equal(adapted.key, "PUBKEY");
+  assert.deepEqual(adapted.permissions, ["storage"]);
+  assert.equal(adapted.optional_permissions, undefined);
+  assert.deepEqual(manifest.permissions, [
+    "storage",
+    "contextMenus",
+    "sidePanel",
+  ]);
   assert.deepEqual(adapted.background, {
     service_worker: EXTENSION_BACKGROUND_WRAPPER_FILE,
   });
