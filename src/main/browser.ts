@@ -324,6 +324,7 @@ import { setPageViewOnScreen, type TabProcessEntry } from "./tab-visibility";
 import {
   framePageArea,
   initialPageViewBounds,
+  PAGE_FRAME_GAP,
   pageViewBounds,
   pushedPageRect,
 } from "../shared/page-view-bounds";
@@ -562,6 +563,8 @@ interface BrowserWindowState {
   pageArea?: BrowserBounds;
   /** Where the browser frame's left side ends for live pages, or null for no frame (pageFrameLeft). */
   pageFrameLeft?: number | null;
+  /** Where the browser frame's right side ends for live pages (docked shelf width, 0 when none). */
+  pageFrameRight?: number;
   /** Window fullscreen over a live page: the page fills the window (browser-shell.ts). */
   pageFillsWindow?: { width: number; height: number } | null;
   /**
@@ -2541,11 +2544,15 @@ function createTabView(
       return;
     }
     // The sidebar reveal reads window x; a split pane's view doesn't start at the page area's left edge.
-    const offsetX = pageBoundsOf(tab).x - tab.win.browserBounds.x;
+    const bounds = pageBoundsOf(tab);
+    const offsetX = bounds.x - tab.win.browserBounds.x;
     handleBrowserPageMouseEvent(
-      offsetX
-        ? { type: mouseEvent.type, x: mouseEvent.x + offsetX }
-        : mouseEvent,
+      {
+        type: mouseEvent.type,
+        x: offsetX ? mouseEvent.x + offsetX : mouseEvent.x,
+        windowX: mouseEvent.x + bounds.x,
+        windowY: mouseEvent.y + bounds.y,
+      },
       tab.win.window,
     );
     if (mouseEvent.type === "mouseMove")
@@ -6592,7 +6599,12 @@ export function setBrowserBounds(input: unknown): void {
   const browserBounds = (w.browserBounds =
     fill && w.pageArea.width > 0 && w.pageArea.height > 0
       ? { x: 0, y: 0, width: fill.width, height: fill.height }
-      : framePageArea(w.pageArea, w.pageFrameLeft ?? null));
+      : framePageArea(
+          w.pageArea,
+          w.pageFrameLeft ?? null,
+          PAGE_FRAME_GAP,
+          w.pageFrameRight ?? 0,
+        ));
   // Page hidden (New Tab, a full panel): nothing to hover, so drop any status pill left over.
   if (browserBounds.width === 0 || browserBounds.height === 0)
     hideLinkStatus(false, w.window);
@@ -6655,6 +6667,7 @@ export function syncBrowserBoundsToWindow(
   window?: BaseWindow,
   frameLeft: number | null = null,
   contentOnly = false,
+  frameRight = 0,
 ): void {
   const w = window ? windowStateFor(window) : currentWindowState();
   if (!isLiveWindow(w)) return;
@@ -6663,12 +6676,16 @@ export function syncBrowserBoundsToWindow(
     overlayMode && frameLeft !== null && !fill
       ? Math.max(0, Math.round(frameLeft))
       : null;
+  const nextFrameRight =
+    overlayMode && !fill ? Math.max(0, Math.round(frameRight)) : 0;
   const prevFill = w.pageFillsWindow ?? null;
   const frameChanged =
     nextFrame !== (w.pageFrameLeft ?? null) ||
+    nextFrameRight !== (w.pageFrameRight ?? 0) ||
     fill !== (prevFill !== null) ||
     (fill && (prevFill?.width !== width || prevFill?.height !== height));
   w.pageFrameLeft = nextFrame;
+  w.pageFrameRight = nextFrameRight;
   w.pageFillsWindow = fill ? { width, height } : null;
   if (!overlayMode || width <= 0 || height <= 0) return;
   const area = w.pageArea ?? w.browserBounds;
@@ -6679,7 +6696,7 @@ export function syncBrowserBoundsToWindow(
   w.pageArea = { x: 0, y, width, height: Math.max(0, height - y) };
   const nextBounds: BrowserBounds = fill
     ? { x: 0, y: 0, width, height }
-    : framePageArea(w.pageArea, nextFrame);
+    : framePageArea(w.pageArea, nextFrame, PAGE_FRAME_GAP, nextFrameRight);
   const { browserBounds } = w;
   if (
     !frameChanged &&

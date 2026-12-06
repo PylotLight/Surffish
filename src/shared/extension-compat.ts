@@ -200,8 +200,7 @@ const WINDOWS_SHIM_LABEL = "chrome.windows (Surffish's single window)";
 const ZOOM_SHIM_LABEL = "tabs.getZoom / onZoomChange (Surffish's page zoom)";
 const CONNECT_SHIM_LABEL = "tabs.connect (routed through runtime.connect)";
 const OPEN_POPUP_SHIM_LABEL = "action.openPopup (opens the extension’s popup)";
-const SIDE_PANEL_SHIM_LABEL =
-  "sidePanel (opens in a Surffish side panel window)";
+const SIDE_PANEL_SHIM_LABEL = "sidePanel (opens in Surffish's shelf)";
 
 const SHIMMED_APIS: ReadonlyArray<{ prefix: string; label: string }> = [
   { prefix: "declarativeNetRequest", label: DNR_SHIM_LABEL },

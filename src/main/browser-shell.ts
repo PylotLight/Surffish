@@ -58,6 +58,13 @@ import {
   type SidebarMotionFrame,
 } from "./sidebar-motion";
 import { SidebarRevealGuard } from "./sidebar-reveal-guard";
+import {
+  getShelfFrameRight,
+  handleShelfPageMouse,
+  setShelfLayoutInvalidator,
+  setShelfToolbarViewResolver,
+  syncShelfLayout,
+} from "./shelf";
 
 const REVEAL_WIDTH = 14;
 const REVEAL_DELAY_MS = 180;
@@ -104,6 +111,8 @@ type BrowserShellLayoutSync = (
   frameLeft: number | null,
   /** Window fullscreen (native or a page's HTML fullscreen): the live page fills the whole window. */
   contentOnly: boolean,
+  /** Where the browser frame's right side ends for live pages (docked shelf width, 0 when none). */
+  frameRight?: number,
 ) => void;
 
 /** One window's shell: its three renderer surfaces and the chrome (sidebar/toolbar) state they share. */
@@ -692,6 +701,7 @@ function applyShellLayout(shell: ShellState): void {
     rail: railShown,
   });
   syncPageSlide(shell);
+  const frameRight = getShelfFrameRight(shell.window);
   // Fullscreen is content-only: the page fills the window from its top edge. The content renderer
   // that measures the page area is hidden over live pages, so it never reports the toolbar going away.
   shell.syncPageBounds?.(
@@ -701,7 +711,15 @@ function applyShellLayout(shell: ShellState): void {
     shell.window,
     frameLeft,
     fullscreen,
+    frameRight,
   );
+  syncShelfLayout(shell.window, {
+    width,
+    height,
+    toolbarHeight,
+    fullscreen,
+    pageFullscreen,
+  });
   const cause = shell.layoutCause ?? "layout";
   shell.layoutCause = null;
   shell.revealGuard?.noteChromeChanged(cause);
@@ -734,6 +752,11 @@ export function attachBrowserShell(
   syncPageBounds?: BrowserShellLayoutSync,
 ): void {
   detachBrowserShell(window);
+  setShelfLayoutInvalidator((win) => {
+    const target = shells.get(win);
+    if (target) scheduleShellLayout(target);
+  });
+  setShelfToolbarViewResolver((win) => shells.get(win)?.views.toolbar ?? null);
   const shell: ShellState = {
     window,
     views,
@@ -1076,7 +1099,7 @@ export function activeTabSinceFor(window?: BaseWindow | null): number {
 
 /** Track mouse input delivered to the full-width live page without placing a hit-test view above it. */
 export function handleBrowserPageMouseEvent(
-  input: { type: string; x: number },
+  input: { type: string; x: number; windowX?: number; windowY?: number },
   window?: BaseWindow | null,
 ): void {
   const shell = shellFor(window);
@@ -1085,6 +1108,11 @@ export function handleBrowserPageMouseEvent(
   // A press on the page lets go of hover/focus/drag holds; any move or release reaching the page
   // ends a sidebar drag whose mouseup the sidebar never saw.
   shell.revealGuard?.handlePageMouse(input);
+  handleShelfPageMouse(shell.window, {
+    type: input.type,
+    windowX: input.windowX ?? input.x,
+    windowY: input.windowY ?? 0,
+  });
   const { chromeState } = shell;
   if (!shouldUseNativeOverlays(shell) || chromeState.sidebarMode !== "tabs") {
     clearPointerTimers(shell);

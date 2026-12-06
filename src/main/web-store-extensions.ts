@@ -71,6 +71,13 @@ import {
 } from "./browser";
 import { sendToMainWindowRenderers } from "./browser-shell";
 import { getMainWindow } from "./window";
+import {
+  closeShelfPanel,
+  disposeAllShelves,
+  isShelfExtensionContents,
+  openShelfPanel,
+  setShelfExtensionHostSupport,
+} from "./shelf";
 import { parseCrx } from "./crx";
 import { extractExtensionZip } from "./bramble-release";
 import { createRestrictedFetch } from "./restricted-fetch";
@@ -131,8 +138,6 @@ const state = {
   error: null as string | null,
 };
 let popup: { window: BrowserWindow; id: string } | null = null;
-let sidePanel: { window: BrowserWindow; id: string; path: string } | null =
-  null;
 let storePreloadRegistered = false;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -483,7 +488,7 @@ async function loadInstalled(record: InstalledRecord): Promise<LoadedEntry> {
 function unloadExtension(id: string): void {
   const entry = loaded.get(id);
   if (popup?.id === id) disposePopup();
-  if (sidePanel?.id === id) disposeSidePanel();
+  closeShelfPanel(`ext:${id}`);
   stopRuntimeSupport(id);
   if (!entry) return;
   closeExtensionPageTabs(entry.extension.url);
@@ -1194,32 +1199,26 @@ function launchExtensionPopupWindow(
 }
 
 // ---------------------------------------------------------------------------
-// Side panel window
+// Side panel (hosted in the native right-side Shelf)
 
-function disposeSidePanel(): void {
-  const current = sidePanel;
-  sidePanel = null;
-  if (current && !current.window.isDestroyed()) current.window.close();
-}
-
-function sidePanelBounds(): Electron.Rectangle {
-  const owner = mainWindow();
-  const display = owner
-    ? screen.getDisplayMatching(owner.getBounds())
-    : screen.getPrimaryDisplay();
-  const area = display.workArea;
-  const content = owner?.getContentBounds() ?? area;
-  const width = Math.min(420, Math.max(320, Math.round(content.width * 0.3)));
-  const x = Math.min(
-    area.x + area.width - width,
-    content.x + content.width - width,
-  );
-  const y = Math.max(area.y, content.y);
-  const height = Math.max(
-    300,
-    Math.min(area.y + area.height - y, content.height),
-  );
-  return { x, y, width, height };
+function ensureShelfExtensionHostSupport(): void {
+  setShelfExtensionHostSupport({
+    getSession: () => getBrowserSession(),
+    getExtensionPreloadPath: () => resolvePreload("extension-host.cjs"),
+    isAllowedExtensionUrl: (url, extensionId) =>
+      isAllowedExtensionTabUrl(url, extensionId),
+    onOpenExtensionPage: (url, extensionUrl) => {
+      openExtensionPageTab(
+        url,
+        extensionUrl,
+        resolvePreload("extension-host.cjs"),
+        "web-store",
+      );
+    },
+    onOpenExternalHttpUrl: (url) => {
+      createExtensionTab(url, true);
+    },
+  });
 }
 
 export function openWebStoreExtensionSidePanel(
@@ -1246,84 +1245,32 @@ export function openWebStoreExtensionSidePanel(
   }
   const extensionUrl = entry.extension.url;
   const pageUrl = `${extensionUrl}${targetPath}`;
-  if (
-    sidePanel &&
-    sidePanel.id === entry.extension.id &&
-    !sidePanel.window.isDestroyed()
-  ) {
-    if (sidePanel.path !== targetPath) {
-      sidePanel.path = targetPath;
-      void sidePanel.window.loadURL(pageUrl);
-    }
-    sidePanel.window.show();
-    sidePanel.window.focus();
-    return getWebStoreExtensionsState();
-  }
-  disposeSidePanel();
-  const window = new BrowserWindow({
-    title: entry.extension.name,
-    ...sidePanelBounds(),
-    useContentSize: true,
-    frame: true,
-    resizable: true,
-    movable: true,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
-    show: false,
-    autoHideMenuBar: true,
-    parent: mainWindow(),
-    webPreferences: {
-      session: getBrowserSession(),
-      preload: resolvePreload("extension-host.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
+  ensureShelfExtensionHostSupport();
+  const opened = openShelfPanel(
+    {
+      id: `ext:${entry.extension.id}`,
+      kind: "extension",
+      title: entry.extension.name,
+      iconUrl: existsSync(entry.directory)
+        ? readExtensionIconDataUrl(entry.directory, entry.manifest)
+        : null,
+      url: pageUrl,
+      preload: "extension-host",
+      allowedOrigin: extensionUrl,
+      extensionId: entry.extension.id,
     },
-  });
-  sidePanel = { window, id: entry.extension.id, path: targetPath };
-  const contents = window.webContents;
-  window.on("closed", () => {
-    if (sidePanel?.window === window) sidePanel = null;
-  });
-  contents.on("will-navigate", (event, url) => {
-    if (
-      !isAllowedExtensionTabUrl(url, entry.extension.id) ||
-      !url.startsWith(extensionUrl)
-    )
-      event.preventDefault();
-  });
-  contents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(extensionUrl)) {
-      openExtensionPageTab(
-        url,
-        extensionUrl,
-        resolvePreload("extension-host.cjs"),
-        "web-store",
-      );
-    } else if (/^https?:\/\//i.test(url)) {
-      createExtensionTab(url, true);
-    }
-    return { action: "deny" };
-  });
-  contents.once("did-finish-load", () => {
-    if (window.isDestroyed()) return;
-    window.show();
-    window.focus();
-  });
-  void window.loadURL(pageUrl).catch((error: unknown) => {
+    mainWindow() ?? null,
+  );
+  if (!opened) {
     setStatus({
-      error: `Could not open ${entry.extension.name}’s side panel: ${errorMessage(error)}`,
+      error: `Could not open ${entry.extension.name}’s side panel: no active browser window.`,
     });
-    if (!window.isDestroyed()) window.close();
-  });
+  }
   return getWebStoreExtensionsState();
 }
 
 function closeWebStoreExtensionSidePanel(id: string): void {
-  if (sidePanel?.id === id) disposeSidePanel();
+  closeShelfPanel(`ext:${id}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,10 +1366,7 @@ export function webStoreExtensionForSender(
     popup?.id === url.hostname &&
     !popup.window.isDestroyed() &&
     popup.window.webContents === sender;
-  const fromSidePanel =
-    sidePanel?.id === url.hostname &&
-    !sidePanel.window.isDestroyed() &&
-    sidePanel.window.webContents === sender;
+  const fromSidePanel = isShelfExtensionContents(url.hostname, sender);
   if (
     !fromPopup &&
     !fromSidePanel &&
@@ -1500,6 +1444,6 @@ export async function installFromStorePage(
 
 export function disposeWebStoreExtensions(): void {
   disposePopup();
-  disposeSidePanel();
+  disposeAllShelves();
   runtimeSupport?.disposeExtensionRuntimeSupport();
 }

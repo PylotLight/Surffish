@@ -104,6 +104,14 @@ describe("framePageArea", () => {
       0,
     );
   });
+  test("frameRight reserves space for a docked right shelf", () => {
+    expect(framePageArea(area, 84, 6, 360)).toEqual({
+      x: 90,
+      y: 56,
+      width: 1000 - 84 - 360 - 12,
+      height: 638,
+    });
+  });
 });
 
 describe("pushed page card", () => {

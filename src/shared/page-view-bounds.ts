@@ -87,13 +87,15 @@ export function framePageArea(
   area: ViewRect,
   frameLeft: number | null,
   gap = PAGE_FRAME_GAP,
+  frameRight = 0,
 ): ViewRect {
   if (frameLeft === null || !(area.width > 0) || !(area.height > 0))
     return { ...area };
   const inset = Math.max(0, Math.round(gap));
   const left = Math.max(area.x, Math.round(frameLeft)) + inset;
   const top = area.y + inset;
-  const right = area.x + area.width - inset;
+  const rightInset = Math.max(0, Math.round(frameRight));
+  const right = area.x + area.width - rightInset - inset;
   const bottom = area.y + area.height - inset;
   return {
     x: left,

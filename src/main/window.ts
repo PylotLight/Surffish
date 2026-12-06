@@ -1,4 +1,5 @@
 import { attachSidebarBackdrop } from "./sidebar-backdrop";
+import { attachShelf, detachShelf } from "./shelf";
 import {
   BaseWindow,
   WebContentsView,
@@ -468,6 +469,7 @@ export function createWindow(options: CreateWindowOptions = {}): BaseWindow {
     adoptTabId: options.adoptTabId,
   });
   attachSidebarBackdrop(win);
+  attachShelf(win);
 
   // A crashed or hung toolbar/sidebar/content renderer reloads instead of leaving a dead window.
   for (const [view, documentUrl] of [
@@ -483,6 +485,7 @@ export function createWindow(options: CreateWindowOptions = {}): BaseWindow {
   }
 
   win.on("closed", () => {
+    detachShelf(win);
     detachBrowserShell(win);
     // A closed BaseWindow doesn't destroy its views' web contents: without this every closed
     // window left its toolbar, sidebar and content renderers running (~100 MB) and still

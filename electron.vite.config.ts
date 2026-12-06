@@ -57,6 +57,11 @@ const bramblePreloadPlugin = {
       resolve(projectDirectory, "src/preload/glance.cjs"),
       join(outputDirectory, "glance.cjs"),
     );
+    // Native right-side Shelf chrome bridge.
+    copyFileSync(
+      resolve(projectDirectory, "src/preload/shelf.cjs"),
+      join(outputDirectory, "shelf.cjs"),
+    );
     // Mini window header bridge.
     copyFileSync(
       resolve(projectDirectory, "src/preload/mini-window.cjs"),
