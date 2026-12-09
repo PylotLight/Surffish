@@ -2,8 +2,12 @@ import { webContents as allWebContents, type WebContents } from "electron";
 import {
   httpsUpgradeTarget,
   isHttpsUpgradeFailure,
+  isLocalOrPrivateHost,
+  localHttpFallbackUrl,
   normalizeHttpsExceptions,
+  publicHttpFallbackUrl,
 } from "../shared/https-only";
+import type { BrowserLoadError } from "../shared/navigation-errors";
 import { addRequestGate, onRequestError } from "./request-gate";
 import { readUserJson, writeSettingsFile } from "./user-json";
 import { getTabInterstitial, setTabInterstitial } from "./tab-interstitials";
@@ -35,6 +39,54 @@ interface PendingUpgrade {
 /** Upgrades in flight per WebContents id, so a failure can offer the original http:// URL. */
 const upgrades = new Map<number, PendingUpgrade>();
 
+const CONTINUED_MEMORY_MS = 30_000;
+interface ContinuedHttp {
+  host: string;
+  httpUrl: string;
+  at: number;
+}
+/** Explicit Continue-to-HTTP choices per WebContents id, so a redirect back to a failing
+ * https:// load can be told apart from a first failure (the error page explains the loop). */
+const continuedHttp = new Map<number, ContinuedHttp>();
+const httpRedirectLoops = new Map<number, ContinuedHttp>();
+const continuedListeners = new Set<() => void>();
+
+/** Hear when a Continue-to-HTTP choice or a redirect loop lands (tab state republishes). */
+export function onContinuedHttpChanged(listener: () => void): () => void {
+  continuedListeners.add(listener);
+  return () => {
+    continuedListeners.delete(listener);
+  };
+}
+
+function notifyContinuedHttpChanged(): void {
+  for (const listener of continuedListeners) listener();
+}
+
+function noteContinuedHttp(
+  contents: WebContents,
+  host: string,
+  httpUrl: string,
+): void {
+  continuedHttp.set(contents.id, { host, httpUrl, at: Date.now() });
+  httpRedirectLoops.delete(contents.id);
+  watchCommits(contents.id);
+  notifyContinuedHttpChanged();
+}
+
+/**
+ * True when this tab's last explicit Continue to HTTP redirected back to a failing HTTPS load
+ * for `url`'s host (recently). The load-error page uses it to say so instead of looping silently.
+ */
+export function httpRedirectLoopFor(contentsId: number, url: string): boolean {
+  const loop = httpRedirectLoops.get(contentsId);
+  return Boolean(
+    loop &&
+    Date.now() - loop.at <= CONTINUED_MEMORY_MS &&
+    urlHostname(url) === loop.host,
+  );
+}
+
 function setState(next: HttpsOnlyState, persist: boolean): void {
   state = {
     enabled: next.enabled,
@@ -51,12 +103,19 @@ function watchCommits(contentsId: number): void {
   const contents = allWebContents.fromId(contentsId);
   if (!contents) return;
   watched.add(contentsId);
-  contents.on("did-navigate", () => {
+  contents.on("did-navigate", (_event, url) => {
     upgrades.delete(contentsId);
+    // A committed http:// page ends a Continue (and any loop note about it).
+    if (typeof url === "string" && url.startsWith("http:")) {
+      continuedHttp.delete(contentsId);
+      httpRedirectLoops.delete(contentsId);
+    }
   });
   contents.once("destroyed", () => {
     watched.delete(contentsId);
     upgrades.delete(contentsId);
+    continuedHttp.delete(contentsId);
+    httpRedirectLoops.delete(contentsId);
   });
 }
 
@@ -109,6 +168,24 @@ export function initializeHttpsOnly(): void {
       typeof details.webContentsId !== "number"
     )
       return;
+    // A Continue to HTTP whose page redirected straight back to a failing HTTPS load:
+    // remember the loop so the error page can explain it instead of offering the same
+    // downgrade forever.
+    const continued = continuedHttp.get(details.webContentsId);
+    if (
+      continued &&
+      Date.now() - continued.at <= CONTINUED_MEMORY_MS &&
+      details.url.startsWith("https:") &&
+      urlHostname(details.url) === continued.host &&
+      isHttpsUpgradeFailure(details.error)
+    ) {
+      continuedHttp.delete(details.webContentsId);
+      httpRedirectLoops.set(details.webContentsId, {
+        ...continued,
+        at: Date.now(),
+      });
+      notifyContinuedHttpChanged();
+    }
     const upgrade = upgrades.get(details.webContentsId);
     if (!upgrade || Date.now() - upgrade.at > UPGRADE_MEMORY_MS) return;
     if (
@@ -184,13 +261,6 @@ export function setHttpsOnlyEnabled(enabled: unknown): HttpsOnlyState {
   return getHttpsOnlyState();
 }
 
-/** Remember a host the user chose to load over HTTP (the load-error page's Continue): upgrades skip it. */
-export function addHttpsOnlyException(host: unknown): HttpsOnlyState {
-  if (typeof host !== "string") return getHttpsOnlyState();
-  setState({ ...state, exceptions: [...state.exceptions, host] }, true);
-  return getHttpsOnlyState();
-}
-
 export function removeHttpsOnlyException(host: unknown): HttpsOnlyState {
   if (typeof host !== "string") return getHttpsOnlyState();
   setState(
@@ -205,14 +275,40 @@ export function removeHttpsOnlyException(host: unknown): HttpsOnlyState {
   return getHttpsOnlyState();
 }
 
-/** Continue to HTTP: remember the exception for this host and load the http:// page. */
-export function continueToHttp(contents: WebContents): boolean {
+/**
+ * Continue to HTTP: remember the exception for this host and load the http:// page. Two entry
+ * points share this: the HTTPS-unavailable interstitial (typed/HTTPS-only upgrades) and the
+ * load-error page (`loadError`, for explicit https:// loads that never got an interstitial).
+ * The load error is re-derived from the active tab in main, never trusted from the renderer.
+ */
+export function continueToHttp(
+  contents: WebContents,
+  loadError?: BrowserLoadError | null,
+): boolean {
   const shown = getTabInterstitial(contents);
-  if (shown?.kind !== "https-unavailable") return false;
-  // Typed-host fallbacks only remember the host when HTTPS-only mode would upgrade it again.
-  if (state.enabled)
-    setState({ ...state, exceptions: [...state.exceptions, shown.host] }, true);
-  setTabInterstitial(contents, null);
-  void contents.loadURL(shown.url).catch(() => undefined);
+  if (shown?.kind === "https-unavailable") {
+    // Typed-host fallbacks only remember the host when HTTPS-only mode would upgrade it again.
+    if (state.enabled)
+      setState(
+        { ...state, exceptions: [...state.exceptions, shown.host] },
+        true,
+      );
+    setTabInterstitial(contents, null);
+    noteContinuedHttp(contents, shown.host, shown.url);
+    void contents.loadURL(shown.url).catch(() => undefined);
+    return true;
+  }
+  if (!loadError) return false;
+  const httpUrl =
+    localHttpFallbackUrl(loadError.url, loadError.name) ??
+    publicHttpFallbackUrl(loadError.url, loadError.name);
+  if (!httpUrl) return false;
+  const host = urlHostname(loadError.url);
+  // Local hosts are never upgraded, so they need no exception; public ones do, or the gate
+  // would upgrade this very load back to the failing https:// page.
+  if (state.enabled && host && !isLocalOrPrivateHost(host))
+    setState({ ...state, exceptions: [...state.exceptions, host] }, true);
+  noteContinuedHttp(contents, host, httpUrl);
+  void contents.loadURL(httpUrl).catch(() => undefined);
   return true;
 }

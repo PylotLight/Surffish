@@ -295,10 +295,14 @@ import {
   isAbortedNavigation,
   parseLoadError,
   shouldShowFullPageError,
+  type BrowserLoadError,
   type NavigateResult,
 } from "../shared/navigation-errors";
 import { attachTabSafety } from "./safety";
-import { noteTypedHttpsUpgrade } from "./https-only-mode";
+import {
+  noteTypedHttpsUpgrade,
+  onContinuedHttpChanged,
+} from "./https-only-mode";
 import {
   getTabInterstitial,
   onTabInterstitialChanged,
@@ -5808,6 +5812,7 @@ function toggleBrowserPanel(mode: "history" | "downloads" | "bookmarks"): void {
 
 onTabInterstitialChanged(() => publishAllWindows());
 onCertificateStateChanged(() => publishAllWindows());
+onContinuedHttpChanged(() => publishAllWindows());
 
 const CLOSED_FIND_STATE: FindState = {
   tabId: null,
@@ -7731,6 +7736,19 @@ export function dismissActiveLoadError(): boolean {
 /** The active tab currently shows a load error (certificate viewer: show the failure, not a stale record). */
 export function activeTabHasLoadError(): boolean {
   return Boolean(getTab()?.error);
+}
+
+/** The active tab's current load-error details, for main-side actions on the error page. */
+export function activeTabLoadError(): BrowserLoadError | null {
+  const tab = getTab();
+  if (!tab) return null;
+  const contents = tab.view?.webContents;
+  return tabLoadError(
+    tab,
+    tab.error,
+    currentUrl(tab),
+    contents && !contents.isDestroyed() ? contents : undefined,
+  );
 }
 
 export function browserStop(): void {

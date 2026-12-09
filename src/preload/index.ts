@@ -541,8 +541,6 @@ const api = {
           ipcRenderer.invoke("browser:https-only:get"),
         set: (enabled: boolean): Promise<HttpsOnlyState> =>
           ipcRenderer.invoke("browser:https-only:set", enabled),
-        addException: (host: string): Promise<HttpsOnlyState> =>
-          ipcRenderer.invoke("browser:https-only:add-exception", host),
         removeException: (host: string): Promise<HttpsOnlyState> =>
           ipcRenderer.invoke("browser:https-only:remove-exception", host),
       },

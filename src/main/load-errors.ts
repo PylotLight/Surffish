@@ -4,6 +4,7 @@ import {
   type BrowserLoadError,
 } from "../shared/navigation-errors";
 import { getEffectiveRoute } from "./proxy";
+import { httpRedirectLoopFor } from "./https-only-mode";
 
 /**
  * Extra details for a tab's `error` string (which URL failed, whether the failure left an empty
@@ -44,6 +45,9 @@ export function tabLoadError(
   } catch {
     viaProxy = false;
   }
+  const httpRedirectedBack = contents
+    ? httpRedirectLoopFor(contents.id, url)
+    : false;
   return {
     code,
     name,
@@ -51,6 +55,7 @@ export function tabLoadError(
     viaProxy,
     fullPage: matching?.fullPage ?? false,
     pageBehind: pageBehindError(contents, url),
+    ...(httpRedirectedBack ? { httpRedirectedBack: true } : {}),
   };
 }
 

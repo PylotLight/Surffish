@@ -7,7 +7,6 @@ import {
   setSpellcheckSettings,
 } from "./spellcheck-settings";
 import {
-  addHttpsOnlyException,
   continueToHttp,
   getHttpsOnlyState,
   initializeHttpsOnly,
@@ -34,7 +33,7 @@ import {
   waitForUnresponsiveTab,
 } from "./tab-health";
 import { isMainWindowRenderer } from "./browser-shell";
-import { getActiveTabWebContents } from "./browser";
+import { activeTabLoadError, getActiveTabWebContents } from "./browser";
 
 /**
  * Safety pack: spellcheck settings, crashed/hung tab recovery, clear browsing data, site data
@@ -86,7 +85,7 @@ function runTabRecovery(action: unknown): boolean {
     case "kill":
       return killUnresponsiveTab(contents);
     case "continue-http":
-      return continueToHttp(contents);
+      return continueToHttp(contents, activeTabLoadError());
     case "back":
       if (!contents.navigationHistory.canGoBack()) return false;
       contents.navigationHistory.goBack();
@@ -104,9 +103,6 @@ export function registerSafetyIpc(): void {
   );
   handle("browser:https-only:get", () => getHttpsOnlyState());
   handle("browser:https-only:set", (enabled) => setHttpsOnlyEnabled(enabled));
-  handle("browser:https-only:add-exception", (host) =>
-    addHttpsOnlyException(host),
-  );
   handle("browser:https-only:remove-exception", (host) =>
     removeHttpsOnlyException(host),
   );

@@ -271,34 +271,27 @@ function GenericLoadErrorPage({
   const host = urlHostname(loadError.url);
   const [routeError, setRouteError] = useState("");
   const [routing, setRouting] = useState(false);
-  const offerDirect =
-    copy.kind === "proxy" && loadError.viaProxy && host !== "";
+  // Any failure that travelled through the proxy may be the tunnel's fault (a TLS handshake
+  // included), so bypassing it for this host is always worth offering here.
+  const offerDirect = loadError.viaProxy && host !== "";
   const localFallback = localHttpFallbackUrl(loadError.url, loadError.name);
   const httpFallback =
     localFallback ?? publicHttpFallbackUrl(loadError.url, loadError.name);
   const [continuing, setContinuing] = useState(false);
+  const [continueError, setContinueError] = useState(false);
   const continueOverHttp = (): void => {
-    if (!httpFallback) return;
-    // A public host's http:// load would be upgraded straight back to the failing https://
-    // while HTTPS-only mode is on, so remember the exception first (as the HTTPS-unavailable
-    // interstitial does). Local hosts are never upgraded.
-    if (localFallback || !host) {
-      continueToHttp(httpFallback);
-      return;
-    }
     if (continuing) return;
     setContinuing(true);
-    void (async () => {
-      try {
-        const httpsOnly = await window.api.browser.safety.httpsOnly.get();
-        if (httpsOnly.enabled)
-          await window.api.browser.safety.httpsOnly.addException(host);
-      } catch {
-        // Couldn't check the mode: load the http:// page anyway.
-      }
-      continueToHttp(httpFallback);
-    })()
-      .catch(() => undefined)
+    setContinueError(false);
+    // Main owns the downgrade: it re-derives the HTTP URL from the tab's actual load error,
+    // remembers any HTTPS-only exception, and loads the page itself. A refusal or an IPC
+    // failure is shown, never swallowed into a click that appears to do nothing.
+    void window.api.browser.safety
+      .tabRecovery("continue-http")
+      .then((ok) => {
+        if (!ok) setContinueError(true);
+      })
+      .catch(() => setContinueError(true))
       .finally(() => setContinuing(false));
   };
   return (
@@ -314,13 +307,21 @@ function GenericLoadErrorPage({
         {localFallback && (
           <p className="tab-interstitial-hint">{`${host} is on your local network. Devices like routers, NAS boxes and printers often only serve plain HTTP.`}</p>
         )}
-        {httpFallback && !localFallback && (
+        {httpFallback && !localFallback && !loadError.httpRedirectedBack && (
           <p className="tab-interstitial-hint">{`${host} couldn’t be reached over HTTPS (the secure connection failed before anything loaded). If it only serves plain HTTP, continuing loads it unencrypted: anyone on the network path can read or change it.`}</p>
+        )}
+        {loadError.httpRedirectedBack && (
+          <p className="tab-interstitial-hint">{`${host} redirected the HTTP page back to HTTPS, which failed again. The site only serves HTTPS, so there is no HTTP version to open from this connection — try Retry, or reach it another way (a proxy route in Settings → Network can change the path it takes).`}</p>
         )}
         {copy.codeLabel && <code>{copy.codeLabel}</code>}
         {routeError && (
           <p className="tab-interstitial-error" role="status">
             {routeError}
+          </p>
+        )}
+        {continueError && (
+          <p className="tab-interstitial-error" role="status">
+            Surffish couldn’t continue to HTTP for this page.
           </p>
         )}
         <div className="tab-interstitial-actions">

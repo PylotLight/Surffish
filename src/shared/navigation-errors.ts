@@ -35,6 +35,8 @@ export interface BrowserLoadError {
   fullPage: boolean;
   /** The failed load never committed and this page is still underneath (offer to go back to it). */
   pageBehind?: string | null;
+  /** The user continued to HTTP for this host and it redirected back to this failing HTTPS load. */
+  httpRedirectedBack?: boolean;
 }
 
 export type LoadErrorKind =
