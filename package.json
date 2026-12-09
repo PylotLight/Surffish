@@ -188,21 +188,21 @@
     "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-react": "^6.3.1",
     "dompurify": "^3.5.1",
-    "electron": "46.0.0-alpha.15",
+    "electron": "46.0.0-beta.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "jsqr": "1.4.0",
     "node-api-headers": "^1.9.0",
-    "node-html-parser": "^9.0.14",
+    "node-html-parser": "^9.0.17",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   },
   "dependencies": {
     "@ghostery/adblocker-electron": "^2.20.3",
     "ssh2": "^1.17.0",
-    "tldts-experimental": "^7.6.5"
+    "tldts-experimental": "^7.6.6"
   }
 }
