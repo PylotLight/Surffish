@@ -18,6 +18,8 @@ Leave **SSH host alias** blank and set the host and port to that endpoint. Surff
 
 Make sure the SSH dynamic-forwarding command is still running on the same computer, then enter its host and port in **SOCKS5 proxy** settings with the SSH alias left blank. **Test port** checks only whether a TCP service is listening; it does not test the SOCKS handshake or SSH destination. Turn the **SOCKS5 proxy** switch off to test a direct connection.
 
+If some sites fail through the tunnel with `ERR_SSL_PROTOCOL_ERROR` (the TLS handshake dies immediately) while loading fine direct, the SSH host's DNS resolver is the usual cause: SOCKS normally resolves names remotely, and a filtering or split-horizon resolver at the SSH host can answer with a sinkhole or wrong address whose TLS answer is an alert. Surffish's shared listener resolves domain CONNECTs locally before forwarding (falling back to the verbatim name when local resolution fails), which sidesteps the SSH host's resolver. To confirm on the command line: `curl --socks5-hostname 127.0.0.1:<port> https://<site>` resolves at the SSH host, while `curl --socks5 127.0.0.1:<port> …` resolves locally first. **Route Direct** on the load-error page remains the per-site bypass when neither path works.
+
 ## Address bar does not open the expected page
 
 Press Enter after typing. Domain-like hosts are opened as URLs; ordinary text is sent to the selected search engine. Only HTTP(S) schemes are accepted. `localhost` and loopback IP addresses use HTTP automatically.

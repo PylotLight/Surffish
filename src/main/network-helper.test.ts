@@ -8,6 +8,7 @@ import {
 import type { BrowserProxySettings } from "../shared/types";
 import {
   createSocks5RelayServer,
+  defaultHostResolver,
   getNetworkHelperStatus,
   getNetworkHelperUsage,
   startNetworkHelper,
@@ -90,6 +91,51 @@ function socksSettings(port: number, enabled = true): BrowserProxySettings {
   return { enabled, host: "127.0.0.1", port, bypassLocalNetwork: true };
 }
 
+/** A fake upstream SOCKS5 server recording the forwarded CONNECT request bytes. */
+async function capturingUpstream(): Promise<{
+  port: number;
+  forwarded: () => Buffer | null;
+  close: () => Promise<void>;
+}> {
+  let captured: Buffer | null = null;
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let phase: "greeting" | "request" | "tunnel" = "greeting";
+    let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      const data = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      buffer = buffer.length ? Buffer.concat([buffer, data]) : data;
+      if (phase === "greeting" && buffer.length >= 3) {
+        buffer = buffer.subarray(3);
+        phase = "request";
+        socket.write(Buffer.from([0x05, 0x00]));
+      }
+      if (phase === "request" && buffer.length >= 5) {
+        const length =
+          buffer[3] === 0x03 ? 7 + buffer[4]! : buffer[3] === 0x04 ? 22 : 10;
+        if (buffer.length < length) return;
+        captured = Buffer.from(buffer.subarray(0, length));
+        buffer = buffer.subarray(length);
+        phase = "tunnel";
+        socket.write(
+          Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x12, 0x34]),
+        );
+      }
+      if (phase === "tunnel" && buffer.length) {
+        const payload = buffer;
+        buffer = Buffer.alloc(0);
+        socket.write(payload);
+      }
+    });
+  });
+  const port = await listen(server);
+  return {
+    port,
+    forwarded: () => captured,
+    close: () => closeServer(server),
+  };
+}
+
 afterEach(() => {
   for (const socket of sockets) socket.destroy();
   sockets.clear();
@@ -134,7 +180,11 @@ describe("Surffish Network Helper SOCKS5 relay", () => {
       });
     });
     const upstreamPort = await listen(upstream);
-    const relay = createSocks5RelayServer(() => socksSettings(upstreamPort));
+    // No local resolution: the domain request must be forwarded verbatim.
+    const relay = createSocks5RelayServer(
+      () => socksSettings(upstreamPort),
+      async () => null,
+    );
     const relayPort = await listen(relay);
     const client = await connect(relayPort);
     try {
@@ -260,5 +310,149 @@ describe("Surffish Network Helper SOCKS5 relay", () => {
     } finally {
       await stopNetworkHelper();
     }
+  });
+
+  test("rewrites a domain CONNECT to the locally resolved IPv4", async () => {
+    const upstream = await capturingUpstream();
+    const relay = createSocks5RelayServer(
+      () => socksSettings(upstream.port),
+      async (host) =>
+        host === "example.com"
+          ? { address: "93.184.216.34", family: 4 as const }
+          : null,
+    );
+    const relayPort = await listen(relay);
+    const client = await connect(relayPort);
+    try {
+      const connectReply = nextData(client);
+      client.write(Buffer.from([0x05, 0x01, 0x00]));
+      expect([...(await connectReply)]).toEqual([0x05, 0x00]);
+      const reply = nextData(client);
+      client.write(domainConnectRequest("example.com", 443));
+      expect([...(await reply)]).toEqual([
+        0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x12, 0x34,
+      ]);
+      expect(
+        upstream
+          .forwarded()
+          ?.equals(
+            Buffer.from([0x05, 0x01, 0x00, 0x01, 93, 184, 216, 34, 0x01, 0xbb]),
+          ),
+      ).toBe(true);
+    } finally {
+      client.destroy();
+      await closeServer(relay);
+      await upstream.close();
+    }
+  });
+
+  test("rewrites a domain CONNECT to the locally resolved IPv6", async () => {
+    const upstream = await capturingUpstream();
+    const relay = createSocks5RelayServer(
+      () => socksSettings(upstream.port),
+      async () => ({ address: "2001:db8::1", family: 6 as const }),
+    );
+    const relayPort = await listen(relay);
+    const client = await connect(relayPort);
+    try {
+      const connectReply = nextData(client);
+      client.write(Buffer.from([0x05, 0x01, 0x00]));
+      expect([...(await connectReply)]).toEqual([0x05, 0x00]);
+      const reply = nextData(client);
+      client.write(domainConnectRequest("example.com", 443));
+      expect([...(await reply)]).toEqual([
+        0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x12, 0x34,
+      ]);
+      expect(
+        upstream
+          .forwarded()
+          ?.equals(
+            Buffer.from([
+              0x05, 0x01, 0x00, 0x04, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0,
+              0, 0, 0, 0, 0, 1, 0x01, 0xbb,
+            ]),
+          ),
+      ).toBe(true);
+    } finally {
+      client.destroy();
+      await closeServer(relay);
+      await upstream.close();
+    }
+  });
+
+  test("forwards the domain verbatim when local resolution fails or throws", async () => {
+    for (const resolveHost of [
+      async () => null,
+      async () => {
+        throw new Error("NXDOMAIN");
+      },
+    ]) {
+      const upstream = await capturingUpstream();
+      const relay = createSocks5RelayServer(
+        () => socksSettings(upstream.port),
+        resolveHost,
+      );
+      const relayPort = await listen(relay);
+      const client = await connect(relayPort);
+      try {
+        const connectReply = nextData(client);
+        client.write(Buffer.from([0x05, 0x01, 0x00]));
+        expect([...(await connectReply)]).toEqual([0x05, 0x00]);
+        const reply = nextData(client);
+        client.write(domainConnectRequest("example.com", 443));
+        expect([...(await reply)]).toEqual([
+          0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x12, 0x34,
+        ]);
+        expect(
+          upstream
+            .forwarded()
+            ?.equals(domainConnectRequest("example.com", 443)),
+        ).toBe(true);
+      } finally {
+        client.destroy();
+        await closeServer(relay);
+        await upstream.close();
+      }
+    }
+  });
+
+  test("does not resolve local-network names locally", async () => {
+    const upstream = await capturingUpstream();
+    let resolvedHost: string | null = null;
+    const relay = createSocks5RelayServer(
+      () => socksSettings(upstream.port),
+      async (host) => {
+        resolvedHost = host;
+        return { address: "93.184.216.34", family: 4 as const };
+      },
+    );
+    const relayPort = await listen(relay);
+    const client = await connect(relayPort);
+    try {
+      const connectReply = nextData(client);
+      client.write(Buffer.from([0x05, 0x01, 0x00]));
+      expect([...(await connectReply)]).toEqual([0x05, 0x00]);
+      const reply = nextData(client);
+      client.write(domainConnectRequest("printer.local", 80));
+      expect([...(await reply)]).toEqual([
+        0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x12, 0x34,
+      ]);
+      expect(resolvedHost).toBeNull();
+      expect(
+        upstream.forwarded()?.equals(domainConnectRequest("printer.local", 80)),
+      ).toBe(true);
+    } finally {
+      client.destroy();
+      await closeServer(relay);
+      await upstream.close();
+    }
+  });
+
+  test("the default resolver answers localhost and gives up on unknown names", async () => {
+    expect(await defaultHostResolver("localhost")).toEqual({
+      address: "127.0.0.1",
+      family: 4,
+    });
+    expect(await defaultHostResolver("nonexistent.invalid")).toBeNull();
   });
 });

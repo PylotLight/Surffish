@@ -1,6 +1,8 @@
+import { lookup } from "node:dns/promises";
 import {
   createConnection,
   createServer,
+  isIP,
   type Server,
   type Socket,
 } from "node:net";
@@ -10,6 +12,7 @@ import {
   type NetworkHelperStatus,
   type NetworkHelperUsage,
 } from "../shared/network-helper";
+import { isLocalOrPrivateHost } from "../shared/https-only";
 import { getManagedSshTunnelStatus } from "./ssh-tunnel";
 
 const MAX_CONNECTIONS = 128;
@@ -52,6 +55,84 @@ function appendBuffer(current: Buffer, next: Buffer): Buffer {
   return current.length === 0 ? next : Buffer.concat([current, next]);
 }
 
+export interface ResolvedHostAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+/** Resolves a CONNECT hostname to an IP, or null to forward the name unchanged. */
+export type HostResolver = (
+  host: string,
+) => Promise<ResolvedHostAddress | null>;
+
+/**
+ * The system resolver — the same answer direct connections get. Used for domain CONNECTs
+ * because an SSH host's resolver can sinkhole or misroute domains (filtered answers land on
+ * a blockpage IP that fails the TLS handshake with ERR_SSL_PROTOCOL_ERROR, while the local
+ * answer works through the very same tunnel). Unspecified addresses (0.0.0.0/::, the usual
+ * sinkhole shape) count as no answer, so those names still go upstream unresolved.
+ */
+export async function defaultHostResolver(
+  host: string,
+): Promise<ResolvedHostAddress | null> {
+  try {
+    const results = await lookup(host, { all: true, verbatim: true });
+    const usable = results.filter(
+      (result) => result.address !== "0.0.0.0" && result.address !== "::",
+    );
+    const chosen = usable.find((result) => result.family === 4) ?? usable[0];
+    if (!chosen) return null;
+    return {
+      address: chosen.address,
+      family: chosen.family === 6 ? 6 : 4,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function ipv6ToBytes(address: string): Buffer | null {
+  if (isIP(address) !== 6) return null;
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0]!.split(":").filter(Boolean) : [];
+  const tail =
+    halves.length === 2 && halves[1]
+      ? halves[1]!.split(":").filter(Boolean)
+      : [];
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || (halves.length === 1 && missing !== 0)) return null;
+  const groups = [...head, ...Array(missing).fill("0"), ...tail];
+  const bytes = Buffer.alloc(16);
+  groups.forEach((group, index) => {
+    bytes.writeUInt16BE(parseInt(group, 16), index * 2);
+  });
+  return bytes;
+}
+
+/** The same CONNECT request with its domain replaced by the resolved IP. */
+function rewrittenRequest(
+  port: number,
+  resolved: ResolvedHostAddress,
+): Buffer | null {
+  const portBytes = Buffer.from([port >> 8, port & 0xff]);
+  if (resolved.family === 4) {
+    if (isIP(resolved.address) !== 4) return null;
+    const octets = resolved.address.split(".").map(Number);
+    return Buffer.concat([
+      Buffer.from([0x05, 0x01, 0x00, 0x01, ...octets]),
+      portBytes,
+    ]);
+  }
+  const bytes = ipv6ToBytes(resolved.address);
+  if (!bytes) return null;
+  return Buffer.concat([
+    Buffer.from([0x05, 0x01, 0x00, 0x04]),
+    bytes,
+    portBytes,
+  ]);
+}
+
 function requestLength(buffer: Buffer): number | null {
   if (buffer.length < 4) return null;
   if (buffer[0] !== 0x05 || buffer[2] !== 0x00) return -1;
@@ -80,9 +161,14 @@ function replyLength(buffer: Buffer): number | null {
   return -1;
 }
 
-/** Create a SOCKS5 server for local clients; exposed separately so the protocol can be tested on an ephemeral port. */
+/**
+ * Create a SOCKS5 server for local clients; exposed separately so the protocol can be tested
+ * on an ephemeral port. Domain CONNECTs are resolved locally first (see defaultHostResolver)
+ * and forwarded as IP CONNECTs when that yields an answer.
+ */
 export function createSocks5RelayServer(
   getUpstream: () => BrowserProxySettings,
+  resolveHost: HostResolver = defaultHostResolver,
 ): Server {
   const server = createServer((client) => {
     if (activeClients.size >= MAX_CONNECTIONS) {
@@ -196,6 +282,24 @@ export function createSocks5RelayServer(
       }
       enterTunnel(response, trailing);
     };
+    const connectUpstream = (settings: BrowserProxySettings): void => {
+      upstream = createConnection({
+        host: settings.host,
+        port: settings.port,
+      });
+      upstream.setNoDelay(true);
+      upstream.setTimeout(HANDSHAKE_TIMEOUT_MS, () => fail());
+      upstream.on("data", onUpstreamData);
+      upstream.once("error", () => fail());
+      upstream.once("close", () => {
+        if (phase === "tunnel" && !client.destroyed) client.destroy();
+      });
+      upstream.once("connect", () => {
+        if (phase === "closing") return;
+        phase = "upstream-greeting";
+        upstream?.write(Buffer.from([0x05, 0x01, 0x00]));
+      });
+    };
     const processClientBuffer = (): void => {
       while (phase === "greeting" || phase === "request") {
         if (phase === "greeting") {
@@ -251,23 +355,31 @@ export function createSocks5RelayServer(
           return;
         }
         phase = "connecting";
+        if (target[3] === 0x03) {
+          // Domain CONNECT: resolve locally first (local-network names keep the verbatim
+          // forwarding below — their answers belong to whichever side can resolve them).
+          const hostname = target.subarray(5, 5 + target[4]!).toString("utf8");
+          const port = target.readUInt16BE(target.length - 2);
+          const forward = (request: Buffer): void => {
+            if (phase !== "connecting" || client.destroyed) return;
+            targetRequest = request;
+            connectUpstream(settings);
+          };
+          if (isLocalOrPrivateHost(hostname)) {
+            forward(target);
+          } else {
+            void resolveHost(hostname).then(
+              (resolved) =>
+                forward(
+                  (resolved && rewrittenRequest(port, resolved)) || target,
+                ),
+              () => forward(target),
+            );
+          }
+          return;
+        }
         targetRequest = target;
-        upstream = createConnection({
-          host: settings.host,
-          port: settings.port,
-        });
-        upstream.setNoDelay(true);
-        upstream.setTimeout(HANDSHAKE_TIMEOUT_MS, () => fail());
-        upstream.on("data", onUpstreamData);
-        upstream.once("error", () => fail());
-        upstream.once("close", () => {
-          if (phase === "tunnel" && !client.destroyed) client.destroy();
-        });
-        upstream.once("connect", () => {
-          if (phase === "closing") return;
-          phase = "upstream-greeting";
-          upstream?.write(Buffer.from([0x05, 0x01, 0x00]));
-        });
+        connectUpstream(settings);
         return;
       }
     };
