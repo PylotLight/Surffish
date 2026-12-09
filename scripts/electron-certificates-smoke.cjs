@@ -19,7 +19,8 @@
 //      on, continuing remembers a per-host exception so the http:// load isn't upgraded back.
 //      A site that redirects http:// straight back to the failing https:// loops: the error
 //      page says so instead of offering the same downgrade silently. The View menu's
-//      Toggle Developer Tools item opens DevTools for the active tab's page.
+//      Toggle Developer Tools item opens DevTools for the active tab's page. A failed load
+//      that bypassed a configured proxy offers Route via Proxy (the mirror of Route Direct).
 // Runs the production build: `bun run build && bun run test:electron-certificates`
 // (headless Linux: `xvfb-run -a electron --no-sandbox scripts/electron-certificates-smoke.cjs`).
 // Set SURFFISH_SMOKE_SCREENSHOTS=<dir> to save screenshots.
@@ -1118,6 +1119,76 @@ async function run() {
     () => !devToolsPage.isDevToolsOpened(),
     "DevTools to close again",
   );
+
+  smoke.step(
+    "error page offers Route via Proxy when the site bypasses a configured proxy",
+  );
+  const viaProxyUrl = "https://public-http.surffish.test/via";
+  await evaluate(
+    toolbar,
+    `window.api.browser.proxy.set({ enabled: true, host: '127.0.0.1', port: ${deadPort}, bypassLocalNetwork: true })`,
+  );
+  await evaluate(
+    toolbar,
+    `window.api.browser.proxy.siteRoute.set(${JSON.stringify(viaProxyUrl)}, "direct")`,
+  );
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(viaProxyUrl)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return current.loadError?.name === "ERR_SSL_PROTOCOL_ERROR" &&
+      current.loadError?.viaProxy === false &&
+      !current.loading
+      ? current
+      : null;
+  }, "the direct TLS failure with a proxy configured");
+  await waitFor(
+    () =>
+      evaluate(
+        content,
+        '[...document.querySelectorAll(".tab-interstitial-actions button")].some((button) => button.textContent === "Route via Proxy")',
+      ),
+    "Route via Proxy on the error page",
+  );
+  await evaluate(
+    content,
+    '[...document.querySelectorAll(".tab-interstitial-actions button")].find((button) => button.textContent === "Route via Proxy").click()',
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return current.loadError?.name === "ERR_PROXY_CONNECTION_FAILED" &&
+      current.loadError?.viaProxy === true &&
+      !current.loading
+      ? current
+      : null;
+  }, "the retry to go through the (dead) proxy");
+  const viaSite = await evaluate(
+    toolbar,
+    `window.api.browser.proxy.siteRoute.get(${JSON.stringify(viaProxyUrl)})`,
+  );
+  assert.equal(viaSite.choice, "proxy", "a Proxy rule was added for the site");
+  await evaluate(
+    toolbar,
+    `window.api.browser.proxy.siteRoute.set(${JSON.stringify(viaProxyUrl)}, "default")`,
+  );
+  await evaluate(
+    toolbar,
+    "window.api.browser.proxy.set({ enabled: false, host: '127.0.0.1', port: 1080, bypassLocalNetwork: true })",
+  );
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(`${httpOrigin}/start`)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return (
+      current.url === `${httpOrigin}/start` &&
+      !current.loading &&
+      current.error === null
+    );
+  }, "back on the start page after the proxy check");
 
   console.log("Certificates smoke passed.");
 }

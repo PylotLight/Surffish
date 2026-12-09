@@ -135,6 +135,27 @@ describe("describeLoadError", () => {
         url: "https://x.test/",
       }).kind,
     ).toBe("secure-connection");
+    // TLS/certificate failures travelled through the proxy say so (the tunnel may be at fault).
+    expect(
+      describeLoadError({
+        name: "ERR_SSL_PROTOCOL_ERROR",
+        url: "https://x.test/",
+        viaProxy: true,
+      }).detail,
+    ).toContain("proxy");
+    expect(
+      describeLoadError({
+        name: "ERR_SSL_PROTOCOL_ERROR",
+        url: "https://x.test/",
+      }).detail,
+    ).not.toContain("proxy");
+    expect(
+      describeLoadError({
+        code: -202,
+        url: "https://x.test/",
+        viaProxy: true,
+      }).detail,
+    ).toContain("tunnel");
     expect(describeLoadError({ code: -101, url: "https://x.test/" }).kind).toBe(
       "connection",
     );

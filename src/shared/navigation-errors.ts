@@ -264,13 +264,11 @@ export function describeLoadError(input: {
       return copy(
         "This connection isn’t private",
         `${site}’s security certificate isn’t valid, so Surffish didn’t open it.`,
-        false,
       );
     case "secure-connection":
       return copy(
         "Couldn’t connect securely",
         `${site} doesn’t support a secure connection Surffish trusts.`,
-        false,
       );
     case "redirects":
       return copy(

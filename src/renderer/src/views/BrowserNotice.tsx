@@ -274,6 +274,35 @@ function GenericLoadErrorPage({
   // Any failure that travelled through the proxy may be the tunnel's fault (a TLS handshake
   // included), so bypassing it for this host is always worth offering here.
   const offerDirect = loadError.viaProxy && host !== "";
+  // The mirror image: the load failed direct while a proxy is configured, so the other path
+  // is worth offering too (a TLS handshake can fail on one route and succeed on the other).
+  const [offerProxy, setOfferProxy] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      window.api.browser.proxy.get().catch(() => null),
+      window.api.browser.proxy.siteRoute.get(loadError.url).catch(() => null),
+    ]).then(([settings, site]) => {
+      if (cancelled) return;
+      setOfferProxy(
+        settings?.enabled === true && site?.effective.kind === "direct",
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadError.url]);
+  const routeVia = (choice: "direct" | "proxy"): void => {
+    setRouting(true);
+    setRouteError("");
+    void window.api.browser.proxy.siteRoute
+      .set(loadError.url, choice)
+      .then(() => window.api.browser.navigate(loadError.url))
+      .catch((error: unknown) =>
+        setRouteError(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setRouting(false));
+  };
   const localFallback = localHttpFallbackUrl(loadError.url, loadError.name);
   const httpFallback =
     localFallback ?? publicHttpFallbackUrl(loadError.url, loadError.name);
@@ -332,21 +361,20 @@ function GenericLoadErrorPage({
               type="button"
               disabled={routing}
               title={`Add a Direct rule for ${host} (Settings → Network rules) and load it without the proxy`}
-              onClick={() => {
-                setRouting(true);
-                setRouteError("");
-                void window.api.browser.proxy.siteRoute
-                  .set(loadError.url, "direct")
-                  .then(() => window.api.browser.navigate(loadError.url))
-                  .catch((error: unknown) =>
-                    setRouteError(
-                      error instanceof Error ? error.message : String(error),
-                    ),
-                  )
-                  .finally(() => setRouting(false));
-              }}
+              onClick={() => routeVia("direct")}
             >
               Route Direct
+            </button>
+          )}
+          {!offerDirect && offerProxy && host !== "" && (
+            <button
+              className="settings-action secondary"
+              type="button"
+              disabled={routing}
+              title={`Add a rule for ${host} (Settings → Network rules) routing it through your SOCKS5 proxy, and load it that way`}
+              onClick={() => routeVia("proxy")}
+            >
+              Route via Proxy
             </button>
           )}
           <button
