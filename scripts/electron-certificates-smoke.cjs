@@ -17,6 +17,9 @@
 //      clicked, bookmarked) gets no such interstitial, so its error page offers Continue to
 //      HTTP itself (TLS failures and friends, never certificate errors); with HTTPS-only mode
 //      on, continuing remembers a per-host exception so the http:// load isn't upgraded back.
+//      A site that redirects http:// straight back to the failing https:// loops: the error
+//      page says so instead of offering the same downgrade silently. The View menu's
+//      Toggle Developer Tools item opens DevTools for the active tab's page.
 // Runs the production build: `bun run build && bun run test:electron-certificates`
 // (headless Linux: `xvfb-run -a electron --no-sandbox scripts/electron-certificates-smoke.cjs`).
 // Set SURFFISH_SMOKE_SCREENSHOTS=<dir> to save screenshots.
@@ -29,7 +32,7 @@ const { mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { app, BaseWindow, session } = require("electron");
+const { app, BaseWindow, Menu, session, webContents } = require("electron");
 const { ElectronBlocker } = require("@ghostery/adblocker-electron");
 
 const fixtures = resolve(__dirname, "fixtures/certs");
@@ -80,6 +83,14 @@ const lanServer = createServer((request, response) => {
   response.end(
     `<!doctype html><meta charset="utf-8"><title>LAN device</title><body style="font:16px system-ui;padding:24px;background:#f6f7f9"><h1>LAN device ${request.url}</h1><p>Plain HTTP only.</p><a id="lan-link" href="http://${LAN_IP}/linked">Status page</a></body>`,
   );
+});
+// A site that redirects every http:// request back to its (broken) https:// — the classic
+// downgrade loop: continuing to HTTP lands right back on the failing secure load.
+const redirectServer = createServer((request, response) => {
+  response.writeHead(301, {
+    Location: `https://${request.headers.host}${request.url}`,
+  });
+  response.end();
 });
 // A port that accepts nothing: the SOCKS proxy is "down".
 const deadProxy = createNetServer();
@@ -200,8 +211,10 @@ async function run() {
     listen(httpServer),
     listen(deadProxy),
     listen(lanServer),
+    listen(redirectServer),
   ]);
   const lanPort = lanServer.address().port;
+  const redirectPort = redirectServer.address().port;
   // Specific rules first (first match wins), then the *.surffish.test catch-all. Set before the
   // network service starts (main isn't loaded yet).
   app.commandLine.appendSwitch(
@@ -212,6 +225,9 @@ async function run() {
       `MAP nas.lan:80 127.0.0.1:${lanPort}`,
       `MAP public-http.surffish.test:80 127.0.0.1:${lanPort}`,
       `MAP public-http.surffish.test:443 127.0.0.1:${lanPort}`,
+      `MAP redir-http.surffish.test:80 127.0.0.1:${redirectPort}`,
+      // The redirect target: plain http on 443, so the TLS handshake fails like the LAN device.
+      `MAP redir-http.surffish.test:443 127.0.0.1:${lanPort}`,
       BASE_RESOLVER_RULES,
     ].join(", "),
   );
@@ -1014,6 +1030,95 @@ async function run() {
   );
   await evaluate(toolbar, "window.api.browser.safety.httpsOnly.set(false)");
 
+  smoke.step(
+    "explicit https public host: HTTP redirecting back to HTTPS explains the loop",
+  );
+  const loopHttpsUrl = "https://redir-http.surffish.test/loop";
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(loopHttpsUrl)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return current.loadError?.name === "ERR_SSL_PROTOCOL_ERROR" &&
+      current.loadError?.httpRedirectedBack !== true &&
+      !current.loading
+      ? current
+      : null;
+  }, "the redirecting host's first TLS failure");
+  await waitFor(
+    () =>
+      evaluate(
+        content,
+        'Boolean(document.querySelector(".tab-interstitial.is-secure-connection button.http-fallback"))',
+      ),
+    "Continue to HTTP for the redirecting host",
+  );
+  await evaluate(
+    content,
+    'document.querySelector(".tab-interstitial button.http-fallback").click()',
+  );
+  const loopState = await waitFor(async () => {
+    const current = await state();
+    return current.loadError?.httpRedirectedBack === true &&
+      current.loadError?.name === "ERR_SSL_PROTOCOL_ERROR" &&
+      !current.loading
+      ? current
+      : null;
+  }, "the error page to note the HTTP redirect loop");
+  assert.equal(loopState.loadError.url, loopHttpsUrl);
+  const loopPage = await waitFor(
+    () =>
+      evaluate(
+        content,
+        `(() => { const el = document.querySelector('.tab-interstitial.is-secure-connection'); return el ? el.textContent : null })()`,
+      ),
+    "the loop explanation on the error page",
+  );
+  assert.match(loopPage, /redirected the HTTP page back to HTTPS/);
+  assert.match(loopPage, /only serves HTTPS/);
+  await windowShot("explicit-https-redirect-loop.png");
+
+  smoke.step("View menu toggles Developer Tools for the active tab page");
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(`${httpOrigin}/start`)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return (
+      current.url === `${httpOrigin}/start` &&
+      !current.loading &&
+      current.error === null
+    );
+  }, "back on a loaded page for the DevTools check");
+  const appMenu = Menu.getApplicationMenu();
+  assert.ok(appMenu, "the application menu is installed");
+  let devToolsItem = null;
+  const walkMenu = (items) => {
+    for (const item of items) {
+      if (item.label === "Toggle Developer Tools") devToolsItem = item;
+      if (item.submenu) walkMenu(item.submenu.items);
+    }
+  };
+  walkMenu(appMenu.items);
+  assert.ok(devToolsItem, "View menu has Toggle Developer Tools");
+  assert.equal(devToolsItem.accelerator, "CmdOrCtrl+Shift+I");
+  const devToolsPage = webContents
+    .getAllWebContents()
+    .find((wc) => !wc.isDestroyed() && wc.getURL() === `${httpOrigin}/start`);
+  assert.ok(devToolsPage, "the loaded page's webContents");
+  devToolsItem.click({}, mainWindow, {});
+  await waitFor(
+    () => devToolsPage.isDevToolsOpened(),
+    "DevTools to open for the page",
+  );
+  devToolsPage.closeDevTools();
+  await waitFor(
+    () => !devToolsPage.isDevToolsOpened(),
+    "DevTools to close again",
+  );
+
   console.log("Certificates smoke passed.");
 }
 
@@ -1023,6 +1128,7 @@ run()
     selfSignedServer.close();
     httpServer.close();
     lanServer.close();
+    redirectServer.close();
     app.exit(0);
   })
   .catch((error) => {

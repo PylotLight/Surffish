@@ -1,4 +1,8 @@
-import { app, Menu, type MenuItemConstructorOptions } from "electron";
+import {
+  Menu,
+  webContents as allWebContents,
+  type MenuItemConstructorOptions,
+} from "electron";
 import {
   newBrowserTab,
   newPrivateBrowserTab,
@@ -70,6 +74,20 @@ function tabItem(
     ...(accelerator ? { accelerator } : {}),
     click: () => runTabCommand(command),
   };
+}
+
+/**
+ * View → Toggle Developer Tools, for the active tab's page. The `toggleDevTools` menu role
+ * can't be used here: with a BaseWindow full of views it has no page to aim at (Electron
+ * leaves that to the app), and it was hidden entirely in packaged builds. Detached, so the
+ * page layout (sidebar, split view) is never disturbed.
+ */
+function toggleDevTools(): void {
+  const contents =
+    getActiveTabWebContents() ?? allWebContents.getFocusedWebContents();
+  if (!contents || contents.isDestroyed()) return;
+  if (contents.isDevToolsOpened()) contents.closeDevTools();
+  else contents.openDevTools({ mode: "detach" });
 }
 
 /** View → Split View. Items no-op when there is nothing to split / no split on screen. */
@@ -388,12 +406,12 @@ export function installAppMenu(): void {
         { type: "separator" },
         splitViewMenu(),
         { type: "separator" },
-        ...(app.isPackaged
-          ? []
-          : [
-              { role: "toggleDevTools" } as const,
-              { type: "separator" } as const,
-            ]),
+        {
+          label: "Toggle Developer Tools",
+          accelerator: "CmdOrCtrl+Shift+I",
+          click: () => toggleDevTools(),
+        },
+        { type: "separator" },
         { role: "togglefullscreen" },
       ],
     },
