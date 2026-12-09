@@ -13,7 +13,10 @@
 //      (the mild local-network pill), never a lock. An https:// load of a LAN device that only
 //      speaks http fails with ERR_SSL_PROTOCOL_ERROR: the error page shows no lock and offers
 //      "Continue to http://<host>". A typed bare public host tries https first and offers
-//      Continue to HTTP when that fails.
+//      Continue to HTTP when that fails. An explicit https:// public load (typed in full,
+//      clicked, bookmarked) gets no such interstitial, so its error page offers Continue to
+//      HTTP itself (TLS failures and friends, never certificate errors); with HTTPS-only mode
+//      on, continuing remembers a per-host exception so the http:// load isn't upgraded back.
 // Runs the production build: `bun run build && bun run test:electron-certificates`
 // (headless Linux: `xvfb-run -a electron --no-sandbox scripts/electron-certificates-smoke.cjs`).
 // Set SURFFISH_SMOKE_SCREENSHOTS=<dir> to save screenshots.
@@ -914,6 +917,102 @@ async function run() {
     /^omnibox-insecure-pill$/,
     "internet http keeps the regular Not secure pill",
   );
+
+  smoke.step(
+    "explicit https public host: the error page offers Continue to HTTP",
+  );
+  const explicitHttpsUrl = "https://public-http.surffish.test/explicit";
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(explicitHttpsUrl)})`,
+  );
+  const explicitState = await waitFor(async () => {
+    const current = await state();
+    return current.loadError && !current.loading ? current : null;
+  }, "the explicit https failure");
+  assert.equal(explicitState.loadError.name, "ERR_SSL_PROTOCOL_ERROR");
+  assert.equal(explicitState.loadError.fullPage, true);
+  const explicitPage = await waitFor(
+    () =>
+      evaluate(
+        content,
+        `(() => { const el = document.querySelector('.tab-interstitial.is-load-error.is-secure-connection'); return el ? { text: el.textContent, fallback: el.querySelector('button.http-fallback')?.textContent ?? null } : null })()`,
+      ),
+    "the secure-connection error page for the explicit https load",
+  );
+  assert.match(explicitPage.text, /Couldn’t connect securely/);
+  assert.match(explicitPage.text, /only serves plain HTTP/);
+  assert.equal(
+    explicitPage.fallback,
+    "Continue to http://public-http.surffish.test",
+  );
+  assert.equal(
+    await evaluate(
+      content,
+      'Boolean(document.querySelector(".tab-interstitial.is-https"))',
+    ),
+    false,
+    "an explicit https load gets the error page, not the HTTPS-unavailable notice",
+  );
+  await windowShot("explicit-https-continue-to-http.png");
+  lanRequests.length = 0;
+  await evaluate(
+    content,
+    'document.querySelector(".tab-interstitial button.http-fallback").click()',
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return (
+      current.url === "http://public-http.surffish.test/explicit" &&
+      !current.loading &&
+      current.error === null
+    );
+  }, "Continue to HTTP for the explicit https load");
+  assert.ok(lanRequests.includes("public-http.surffish.test /explicit"));
+
+  smoke.step(
+    "explicit https public host with HTTPS-only on: Continue remembers the exception",
+  );
+  await evaluate(toolbar, "window.api.browser.safety.httpsOnly.set(true)");
+  const explicitSecondUrl = "https://public-http.surffish.test/again";
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(explicitSecondUrl)})`,
+  );
+  await waitFor(
+    () =>
+      evaluate(
+        content,
+        'Boolean(document.querySelector(".tab-interstitial.is-load-error.is-secure-connection button.http-fallback"))',
+      ),
+    "the error page with Continue to HTTP (HTTPS-only on)",
+  );
+  await evaluate(
+    content,
+    'document.querySelector(".tab-interstitial button.http-fallback").click()',
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return (
+      current.url === "http://public-http.surffish.test/again" &&
+      !current.loading &&
+      current.error === null
+    );
+  }, "the http load to stay http under HTTPS-only mode");
+  const httpsOnlyState = await evaluate(
+    toolbar,
+    "window.api.browser.safety.httpsOnly.get()",
+  );
+  assert.equal(httpsOnlyState.enabled, true);
+  assert.ok(
+    httpsOnlyState.exceptions.includes("public-http.surffish.test"),
+    "continuing under HTTPS-only mode remembered the host exception",
+  );
+  await evaluate(
+    toolbar,
+    'window.api.browser.safety.httpsOnly.removeException("public-http.surffish.test")',
+  );
+  await evaluate(toolbar, "window.api.browser.safety.httpsOnly.set(false)");
 
   console.log("Certificates smoke passed.");
 }

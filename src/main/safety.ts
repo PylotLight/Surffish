@@ -7,6 +7,7 @@ import {
   setSpellcheckSettings,
 } from "./spellcheck-settings";
 import {
+  addHttpsOnlyException,
   continueToHttp,
   getHttpsOnlyState,
   initializeHttpsOnly,
@@ -103,6 +104,9 @@ export function registerSafetyIpc(): void {
   );
   handle("browser:https-only:get", () => getHttpsOnlyState());
   handle("browser:https-only:set", (enabled) => setHttpsOnlyEnabled(enabled));
+  handle("browser:https-only:add-exception", (host) =>
+    addHttpsOnlyException(host),
+  );
   handle("browser:https-only:remove-exception", (host) =>
     removeHttpsOnlyException(host),
   );

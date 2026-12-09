@@ -123,12 +123,17 @@ const UPGRADE_FAILURES = new Set([
   "ERR_BAD_SSL_CLIENT_AUTH_CERT",
 ]);
 
-/** Network errors (net::ERR_* names, or bare names) that mean the https:// version of a site doesn't work. */
-export function isHttpsUpgradeFailure(error: string): boolean {
-  const name = error
+/** The bare `ERR_…` name in `error` ("net::ERR_SSL_PROTOCOL_ERROR (-107)" → "ERR_SSL_PROTOCOL_ERROR"). */
+function bareErrorName(error: string): string {
+  return error
     .trim()
     .replace(/^net::/, "")
     .replace(/\s*\(-?\d+\)$/, "");
+}
+
+/** Network errors (net::ERR_* names, or bare names) that mean the https:// version of a site doesn't work. */
+export function isHttpsUpgradeFailure(error: string): boolean {
+  const name = bareErrorName(error);
   return (
     name.startsWith("ERR_CERT_") ||
     name.startsWith("ERR_SSL_") ||
@@ -174,8 +179,8 @@ export function pageTransportSecurity(url: string): PageTransportSecurity {
 /**
  * "Continue to http://…" for a failed https:// load of a local-network host (router, NAS, printer):
  * the http:// URL to offer, or null. Offered for TLS/certificate failures and refused/dropped
- * connections (a device that only listens on port 80), never for public hosts, where a failing
- * https site must not be quietly downgraded.
+ * connections (a device that only listens on port 80), never for public hosts (a failing https
+ * site must not be quietly downgraded: publicHttpFallbackUrl is for an explicit click there).
  */
 export function localHttpFallbackUrl(
   failedUrl: string,
@@ -197,6 +202,37 @@ export function localHttpFallbackUrl(
     return null;
   // An explicit non-default https port (":8443") has no http twin to guess at.
   if (parsed.port !== "") return null;
+  return httpFallbackUrl(failedUrl);
+}
+
+/**
+ * The http:// URL to offer after a failed https:// load of a public host, or null. Explicit
+ * https:// navigations (typed in full, clicked, bookmarked) never got the typed-host or
+ * HTTPS-only upgrade interstitial, so their error page offers this instead; the click is the
+ * consent, with the warning shown next to it. Certificate failures are excluded: "Proceed"
+ * keeps the page on HTTPS with its (bad) certificate, which the HTTP downgrade would throw
+ * away. Local hosts are excluded too: localHttpFallbackUrl owns them.
+ */
+export function publicHttpFallbackUrl(
+  failedUrl: string,
+  error: string | null | undefined,
+): string | null {
+  if (!error || !isHttpsUpgradeFailure(error)) return null;
+  if (bareErrorName(error).startsWith("ERR_CERT_")) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(failedUrl);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.port !== "" ||
+    isLocalOrPrivateHost(parsed.hostname)
+  )
+    return null;
   return httpFallbackUrl(failedUrl);
 }
 

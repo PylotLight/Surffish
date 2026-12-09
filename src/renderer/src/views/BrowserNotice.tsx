@@ -7,7 +7,10 @@ import {
   describeCertificateError,
   type SiteCertificateInfo,
 } from "../../../shared/certificates";
-import { localHttpFallbackUrl } from "../../../shared/https-only";
+import {
+  localHttpFallbackUrl,
+  publicHttpFallbackUrl,
+} from "../../../shared/https-only";
 import { CertificateViewer } from "./lazy-views";
 import "./BrowserNotice.css";
 import "./Safety.css";
@@ -270,7 +273,34 @@ function GenericLoadErrorPage({
   const [routing, setRouting] = useState(false);
   const offerDirect =
     copy.kind === "proxy" && loadError.viaProxy && host !== "";
-  const httpFallback = localHttpFallbackUrl(loadError.url, loadError.name);
+  const localFallback = localHttpFallbackUrl(loadError.url, loadError.name);
+  const httpFallback =
+    localFallback ?? publicHttpFallbackUrl(loadError.url, loadError.name);
+  const [continuing, setContinuing] = useState(false);
+  const continueOverHttp = (): void => {
+    if (!httpFallback) return;
+    // A public host's http:// load would be upgraded straight back to the failing https://
+    // while HTTPS-only mode is on, so remember the exception first (as the HTTPS-unavailable
+    // interstitial does). Local hosts are never upgraded.
+    if (localFallback || !host) {
+      continueToHttp(httpFallback);
+      return;
+    }
+    if (continuing) return;
+    setContinuing(true);
+    void (async () => {
+      try {
+        const httpsOnly = await window.api.browser.safety.httpsOnly.get();
+        if (httpsOnly.enabled)
+          await window.api.browser.safety.httpsOnly.addException(host);
+      } catch {
+        // Couldn't check the mode: load the http:// page anyway.
+      }
+      continueToHttp(httpFallback);
+    })()
+      .catch(() => undefined)
+      .finally(() => setContinuing(false));
+  };
   return (
     <section
       className={`tab-interstitial is-load-error is-${copy.kind}`}
@@ -281,8 +311,11 @@ function GenericLoadErrorPage({
         {copy.kind === "proxy" ? TUNNEL_ICON : GLOBE_ICON}
         <h1>{copy.title}</h1>
         <p>{copy.detail}</p>
-        {httpFallback && (
+        {localFallback && (
           <p className="tab-interstitial-hint">{`${host} is on your local network. Devices like routers, NAS boxes and printers often only serve plain HTTP.`}</p>
+        )}
+        {httpFallback && !localFallback && (
+          <p className="tab-interstitial-hint">{`${host} couldn’t be reached over HTTPS (the secure connection failed before anything loaded). If it only serves plain HTTP, continuing loads it unencrypted: anyone on the network path can read or change it.`}</p>
         )}
         {copy.codeLabel && <code>{copy.codeLabel}</code>}
         {routeError && (
@@ -326,8 +359,9 @@ function GenericLoadErrorPage({
             <button
               className="settings-action primary http-fallback"
               type="button"
+              disabled={continuing}
               title={`Load ${httpFallback} over plain HTTP (not encrypted)`}
-              onClick={() => continueToHttp(httpFallback)}
+              onClick={continueOverHttp}
             >
               {httpFallbackLabel(httpFallback)}
             </button>

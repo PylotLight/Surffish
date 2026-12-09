@@ -8,6 +8,7 @@ import {
   isLocalOrPrivateHost,
   localHttpFallbackUrl,
   mergeFeatureList,
+  publicHttpFallbackUrl,
   normalizeHttpsExceptions,
   pageTransportSecurity,
 } from "./https-only.ts";
@@ -152,6 +153,71 @@ describe("localHttpFallbackUrl", () => {
       localHttpFallbackUrl("https://192.168.1.10/", "ERR_NAME_NOT_RESOLVED"),
     ).toBeNull();
     expect(localHttpFallbackUrl("https://192.168.1.10/", null)).toBeNull();
+  });
+});
+
+describe("publicHttpFallbackUrl", () => {
+  test("offers http for a public host whose https failed (TLS, refused, reset)", () => {
+    expect(
+      publicHttpFallbackUrl(
+        "https://appnetica.com/games/noita",
+        "ERR_SSL_PROTOCOL_ERROR",
+      ),
+    ).toBe("http://appnetica.com/games/noita");
+    expect(
+      publicHttpFallbackUrl(
+        "https://example.com/a?b=1#c",
+        "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
+      ),
+    ).toBe("http://example.com/a?b=1#c");
+    expect(
+      publicHttpFallbackUrl(
+        "https://example.com/",
+        "ERR_CONNECTION_REFUSED (-102)",
+      ),
+    ).toBe("http://example.com/");
+    expect(
+      publicHttpFallbackUrl("https://example.com/", "ERR_CONNECTION_RESET"),
+    ).toBe("http://example.com/");
+  });
+  test("never for certificate failures (Proceed over HTTPS is the way past those)", () => {
+    expect(
+      publicHttpFallbackUrl(
+        "https://example.com/",
+        "ERR_CERT_AUTHORITY_INVALID",
+      ),
+    ).toBeNull();
+    expect(
+      publicHttpFallbackUrl(
+        "https://example.com/",
+        "net::ERR_CERT_DATE_INVALID (-201)",
+      ),
+    ).toBeNull();
+  });
+  test("never for local hosts, explicit ports, credentials, http pages or unrelated errors", () => {
+    for (const url of [
+      "https://192.168.1.10/",
+      "https://nas.local/",
+      "https://localhost/",
+      "https://example.com:8443/",
+      "https://user:pass@example.com/",
+      "http://example.com/",
+    ]) {
+      expect(
+        publicHttpFallbackUrl(url, "ERR_SSL_PROTOCOL_ERROR"),
+        url,
+      ).toBeNull();
+    }
+    expect(
+      publicHttpFallbackUrl("https://example.com/", "ERR_NAME_NOT_RESOLVED"),
+    ).toBeNull();
+    expect(
+      publicHttpFallbackUrl("https://example.com/", "ERR_BLOCKED_BY_CLIENT"),
+    ).toBeNull();
+    expect(publicHttpFallbackUrl("https://example.com/", null)).toBeNull();
+    expect(
+      publicHttpFallbackUrl("not a url", "ERR_SSL_PROTOCOL_ERROR"),
+    ).toBeNull();
   });
 });
 

@@ -184,6 +184,13 @@ export function setHttpsOnlyEnabled(enabled: unknown): HttpsOnlyState {
   return getHttpsOnlyState();
 }
 
+/** Remember a host the user chose to load over HTTP (the load-error page's Continue): upgrades skip it. */
+export function addHttpsOnlyException(host: unknown): HttpsOnlyState {
+  if (typeof host !== "string") return getHttpsOnlyState();
+  setState({ ...state, exceptions: [...state.exceptions, host] }, true);
+  return getHttpsOnlyState();
+}
+
 export function removeHttpsOnlyException(host: unknown): HttpsOnlyState {
   if (typeof host !== "string") return getHttpsOnlyState();
   setState(
