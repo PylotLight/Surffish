@@ -637,6 +637,7 @@ test("normalizes clock time zones, removes invalid world clocks, and bounds disp
     temperatureUnit: "fahrenheit",
     iconSize: 999,
     linksPerRow: 1,
+    showFrequentSites: false,
     backgroundDim: -12,
     backgroundBlur: 6.4,
     iconVerticalPosition: 999,
@@ -653,6 +654,8 @@ test("normalizes clock time zones, removes invalid world clocks, and bounds disp
   assert.equal(preferences.temperatureUnit, "fahrenheit");
   assert.equal(preferences.iconSize, 52);
   assert.equal(preferences.linksPerRow, 3);
+  assert.equal(preferences.showFrequentSites, false);
+  assert.equal(parseNewTabPreferences({}).showFrequentSites, true);
   assert.equal(preferences.backgroundDim, 0);
   assert.equal(preferences.backgroundBlur, 6);
   assert.equal(preferences.iconVerticalPosition, 100);

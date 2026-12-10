@@ -84,6 +84,7 @@ export const DEFAULT_NEW_TAB_PREFERENCES: NewTabPreferences = {
   iconSize: 30,
   linksPerRow: 8,
   showLinkLabels: false,
+  showFrequentSites: true,
   backgroundDim: 34,
   backgroundBlur: 0,
   iconVerticalPosition: 69,
@@ -359,6 +360,10 @@ export function parseNewTabPreferences(value: unknown): NewTabPreferences {
       typeof record.showLinkLabels === "boolean"
         ? record.showLinkLabels
         : DEFAULT_NEW_TAB_PREFERENCES.showLinkLabels,
+    showFrequentSites:
+      typeof record.showFrequentSites === "boolean"
+        ? record.showFrequentSites
+        : DEFAULT_NEW_TAB_PREFERENCES.showFrequentSites,
     backgroundDim: boundedNumber(
       record.backgroundDim,
       DEFAULT_NEW_TAB_PREFERENCES.backgroundDim,

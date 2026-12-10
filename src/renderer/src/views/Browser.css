@@ -2660,6 +2660,65 @@
   background: transparent;
   box-shadow: none;
 }
+.new-tab-add-site {
+  display: flex;
+  justify-content: center;
+}
+.new-tab-add-site-button {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.25);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.78);
+  cursor: pointer;
+}
+.new-tab-add-site-button:hover,
+.new-tab-add-site-button:focus-visible {
+  background: rgba(0, 0, 0, 0.45);
+  outline: 0;
+}
+.new-tab-add-site-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.new-tab-add-site-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 10px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.78);
+}
+.new-tab-add-site-form input {
+  width: 180px;
+  max-width: 70vw;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 7px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+}
+.new-tab-add-site-form .settings-action {
+  min-height: 30px;
+  font-size: 11px;
+}
+.new-tab-add-error {
+  flex-basis: 100%;
+  color: #ffb4a8;
+  font-size: 11px;
+  text-align: center;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.78);
+}
 .new-tab-world-clock-editor {
   display: grid;
   grid-template-columns: minmax(65px, 0.7fr) minmax(100px, 1.3fr) auto;

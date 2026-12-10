@@ -123,6 +123,8 @@ export interface NewTabPreferences {
   iconSize: number;
   linksPerRow: number;
   showLinkLabels: boolean;
+  /** The derived "Most visited" group; pinned Favourites show either way. */
+  showFrequentSites: boolean;
   backgroundDim: number;
   backgroundBlur: number;
   /**

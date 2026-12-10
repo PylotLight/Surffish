@@ -336,6 +336,20 @@ export default function NewTabSettingsFields({
             aria-label="Show site names under icons"
           />
         </SettingsRow>
+        <SettingsRow
+          label="Show most visited"
+          hint="Sites derived from history. Pinned favourites always show; right-click a most-visited tile on the New Tab to pin it."
+        >
+          <input
+            type="checkbox"
+            className="settings-switch"
+            checked={preferences.showFrequentSites}
+            onChange={(event) =>
+              onPatch({ showFrequentSites: event.target.checked })
+            }
+            aria-label="Show most visited sites on the New Tab"
+          />
+        </SettingsRow>
         <SettingsSlider
           label="Icon size"
           value={preferences.iconSize}

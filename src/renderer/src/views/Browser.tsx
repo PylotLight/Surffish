@@ -76,7 +76,13 @@ import {
   dispatchBrambleToolbarAction,
   resolveBrambleToolbarAction,
 } from "../../../shared/bramble-toolbar";
-import { buildFrequentSites } from "../../../shared/quick-links";
+import {
+  buildFavouriteQuickLinks,
+  buildFrequentSites,
+  customPinnedSite,
+  quickLinkTargetUrl,
+  type QuickLinkSite,
+} from "../../../shared/quick-links";
 import {
   getQuickLinkBackgroundIndex,
   nextQuickLinkBackgroundIndex,
@@ -100,10 +106,6 @@ import {
   type SidebarMode,
   type BrowserSurface,
 } from "./browser/chrome-helpers";
-import {
-  toQuickLinkSite,
-  type QuickLinkSite,
-} from "../../../shared/quick-links";
 import {
   NewTabSiteIcon,
   HighlightedText,
@@ -663,6 +665,11 @@ export default function Browser({
   const newTabLocalEditAtRef = useRef(-Infinity);
   const newTabSaveTimerRef = useRef(0);
   const [newTabCustomizeOpen, setNewTabCustomizeOpen] = useState(false);
+  // "Add a site" on the New Tab: pin a typed host/URL as a favourite without leaving the page.
+  const [newTabAddOpen, setNewTabAddOpen] = useState(false);
+  const [newTabAddSite, setNewTabAddSite] = useState("");
+  const [newTabAddName, setNewTabAddName] = useState("");
+  const [newTabAddError, setNewTabAddError] = useState("");
   /** Bumped when a weather API key changes, so the reading reloads at once. */
   const [newTabWeatherKeyVersion, setNewTabWeatherKeyVersion] = useState(0);
   /** Provider + model + place of the reading on screen (see the weather effect). */
@@ -937,15 +944,15 @@ export default function Browser({
     [suggestionsActive, addressQuery, searchKeywordEngines],
   );
   const favoriteSites = useMemo(
-    () =>
-      pinnedSites
-        .map(toQuickLinkSite)
-        .filter((site): site is QuickLinkSite => site !== null),
+    () => buildFavouriteQuickLinks(pinnedSites),
     [pinnedSites],
   );
   const frequentlyVisitedSites = useMemo(
-    () => buildFrequentSites(history, pinnedSites),
-    [history, pinnedSites],
+    () =>
+      newTabPreferences.showFrequentSites === false
+        ? []
+        : buildFrequentSites(history, pinnedSites),
+    [history, pinnedSites, newTabPreferences.showFrequentSites],
   );
   const newTabSites = useMemo(
     () => [...favoriteSites, ...frequentlyVisitedSites],
@@ -1673,6 +1680,57 @@ export default function Browser({
     setSidebarMode("tabs");
     setSuggestionsOpen(false);
     await window.api.browser.navigate(site.url, searchEngine);
+  }
+
+  /** Pin a New Tab tile (typed in, or right-clicked from Most visited) as the next favourite. */
+  async function pinNewTabSite(site: PinnedSite): Promise<boolean> {
+    if (pinnedSites.length >= MAX_PINNED_SITES) {
+      setNewTabAddError(
+        `Favourites is full (${MAX_PINNED_SITES} sites). Right-click a favourite tile to remove one first.`,
+      );
+      setNewTabAddOpen(true);
+      return false;
+    }
+    const target = quickLinkTargetUrl(site.url);
+    if (!target) return false;
+    if (favoriteSites.some((existing) => existing.url === target)) {
+      setNewTabAddError("That site is already pinned.");
+      setNewTabAddOpen(true);
+      return false;
+    }
+    await savePinnedSites([
+      ...pinnedSites,
+      {
+        title: site.title,
+        url: target,
+        ...(site.faviconUrl ? { faviconUrl: site.faviconUrl } : {}),
+      },
+    ]);
+    return true;
+  }
+
+  /** Remove every favourite behind a tile (deep pages on one host are one tile). */
+  async function removeNewTabSite(site: QuickLinkSite): Promise<void> {
+    await savePinnedSites(
+      pinnedSites.filter(
+        (pinned) => quickLinkTargetUrl(pinned.url) !== site.url,
+      ),
+    );
+  }
+
+  async function submitNewTabAddSite(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    const site = customPinnedSite(newTabAddSite, newTabAddName);
+    if (!site) {
+      setNewTabAddError("Enter a site like github.com or a full URL.");
+      return;
+    }
+    if (await pinNewTabSite(site)) {
+      setNewTabAddSite("");
+      setNewTabAddName("");
+      setNewTabAddError("");
+      setNewTabAddOpen(false);
+    }
   }
 
   /**
@@ -3756,11 +3814,53 @@ export default function Browser({
                       } as React.CSSProperties
                     }
                   >
-                    {(
-                      browser.private
-                        ? favoriteSites.length > 0
-                        : newTabSites.length > 0
-                    ) ? (
+                    {browser.private ? (
+                      favoriteSites.length > 0 && (
+                        <div
+                          className="new-tab-link-groups"
+                          style={
+                            {
+                              "--new-tab-icon-size": `${newTabPreferences.iconSize}px`,
+                              "--new-tab-links-per-row":
+                                newTabPreferences.linksPerRow,
+                            } as React.CSSProperties
+                          }
+                        >
+                          {favoriteSites.length > 0 && (
+                            <section
+                              className="new-tab-link-group"
+                              aria-label="Favourite sites"
+                            >
+                              <div
+                                className="new-tab-icon-grid"
+                                role="group"
+                                aria-label="Favourite sites"
+                              >
+                                {favoriteSites.map((site) => (
+                                  <NewTabSiteIcon
+                                    key={site.url}
+                                    site={site}
+                                    faviconUrl={
+                                      cachedSiteIcons[site.origin] ??
+                                      tabs.find(
+                                        (tab) =>
+                                          httpOrigin(tab.url) === site.origin,
+                                      )?.faviconUrl
+                                    }
+                                    showLabel={newTabPreferences.showLinkLabels}
+                                    iconSize={newTabPreferences.iconSize}
+                                    onOpen={() => void navigateTo(site.url)}
+                                  />
+                                ))}
+                              </div>
+                              <span className="new-tab-group-label">
+                                Favourites
+                              </span>
+                            </section>
+                          )}
+                        </div>
+                      )
+                    ) : (
                       <div
                         className="new-tab-link-groups"
                         style={
@@ -3771,6 +3871,113 @@ export default function Browser({
                           } as React.CSSProperties
                         }
                       >
+                        {favoriteSites.length > 0 && (
+                          <section
+                            className="new-tab-link-group"
+                            aria-label="Favourite sites"
+                          >
+                            <div
+                              className="new-tab-icon-grid"
+                              role="group"
+                              aria-label="Favourite sites"
+                            >
+                              {favoriteSites.map((site) => (
+                                <NewTabSiteIcon
+                                  key={site.url}
+                                  site={site}
+                                  faviconUrl={
+                                    cachedSiteIcons[site.origin] ??
+                                    tabs.find(
+                                      (tab) =>
+                                        httpOrigin(tab.url) === site.origin,
+                                    )?.faviconUrl
+                                  }
+                                  showLabel={newTabPreferences.showLinkLabels}
+                                  iconSize={newTabPreferences.iconSize}
+                                  onOpen={() => void navigateTo(site.url)}
+                                  onRemove={() => void removeNewTabSite(site)}
+                                />
+                              ))}
+                            </div>
+                            <span className="new-tab-group-label">
+                              Favourites
+                            </span>
+                          </section>
+                        )}
+                        <div className="new-tab-add-site">
+                          {newTabAddOpen ? (
+                            <form
+                              className="new-tab-add-site-form"
+                              onSubmit={(event) =>
+                                void submitNewTabAddSite(event)
+                              }
+                            >
+                              <label>
+                                <span>Site</span>
+                                <input
+                                  autoFocus
+                                  type="text"
+                                  value={newTabAddSite}
+                                  placeholder="github.com or a URL"
+                                  spellCheck={false}
+                                  aria-label="Site to pin on the New Tab"
+                                  onChange={(event) =>
+                                    setNewTabAddSite(event.target.value)
+                                  }
+                                />
+                              </label>
+                              <label>
+                                <span>Name (optional)</span>
+                                <input
+                                  type="text"
+                                  value={newTabAddName}
+                                  placeholder="Shown under the icon"
+                                  spellCheck={false}
+                                  aria-label="Name for the pinned site"
+                                  onChange={(event) =>
+                                    setNewTabAddName(event.target.value)
+                                  }
+                                />
+                              </label>
+                              <button
+                                type="submit"
+                                className="settings-action primary"
+                              >
+                                Add site
+                              </button>
+                              <button
+                                type="button"
+                                className="settings-action secondary"
+                                onClick={() => {
+                                  setNewTabAddOpen(false);
+                                  setNewTabAddError("");
+                                }}
+                              >
+                                Cancel
+                              </button>
+                              {newTabAddError && (
+                                <span
+                                  className="new-tab-add-error"
+                                  role="alert"
+                                >
+                                  {newTabAddError}
+                                </span>
+                              )}
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              className="new-tab-add-site-button"
+                              aria-label="Add a site to the New Tab"
+                              onClick={() => {
+                                setNewTabAddError("");
+                                setNewTabAddOpen(true);
+                              }}
+                            >
+                              + Add a site
+                            </button>
+                          )}
+                        </div>
                         {!browser.private &&
                           frequentlyVisitedSites.length > 0 && (
                             <section
@@ -3796,6 +4003,7 @@ export default function Browser({
                                     showLabel={newTabPreferences.showLinkLabels}
                                     iconSize={newTabPreferences.iconSize}
                                     onOpen={() => void navigateTo(site.url)}
+                                    onPin={() => void pinNewTabSite(site)}
                                   />
                                 ))}
                               </div>
@@ -3804,45 +4012,13 @@ export default function Browser({
                               </span>
                             </section>
                           )}
-                        {favoriteSites.length > 0 && (
-                          <section
-                            className="new-tab-link-group"
-                            aria-label="Favourite sites"
-                          >
-                            <div
-                              className="new-tab-icon-grid"
-                              role="group"
-                              aria-label="Favourite sites"
-                            >
-                              {favoriteSites.map((site) => (
-                                <NewTabSiteIcon
-                                  key={site.url}
-                                  site={site}
-                                  faviconUrl={
-                                    cachedSiteIcons[site.origin] ??
-                                    tabs.find(
-                                      (tab) =>
-                                        httpOrigin(tab.url) === site.origin,
-                                    )?.faviconUrl
-                                  }
-                                  showLabel={newTabPreferences.showLinkLabels}
-                                  iconSize={newTabPreferences.iconSize}
-                                  onOpen={() => void navigateTo(site.url)}
-                                />
-                              ))}
-                            </div>
-                            <span className="new-tab-group-label">
-                              Favourites
-                            </span>
-                          </section>
-                        )}
+                        {favoriteSites.length === 0 &&
+                          frequentlyVisitedSites.length === 0 && (
+                            <p className="new-tab-empty">
+                              Pin a site to add its icon here.
+                            </p>
+                          )}
                       </div>
-                    ) : (
-                      !browser.private && (
-                        <p className="new-tab-empty">
-                          Pin a site from the address bar to add its icon here.
-                        </p>
-                      )
                     )}
                   </div>
                   <span

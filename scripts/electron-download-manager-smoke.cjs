@@ -419,6 +419,64 @@ async function seedNewTabDemo(siteBases) {
   await clickSelector('[aria-label="Show next background"]');
   await delay(900);
   await captureScreenshot("new-tab-photo-rotation.png");
+  // Custom pins from the New Tab itself: a typed deep URL collapses to its host
+  // root, a maps URL keeps its exact page, right-click pins a most-visited
+  // tile, and right-click removes a favourite tile.
+  const pinnedUrls = () =>
+    evaluateIn(
+      rendererViews.content,
+      "window.api.browser.pinnedSites.get().then((pins) => pins.map((pin) => pin.url))",
+    );
+  const setNewTabInput = (label, value) =>
+    evaluateIn(
+      rendererViews.content,
+      `(() => { const input = document.querySelector('[aria-label="${label}"]'); if (!input) return false; Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event("input", { bubbles: true })); return input.value })()`,
+    );
+  async function submitNewTabAdd(site, name, expectedUrl) {
+    await evaluateIn(
+      rendererViews.content,
+      'document.querySelector(".new-tab-add-site-button")?.click()',
+    );
+    assert.equal(
+      await setNewTabInput("Site to pin on the New Tab", site),
+      site,
+    );
+    if (name)
+      assert.equal(
+        await setNewTabInput("Name for the pinned site", name),
+        name,
+      );
+    await evaluateIn(
+      rendererViews.content,
+      'document.querySelector(".new-tab-add-site-form button[type=submit]")?.click()',
+    );
+    await waitFor(
+      async () => ((await pinnedUrls()) ?? []).includes(expectedUrl),
+      `custom pin ${expectedUrl}`,
+    );
+  }
+  await submitNewTabAdd(
+    `${siteBases[2]}/deep/nested?x=1`,
+    "Gamma pinned",
+    `${siteBases[2]}/`,
+  );
+  const mapsPlace = "https://www.google.com/maps/place/Cafe";
+  await submitNewTabAdd(mapsPlace, "Cafe maps", mapsPlace);
+  const rightClickTile = (urlPart) =>
+    evaluateIn(
+      rendererViews.content,
+      `(() => { const tile = [...document.querySelectorAll(".new-tab-icon-tile")].find((candidate) => candidate.title.includes(${JSON.stringify(urlPart)})); if (!tile) return false; tile.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); return true })()`,
+    );
+  assert.equal(await rightClickTile(siteBases[3]), true);
+  await waitFor(
+    async () => ((await pinnedUrls()) ?? []).includes(`${siteBases[3]}/`),
+    "a most-visited tile pinned by right-click",
+  );
+  assert.equal(await rightClickTile(mapsPlace), true);
+  await waitFor(
+    async () => !((await pinnedUrls()) ?? []).includes(mapsPlace),
+    "a favourite tile removed by right-click",
+  );
   assert.equal(
     await evaluate(
       '(() => { const layout = document.querySelector(".browser-layout"); if (!layout) return false; layout.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 5, clientY: 200 })); return true; })()',

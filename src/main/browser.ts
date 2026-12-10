@@ -250,8 +250,8 @@ import {
 import { handleCommandPaletteShortcut } from "./command-palette";
 import { getCustomSearchEngines, resolveAddressInput } from "./search-keywords";
 import {
+  buildFavouriteQuickLinks,
   buildFrequentSites,
-  toQuickLinkSite,
   type QuickLinkSite,
 } from "../shared/quick-links";
 import { noteLinkHover } from "./preconnect";
@@ -3980,10 +3980,10 @@ setMiniWindowHost({
     // The New Tab page's lists (Browser.tsx): favourites in order, then frequently visited.
     const favourites = getFavouriteSites();
     const sites: QuickLinkSite[] = [
-      ...favourites
-        .map(toQuickLinkSite)
-        .filter((site): site is QuickLinkSite => site !== null),
-      ...buildFrequentSites(getBrowsingHistory(), favourites),
+      ...buildFavouriteQuickLinks(favourites),
+      ...(getBrowserNewTabPreferences().showFrequentSites === false
+        ? []
+        : buildFrequentSites(getBrowsingHistory(), favourites)),
     ];
     const icons = getBrowserSiteFaviconCache(sites.map((site) => site.origin));
     return sites.map((site) => ({

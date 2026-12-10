@@ -14,12 +14,18 @@ export function NewTabSiteIcon({
   showLabel,
   iconSize,
   onOpen,
+  onPin,
+  onRemove,
 }: {
   site: QuickLinkSite;
   faviconUrl?: string | null;
   showLabel: boolean;
   iconSize: number;
   onOpen: () => void;
+  /** Right-click pins a derived (most-visited) tile so it sticks as a favourite. */
+  onPin?: () => void;
+  /** Right-click removes a favourite tile (its bookmark leaves Favourites). */
+  onRemove?: () => void;
 }): React.JSX.Element {
   const fallbackFaviconUrl = `${site.origin}/favicon.ico`;
   const preferredFaviconUrl =
@@ -31,13 +37,28 @@ export function NewTabSiteIcon({
     setIconSource(preferredFaviconUrl);
   }, [preferredFaviconUrl]);
   const hostname = new URL(site.origin).hostname.replace(/^www\./i, "");
+  const tileAction = onPin ?? onRemove;
   return (
     <button
       className={`new-tab-icon-tile${showLabel ? " has-label" : ""}`}
       style={{ width: iconSize, minHeight: iconSize }}
       type="button"
       onClick={onOpen}
-      title={`Open ${site.title} · ${site.url}`}
+      onContextMenu={
+        tileAction
+          ? (event) => {
+              event.preventDefault();
+              tileAction();
+            }
+          : undefined
+      }
+      title={`Open ${site.title} · ${site.url}${
+        onPin
+          ? " (right-click to pin)"
+          : onRemove
+            ? " (right-click to remove)"
+            : ""
+      }`}
       aria-label={`Open ${site.title}, ${hostname}`}
     >
       <span className="new-tab-site-icon" aria-hidden="true">
