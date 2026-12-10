@@ -137,6 +137,9 @@ jobs:
           FROM_TAG: ${{ inputs.from_tag }}
           # only release.ts's own curl calls use it (named so electron-builder can't pick it up to publish)
           SURFFISH_GH_TOKEN: ${{ github.token }}
+          # pushes the rendered cask to PylotLight/homebrew-tap (scripts/update-tap.ts);
+          # scoped to that repo, since the workflow token can't write to another repo
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           WORKFLOW_TOKEN: ${{ github.token }}
         run: |
           unset GH_TOKEN GITHUB_TOKEN

@@ -19,7 +19,7 @@ It works out the next version from the latest `vX.Y.Z` tag and `package.json` (w
 2. Bumps `package.json` and commits `chore: release vX.Y.Z` locally.
 3. Runs `bun install`, typecheck and tests (`--skip-checks` skips those two), then `dist:mac`, then `unzip -tq`, then the SHA-256.
 4. Asks before publishing (`--yes` skips the prompt). If you say no or anything fails, it undoes the bump commit.
-5. Pushes main, pushes an annotated `vX.Y.Z` tag, creates the GitHub release with only the zip (REST calls via `curl --proxy "$SURFFISH_GH_PROXY"` with `SURFFISH_GH_TOKEN`/`GITHUB_TOKEN` when `SURFFISH_GH_PROXY` is set, which the release workflow uses on the Mac runner; otherwise through your fish `ghp` function, or plain gh with `SURFFISH_GH=gh`), and renders, commits and pushes `Casks/surffish.rb`. Its git fetch/ls-remote/pushes also go through `SURFFISH_GH_PROXY` when it's set (`git -c http.https://github.com/.proxy=…`, socks5h works).
+5. Pushes main, pushes an annotated `vX.Y.Z` tag, creates the GitHub release with only the zip (REST calls via `curl --proxy "$SURFFISH_GH_PROXY"` with `SURFFISH_GH_TOKEN`/`GITHUB_TOKEN` when `SURFFISH_GH_PROXY` is set, which the release workflow uses on the Mac runner; otherwise through your fish `ghp` function, or plain gh with `SURFFISH_GH=gh`), and updates the Cask in the shared tap (`PylotLight/homebrew-tap`) via `scripts/update-tap.ts` using `HOMEBREW_TAP_TOKEN`. Its git fetch/ls-remote/pushes also go through `SURFFISH_GH_PROXY` when it's set (`git -c http.https://github.com/.proxy=…`, socks5h works).
 
 The manual steps below are what it automates.
 
@@ -103,24 +103,23 @@ The exe is unsigned: SmartScreen shows "Windows protected your PC", click **More
 
 ## Future manual release and Cask update
 
-`bun run release` does all of this. To do it by hand: for a future version, publish only `Surffish-<version>-mac-arm64.zip` as the macOS release asset. Render the Cask from the published zip's SHA-256, then review and push the source/Cask changes through the normal repository workflow:
+`bun run release` does all of this. To do it by hand: for a future version, publish only `Surffish-<version>-mac-arm64.zip` as the macOS release asset. The Cask lives in the shared tap repo, `PylotLight/homebrew-tap` (tapped as `pylotlight/tap`), and `scripts/update-tap.ts` renders, commits and pushes it there (it needs `HOMEBREW_TAP_TOKEN`; without the token it only reports the would-be update):
 
 ```bash
-bun scripts/render-cask.ts \
+bun scripts/update-tap.ts \
   --version X.Y.Z \
-  --sha256-arm64 <published-zip-sha256> \
-  --out Casks/surffish.rb
+  --sha256-arm64 <published-zip-sha256>
 ```
 
 On a Mac with Homebrew, validate and install the Cask:
 
 ```bash
-brew audit --cask --strict --online Casks/surffish.rb
-brew tap pylotlight/surffish https://github.com/PylotLight/Surffish.git
+brew audit --cask --strict --online surffish
+brew tap pylotlight/tap
 brew install --cask surffish
 ```
 
-The Surffish repository doubles as its tap; a separate `homebrew-*` repository is not needed. The Cask points at the zip asset.
+This repository no longer carries `Casks/surffish.rb`; only its template (`Casks/surffish.rb.tmpl`) lives here, rendered into the tap on release. The Cask points at the zip asset.
 
 ## Unsigned-install note
 

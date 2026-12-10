@@ -5,7 +5,8 @@
  * bun run release X.Y.Z --resume --from-tag [--yes] [--dry-run]
  *
  * One-shot local macOS release: bump version -> checks -> ZIP -> verify -> confirm ->
- * push + tag -> GitHub release (REST via curl over SURFFISH_GH_PROXY, else `ghp`) -> render + push the Cask.
+ * push + tag -> GitHub release (REST via curl over SURFFISH_GH_PROXY, else `ghp`) ->
+ * update the shared tap's Cask (scripts/update-tap.ts, needs HOMEBREW_TAP_TOKEN).
  * Runs on an Apple-silicon Mac (GitHub macOS runner minutes are used up).
  */
 import { spawnSync } from "node:child_process";
@@ -390,22 +391,15 @@ if (githubApi) {
   log("github release created");
 }
 
+// The cask lives in the shared tap (PylotLight/homebrew-tap), not this repo:
+// update-tap.ts clones it with HOMEBREW_TAP_TOKEN, commits `surffish X.Y.Z`
+// and pushes. Without the token (local runs) it only reports the would-be
+// update, and the release stays resumable either way (--resume reruns this).
 run("bun", [
-  "scripts/render-cask.ts",
+  "scripts/update-tap.ts",
   "--version",
   version,
   "--sha256-arm64",
   sha256,
-  "--out",
-  "Casks/surffish.rb",
 ]);
-run("git", [
-  "commit",
-  "--quiet",
-  "-m",
-  `chore(tap): update Surffish Cask to ${tag}`,
-  "--",
-  "Casks/surffish.rb",
-]);
-run("git", viaProxy(["push", "--quiet", "origin", "main"]));
-log(`cask updated. done: https://github.com/${REPO}/releases/tag/${tag}`);
+log(`done: https://github.com/${REPO}/releases/tag/${tag}`);

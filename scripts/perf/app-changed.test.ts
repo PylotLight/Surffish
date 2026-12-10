@@ -7,7 +7,7 @@ test("docs, CI, smokes and unit tests never need a bench", () => {
       "README.md",
       "docs/perf.md",
       ".github/workflows/ci.yml",
-      "Casks/surffish.rb",
+      "Casks/surffish.rb.tmpl",
       "LICENSE",
       "scripts/electron-command-palette-smoke.cjs",
       "scripts/ci/bun-as-node.sh",

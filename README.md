@@ -39,7 +39,7 @@ It's also a quick way to browse through an SSH tunnel. Point it at a local SOCKS
 ## Quick start
 
 ```bash
-brew tap pylotlight/surffish https://github.com/PylotLight/Surffish.git
+brew tap pylotlight/tap
 brew install --cask surffish
 ```
 
@@ -104,12 +104,12 @@ Shortcuts are the macOS ones. Running from source on Linux, ⌘ is Ctrl (History
 
 ## Install
 
-Surffish ships as an Apple silicon zip on [GitHub Releases](https://github.com/PylotLight/Surffish/releases), and this repo is its own Homebrew tap. It needs macOS 13 Ventura or newer on an M-series Mac.
+Surffish ships as an Apple silicon zip on [GitHub Releases](https://github.com/PylotLight/Surffish/releases), and its Homebrew cask lives in the shared [PylotLight tap](https://github.com/PylotLight/homebrew-tap) (`pylotlight/tap`, also home to other apps). It needs macOS 13 Ventura or newer on an M-series Mac.
 
 **Homebrew** (recommended, updates with `brew upgrade`):
 
 ```bash
-brew tap pylotlight/surffish https://github.com/PylotLight/Surffish.git
+brew tap pylotlight/tap
 brew install --cask surffish
 ```
 
