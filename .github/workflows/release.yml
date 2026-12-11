@@ -22,10 +22,6 @@ on:
         description: "build + publish the existing tag vVERSION (version = X.Y.Z) instead of main; implies resume"
         type: boolean
         default: false
-      npm_cleanup:
-        description: "npm only: deprecate 0.2.1-beta.1 and remove the next dist-tag; skips the mac build"
-        type: boolean
-        default: false
 
 concurrency:
   group: release
@@ -38,7 +34,6 @@ permissions:
 jobs:
   runner_select:
     name: "Surffish · Release · select mac runner"
-    if: ${{ !inputs.npm_cleanup }}
     runs-on: ubuntu-latest
     outputs:
       macos: ${{ steps.select.outputs.macos }}
@@ -66,7 +61,6 @@ jobs:
 
   mac:
     name: "Surffish · Release · mac build · ${{ inputs.from_tag && format('v{0} from tag', inputs.version) || (inputs.version && (startsWith(inputs.version, '0') || startsWith(inputs.version, '1') || startsWith(inputs.version, '2')) && format('v{0}', inputs.version)) || inputs.version || 'patch' }}${{ inputs.resume && ' · resume' || '' }}${{ inputs.dry_run && ' · dry run' || '' }}"
-    if: ${{ !inputs.npm_cleanup }}
     needs: runner_select
     runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
     timeout-minutes: 60
@@ -262,39 +256,3 @@ jobs:
           fi
           bash ../../scripts/ci/explain.sh "npm publish" npm publish --provenance --access public --tag "$tag"
           echo "::notice::published ${PKG}@${VERSION} (npx ${PKG}@${VERSION})"
-
-  # One-off (inputs.npm_cleanup=true, no mac build): yank the mistakenly published
-  # 0.2.1-beta.1 from npm — deprecate it and remove the `next` dist-tag entirely
-  # (Surffish only ships stable; no beta should be reachable via a dist-tag).
-  npm-cleanup:
-    name: "Surffish · Release · npm cleanup"
-    if: ${{ inputs.npm_cleanup }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write # npm trusted publishing (OIDC) + provenance
-    steps:
-      - name: Node >= 22.14 and npm >= 11.5.1 (trusted publishing minimums; no setup-node since marketplace actions are off)
-        run: |
-          if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=14)?0:1)' 2>/dev/null; then
-            dist=https://nodejs.org/dist/latest-v24.x
-            curl -fsSL "$dist/SHASUMS256.txt" -o "$RUNNER_TEMP/SHASUMS256.txt"
-            file="$(awk '/linux-x64\.tar\.xz$/ {print $2}' "$RUNNER_TEMP/SHASUMS256.txt")"
-            curl -fsSL "$dist/$file" -o "$RUNNER_TEMP/$file"
-            (cd "$RUNNER_TEMP" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
-            mkdir -p "$RUNNER_TEMP/node" && tar -xJf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/node" --strip-components 1
-            echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
-            export PATH="$RUNNER_TEMP/node/bin:$PATH"
-          fi
-          if ! node -e 'const v=require("child_process").execSync("npm -v").toString().trim().split(".").map(Number);process.exit(v[0]>11||(v[0]===11&&(v[1]>5||(v[1]===5&&v[2]>=1)))?0:1)'; then
-            prefix="$RUNNER_TEMP/npm-global"
-            npm install -g --prefix "$prefix" --no-fund --no-audit npm@^11.5.1
-            echo "$prefix/bin" >> "$GITHUB_PATH"
-            export PATH="$prefix/bin:$PATH"
-            hash -r
-          fi
-          echo "node $(node -v), npm $(npm -v)"
-      - name: remove the next dist-tag
-        run: |
-          npm dist-tag rm @pylotlight/surffish next
