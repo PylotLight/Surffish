@@ -295,8 +295,6 @@ jobs:
             hash -r
           fi
           echo "node $(node -v), npm $(npm -v)"
-      - name: deprecate yanked beta and remove the next dist-tag
+      - name: remove the next dist-tag
         run: |
-          npm deprecate @pylotlight/surffish@0.2.1-beta.1 "Yanked: Surffish does not ship a beta; use 0.2.0"
           npm dist-tag rm @pylotlight/surffish next
-        continue-on-error: false
