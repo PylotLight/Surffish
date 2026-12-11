@@ -46,6 +46,7 @@ import {
 import {
   DEFAULT_NEW_TAB_PREFERENCES,
   DEFAULT_SIDEBAR_WIDTH,
+  MAX_NEW_TAB_PINNED_SITES,
   MAX_PINNED_SITES,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -478,7 +479,7 @@ export default function Browser({
   const [history, setHistory] = useState<BrowsingHistoryEntry[]>([]);
   const historyStaleRef = useRef(true);
   const bookmarks = useBookmarks();
-  // The strip and new tab favourites: the first bookmarks directly in Favourites.
+  // The sidebar strip: the first bookmarks directly in Favourites.
   const pinnedSites = useMemo<PinnedSite[]>(
     () =>
       (bookmarks.index.children.get(FAVOURITES_FOLDER_ID) ?? [])
@@ -665,6 +666,8 @@ export default function Browser({
   const newTabLocalEditAtRef = useRef(-Infinity);
   const newTabSaveTimerRef = useRef(0);
   const [newTabCustomizeOpen, setNewTabCustomizeOpen] = useState(false);
+  // The New Tab page's own pinned sites, separate from the sidebar strip.
+  const [newTabPinnedSites, setNewTabPinnedSites] = useState<PinnedSite[]>([]);
   // "Add a site" on the New Tab: pin a typed host/URL as a favourite without leaving the page.
   const [newTabAddOpen, setNewTabAddOpen] = useState(false);
   const [newTabAddSite, setNewTabAddSite] = useState("");
@@ -944,15 +947,15 @@ export default function Browser({
     [suggestionsActive, addressQuery, searchKeywordEngines],
   );
   const favoriteSites = useMemo(
-    () => buildFavouriteQuickLinks(pinnedSites),
-    [pinnedSites],
+    () => buildFavouriteQuickLinks(newTabPinnedSites),
+    [newTabPinnedSites],
   );
   const frequentlyVisitedSites = useMemo(
     () =>
       newTabPreferences.showFrequentSites === false
         ? []
-        : buildFrequentSites(history, pinnedSites),
-    [history, pinnedSites, newTabPreferences.showFrequentSites],
+        : buildFrequentSites(history, newTabPinnedSites),
+    [history, newTabPinnedSites, newTabPreferences.showFrequentSites],
   );
   const newTabSites = useMemo(
     () => [...favoriteSites, ...frequentlyVisitedSites],
@@ -1682,11 +1685,24 @@ export default function Browser({
     await window.api.browser.navigate(site.url, searchEngine);
   }
 
-  /** Pin a New Tab tile (typed in, or right-clicked from Most visited) as the next favourite. */
+  /** Save the New Tab page's own pinned sites (separate from the sidebar strip). */
+  async function saveNewTabPinnedSites(next: PinnedSite[]): Promise<void> {
+    try {
+      setNewTabPinnedSites(
+        await window.api.browser.newTabPinnedSites.set(next),
+      );
+    } catch (error) {
+      setNavigationError(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  /** Pin a New Tab tile (typed in, or right-clicked from Most visited). */
   async function pinNewTabSite(site: PinnedSite): Promise<boolean> {
-    if (pinnedSites.length >= MAX_PINNED_SITES) {
+    if (newTabPinnedSites.length >= MAX_NEW_TAB_PINNED_SITES) {
       setNewTabAddError(
-        `Favourites is full (${MAX_PINNED_SITES} sites). Right-click a favourite tile to remove one first.`,
+        `New Tab pins are full (${MAX_NEW_TAB_PINNED_SITES} sites). Right-click a pinned tile to remove one first.`,
       );
       setNewTabAddOpen(true);
       return false;
@@ -1698,8 +1714,8 @@ export default function Browser({
       setNewTabAddOpen(true);
       return false;
     }
-    await savePinnedSites([
-      ...pinnedSites,
+    await saveNewTabPinnedSites([
+      ...newTabPinnedSites,
       {
         title: site.title,
         url: target,
@@ -1709,10 +1725,10 @@ export default function Browser({
     return true;
   }
 
-  /** Remove every favourite behind a tile (deep pages on one host are one tile). */
+  /** Remove every pin behind a tile (deep pages on one host are one tile). */
   async function removeNewTabSite(site: QuickLinkSite): Promise<void> {
-    await savePinnedSites(
-      pinnedSites.filter(
+    await saveNewTabPinnedSites(
+      newTabPinnedSites.filter(
         (pinned) => quickLinkTargetUrl(pinned.url) !== site.url,
       ),
     );
@@ -1930,6 +1946,7 @@ export default function Browser({
       setUiFont(preferences.uiFont);
       setSearchEngineLoaded(true);
       setNewTabPage(preferences.newTabPage);
+      setNewTabPinnedSites(preferences.newTabPinnedSites);
       // Skip echoes of our own edits (a broadcast per save) while a drag or typing is in flight.
       if (
         performance.now() - newTabLocalEditAtRef.current >
@@ -3829,12 +3846,12 @@ export default function Browser({
                           {favoriteSites.length > 0 && (
                             <section
                               className="new-tab-link-group"
-                              aria-label="Favourite sites"
+                              aria-label="Pinned sites"
                             >
                               <div
                                 className="new-tab-icon-grid"
                                 role="group"
-                                aria-label="Favourite sites"
+                                aria-label="Pinned sites"
                               >
                                 {favoriteSites.map((site) => (
                                   <NewTabSiteIcon
@@ -3854,7 +3871,7 @@ export default function Browser({
                                 ))}
                               </div>
                               <span className="new-tab-group-label">
-                                Favourites
+                                Pinned
                               </span>
                             </section>
                           )}
@@ -3874,12 +3891,12 @@ export default function Browser({
                         {favoriteSites.length > 0 && (
                           <section
                             className="new-tab-link-group"
-                            aria-label="Favourite sites"
+                            aria-label="Pinned sites"
                           >
                             <div
                               className="new-tab-icon-grid"
                               role="group"
-                              aria-label="Favourite sites"
+                              aria-label="Pinned sites"
                             >
                               {favoriteSites.map((site) => (
                                 <NewTabSiteIcon
@@ -3899,9 +3916,7 @@ export default function Browser({
                                 />
                               ))}
                             </div>
-                            <span className="new-tab-group-label">
-                              Favourites
-                            </span>
+                            <span className="new-tab-group-label">Pinned</span>
                           </section>
                         )}
                         <div className="new-tab-add-site">

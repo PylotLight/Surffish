@@ -151,6 +151,8 @@ import {
   saveBrowserUiFont,
   getBrowserSiteFaviconCache,
   getBrowserPinnedSites,
+  getBrowserNewTabPinnedSites,
+  saveBrowserNewTabPinnedSites,
   getBrowserSiteSettings,
   listBrowserSiteSettings,
   getBrowserSearchEngine,
@@ -468,6 +470,22 @@ export function registerIpc(): void {
     );
     return saved;
   });
+  ipcMain.handle("browser:new-tab-pinned-sites:get", (event) => {
+    assertMainRenderer(event);
+    return getBrowserNewTabPinnedSites();
+  });
+  ipcMain.handle(
+    "browser:new-tab-pinned-sites:set",
+    (event, value: unknown) => {
+      assertMainRenderer(event);
+      const saved = saveBrowserNewTabPinnedSites(value);
+      sendToMainWindowRenderers(
+        "browser:preferences-changed",
+        getBrowserPreferencesSnapshot(),
+      );
+      return saved;
+    },
+  );
   ipcMain.handle("browser:site-settings:get", (event, origin: unknown) => {
     assertMainRenderer(event);
     return getBrowserSiteSettings(origin);

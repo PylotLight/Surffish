@@ -136,6 +136,7 @@ import { newTabBackgroundOnOpen } from "./new-tab-backgrounds";
 import {
   forgetSavedTabHistories,
   getBrowserNewTabPage,
+  getBrowserNewTabPinnedSites,
   getBrowserNewTabPreferences,
   getBrowserSiteFaviconCache,
   getCachedBrowserSiteFavicon,
@@ -150,7 +151,6 @@ import {
   bookmarkPage,
   bookmarkPagesInNewFolder,
   getBookmarksSnapshot,
-  getFavouriteSites,
   isUrlBookmarked,
   recordBookmarkFavicon,
   removeBookmarksForUrl,
@@ -3977,13 +3977,13 @@ setMiniWindowHost({
     };
   },
   newTabSites: () => {
-    // The New Tab page's lists (Browser.tsx): favourites in order, then frequently visited.
-    const favourites = getFavouriteSites();
+    // The New Tab page's lists (Browser.tsx): its own pinned sites, then frequently visited.
+    const pinnedSites = getBrowserNewTabPinnedSites();
     const sites: QuickLinkSite[] = [
-      ...buildFavouriteQuickLinks(favourites),
+      ...buildFavouriteQuickLinks(pinnedSites),
       ...(getBrowserNewTabPreferences().showFrequentSites === false
         ? []
-        : buildFrequentSites(getBrowsingHistory(), favourites)),
+        : buildFrequentSites(getBrowsingHistory(), pinnedSites)),
     ];
     const icons = getBrowserSiteFaviconCache(sites.map((site) => site.origin));
     return sites.map((site) => ({

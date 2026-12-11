@@ -332,6 +332,12 @@ const api = {
       set: (sites: PinnedSite[]): Promise<PinnedSite[]> =>
         ipcRenderer.invoke("browser:pinned-sites:set", sites),
     },
+    newTabPinnedSites: {
+      get: (): Promise<PinnedSite[]> =>
+        ipcRenderer.invoke("browser:new-tab-pinned-sites:get"),
+      set: (sites: PinnedSite[]): Promise<PinnedSite[]> =>
+        ipcRenderer.invoke("browser:new-tab-pinned-sites:set", sites),
+    },
     bookmarks: bookmarksApi,
     tabArchive: tabArchiveApi,
     memorySaver: memorySaverApi,

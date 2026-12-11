@@ -5,7 +5,7 @@
  * Tab's look: its background photo (the same Wikimedia cache and offline photos, picked the same way,
  * main/new-tab-backgrounds.ts newTabBackgroundOnOpen) under Settings → New Tab's dim and blur, with
  * the photo's credit; its clock when that is on (main formats it with shared/new-tab-clock.ts and
- * sends the text); and its Favourites and Frequently visited sites (shared/quick-links.ts, the same
+ * sends the text); and its pinned and frequently visited sites (shared/quick-links.ts, the same
  * lists) as icons on the photo, at the New Tab's icon size, labelled when its labels are on.
  * The address field lives in the header (it is already open and focused on a New Tab); a click on
  * the empty page shows it again after Esc put it away.
@@ -67,8 +67,8 @@ export const MINI_WINDOW_NEW_TAB_HTML = `<!doctype html>
   <h1>New Tab</h1>
   <p id="private" class="pill">Private tab · nothing from it is saved</p>
   <div id="clock" aria-label="Time"><time id="time"></time><span id="date"></span></div>
-  <ul id="sites" aria-label="Favourites and frequently visited sites"></ul>
-  <p id="empty" class="pill">Favourites and sites you visit often show here.</p>
+  <ul id="sites" aria-label="Pinned and frequently visited sites"></ul>
+  <p id="empty" class="pill">Pinned and sites you visit often show here.</p>
 </main>
 <p id="credit">Photo: <a id="photoTitle" href="#"></a> · <span id="photoBy"></span> · <a id="photoLicense" href="#"></a></p>
 <script>

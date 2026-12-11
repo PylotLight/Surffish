@@ -366,10 +366,17 @@ async function seedNewTabDemo(siteBases) {
       `synthetic history for ${new URL(url).host}`,
     );
   }
+  // The New Tab's pinned sites are its own list, separate from the sidebar
+  // strip above: seed Alpha/Beta into it directly (star-bookmarking them only
+  // pins them in the sidebar).
+  await evaluateIn(
+    rendererViews.content,
+    `window.api.browser.newTabPinnedSites.set([{ title: "Alpha synthetic site", url: ${JSON.stringify(`${siteBases[0]}/`)} }, { title: "Beta synthetic site", url: ${JSON.stringify(`${siteBases[1]}/`)} }])`,
+  );
   const newTabId = await evaluate("window.api.browser.tabs.create()");
   await delay(300);
   const fixtureStatus = await evaluate(
-    'Promise.all([window.api.browser.state(), window.api.browser.tabs.get(), window.api.browser.pinnedSites.get()]).then(([state, tabs, pins]) => ({ page: state.url, error: state.error, activeTabs: tabs.filter((tab) => tab.active).map((tab) => tab.url), pins: pins.map((pin) => ({ title: pin.title, origin: new URL(pin.url).origin })), localNewTab: Boolean(document.querySelector(".new-tab-page")), iconGrid: Boolean(document.querySelector(".new-tab-icon-grid")), emptyMessage: document.querySelector(".new-tab-empty")?.textContent ?? null }))',
+    'Promise.all([window.api.browser.state(), window.api.browser.tabs.get(), window.api.browser.pinnedSites.get(), window.api.browser.newTabPinnedSites.get()]).then(([state, tabs, pins, newTabPins]) => ({ page: state.url, error: state.error, activeTabs: tabs.filter((tab) => tab.active).map((tab) => tab.url), pins: pins.map((pin) => ({ title: pin.title, origin: new URL(pin.url).origin })), newTabPins: newTabPins.map((pin) => pin.url), localNewTab: Boolean(document.querySelector(".new-tab-page")), iconGrid: Boolean(document.querySelector(".new-tab-icon-grid")), emptyMessage: document.querySelector(".new-tab-empty")?.textContent ?? null }))',
   );
   let lastTileLabels = null;
   const newTabTileLabels = await waitFor(async () => {
@@ -383,7 +390,7 @@ async function seedNewTabDemo(siteBases) {
     ) && labels.some((label) => label?.startsWith("Open Beta synthetic site"))
       ? labels
       : null;
-  }, "pinned sites to synchronize into the separate New Tab renderer").catch(
+  }, "new tab pins to synchronize into the separate New Tab renderer").catch(
     (error) => {
       // Say what the New Tab renderer had and what main had, so a one-off CI miss can be told apart.
       throw new Error(
@@ -394,7 +401,11 @@ async function seedNewTabDemo(siteBases) {
   assert.ok(newTabId, "the app should create a synthetic Quick Links tab");
   assert.equal(fixtureStatus.localNewTab, true);
   assert.equal(fixtureStatus.iconGrid, true);
-  assert.equal(fixtureStatus.pins.length, 2);
+  assert.equal(fixtureStatus.pins.length, 2, "sidebar strip pins");
+  assert.deepEqual(fixtureStatus.newTabPins, [
+    `${siteBases[0]}/`,
+    `${siteBases[1]}/`,
+  ]);
   assert.ok(
     newTabTileLabels.some((label) =>
       label?.startsWith("Open Alpha synthetic site"),
@@ -421,11 +432,11 @@ async function seedNewTabDemo(siteBases) {
   await captureScreenshot("new-tab-photo-rotation.png");
   // Custom pins from the New Tab itself: a typed deep URL collapses to its host
   // root, a maps URL keeps its exact page, right-click pins a most-visited
-  // tile, and right-click removes a favourite tile.
+  // tile, and right-click removes a pinned tile.
   const pinnedUrls = () =>
     evaluateIn(
       rendererViews.content,
-      "window.api.browser.pinnedSites.get().then((pins) => pins.map((pin) => pin.url))",
+      "window.api.browser.newTabPinnedSites.get().then((pins) => pins.map((pin) => pin.url))",
     );
   const setNewTabInput = (label, value) =>
     evaluateIn(
@@ -475,7 +486,15 @@ async function seedNewTabDemo(siteBases) {
   assert.equal(await rightClickTile(mapsPlace), true);
   await waitFor(
     async () => !((await pinnedUrls()) ?? []).includes(mapsPlace),
-    "a favourite tile removed by right-click",
+    "a pinned tile removed by right-click",
+  );
+  // None of the New Tab pinning above touched the sidebar strip.
+  assert.deepEqual(
+    await evaluateIn(
+      rendererViews.sidebar,
+      "window.api.browser.pinnedSites.get().then((pins) => pins.map((pin) => pin.url))",
+    ),
+    [`${siteBases[0]}/`, `${siteBases[1]}/`],
   );
   assert.equal(
     await evaluate(

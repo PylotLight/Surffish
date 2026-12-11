@@ -387,6 +387,8 @@ export interface BrowserPreferencesSnapshot {
   newTabPage: NewTabPageId;
   newTabPreferences: NewTabPreferences;
   pinnedSites: PinnedSite[];
+  /** The New Tab page's own pinned sites, separate from the sidebar strip. */
+  newTabPinnedSites: PinnedSite[];
   sidebarWidth: number;
 }
 

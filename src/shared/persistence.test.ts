@@ -5,6 +5,7 @@ import {
   DEFAULT_BROWSER_UI_FONT,
   isBrowserUiFont,
   DEFAULT_BROWSER_PROXY_SETTINGS,
+  MAX_NEW_TAB_PINNED_SITES,
   MAX_PINNED_SITES,
   MAX_RESTORED_TABS,
   DEFAULT_TAB_SLEEP_MINUTES,
@@ -335,6 +336,37 @@ test("normalizes pins and rejects unsafe, credential-bearing, duplicate, or exce
   assert.equal(pins.length, MAX_PINNED_SITES);
   assert.deepEqual(pins[0], { title: "GitHub", url: "https://github.com/" });
   assert.ok(pins.every((pin) => pin.url.startsWith("https://")));
+});
+
+test("new tab pinned sites stay unseeded (null) until main seeds them once", () => {
+  assert.equal(parseBrowserPreferences(null).newTabPinnedSites, null);
+  assert.equal(
+    parseBrowserPreferences({ version: 1 }).newTabPinnedSites,
+    null,
+    "a profile saved before the split has no list yet",
+  );
+  assert.deepEqual(
+    parseBrowserPreferences({ version: 1, newTabPinnedSites: [] })
+      .newTabPinnedSites,
+    [],
+    "an explicitly empty list is seeded, not null",
+  );
+  const parsed = parseBrowserPreferences({
+    version: 1,
+    newTabPinnedSites: [
+      { title: "  Docs  ", url: "https://docs.example.test/guide" },
+      { title: "bad", url: "javascript:alert(1)" },
+      ...Array.from({ length: MAX_NEW_TAB_PINNED_SITES + 2 }, (_, index) => ({
+        title: `Site ${index}`,
+        url: `https://s${index}.test/`,
+      })),
+    ],
+  });
+  assert.equal(parsed.newTabPinnedSites?.length, MAX_NEW_TAB_PINNED_SITES);
+  assert.deepEqual(parsed.newTabPinnedSites?.[0], {
+    title: "Docs",
+    url: "https://docs.example.test/guide",
+  });
 });
 
 test("persists only bounded, credential-free HTTP(S) favicon URLs on pins", () => {

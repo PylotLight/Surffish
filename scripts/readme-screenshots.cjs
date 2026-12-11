@@ -143,32 +143,36 @@ function seedProfile() {
       fullScreen: false,
     }),
   );
+  const seededPins = [
+    {
+      title: "GitHub",
+      url: "https://github.com/",
+      faviconUrl: "https://github.com/favicon.ico",
+    },
+    {
+      title: "Linear",
+      url: "https://linear.app/",
+      faviconUrl: "https://linear.app/favicon.ico",
+    },
+    {
+      title: "Apple",
+      url: "https://www.apple.com/",
+      faviconUrl: "https://www.apple.com/favicon.ico",
+    },
+    {
+      title: "Hacker News",
+      url: "https://news.ycombinator.com/",
+      faviconUrl: "https://news.ycombinator.com/favicon.ico",
+    },
+  ];
   writeFileSync(
     join(userData, "browser-preferences.json"),
+    // pinnedSites seeds the sidebar strip (via the legacy migration into
+    // Favourites); newTabPinnedSites is the New Tab's own, separate list.
     `${JSON.stringify({
       version: 1,
-      pinnedSites: [
-        {
-          title: "GitHub",
-          url: "https://github.com/",
-          faviconUrl: "https://github.com/favicon.ico",
-        },
-        {
-          title: "Linear",
-          url: "https://linear.app/",
-          faviconUrl: "https://linear.app/favicon.ico",
-        },
-        {
-          title: "Apple",
-          url: "https://www.apple.com/",
-          faviconUrl: "https://www.apple.com/favicon.ico",
-        },
-        {
-          title: "Hacker News",
-          url: "https://news.ycombinator.com/",
-          faviconUrl: "https://news.ycombinator.com/favicon.ico",
-        },
-      ],
+      pinnedSites: seededPins,
+      newTabPinnedSites: seededPins,
     })}\n`,
     { mode: 0o600 },
   );

@@ -47,6 +47,8 @@ import type {
 
 export const MAX_RESTORED_TABS = 50;
 export const MAX_PINNED_SITES = 12;
+/** Cap for the New Tab page's own pinned sites (separate list, same size). */
+export const MAX_NEW_TAB_PINNED_SITES = 12;
 export const MAX_SAVED_SITE_SETTINGS = 200;
 export const MAX_CACHED_FAVICON_BYTES = 48 * 1024;
 export const DEFAULT_TAB_SLEEP_MINUTES: TabSleepMinutes = 30;
@@ -169,6 +171,13 @@ export interface BrowserPreferences {
   newTabPage: NewTabPageId;
   newTabPreferences: NewTabPreferences;
   pinnedSites: PinnedSite[];
+  /**
+   * The New Tab page's own pinned sites (device-local, like the legacy
+   * `pinnedSites` copy), entirely separate from the sidebar strip. Null means
+   * "not seeded yet": main seeds it once from the sidebar favourites so
+   * existing New Tab pins carry over, then it evolves independently.
+   */
+  newTabPinnedSites: PinnedSite[] | null;
   sidebarWidth: number;
   siteSettings: Record<string, BrowserSiteSettings>;
   /** Per-origin page zoom factor; only non-100% values are kept. */
@@ -605,6 +614,7 @@ export function parseBrowserPreferences(value: unknown): BrowserPreferences {
     newTabPage: DEFAULT_NEW_TAB_PAGE,
     newTabPreferences: { ...DEFAULT_NEW_TAB_PREFERENCES, worldClocks: [] },
     pinnedSites: [],
+    newTabPinnedSites: null,
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     siteSettings: {},
     siteZoom: {},
@@ -639,6 +649,13 @@ export function parseBrowserPreferences(value: unknown): BrowserPreferences {
         : defaults.newTabPage,
     newTabPreferences: parseNewTabPreferences(value.newTabPreferences),
     pinnedSites: normalizePinnedSites(value.pinnedSites),
+    // Missing or null stays null ("not seeded yet"); an array (even empty) is seeded.
+    newTabPinnedSites: Array.isArray(value.newTabPinnedSites)
+      ? normalizePinnedSites(value.newTabPinnedSites).slice(
+          0,
+          MAX_NEW_TAB_PINNED_SITES,
+        )
+      : null,
     sidebarWidth: normalizeSidebarWidth(value.sidebarWidth),
     siteSettings,
     siteZoom: parseSiteZoom(value.siteZoom),

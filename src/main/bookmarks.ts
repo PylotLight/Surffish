@@ -286,7 +286,7 @@ export function getBookmarksSnapshot(): BookmarksSnapshot {
   return snapshotCache;
 }
 
-/** The sidebar strip / new tab favourites: the first 12 bookmarks in Favourites. */
+/** The sidebar strip: the first 12 bookmarks in Favourites. */
 export function getFavouriteSites(): PinnedSite[] {
   return favouriteSites(loadStore(), MAX_PINNED_SITES);
 }

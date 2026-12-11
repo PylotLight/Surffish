@@ -17,6 +17,7 @@ import {
   normalizeHttpOrigin,
   normalizeSidebarWidth,
   normalizePinnedSites,
+  MAX_NEW_TAB_PINNED_SITES,
   parseBrowserSiteSettings,
   parseBrowserPreferences,
   parseNewTabPreferences,
@@ -453,6 +454,31 @@ export function getBrowserPinnedSites(): PinnedSite[] {
   return getFavouriteSites();
 }
 
+/**
+ * The New Tab page's own pinned sites, entirely separate from the sidebar strip.
+ * Seeded once from the sidebar favourites (the list the New Tab used to share)
+ * so existing pins carry over; after that the two lists evolve independently.
+ */
+export function getBrowserNewTabPinnedSites(): PinnedSite[] {
+  loadPreferencesIfNeeded();
+  if (!preferences.newTabPinnedSites) {
+    preferences = {
+      ...preferences,
+      newTabPinnedSites: getFavouriteSites(),
+    };
+    savePreferences();
+  }
+  return preferences.newTabPinnedSites!.map((site) => ({ ...site }));
+}
+
+export function saveBrowserNewTabPinnedSites(value: unknown): PinnedSite[] {
+  loadPreferencesIfNeeded();
+  const sites = normalizePinnedSites(value).slice(0, MAX_NEW_TAB_PINNED_SITES);
+  preferences = { ...preferences, newTabPinnedSites: sites };
+  savePreferences();
+  return sites.map((site) => ({ ...site }));
+}
+
 export function getBrowserSidebarWidth(): number {
   loadPreferencesIfNeeded();
   return preferences.sidebarWidth;
@@ -473,6 +499,7 @@ export function getBrowserPreferencesSnapshot(): BrowserPreferencesSnapshot {
     newTabPage: getBrowserNewTabPage(),
     newTabPreferences: getBrowserNewTabPreferences(),
     pinnedSites: getBrowserPinnedSites(),
+    newTabPinnedSites: getBrowserNewTabPinnedSites(),
     sidebarWidth: getBrowserSidebarWidth(),
   };
 }
