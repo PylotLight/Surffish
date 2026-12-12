@@ -129,6 +129,7 @@
       }
     ],
     "mac": {
+      "identity": "Lochy Local Code Signing",
       "icon": "src/resources/icons/Surffish.icns",
       "category": "public.app-category.productivity",
       "electronLanguages": [
