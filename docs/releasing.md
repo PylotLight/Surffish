@@ -121,12 +121,12 @@ brew install --cask surffish
 
 This repository no longer carries `Casks/surffish.rb`; only its template (`Casks/surffish.rb.tmpl`) lives here, rendered into the tap on release. The Cask points at the zip asset.
 
-## Unsigned-install note
+## Install note (signed, not notarized)
 
-The published artifacts are unsigned and not notarized. macOS may quarantine downloads and, depending on the OS version, show a “damaged” warning. Only for an app downloaded from the official release that you have verified and trust, remove the quarantine attribute with:
+The published artifacts are signed with a stable self-signed identity ("Lochy Local Code Signing") so keychain items survive updates; they are not notarized and carry no Apple trust. macOS may quarantine downloads and, depending on the OS version, show a “damaged” warning on first open. Only for an app downloaded from the official release that you have verified and trust, remove the quarantine attribute with:
 
 ```bash
 xattr -cr /Applications/Surffish.app
 ```
 
-Then open the app again (or Control-click it and choose **Open** on first launch). This removes the quarantine attribute; it does not sign or notarize the app. Homebrew's former `--no-quarantine` option is not available, so the manual `xattr` step may be needed after installation.
+Then open the app again (or Control-click it and choose **Open** on first launch). This removes the quarantine attribute; it does not make the self-signed signature trusted or notarize the app. Homebrew's former `--no-quarantine` option is not available, so the manual `xattr` step may be needed for a quarantined copy; brew installs themselves are not quarantined.

@@ -30,4 +30,4 @@ One-line summary of the most important user-facing changes, in plain third perso
 
 ## Packaging
 
-- Apple silicon zip only, unsigned and not notarized. If macOS reports the app is damaged, run `xattr -cr /Applications/Surffish.app` on a copy downloaded from the official release
+- Apple silicon zip only, signed with a stable local identity and not notarized. If macOS reports the app is damaged, run `xattr -cr /Applications/Surffish.app` on a copy downloaded from the official release

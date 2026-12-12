@@ -141,6 +141,12 @@ jobs:
           # scoped to that repo, since the workflow token can't write to another repo
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           WORKFLOW_TOKEN: ${{ github.token }}
+          # Hosted runners sign with the stable self-signed identity ("Lochy Local Code
+          # Signing", not notarized) from CSC_* secrets so keychain items survive
+          # updates; the self-hosted Mac auto-discovers the same identity in its
+          # login keychain, so CSC_* stays empty there (builder treats empty as unset).
+          CSC_LINK: ${{ needs.runner_select.outputs.hosted == 'true' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ needs.runner_select.outputs.hosted == 'true' && secrets.CSC_KEY_PASSWORD || '' }}
         run: |
           unset GH_TOKEN GITHUB_TOKEN
           # hosted: GitHub calls go through plain gh (dist:mac is --publish never, so the token can't leak into a publish)
