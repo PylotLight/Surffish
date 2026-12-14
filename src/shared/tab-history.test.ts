@@ -83,13 +83,13 @@ describe("normalizeTabHistory", () => {
     ).toEqual({ entries: [entry("a", "st")], index: 0 });
   });
 
-  test("drops blob:, data:, file:, internal and credential URLs and re-points the index", () => {
+  test("drops blob:, data:, internal and credential URLs and re-points the index", () => {
     const history = {
       entries: [
         { url: "surffish://quick-links", title: "New Tab" },
         entry("a"),
         { url: "data:text/html,hi", title: "" },
-        { url: "file:///etc/passwd", title: "" },
+        { url: "about:blank", title: "" },
         { url: "chrome://gpu", title: "" },
         { url: "https://user:pw@a.test/secret", title: "" },
         entry("b"),
@@ -99,6 +99,25 @@ describe("normalizeTabHistory", () => {
     };
     expect(normalizeTabHistory(history, "https://a.test/b")).toEqual({
       entries: [entry("a"), entry("b"), entry("c")],
+      index: 1,
+    });
+  });
+
+  test("keeps local file entries so a file tab's Back list restores too", () => {
+    const history = {
+      entries: [
+        entry("a"),
+        { url: "file:///Users/me/Notes/map.html", title: "Map" },
+      ],
+      index: 1,
+    };
+    expect(
+      normalizeTabHistory(history, "file:///Users/me/Notes/map.html"),
+    ).toEqual({
+      entries: [
+        entry("a"),
+        { url: "file:///Users/me/Notes/map.html", title: "Map" },
+      ],
       index: 1,
     });
   });

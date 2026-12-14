@@ -169,8 +169,8 @@ icon and proxy blanked.
   from `navigationHistory` when the coalesced write runs (and at before-quit, while pages still
   exist); sleeping tabs use the list they went to sleep with. Restored tabs wake through
   `navigationHistory.restore()`, so Back/Forward, the hold-Back menu and scroll/form state come back.
-  Caps: 50 entries around the current one (at most 10 forward), http(s) only with the same secret
-  scrubbing as tab URLs, page states over 64 KB dropped (entry kept), 2 MB for all tabs together
+  Caps: 50 entries around the current one (at most 10 forward), web and local-file entries only
+  with the same secret scrubbing as tab URLs, page states over 64 KB dropped (entry kept), 2 MB for all tabs together
   (page states go first, then whole lists). Private tabs, Glance and the Settings tab are never saved.
   A typical tab costs ~1 KB per entry (mostly page state).
   Clearing history (Clear browsing data → History, History → Clear, Forget This Site with history)

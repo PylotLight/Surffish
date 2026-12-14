@@ -18,6 +18,10 @@ import {
 } from "./browser-session";
 import { spaceRoutingInput, type SpaceProxyChoice } from "../shared/spaces";
 import { getBrowserSiteSettings } from "./browser-persistence";
+import {
+  externalProtocolScheme,
+  isPageSafeExternalScheme,
+} from "../shared/navigation";
 import { isAlwaysAllowedPermission } from "../shared/site-permissions";
 import { screenShareAllowedFor } from "../shared/screen-share";
 import { sendToMainWindowRenderers } from "./browser-shell";
@@ -75,10 +79,29 @@ let currentRouting: ProxyRoutingSettings = { proxies: [], rules: [] };
 /** Set when the rules couldn't be applied and the fail-closed config is in force instead. */
 let routingError: string | null = null;
 
-function siteAllowsPermission(origin: string, permission: string): boolean {
+/**
+ * What Chromium may launch outside the tab. Tab navigations to external schemes are intercepted
+ * in browser.ts (which knows the click); this is the backstop for every other path Chromium
+ * would hand to the OS: main-frame mail/tel/sms/facetime links are allowed unless the scheme is
+ * blocked, other app schemes need the site's "Open external apps" switch, and subframe launches
+ * are never allowed (an off-screen iframe must not open an app).
+ */
+function siteAllowsPermission(
+  origin: string,
+  permission: string,
+  externalURL?: unknown,
+  isMainFrame?: boolean,
+): boolean {
   if (isAlwaysAllowedPermission(permission)) return true;
   // Screen sharing: the picker (system or ours, see screen-share.ts) is the consent, as in Chrome.
   if (permission === "display-capture") return screenShareAllowedFor(origin);
+  if (permission === "openExternal") {
+    if (isMainFrame === false || typeof externalURL !== "string") return false;
+    const scheme = externalProtocolScheme(externalURL);
+    if (!scheme) return false;
+    if (isPageSafeExternalScheme(scheme)) return true;
+    return getBrowserSiteSettings(origin)?.allowOpenExternal === true;
+  }
   const settings = getBrowserSiteSettings(origin);
   if (!settings) return false;
   if (permission === "media") return settings.allowMedia;
@@ -87,6 +110,20 @@ function siteAllowsPermission(origin: string, permission: string): boolean {
   if (permission === "notifications") return settings.allowNotifications;
   if (permission === "clipboard-read") return settings.allowClipboardRead;
   return false;
+}
+
+/** The target of an openExternal permission ask, when Chromium reports one. */
+function externalPermissionTarget(details: unknown): {
+  externalURL?: unknown;
+  isMainFrame?: boolean;
+} {
+  if (typeof details !== "object" || details === null) return {};
+  const record = details as { externalURL?: unknown; isMainFrame?: unknown };
+  return {
+    externalURL: record.externalURL,
+    isMainFrame:
+      typeof record.isMainFrame === "boolean" ? record.isMainFrame : undefined,
+  };
 }
 
 function settingsPath(): string {
@@ -390,7 +427,13 @@ function applyPermissionPolicy(target: Electron.Session): void {
         details.mediaType,
       );
       if (bramble !== "not-bramble") return bramble === "allow";
-      return siteAllowsPermission(requestingOrigin, permission);
+      const target = externalPermissionTarget(details);
+      return siteAllowsPermission(
+        requestingOrigin,
+        permission,
+        target.externalURL,
+        target.isMainFrame,
+      );
     },
   );
   target.setPermissionRequestHandler(
@@ -419,7 +462,13 @@ function applyPermissionPolicy(target: Electron.Session): void {
         });
         return;
       }
-      const allowed = siteAllowsPermission(requestingUrl, permission);
+      const target = externalPermissionTarget(details);
+      const allowed = siteAllowsPermission(
+        requestingUrl,
+        permission,
+        target.externalURL,
+        target.isMainFrame,
+      );
       callback(allowed);
       if (!allowed) denied();
     },

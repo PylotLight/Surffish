@@ -262,6 +262,83 @@ async function run() {
     "the superseded fixture really made loadURL reject with ERR_ABORTED",
   );
 
+  // --- a local file opens from the address bar (and its relative links work), like other browsers
+  const localFile = join(userData, "system map.html");
+  writeFileSync(
+    localFile,
+    page(
+      "Local Map",
+      "",
+      '<h1>local map</h1><a id="next" href="next.html">next</a>',
+    ),
+  );
+  writeFileSync(join(userData, "next.html"), page("Local Next"));
+  const localUrl = pathToFileURL(localFile).href;
+  const localResult = await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(localUrl)})`,
+  );
+  assert.deepEqual(localResult, { ok: true }, "a typed file:// address opens");
+  await waitFor(async () => {
+    const current = await state();
+    return current.url === localUrl && !current.loading;
+  }, "the local file page");
+  {
+    const pageContents = allWebContents
+      .getAllWebContents()
+      .find((contents) => contents.getURL() === localUrl);
+    assert.ok(pageContents, "the local file page contents");
+    assert.equal(
+      await pageContents.executeJavaScript("document.title"),
+      "Local Map",
+    );
+    await pageContents.executeJavaScript(
+      "document.querySelector('#next').click()",
+    );
+  }
+  await waitFor(async () => {
+    const current = await state();
+    return current.url.endsWith("/next.html") && !current.loading;
+  }, "the linked local file");
+  assert.equal(await notice(), null, "local files show no notice");
+  assert.equal(await errorPage(), null, "local files show no error page");
+
+  // ...but a web page linking to a local file stays put.
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(`${origin}/landed?from=file-link`)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return current.url.endsWith("from=file-link") && !current.loading;
+  }, "the web page with a file link");
+  {
+    const pageContents = allWebContents
+      .getAllWebContents()
+      .find((contents) => contents.getURL().startsWith(origin));
+    assert.ok(pageContents, "the web page contents");
+    await pageContents.executeJavaScript(
+      `(() => { const a = document.createElement("a"); a.id = "bad"; a.href = ${JSON.stringify(localUrl)}; a.textContent = "bad"; document.body.append(a); })()`,
+    );
+    await pageContents.executeJavaScript(
+      "document.querySelector('#bad').click()",
+    );
+  }
+  await delay(700);
+  assert.ok(
+    (await state()).url.startsWith(origin),
+    "a web page cannot navigate to a local file",
+  );
+  // Restore this tab to the page the rest of the smoke expects as the first tab.
+  await evaluate(
+    toolbar,
+    `window.api.browser.navigate(${JSON.stringify(`${origin}/superseded`)})`,
+  );
+  await waitFor(async () => {
+    const current = await state();
+    return current.url.endsWith("from=superseded") && !current.loading;
+  }, "the first tab restored");
+
   // --- address-bar input that can't be opened shows the invalid copy
   const typeAndSubmit = async (text) => {
     toolbar.webContents.focus();
@@ -284,10 +361,10 @@ async function run() {
       'document.querySelector("form.browser-toolbar").requestSubmit()',
     );
   };
-  await typeAndSubmit("file:///etc/passwd");
+  await typeAndSubmit("javascript:alert(1)");
   const invalid = await waitFor(() => notice(), "the invalid-address notice");
   assert.equal(invalid.title, "That address can’t be opened");
-  assert.match(invalid.text, /Use an HTTP\(S\) address or search terms/);
+  assert.match(invalid.text, /local file path, or search terms/);
   assert.equal(invalid.retry, false, "invalid input has nothing to retry");
   await screenshot(toolbar, "nav-errors-invalid-notice.png");
   await evaluate(
@@ -299,7 +376,7 @@ async function run() {
     "the invalid notice to dismiss",
   );
   // ...and it clears on a tab switch
-  await typeAndSubmit("file:///etc/passwd");
+  await typeAndSubmit("javascript:alert(1)");
   await waitFor(() => notice(), "the invalid-address notice again");
   await evaluate(
     toolbar,

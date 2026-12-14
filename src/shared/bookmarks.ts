@@ -46,7 +46,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Bookmarks keep the exact URL (query and hash included) but only for http(s) without credentials. */
+/**
+ * Bookmarks keep the exact URL (query and hash included) but only for web pages and local files
+ * without credentials, like Chrome's bookmarkable pages.
+ */
 export function normalizeBookmarkUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -54,7 +57,9 @@ export function normalizeBookmarkUrl(value: unknown): string | null {
   try {
     const url = new URL(trimmed);
     if (
-      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      (url.protocol !== "http:" &&
+        url.protocol !== "https:" &&
+        url.protocol !== "file:") ||
       url.username ||
       url.password
     )
@@ -75,7 +80,12 @@ export function normalizeBookmarkTitle(value: unknown, fallback = ""): string {
 
 function hostnameOf(url: string): string {
   try {
-    return new URL(url).hostname.replace(/^www\./i, "");
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    if (host) return host;
+    // A local file: its name is the honest label.
+    const name = decodeURIComponent(parsed.pathname.split("/").pop() || "");
+    return name || url;
   } catch {
     return url;
   }
@@ -240,7 +250,8 @@ export function addBookmark(
   now = Date.now(),
 ): BookmarkNode {
   const url = normalizeBookmarkUrl(input.url);
-  if (!url) throw new Error("Only http(s) addresses can be bookmarked.");
+  if (!url)
+    throw new Error("Only web addresses and local files can be bookmarked.");
   const parentId = input.parentId ?? FAVOURITES_FOLDER_ID;
   requireFolder(store, parentId);
   assertCapacity(store);
@@ -304,7 +315,8 @@ export function updateBookmarkNode(
     throw new Error("The Favourites folder cannot be renamed.");
   if (node.type === "bookmark" && patch.url !== undefined) {
     const url = normalizeBookmarkUrl(patch.url);
-    if (!url) throw new Error("Only http(s) addresses can be bookmarked.");
+    if (!url)
+      throw new Error("Only web addresses and local files can be bookmarked.");
     if (url !== node.url) delete node.faviconUrl;
     node.url = url;
   }

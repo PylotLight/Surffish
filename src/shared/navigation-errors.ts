@@ -14,7 +14,7 @@ export const NET_ERR_ABORTED = -3;
 /** What `browser:navigate` resolves to. */
 export type NavigateResult =
   | { ok: true }
-  /** The input isn't a loadable address or search terms (javascript:, file:, empty…). */
+  /** The input isn't a loadable address or search terms (javascript:, chrome:, empty…). */
   | { ok: false; reason: "invalid" }
   /** The user kept the current page (e.g. unsaved PDF edits) or there was no tab to load into. */
   | { ok: false; reason: "cancelled" }
@@ -308,7 +308,7 @@ export function describeLoadError(input: {
 /** Shown only when the address bar input itself can't be opened. */
 export const INVALID_ADDRESS_COPY = {
   title: "That address can’t be opened",
-  detail: "Use an HTTP(S) address or search terms.",
+  detail: "Use a web address, a local file path, or search terms.",
 } as const;
 
 /** Main-frame errors that leave an empty error page behind (worth an in-page error view). */

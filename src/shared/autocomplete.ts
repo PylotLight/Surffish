@@ -17,7 +17,9 @@ export interface AddressSuggestion {
 function normalizedUrl(value: string): string | null {
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:"
+    return url.protocol === "http:" ||
+      url.protocol === "https:" ||
+      url.protocol === "file:"
       ? url.toString()
       : null;
   } catch {

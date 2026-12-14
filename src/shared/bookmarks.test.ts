@@ -17,6 +17,7 @@ import {
   migratePinnedSitesToBookmarks,
   moveBookmarkNode,
   moveBookmarkNodes,
+  normalizeBookmarkUrl,
   parseBookmarkStore,
   removeBookmarkNode,
   removeBookmarkNodes,
@@ -179,7 +180,28 @@ test("edits titles and URLs, dropping the favicon when the URL changes", () => {
   assert.equal(store.nodes.get("n1")?.url, "https://alpha.test/");
   assert.equal(store.nodes.get("n1")?.faviconUrl, undefined);
   assert.throws(() =>
-    updateBookmarkNode(store, "n1", { url: "file:///etc/passwd" }),
+    updateBookmarkNode(store, "n1", { url: "javascript:alert(1)" }),
+  );
+});
+
+test("local files can be bookmarked; script and app schemes cannot", () => {
+  const { store } = sample();
+  const added = addBookmark(store, {
+    title: "",
+    url: "file:///Users/me/Notes/system_map.html",
+  });
+  assert.equal(added.url, "file:///Users/me/Notes/system_map.html");
+  // No title and no hostname on a file URL: the file name is the label.
+  assert.equal(added.title, "system_map.html");
+  assert.equal(
+    normalizeBookmarkUrl("file:///tmp/a.html"),
+    "file:///tmp/a.html",
+  );
+  assert.equal(normalizeBookmarkUrl("javascript:alert(1)"), null);
+  assert.equal(normalizeBookmarkUrl("mailto:a@b.c"), null);
+  assert.equal(normalizeBookmarkUrl("view-source:https://a.test/"), null);
+  assert.throws(() =>
+    addBookmark(store, { title: "x", url: "data:text/html,hi" }),
   );
 });
 

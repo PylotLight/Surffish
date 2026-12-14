@@ -252,6 +252,7 @@ const SITE_SETTING_DEFAULTS = {
   allowGeolocation: false,
   allowNotifications: false,
   allowClipboardRead: false,
+  allowOpenExternal: false,
 } as const;
 
 /** Does a site's saved entry change anything (a switch turned back to its default doesn't count)? */

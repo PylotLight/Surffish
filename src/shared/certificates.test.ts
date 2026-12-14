@@ -200,6 +200,24 @@ describe("site menu connection summary", () => {
     expect(siteConnectionSummary("surffish://newtab", null)).toBeNull();
     expect(siteConnectionSummary("", null)).toBeNull();
   });
+  test("a local file page reports Local file; its source view reports the same", () => {
+    expect(
+      siteConnectionSummary("file:///Users/me/Notes/map.html", null),
+    ).toMatchObject({
+      kind: "local",
+      title: "Local file",
+      certificateRow: null,
+    });
+    expect(
+      siteConnectionSummary(
+        "view-source:file:///Users/me/Notes/map.html",
+        null,
+      ),
+    ).toMatchObject({ kind: "local", title: "Local file" });
+    expect(
+      siteConnectionSummary("view-source:http://localhost:3000/", null),
+    ).toMatchObject({ kind: "local" });
+  });
   test("an error page has no lock: nothing connected (the https scheme alone vouches for nothing)", () => {
     expect(
       siteConnectionSummary(

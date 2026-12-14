@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  externalProtocolScheme,
   isBrowserTabSleeping,
+  isNavigableUrl,
+  isPageSafeExternalScheme,
   isYouTubeUrl,
+  navigableUrlKind,
   pageMadeUrlKind,
+  pageNavigationDisposition,
+  resolveExternalProtocolTarget,
   resolveNavigationTarget,
   SURFFISH_QUICK_LINKS_URL,
   typedHttpsFallbackUrl,
@@ -147,8 +153,247 @@ test("sends searches to the selected provider", () => {
 
 test("rejects unsafe schemes and empty input", () => {
   assert.equal(resolveNavigationTarget("javascript:alert(1)"), null);
-  assert.equal(resolveNavigationTarget("file:///etc/passwd"), null);
+  assert.equal(resolveNavigationTarget("data:text/html,<h1>hi</h1>"), null);
+  assert.equal(resolveNavigationTarget("vbscript:msgbox(1)"), null);
+  assert.equal(resolveNavigationTarget("chrome://settings"), null);
+  assert.equal(resolveNavigationTarget("surffish://quick-links"), null);
+  assert.equal(
+    resolveNavigationTarget("devtools://devtools/bundled/x.html"),
+    null,
+  );
+  assert.equal(resolveNavigationTarget("ftp://example.com/file.txt"), null);
+  assert.equal(resolveNavigationTarget("about:settings"), null);
   assert.equal(resolveNavigationTarget("   "), null);
+});
+
+test("opens typed local files like other browsers (file: URLs)", () => {
+  assert.equal(
+    resolveNavigationTarget(
+      "file:///Users/lochy/Documents/NotesVault/personal/Creative%20Work/Unwritten/Maps/system_map.html",
+    ),
+    "file:///Users/lochy/Documents/NotesVault/personal/Creative%20Work/Unwritten/Maps/system_map.html",
+  );
+  assert.equal(
+    resolveNavigationTarget("file:/tmp/a.html"),
+    "file:///tmp/a.html",
+  );
+  // The URL parser canonicalizes a localhost file host away.
+  assert.equal(
+    resolveNavigationTarget("file://localhost/tmp/a.html"),
+    "file:///tmp/a.html",
+  );
+  assert.equal(
+    resolveNavigationTarget("file://server/share/a.html"),
+    "file://server/share/a.html",
+  );
+  assert.equal(
+    resolveNavigationTarget("FILE:///tmp/a.HTML"),
+    "file:///tmp/a.HTML",
+  );
+  // Any file type the browser can show or download, not only documents.
+  assert.equal(
+    resolveNavigationTarget("file:///tmp/notes.txt"),
+    "file:///tmp/notes.txt",
+  );
+  assert.equal(
+    resolveNavigationTarget("file:///tmp/archive.zip"),
+    "file:///tmp/archive.zip",
+  );
+});
+
+test("opens typed absolute local paths as files", () => {
+  assert.equal(
+    resolveNavigationTarget("/Users/me/My Page.html"),
+    "file:///Users/me/My%20Page.html",
+  );
+  assert.equal(resolveNavigationTarget("/tmp/a.html"), "file:///tmp/a.html");
+  assert.equal(
+    resolveNavigationTarget("C:\\docs\\a.pdf"),
+    "file:///C:/docs/a.pdf",
+  );
+  assert.equal(
+    resolveNavigationTarget("C:/docs/a.pdf"),
+    "file:///C:/docs/a.pdf",
+  );
+  assert.equal(
+    resolveNavigationTarget("\\\\server\\share\\a.html"),
+    "file://server/share/a.html",
+  );
+  // Protocol-relative web addresses stay web addresses.
+  assert.equal(
+    resolveNavigationTarget("//example.com/x"),
+    "https://example.com/x",
+  );
+});
+
+test("opens view-source: and about:blank typed addresses", () => {
+  assert.equal(
+    resolveNavigationTarget("view-source:https://example.org/a"),
+    "view-source:https://example.org/a",
+  );
+  assert.equal(
+    resolveNavigationTarget("view-source:file:///tmp/a.html"),
+    "view-source:file:///tmp/a.html",
+  );
+  assert.equal(
+    resolveNavigationTarget("view-source:about:blank"),
+    "view-source:about:blank",
+  );
+  assert.equal(resolveNavigationTarget("about:blank"), "about:blank");
+  assert.equal(resolveNavigationTarget("ABOUT:BLANK#frag"), "about:blank");
+  assert.equal(
+    resolveNavigationTarget("view-source:view-source:https://example.org/"),
+    null,
+  );
+  assert.equal(
+    resolveNavigationTarget("view-source:javascript:alert(1)"),
+    null,
+  );
+  assert.equal(resolveNavigationTarget("view-source:example.com"), null);
+});
+
+test("classifies navigable and external URLs", () => {
+  assert.equal(navigableUrlKind("https://example.com/"), "web");
+  assert.equal(navigableUrlKind("file:///tmp/a.html"), "file");
+  assert.equal(
+    navigableUrlKind("view-source:https://example.com/"),
+    "view-source",
+  );
+  assert.equal(navigableUrlKind("about:blank"), "about-blank");
+  assert.equal(navigableUrlKind("about:version"), null);
+  assert.equal(navigableUrlKind("chrome-extension://abc/popup.html"), null);
+  assert.equal(navigableUrlKind("blob:https://example.com/x"), null);
+  assert.equal(isNavigableUrl("file:///tmp/a.html"), true);
+  assert.equal(isNavigableUrl("mailto:a@b.c"), false);
+  assert.equal(externalProtocolScheme("mailto:a@b.c"), "mailto");
+  assert.equal(externalProtocolScheme("magnet:?xt=urn:btih:x"), "magnet");
+  assert.equal(externalProtocolScheme("ftp://example.com/x"), null);
+  assert.equal(externalProtocolScheme("file:///tmp/a.html"), null);
+  assert.equal(externalProtocolScheme("javascript:alert(1)"), null);
+  assert.equal(isPageSafeExternalScheme("mailto"), true);
+  assert.equal(isPageSafeExternalScheme("tel"), true);
+  assert.equal(isPageSafeExternalScheme("magnet"), false);
+  assert.equal(isPageSafeExternalScheme("spotify"), false);
+});
+
+test("resolves typed external-app schemes for the OS hand-off", () => {
+  assert.equal(
+    resolveExternalProtocolTarget("mailto:someone@example.com?subject=hi"),
+    "mailto:someone@example.com?subject=hi",
+  );
+  assert.equal(
+    resolveExternalProtocolTarget("tel:+1-555-0100"),
+    "tel:+1-555-0100",
+  );
+  assert.equal(resolveExternalProtocolTarget("tel:12345"), "tel:12345");
+  assert.equal(
+    resolveExternalProtocolTarget("sms:12345?&body=hi"),
+    "sms:12345?&body=hi",
+  );
+  assert.equal(
+    resolveExternalProtocolTarget("magnet:?xt=urn:btih:abc123"),
+    "magnet:?xt=urn:btih:abc123",
+  );
+  assert.equal(
+    resolveExternalProtocolTarget("spotify:track:123"),
+    "spotify:track:123",
+  );
+  assert.equal(
+    resolveExternalProtocolTarget("vscode://file/Users/me/a.ts"),
+    "vscode://file/Users/me/a.ts",
+  );
+  // Not external: bare hosts (with or without a port), tab pages, blocked schemes, searches.
+  assert.equal(resolveExternalProtocolTarget("example.com:8080"), null);
+  assert.equal(resolveExternalProtocolTarget("localhost:3000"), null);
+  assert.equal(resolveExternalProtocolTarget("https://example.com/"), null);
+  assert.equal(resolveExternalProtocolTarget("file:///tmp/a.html"), null);
+  assert.equal(resolveExternalProtocolTarget("/tmp/a.html"), null);
+  assert.equal(resolveExternalProtocolTarget("javascript:alert(1)"), null);
+  assert.equal(resolveExternalProtocolTarget("chrome://settings"), null);
+  assert.equal(resolveExternalProtocolTarget("surffish://quick-links"), null);
+  assert.equal(resolveExternalProtocolTarget("a:b"), null);
+  assert.equal(resolveExternalProtocolTarget("best coffee near me"), null);
+  assert.equal(resolveExternalProtocolTarget("mailto:a@b.c with spaces"), null);
+});
+
+test("page-initiated navigations follow the source page's scheme", () => {
+  const allow = "allow" as const;
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "https://b.test/"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "file:///tmp/a.html"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("file:///tmp/a.html", "file:///tmp/b.html"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("file:///tmp/a.html", "https://b.test/"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition(
+      "file:///tmp/a.html",
+      "view-source:https://b.test/",
+    ),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "view-source:https://b.test/"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "about:blank"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "mailto:a@b.c"),
+    "external",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "mailto:a@b.c", true),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "spotify:track:1"),
+    "external",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "javascript:alert(1)"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "chrome://settings"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "ftp://a.test/x"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "blob:https://a.test/uuid"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("https://a.test/", "data:text/html,hi"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("blob:file:///uuid", "file:///tmp/a.html"),
+    allow,
+  );
+  assert.equal(
+    pageNavigationDisposition("blob:https://a.test/uuid", "file:///tmp/a.html"),
+    "block",
+  );
+  assert.equal(
+    pageNavigationDisposition("about:blank", "file:///tmp/a.html"),
+    "block",
+  );
+  assert.equal(pageNavigationDisposition("", "file:///tmp/a.html"), "block");
 });
 
 test("does not mark the renderer-owned New Tab as sleeping when it has no BrowserView", () => {

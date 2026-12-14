@@ -233,6 +233,30 @@ describe("rest of the menu", () => {
     );
   });
 
+  test("a local file page's file links get open items; a web page's file links do not", () => {
+    const fromFile = buildBrowserContextMenuTemplate(
+      params({
+        pageURL: "file:///Users/me/Notes/index.html",
+        linkURL: "file:///Users/me/Notes/system_map.html",
+      }),
+      PAGE,
+      actions(),
+    );
+    expect(labels(fromFile)).toContain("Open Link in New Tab");
+    expect(labels(fromFile)).toContain("Copy Link Address");
+
+    const fromWeb = buildBrowserContextMenuTemplate(
+      params({
+        pageURL: "https://example.com/page",
+        linkURL: "file:///etc/passwd",
+      }),
+      PAGE,
+      actions(),
+    );
+    expect(labels(fromWeb)).not.toContain("Open Link in New Tab");
+    expect(labels(fromWeb)).not.toContain("Copy Link Address");
+  });
+
   test("a link menu stays about the link: page items fold into one Page submenu, Inspect stays", () => {
     const items = buildBrowserContextMenuTemplate(
       params({ linkURL: "https://example.com/a", linkText: "A [b]" }),

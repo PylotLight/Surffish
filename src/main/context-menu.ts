@@ -10,7 +10,6 @@ import {
   buildBrowserContextMenuTemplate,
   normalizeContextMenuParams,
   safeFilename,
-  safeHttpUrl,
   type ReadAloudMenuState,
   type ReadAloudMenuTarget,
 } from "./context-menu-template";
@@ -87,13 +86,27 @@ async function savePage(
   await contents.savePage(result.filePath, saveType);
 }
 
+/** A URL "Save Link As…" may download: a web address or a local file. */
+function safeSaveUrl(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "file:"
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function saveUrl(
   contents: WebContents,
   window: BaseWindow,
   url: string,
   suggestedFilename: string,
 ): Promise<void> {
-  const safeUrl = safeHttpUrl(url);
+  const safeUrl = safeSaveUrl(url);
   if (!safeUrl) return;
   let fallback = "download";
   try {
@@ -118,7 +131,7 @@ async function saveUrl(
     item: Electron.DownloadItem,
     sourceContents: WebContents,
   ): void => {
-    if (sourceContents !== contents || safeHttpUrl(item.getURL()) !== safeUrl)
+    if (sourceContents !== contents || safeSaveUrl(item.getURL()) !== safeUrl)
       return;
     item.setSavePath(result.filePath!);
     clearTimeout(timeout);

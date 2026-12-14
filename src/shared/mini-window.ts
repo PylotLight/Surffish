@@ -5,6 +5,11 @@
  * default page when nothing is in the mini window, otherwise shows/hides it.
  * Pure rules only; main/mini-window*.ts does the windows and views.
  */
+import {
+  isLocalPathInput,
+  navigableUrlKind,
+  resolveNavigationTarget,
+} from "./navigation";
 
 /** Settings → General → Mini window. */
 export const MINI_WINDOW_SETTINGS_FILE = "browser-mini-window.json";
@@ -127,16 +132,33 @@ export function isMiniWindowGrouping(
 
 /**
  * The default page as typed in Settings: '' stays off; a bare host ("claude.ai") becomes https://.
- * Anything that isn't http(s) is rejected (null).
+ * Web pages, local files, source views and about:blank are accepted (the same pages a tab may
+ * load); script, external-app and other schemes are rejected (null).
  */
 export function normalizeMiniWindowUrl(input: unknown): string | null {
   if (typeof input !== "string") return null;
   const trimmed = input.trim();
   if (!trimmed) return "";
-  if (trimmed.length > 2048 || /\s/.test(trimmed)) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`;
+  if (trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed))
+    return null;
+  // A local file (typed path or file:/view-source:/about: address) resolves through the shared
+  // address rules; spaces are legitimate in a path, so this runs before any whitespace check.
+  if (
+    /^(?:file|view-source|about):/i.test(trimmed) ||
+    isLocalPathInput(trimmed)
+  ) {
+    const resolved = resolveNavigationTarget(trimmed);
+    return resolved && navigableUrlKind(resolved) ? resolved : null;
+  }
+  if (/\s/.test(trimmed)) return null;
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(trimmed);
+  const hostPort =
+    schemeMatch !== null && /^\d+(?:[/?#]|$)/.test(schemeMatch[2]!);
+  if (schemeMatch && !hostPort) {
+    const scheme = schemeMatch[1]!.toLowerCase();
+    if (scheme !== "http" && scheme !== "https") return null;
+  }
+  const withScheme = schemeMatch && !hostPort ? trimmed : `https://${trimmed}`;
   try {
     const url = new URL(withScheme);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -667,6 +689,15 @@ export interface MiniWindowHeaderState {
 export function miniHeaderUrl(url: string): string {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === "file:") {
+      try {
+        return decodeURIComponent(parsed.pathname) || url;
+      } catch {
+        return url;
+      }
+    }
+    if (parsed.protocol === "view-source:")
+      return miniHeaderUrl(url.slice(url.indexOf(":") + 1));
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return url;
     const path = parsed.pathname === "/" ? "" : parsed.pathname;
     return `${parsed.host}${path}`;
@@ -675,9 +706,9 @@ export function miniHeaderUrl(url: string): string {
   }
 }
 
-/** Can a tab with this page go into the mini window? Web pages only (not New Tab, PDF editor or extension pages). */
+/** Can a tab with this page go into the mini window? Loaded pages only (web, local file, source view; not New Tab, PDF editor or extension pages). */
 export function canPopOutUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
+  return navigableUrlKind(url) !== null;
 }
 
 // ---------------------------------------------------------------------------

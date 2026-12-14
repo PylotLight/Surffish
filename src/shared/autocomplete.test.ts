@@ -121,6 +121,27 @@ test("bookmarks rank above open tabs and history, after pinned sites", () => {
   );
 });
 
+test("an open local-file tab is suggested by its path", () => {
+  const fileTab: BrowserTabSummary = {
+    id: "f",
+    url: "file:///Users/me/Notes/system_map.html",
+    title: "System Map",
+    faviconUrl: null,
+    loading: false,
+    active: false,
+    pinned: false,
+    sleeping: false,
+    audible: false,
+    muted: false,
+    private: false,
+  };
+  const results = buildAddressSuggestions("system_map", [], [fileTab], []);
+  assert.deepEqual(
+    results.map((result) => [result.source, result.url]),
+    [["Open tab", "file:///Users/me/Notes/system_map.html"]],
+  );
+});
+
 test("the Settings tab is never an address suggestion", () => {
   const settingsTab: BrowserTabSummary = {
     id: "s",

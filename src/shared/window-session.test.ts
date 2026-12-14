@@ -150,7 +150,7 @@ describe("window session", () => {
     const session = normalizeWindowsSession(
       [
         {
-          urls: ["file:///tmp/x.pdf"],
+          urls: ["javascript:alert(1)"],
           activeIndex: 0,
           pinnedIndexes: [],
           geometry: null,

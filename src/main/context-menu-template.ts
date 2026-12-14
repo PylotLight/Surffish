@@ -1,6 +1,11 @@
 import type { ContextMenuParams, MenuItemConstructorOptions } from "electron";
 import { cleanLinkUrl } from "../shared/clean-link";
-import { SEARCH_ENGINES, resolveNavigationTarget } from "../shared/navigation";
+import {
+  isNavigableUrl,
+  pageNavigationDisposition,
+  SEARCH_ENGINES,
+  resolveNavigationTarget,
+} from "../shared/navigation";
 import type { SearchEngineId } from "../shared/types";
 import { READ_ALOUD_SHORTCUT } from "../shared/read-aloud-gate";
 import {
@@ -167,6 +172,18 @@ export function safeHttpUrl(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A link or media URL the menu may offer to open from this page: the shared page-navigation
+ * rules decide (a local-file page's file links open; a web page's file links do not), and the
+ * result must be a tab URL, never a search fallback for blob:/data: targets.
+ */
+function navigableLinkUrl(pageUrl: string, linkUrl: string): string | null {
+  if (!linkUrl) return null;
+  if (pageNavigationDisposition(pageUrl, linkUrl) !== "allow") return null;
+  const resolved = resolveNavigationTarget(linkUrl);
+  return resolved && isNavigableUrl(resolved) ? resolved : null;
 }
 
 function addSeparator(items: MenuItemConstructorOptions[]): void {
@@ -354,8 +371,8 @@ export function buildBrowserContextMenuTemplate(
     }
   }
 
-  const linkUrl = safeHttpUrl(params.linkURL);
-  const mediaUrl = safeHttpUrl(params.srcURL);
+  const linkUrl = navigableLinkUrl(params.pageURL, params.linkURL);
+  const mediaUrl = navigableLinkUrl(params.pageURL, params.srcURL);
   const pageUrl = safeHttpUrl(params.pageURL);
   const selection = params.isEditable ? "" : params.selectionText.trim();
   const offerReadAloud = Boolean(options.pageActions && options.canReadAloud);
@@ -428,7 +445,7 @@ export function buildBrowserContextMenuTemplate(
         label: "Open Link in Background Tab",
         click: () => actions.openInBackgroundTab(linkUrl),
       },
-      ...(options.pageActions && options.canOpenInGlance
+      ...(options.pageActions && options.canOpenInGlance && safeHttpUrl(linkUrl)
         ? [
             {
               label: "Open Link in Glance",

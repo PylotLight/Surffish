@@ -105,19 +105,44 @@ describe("mini window settings", () => {
     expect(parseMiniWindowSettings({ opacity: 0.8333 }).opacity).toBe(0.83);
   });
 
-  test("default page: bare hosts get https, other schemes are rejected", () => {
+  test("default page: bare hosts get https, local files allowed, other schemes are rejected", () => {
     expect(normalizeMiniWindowUrl("claude.ai")).toBe("https://claude.ai/");
     expect(normalizeMiniWindowUrl(" https://chatgpt.com/ ")).toBe(
       "https://chatgpt.com/",
     );
     expect(normalizeMiniWindowUrl("")).toBe("");
     expect(normalizeMiniWindowUrl("javascript:alert(1)")).toBeNull();
-    expect(normalizeMiniWindowUrl("file:///etc/passwd")).toBeNull();
+    expect(normalizeMiniWindowUrl("mailto:a@b.c")).toBeNull();
+    expect(normalizeMiniWindowUrl("file:///tmp/a.html")).toBe(
+      "file:///tmp/a.html",
+    );
+    expect(normalizeMiniWindowUrl("/tmp/My Page.html")).toBe(
+      "file:///tmp/My%20Page.html",
+    );
+    expect(normalizeMiniWindowUrl("view-source:https://example.com/")).toBe(
+      "view-source:https://example.com/",
+    );
     expect(normalizeMiniWindowUrl("https://user:pw@example.com")).toBeNull();
     expect(normalizeMiniWindowUrl("two words")).toBeNull();
     expect(
       parseMiniWindowSettings({ defaultUrl: "file:///x" }).defaultUrl,
+    ).toBe("file:///x");
+    expect(
+      parseMiniWindowSettings({ defaultUrl: "javascript:alert(1)" }).defaultUrl,
     ).toBe("");
+  });
+
+  test("pop-out and header: local files qualify and show their path", () => {
+    expect(canPopOutUrl("https://example.com/")).toBe(true);
+    expect(canPopOutUrl("file:///tmp/a.html")).toBe(true);
+    expect(canPopOutUrl("view-source:file:///tmp/a.html")).toBe(true);
+    expect(canPopOutUrl("about:blank")).toBe(true);
+    expect(canPopOutUrl("surffish://quick-links")).toBe(false);
+    expect(canPopOutUrl("blob:https://example.com/x")).toBe(false);
+    expect(miniHeaderUrl("file:///Users/me/My%20Page.html")).toBe(
+      "/Users/me/My Page.html",
+    );
+    expect(miniHeaderUrl("https://example.com/a")).toBe("example.com/a");
   });
 });
 

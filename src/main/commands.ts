@@ -1,6 +1,9 @@
 import { clipboard, shell } from "electron";
 import { isBookmarksBarVisible } from "./bookmarks-bar";
 import { normalizeHttpOrigin } from "../shared/persistence";
+import { normalizeBookmarkUrl } from "../shared/bookmarks";
+import { isNavigableUrl } from "../shared/navigation";
+import { isUrlBookmarked } from "./bookmarks";
 import type { BrowserSidebarMode } from "../shared/types";
 import type {
   CommandDescriptor,
@@ -178,13 +181,25 @@ function activeIsWebPage(): boolean {
   return Boolean(normalizeHttpOrigin(getBrowserState().url));
 }
 
+/** The active tab's page can be bookmarked (web page or local file). */
+function activeIsBookmarkable(): boolean {
+  return Boolean(normalizeBookmarkUrl(getBrowserState().url));
+}
+
+/** The active tab's page is a loaded tab page whose address can be copied. */
+function activeIsNavigablePage(): boolean {
+  return isNavigableUrl(getBrowserState().url);
+}
+
 function activeIsBookmarked(): boolean {
-  const origin = normalizeHttpOrigin(getBrowserState().url);
+  const url = getBrowserState().url;
+  const origin = normalizeHttpOrigin(url);
   return Boolean(
-    origin &&
-    getBrowserPinnedSites().some(
-      (site) => normalizeHttpOrigin(site.url) === origin,
-    ),
+    (origin &&
+      getBrowserPinnedSites().some(
+        (site) => normalizeHttpOrigin(site.url) === origin,
+      )) ||
+    isUrlBookmarked(url),
   );
 }
 
@@ -299,7 +314,10 @@ const COMMANDS: BrowserCommand[] = [
     "tab.bookmark",
     "bookmark",
     () => (activeIsBookmarked() ? "Remove Bookmark" : "Bookmark Tab"),
-    { keywords: ["favorite", "favourite", "star"], enabled: activeIsWebPage },
+    {
+      keywords: ["favorite", "favourite", "star"],
+      enabled: activeIsBookmarkable,
+    },
   ),
   {
     id: "readingList.add",
@@ -399,11 +417,11 @@ const COMMANDS: BrowserCommand[] = [
   ),
   tabCommand("tab.copyLink", "copyLink", "Copy Link", {
     keywords: ["url", "address"],
-    enabled: activeIsWebPage,
+    enabled: activeIsNavigablePage,
   }),
   tabCommand("tab.copyCleanLink", "copyCleanLink", "Copy Clean Link", {
     keywords: ["url", "tracking", "utm", "strip"],
-    enabled: activeIsWebPage,
+    enabled: activeIsNavigablePage,
   }),
   tabCommand("tab.reload", "reload", "Reload Tab", { keywords: ["refresh"] }),
   tabCommand("tab.hardReload", "hardReload", "Hard Reload Tab", {

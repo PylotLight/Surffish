@@ -64,7 +64,7 @@ test("redacts credential-like session URL parts while preserving ordinary query 
 
 test("drops unsafe URLs and adjusts the selected index", () => {
   assert.deepEqual(
-    normalizeBrowserSession(["file:///etc/passwd", "https://safe.test/"], 1),
+    normalizeBrowserSession(["javascript:alert(1)", "https://safe.test/"], 1),
     {
       urls: ["https://safe.test/"],
       activeIndex: 0,
@@ -73,10 +73,28 @@ test("drops unsafe URLs and adjusts the selected index", () => {
   );
 });
 
+test("keeps local file and view-source tabs (scrubbed), drops blank and internal ones", () => {
+  assert.equal(
+    normalizeSessionUrl("file:///Users/me/Notes/map.html?token=x&q=1#top"),
+    "file:///Users/me/Notes/map.html?q=1",
+  );
+  assert.equal(
+    normalizeSessionUrl("view-source:https://example.test/a?access_token=x#y"),
+    "view-source:https://example.test/a",
+  );
+  assert.equal(
+    normalizeSessionUrl("view-source:file:///tmp/a.html"),
+    "view-source:file:///tmp/a.html",
+  );
+  assert.equal(normalizeSessionUrl("about:blank"), null);
+  assert.equal(normalizeSessionUrl("view-source:about:blank"), null);
+  assert.equal(normalizeSessionUrl("chrome://settings"), null);
+});
+
 test("preserves the internal Quick Links tab while still rejecting other non-web URLs", () => {
   assert.deepEqual(
     normalizeBrowserSession(
-      [SURFFISH_QUICK_LINKS_URL, "file:///etc/passwd", "https://safe.test/"],
+      [SURFFISH_QUICK_LINKS_URL, "data:text/html,hi", "https://safe.test/"],
       0,
     ),
     {
@@ -90,7 +108,7 @@ test("preserves the internal Quick Links tab while still rejecting other non-web
 test("restores pinned tabs by normalized session position and accepts older sessions without pins", () => {
   assert.deepEqual(
     normalizeBrowserSession(
-      ["file:///ignored", "https://one.test/", "https://two.test/"],
+      ["javascript:alert(1)", "https://one.test/", "https://two.test/"],
       2,
       [0, 2, -1],
     ),
@@ -455,6 +473,7 @@ test("accepts only HTTP(S) site settings and defaults each site to blocking and 
     allowGeolocation: false,
     allowNotifications: true,
     allowClipboardRead: false,
+    allowOpenExternal: false,
   });
   assert.equal(Object.keys(parsed.siteSettings).length, 1);
 });

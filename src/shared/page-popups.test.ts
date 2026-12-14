@@ -50,6 +50,23 @@ describe("script popups", () => {
     expect(isPopupNavigationUrl("surffish://settings")).toBe(false);
     expect(isPopupNavigationUrl("not a url")).toBe(false);
   });
+
+  test("with the opener's URL, popup rules follow the page-navigation rules", () => {
+    const filePage = "file:///Users/me/app/index.html";
+    expect(isPopupStartUrl("https://example.com/login", filePage)).toBe(true);
+    expect(isPopupStartUrl("file:///tmp/popup.html", filePage)).toBe(true);
+    expect(
+      isPopupStartUrl("file:///tmp/popup.html", "https://example.com/"),
+    ).toBe(false);
+    expect(isPopupNavigationUrl("file:///tmp/b.html", filePage)).toBe(true);
+    expect(
+      isPopupNavigationUrl("file:///tmp/b.html", "https://example.com/"),
+    ).toBe(false);
+    expect(isPopupNavigationUrl("mailto:a@b.c", "https://example.com/")).toBe(
+      false,
+    );
+    expect(isPopupStartUrl("mailto:a@b.c", filePage)).toBe(false);
+  });
 });
 
 describe("user activation", () => {

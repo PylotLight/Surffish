@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type { SearchEngineId } from "../shared/types";
 import { resolveNavigationTarget } from "../shared/navigation";
 import {
@@ -42,14 +43,26 @@ export function setCustomSearchEngines(
   return { ok: true, engines: getCustomSearchEngines() };
 }
 
+/** A typed `~` / `~/…` home-relative path expanded to the user's home directory (main knows it; the shared resolver stays pure). */
+function expandHomePath(input: string): string {
+  const trimmed = input.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\"))
+    return `${homedir()}${trimmed.slice(1)}`;
+  return input;
+}
+
 /**
- * Address-bar input: `keyword query` / `!bang` route to a custom engine, everything else goes
- * through the normal URL-or-search resolver. The result is always an http(s) URL or null.
+ * Address-bar input: a home-relative path expands first, `keyword query` / `!bang` route to a
+ * custom engine, everything else goes through the normal URL-or-search resolver. The result is a
+ * loadable tab URL (web, local file, source view) or null.
  */
 export function resolveAddressInput(
   input: string,
   engine?: SearchEngineId,
 ): string | null {
+  const expanded = expandHomePath(input);
+  if (expanded !== input) return resolveNavigationTarget(expanded, engine);
   const match = parseKeywordSearch(input, getCustomSearchEngines());
   if (match) {
     const url = resolveNavigationTarget(match.url);

@@ -184,6 +184,8 @@ export interface BrowserSiteSettings {
   allowGeolocation: boolean;
   allowNotifications: boolean;
   allowClipboardRead: boolean;
+  /** Let this site's links open other apps (custom schemes like chat:/meeting:; mail/tel are always allowed). */
+  allowOpenExternal: boolean;
 }
 
 export interface BrowserProxySettings {

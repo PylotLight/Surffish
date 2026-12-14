@@ -325,7 +325,7 @@ function optionalIndex(value: unknown): number | undefined {
 
 export function createBookmark(request: CreateBookmarkRequest): BookmarkNode {
   if (typeof request.url !== "string")
-    throw new Error("Only http(s) addresses can be bookmarked.");
+    throw new Error("Only web addresses and local files can be bookmarked.");
   return mutate((current) =>
     addBookmark(current, {
       parentId: optionalString(request.parentId),

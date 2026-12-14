@@ -6,9 +6,10 @@ import { normalizeSessionUrl } from "./persistence";
  * through navigationHistory.restore() with these entries, so its scroll position and form values
  * (each entry's Chromium page state) come back too.
  *
- * Only what can be loaded again is kept: http(s) entries with the same credential/secret scrubbing
- * as the tab URLs (normalizeSessionUrl), never blob:/data:/file: or internal pages. Private tabs
- * never get here (main skips them, like their URLs).
+ * Only what can be loaded again is kept: web and local-file entries (and view-source: of either)
+ * with the same credential/secret scrubbing as the tab URLs (normalizeSessionUrl), never
+ * blob:/data:/about:blank or internal pages. Private tabs never get here (main skips them, like
+ * their URLs).
  */
 
 /** Chromium's own back/forward cap (NavigationController's default max entry count). */

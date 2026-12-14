@@ -332,11 +332,46 @@ export function siteConnectionSummary(
   certificateError: string | null = null,
   loadError: string | null = null,
 ): SiteConnectionSummary | null {
+  return siteConnectionSummaryInner(
+    url,
+    security,
+    certificateError,
+    loadError,
+    0,
+  );
+}
+
+function siteConnectionSummaryInner(
+  url: string,
+  security: BrowserPageSecurity | null | undefined,
+  certificateError: string | null = null,
+  loadError: string | null = null,
+  depth: number,
+): SiteConnectionSummary | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return null;
+  }
+  // A source view reports the connection (or local file) it is showing.
+  if (parsed.protocol === "view-source:" && depth === 0) {
+    return siteConnectionSummaryInner(
+      url.slice(url.indexOf(":") + 1),
+      security,
+      certificateError,
+      loadError,
+      depth + 1,
+    );
+  }
+  if (parsed.protocol === "file:") {
+    return {
+      kind: "local",
+      title: "Local file",
+      detail:
+        "This page is a file on this computer, so there is no connection to secure.",
+      certificateRow: null,
+    };
   }
   // The tab shows an error page (no certificate involved): nothing loaded, so no lock and no
   // "Connection is secure". The scheme alone says nothing about a connection that never happened.

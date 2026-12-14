@@ -6,6 +6,7 @@
  * user activation behind them stay blocked. Pure rules only; main/page-popups.ts does the windows.
  */
 import { isShiftClickLinkOpen } from "./glance";
+import { pageNavigationDisposition } from "./navigation";
 
 /** Chromium's transient user activation lasts 5 s (HTMLDocument "user activation" timeout). */
 export const POPUP_ACTIVATION_MS = 5_000;
@@ -72,9 +73,15 @@ export function isScriptPopupRequest(details: {
   return details.disposition === "new-window" && !isShiftClickLinkOpen(details);
 }
 
-/** Where a popup may start: an http(s) page, or about:blank that the opener then navigates. */
-export function isPopupStartUrl(url: string): boolean {
+/**
+ * Where a popup may start: an http(s) page, or about:blank that the opener then navigates. With
+ * the opener's URL, the shared page-navigation rules decide instead, so a local-file page may
+ * open a file or web popup while a web page still may not open a file popup.
+ */
+export function isPopupStartUrl(url: string, openerUrl?: string): boolean {
   if (url === "about:blank" || url === "") return true;
+  if (openerUrl !== undefined)
+    return pageNavigationDisposition(openerUrl, url) === "allow";
   try {
     const { protocol } = new URL(url);
     return protocol === "http:" || protocol === "https:";
@@ -83,8 +90,13 @@ export function isPopupStartUrl(url: string): boolean {
   }
 }
 
-/** Where a popup may navigate to (its own links and redirects): http(s) only. */
-export function isPopupNavigationUrl(url: string): boolean {
+/**
+ * Where a popup may navigate to (its own links and redirects). With the popup's current URL, the
+ * shared page-navigation rules decide (external schemes are the caller's hand-off, not a load).
+ */
+export function isPopupNavigationUrl(url: string, sourceUrl?: string): boolean {
+  if (sourceUrl !== undefined)
+    return pageNavigationDisposition(sourceUrl, url) === "allow";
   try {
     const { protocol } = new URL(url);
     return protocol === "http:" || protocol === "https:";

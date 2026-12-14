@@ -18,6 +18,12 @@ import {
   isScriptPopupRequest,
   PopupActivation,
 } from "../shared/page-popups";
+import {
+  externalProtocolScheme,
+  isPageSafeExternalScheme,
+  pageNavigationDisposition,
+} from "../shared/navigation";
+import { openExternalProtocol } from "./external-protocol";
 
 export interface PagePopupHost {
   /** Open a link (target=_blank, window.open without features) from a popup as a browser tab. */
@@ -82,7 +88,10 @@ export function userPopupResponse(
   contents: WebContents,
   details: Electron.HandlerDetails,
 ): Electron.WindowOpenHandlerResponse | null {
-  if (!isScriptPopupRequest(details) || !isPopupStartUrl(details.url))
+  if (
+    !isScriptPopupRequest(details) ||
+    !isPopupStartUrl(details.url, contents.getURL())
+  )
     return null;
   if (!activationFor(contents).consume(Date.now())) return null;
   pendingPopups.set(contents, (pendingPopups.get(contents) ?? 0) + 1);
@@ -106,16 +115,34 @@ function configurePagePopup(window: BrowserWindow, host: PagePopupHost): void {
     const popup = userPopupResponse(contents, details);
     if (popup) return popup;
     // Links out of a popup (terms, help) open as tabs in the opener's window.
-    if (isPopupNavigationUrl(details.url) && !isScriptPopupRequest(details))
+    if (
+      isPopupNavigationUrl(details.url, contents.getURL()) &&
+      !isScriptPopupRequest(details)
+    )
       host.openTab(details.url, details.disposition !== "background-tab");
+    else if (
+      pageNavigationDisposition(contents.getURL(), details.url) === "external"
+    ) {
+      const scheme = externalProtocolScheme(details.url);
+      if (scheme && isPageSafeExternalScheme(scheme))
+        openExternalProtocol(details.url);
+    }
     return { action: "deny" };
   });
   contents.on("will-navigate", (event, url) => {
-    if (!isPopupNavigationUrl(url)) return event.preventDefault();
+    const disposition = pageNavigationDisposition(contents.getURL(), url);
+    if (disposition === "external") {
+      event.preventDefault();
+      const scheme = externalProtocolScheme(url);
+      if (scheme && isPageSafeExternalScheme(scheme)) openExternalProtocol(url);
+      return;
+    }
+    if (disposition !== "allow") return event.preventDefault();
     if (host.handOffSignIn?.(contents, url)) event.preventDefault();
   });
   contents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
-    if (!isPopupNavigationUrl(url)) return event.preventDefault();
+    if (pageNavigationDisposition(contents.getURL(), url, true) !== "allow")
+      return event.preventDefault();
     if (isMainFrame && host.handOffSignIn?.(contents, url))
       event.preventDefault();
   });

@@ -1,6 +1,7 @@
 import {
   DEFAULT_SEARCH_ENGINE,
   isSearchEngineId,
+  navigableUrlKind,
   SURFFISH_QUICK_LINKS_URL,
 } from "./navigation.ts";
 import {
@@ -444,11 +445,8 @@ function safeHttpUrl(value: unknown): string | null {
   }
 }
 
-/** Preserve ordinary URL behavior in restored tabs while dropping common secrets from plaintext session storage. */
-export function normalizeSessionUrl(value: unknown): string | null {
-  const safe = safeHttpUrl(value);
-  if (!safe) return null;
-  const url = new URL(safe);
+/** Drop the fragment and credential-like query keys from a saved tab URL. */
+function scrubSessionUrl(url: URL): string {
   url.hash = "";
   for (const key of [...url.searchParams.keys()]) {
     if (
@@ -457,6 +455,36 @@ export function normalizeSessionUrl(value: unknown): string | null {
       url.searchParams.delete(key);
   }
   return url.toString();
+}
+
+/**
+ * Preserve ordinary URL behavior in restored tabs while dropping common secrets from plaintext
+ * session storage. Web pages and local files (and view-source: of either) restore after a restart,
+ * like Chrome; about:blank, page-made and internal pages do not (they reopen as a New Tab).
+ */
+export function normalizeSessionUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  const kind = navigableUrlKind(trimmed);
+  if (kind === "view-source") {
+    const inner = normalizeSessionUrl(trimmed.slice(trimmed.indexOf(":") + 1));
+    return inner ? `view-source:${inner}` : null;
+  }
+  if (kind === "web") {
+    const safe = safeHttpUrl(trimmed);
+    return safe ? scrubSessionUrl(new URL(safe)) : null;
+  }
+  if (kind === "file") {
+    try {
+      const url = new URL(trimmed);
+      url.username = "";
+      url.password = "";
+      return scrubSessionUrl(url);
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function normalizeHttpOrigin(value: unknown): string | null {
@@ -528,6 +556,7 @@ export function parseBrowserSiteSettings(
     allowGeolocation: record.allowGeolocation === true,
     allowNotifications: record.allowNotifications === true,
     allowClipboardRead: record.allowClipboardRead === true,
+    allowOpenExternal: record.allowOpenExternal === true,
   };
 }
 

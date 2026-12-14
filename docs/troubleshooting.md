@@ -22,7 +22,7 @@ If some sites fail through the tunnel with `ERR_SSL_PROTOCOL_ERROR` (the TLS han
 
 ## Address bar does not open the expected page
 
-Press Enter after typing. Domain-like hosts are opened as URLs; ordinary text is sent to the selected search engine. Only HTTP(S) schemes are accepted. `localhost` and loopback IP addresses use HTTP automatically.
+Press Enter after typing. Domain-like hosts are opened as URLs; ordinary text is sent to the selected search engine. Local files open too, as `file:///…` URLs or typed absolute paths (`/Users/me/page.html`, `C:\docs\a.pdf`), along with `view-source:` and `about:blank`; app links such as `mailto:`, `tel:` and `magnet:` open in the app the OS chose for them. Script (`javascript:`), `data:`, `blob:` and browser-internal (`chrome:`, other browsers' `edge:`) addresses are refused. `localhost` and loopback IP addresses use HTTP automatically. A web page still cannot link to a `file:` address — only a local page can — and a site needs its **Open external apps** site switch for app schemes beyond mail/phone links.
 
 ## Ads still appear or a page request fails
 

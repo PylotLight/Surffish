@@ -67,10 +67,15 @@ import {
 } from "../shared/extension-tabs";
 import {
   DEFAULT_SEARCH_ENGINE,
+  externalProtocolScheme,
   getSearchHomepage,
   isBrowserTabSleeping,
+  isNavigableUrl,
+  isPageSafeExternalScheme,
   isYouTubeUrl,
   pageMadeUrlKind,
+  pageNavigationDisposition,
+  resolveExternalProtocolTarget,
   resolveNavigationTarget,
   SURFFISH_QUICK_LINKS_URL,
   typedHttpsFallbackUrl,
@@ -200,6 +205,8 @@ import {
   pdfNameFromUrl,
 } from "../shared/pdf-editor";
 import { isLocalDocumentUrl } from "../shared/external-links";
+import { normalizeBookmarkUrl } from "../shared/bookmarks";
+import { openExternalProtocol } from "./external-protocol";
 import { isBrambleExtensionUrl } from "./bramble-poc-adapter";
 import {
   attachNetworkInspector,
@@ -1323,16 +1330,16 @@ function persistOpenTabs(captureHistoryNow = false): void {
     }
     return list;
   };
-  // Local files opened from the OS are not restored (the path may be gone, and restore only allows http(s)).
+  // Local-file tabs are saved like web tabs (the path may be gone by the next launch; the load
+  // then shows the file-not-found error page, as in other browsers).
   const keptTabs: BrowserTab[][] = [];
   const saved = windows.map((w) => {
-    // Nor are page-made blob:/data: pages: the blob dies with the page that made it.
+    // Page-made blob:/data: pages are not restored: the blob dies with the page that made it.
     // Nor is the Settings tab: it is opened again from the gear / ⌘, and costs nothing to rebuild.
     const kept = withMiniTabs(w).filter(
       (tab) =>
         !tab.isPrivate &&
         !isSettingsTab(tab) &&
-        !currentUrl(tab).startsWith("file:") &&
         !pageMadeUrlKind(currentUrl(tab)),
     );
     const splits = encodeSessionSplits(
@@ -1428,7 +1435,7 @@ function toggleTabBookmark(id: string): void {
   const tab = getTab(id);
   if (!tab) return;
   const url = currentUrl(tab);
-  if (!normalizeHttpOrigin(url)) return;
+  if (!normalizeBookmarkUrl(url)) return;
   if (isUrlBookmarked(url)) removeBookmarksForUrl(url);
   else bookmarkPage(url, pageTitle(tab), tab.faviconUrl, tab.isPrivate);
 }
@@ -1459,7 +1466,7 @@ export function bookmarkAllBrowserTabs(
   if (!w) return null;
   const browserBounds = w.browserBounds;
   const pages = tabsInSidebarOrder(w)
-    .filter((tab) => !tab.isPrivate && normalizeHttpOrigin(currentUrl(tab)))
+    .filter((tab) => !tab.isPrivate && normalizeBookmarkUrl(currentUrl(tab)))
     .map((tab) => ({ url: currentUrl(tab), title: pageTitle(tab) }));
   const stamp = new Intl.DateTimeFormat(undefined, {
     day: "numeric",
@@ -1470,12 +1477,7 @@ export function bookmarkAllBrowserTabs(
   }).format(new Date());
   const result = bookmarkPagesInNewFolder(pages, `Tabs · ${stamp}`);
   if (!result) {
-    flashLinkStatus(
-      "No web tabs to bookmark",
-      browserBounds,
-      undefined,
-      w.window,
-    );
+    flashLinkStatus("No tabs to bookmark", browserBounds, undefined, w.window);
     return null;
   }
   flashLinkStatus(
@@ -2459,6 +2461,27 @@ function tabWebPreferences(
 }
 
 /**
+ * May a page hand `url` to an external app? Communication schemes (mailto/tel/sms/facetime) always
+ * may — clicking such a link is the consent, as in Chrome; every other app scheme needs the
+ * site's "Open external apps" switch. Used where Electron gives no gesture signal (will-navigate,
+ * window-open); the session permission handler in proxy.ts mirrors the same rules as a backstop.
+ */
+function pageExternalAllowed(sourceUrl: string, url: string): boolean {
+  const scheme = externalProtocolScheme(url);
+  if (!scheme) return false;
+  if (isPageSafeExternalScheme(scheme)) return true;
+  return getBrowserSiteSettings(sourceUrl)?.allowOpenExternal === true;
+}
+
+function canonicalExternalUrl(url: string): string {
+  try {
+    return new URL(url).toString();
+  } catch {
+    return url;
+  }
+}
+
+/**
  * `opened`: the contents Chromium already made for a page's window.open / target=_blank (see
  * openPageMadeTab), or a promoted Glance's view (glance.ts), taken over as is. It keeps the opener's process, session and window.opener, which a blob: URL
  * needs to resolve; its webPreferences are the opener's, so ours below are not applied.
@@ -2708,8 +2731,21 @@ function createTabView(
       const popup = userPopupResponse(contents, details);
       if (popup) return popup;
     }
-    const target = resolveNavigationTarget(details.url, selectedSearchEngine);
-    if (target && /^https?:\/\//i.test(target)) {
+    const disposition = pageNavigationDisposition(
+      contents.getURL(),
+      details.url,
+    );
+    if (disposition === "external") {
+      // A mail/chat/meeting link opened in a new window: hand it to the app, never a tab.
+      if (pageExternalAllowed(contents.getURL(), details.url))
+        openExternalProtocol(canonicalExternalUrl(details.url));
+      return { action: "deny" };
+    }
+    const target =
+      disposition === "allow"
+        ? resolveNavigationTarget(details.url, selectedSearchEngine)
+        : null;
+    if (target && isNavigableUrl(target)) {
       if (tab.extensionPageOwner === "web-store") {
         // Links from an extension's options page open as ordinary Surffish tabs.
         const activate = details.disposition !== "background-tab";
@@ -2776,14 +2812,24 @@ function createTabView(
     if (isExtensionPage(tab, url)) return;
     // A page's own blob:/data: link. Chromium still blocks top-level data: documents (downloads pass).
     if (!tab.extensionPageOrigin && pageMadeUrlKind(url)) return;
-    if (!resolveNavigationTarget(url) || !/^https?:\/\//i.test(url))
-      return event.preventDefault();
+    const sourceUrl = contents.getURL();
+    const disposition = pageNavigationDisposition(sourceUrl, url);
+    if (disposition === "external") {
+      event.preventDefault();
+      if (pageExternalAllowed(sourceUrl, url))
+        openExternalProtocol(canonicalExternalUrl(url));
+      return;
+    }
+    if (disposition !== "allow") return event.preventDefault();
     if (!tab.isPrivate && handOffGoogleSignIn(contents, url))
       return event.preventDefault();
     if (!tab.isPrivate) void maybeHandOffTorBoxLogin(contents, url);
   });
   contents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
-    if (!/^https?:\/\//i.test(url) && !isExtensionPage(tab, url))
+    if (
+      !isExtensionPage(tab, url) &&
+      pageNavigationDisposition(contents.getURL(), url, true) !== "allow"
+    )
       return event.preventDefault();
     if (isMainFrame && !tab.isPrivate && handOffGoogleSignIn(contents, url))
       return event.preventDefault();
@@ -2801,7 +2847,7 @@ function createTabView(
     if (
       !isCurrentContents() ||
       !isMainFrame ||
-      (!/^https?:\/\//i.test(url) && !isExtensionPage(tab, url))
+      (!isNavigableUrl(url) && !isExtensionPage(tab, url))
     )
       return;
     if (!isInPlace && isActiveTab(tab)) hideLinkStatus(false, tab.win.window);
@@ -3064,10 +3110,21 @@ function createPdfEditorView(tab: BrowserTab): WebContentsView | null {
     }
     if (handleBrowserShortcutInput(inputEvent, tab.id)) event.preventDefault();
   });
-  // Links inside the PDF open as ordinary tabs; the editor page itself never navigates.
+  // Links inside the PDF open as ordinary tabs; the editor page itself never navigates. The
+  // document's own URL is the navigation source (a local PDF's relative links stay local).
   contents.setWindowOpenHandler((details) => {
-    const target = resolveNavigationTarget(details.url, selectedSearchEngine);
-    if (target && /^https?:\/\//i.test(target)) {
+    const sourceUrl = tab.pdfEditor?.sourceUrl ?? contents.getURL();
+    const disposition = pageNavigationDisposition(sourceUrl, details.url);
+    if (disposition === "external") {
+      if (pageExternalAllowed(sourceUrl, details.url))
+        openExternalProtocol(canonicalExternalUrl(details.url));
+      return { action: "deny" };
+    }
+    const target =
+      disposition === "allow"
+        ? resolveNavigationTarget(details.url, selectedSearchEngine)
+        : null;
+    if (target && isNavigableUrl(target)) {
       const activate = details.disposition !== "background-tab";
       const id = createTab(
         target,
@@ -5109,13 +5166,13 @@ function normalWindowState(): BrowserWindowState | undefined {
 
 /**
  * A link or file handed over by the OS (default browser, Open With, command line): always a new
- * foreground tab. Only http(s) URLs and local PDF/HTML documents (from the trusted main-process
- * opener, never from a page or the address bar) are accepted.
+ * foreground tab. Only navigable tab URLs are accepted (web addresses and local files); the OS
+ * document gate in shared/external-links.ts already narrowed which files reach here.
  */
 export function openExternalBrowserTab(target: string): string | null {
   const localDocument = isLocalDocumentUrl(target);
   const url = localDocument ? target : resolveNavigationTarget(target);
-  if (!url || (!localDocument && !/^https?:\/\//i.test(url))) return null;
+  if (!url || !isNavigableUrl(url)) return null;
   const w = normalWindowState();
   const id = createTab(
     url,
@@ -5602,7 +5659,7 @@ export function runTabCommand(command: TabCommand, tabId = getTab()?.id): void {
   if (!tab) return;
   switch (command) {
     case "bookmark":
-      if (normalizeHttpOrigin(currentUrl(tab))) bookmarkTabAndEdit(tab.id);
+      if (normalizeBookmarkUrl(currentUrl(tab))) bookmarkTabAndEdit(tab.id);
       break;
     case "pin":
       setBrowserTabPinned(tab.id, !tab.pinned);
@@ -5611,11 +5668,10 @@ export function runTabCommand(command: TabCommand, tabId = getTab()?.id): void {
       duplicateBrowserTab(tab.id);
       break;
     case "copyLink":
-      if (normalizeHttpOrigin(currentUrl(tab)))
-        clipboard.writeText(currentUrl(tab));
+      if (isNavigableUrl(currentUrl(tab))) clipboard.writeText(currentUrl(tab));
       break;
     case "copyCleanLink":
-      if (normalizeHttpOrigin(currentUrl(tab)))
+      if (isNavigableUrl(currentUrl(tab)))
         clipboard.writeText(cleanLinkUrl(currentUrl(tab)));
       break;
     case "reload":
@@ -6476,6 +6532,13 @@ async function navigateTabTo(
   // An extension's omnibox keyword ("yomi word") is handed to its own listener, which opens the
   // page it wants through tabs.create. No local navigation happens here.
   if (dispatchExtensionOmniboxInput(input)) return { ok: true };
+  // A typed app scheme (mailto:, tel:, a chat/meeting deep link, …) opens the external app and
+  // leaves the tab where it is, like Chrome's omnibox. Typed input is the consent.
+  const external = resolveExternalProtocolTarget(input);
+  if (external) {
+    openExternalProtocol(external);
+    return { ok: true };
+  }
   const url = resolveAddressInput(input, engine);
   if (!url) return { ok: false, reason: "invalid" };
   if (!tab) return { ok: false, reason: "cancelled" };

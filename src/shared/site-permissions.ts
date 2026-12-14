@@ -43,6 +43,7 @@ const SITE_SETTING_PERMISSIONS: ReadonlySet<string> = new Set([
   "geolocation-approximate",
   "notifications",
   "clipboard-read",
+  "openExternal",
 ]);
 
 /** Short toast for a denied permission request, e.g. "Clipboard blocked on github.com · allow in Site settings". */

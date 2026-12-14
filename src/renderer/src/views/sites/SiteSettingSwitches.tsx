@@ -52,6 +52,13 @@ export const SITE_SETTING_SWITCHES: ReadonlyArray<{
     group: "permissions",
     aria: "Allow this site to read the clipboard",
   },
+  {
+    key: "allowOpenExternal",
+    label: "Open external apps",
+    hint: "Lets this site’s links open other apps (chat, meeting and similar links). Mail and phone links always work.",
+    group: "permissions",
+    aria: "Allow this site to open external apps",
+  },
 ];
 
 /** Short names of the switches that differ from the defaults ("Ads allowed · Camera"). */
@@ -63,6 +70,7 @@ export function siteOverrideSummary(settings: BrowserSiteSettings): string {
   if (settings.allowGeolocation) parts.push("Location");
   if (settings.allowNotifications) parts.push("Notifications");
   if (settings.allowClipboardRead) parts.push("Clipboard");
+  if (settings.allowOpenExternal) parts.push("External apps");
   return parts.length > 0 ? parts.join(" · ") : "Defaults";
 }
 
