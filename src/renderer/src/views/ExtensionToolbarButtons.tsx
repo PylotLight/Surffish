@@ -39,6 +39,8 @@ export interface BrambleToolbarEntry {
   iconSrc: string;
   disabled: boolean;
   onOpen: () => void;
+  /** Alt-click / right-click on the Bramble row: the extension menu. */
+  onShowMenu?: () => void;
 }
 
 interface Props {
@@ -47,6 +49,8 @@ interface Props {
   pins: ReturnType<typeof useExtensionPins>;
   bramble?: BrambleToolbarEntry;
   onManage: () => void;
+  /** "Customize toolbar…" in an extension's menu. */
+  onCustomize?: () => void;
   /** Lets the shell grow the toolbar view so the menu isn't clipped by the page view. */
   onMenuOpenChange?: (open: boolean) => void;
 }
@@ -76,6 +80,7 @@ export function ExtensionToolbarButtons({
   pins,
   bramble,
   onManage,
+  onCustomize,
   onMenuOpenChange,
 }: Props): React.JSX.Element | null {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -143,6 +148,7 @@ export function ExtensionToolbarButtons({
     });
     if (action === "toggle-pin") pins.setPinned(extension.id, !pinnedState);
     else if (action === "manage") onManage();
+    else if (action === "customize") onCustomize?.();
   };
 
   if (active.length === 0 && !bramble) return null;
@@ -234,8 +240,20 @@ export function ExtensionToolbarButtons({
                         role="menuitem"
                         className="extensions-menu-open"
                         disabled={bramble.disabled}
-                        onClick={() => {
+                        title="Open Bramble · Alt-click or right-click for menu"
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
                           setMenuOpen(false);
+                          bramble.onShowMenu?.();
+                        }}
+                        onClick={(event) => {
+                          setMenuOpen(false);
+                          if (event.altKey && bramble.onShowMenu) {
+                            event.preventDefault();
+                            bramble.onShowMenu();
+                            return;
+                          }
                           bramble.onOpen();
                         }}
                       >

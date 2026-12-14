@@ -3,8 +3,10 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  Menu,
   screen,
   type BaseWindow,
+  type MenuItemConstructorOptions,
   type WebContents,
 } from "electron";
 import {
@@ -47,6 +49,10 @@ import {
   classifyBrambleVaultProbe,
 } from "../shared/bramble-quick-unlock";
 import { registerBrambleExtensionIdProvider } from "./bramble-camera-permission";
+import {
+  buildBrambleMenu,
+  type ExtensionToolbarMenuAction,
+} from "./extension-toolbar-menu";
 import {
   compareBrambleVersions,
   downloadVerifiedBrambleFirefoxRelease,
@@ -441,6 +447,9 @@ function showBrambleDetachedWindow(url: string): void {
   window.on("closed", () => {
     if (detachedWindow === window) detachedWindow = null;
   });
+  // The detached window shows the same unlock form as the popup, so Surffish's quick unlock
+  // (PIN / Touch ID pad) attaches to it too; attachQuickUnlock no-ops without a setup.
+  attachQuickUnlock(window);
   void window
     .loadURL(url)
     .then(() => {
@@ -1126,11 +1135,11 @@ export async function openBrambleOptionsFromUi(
   sourceWindow: BrowserWindow | null,
   sourceContents: WebContents,
 ): Promise<void> {
-  const isPopup =
+  const isUiWindow =
     !!sourceWindow &&
-    sourceWindow === popupWindow &&
+    (sourceWindow === popupWindow || sourceWindow === detachedWindow) &&
     !sourceWindow.isDestroyed();
-  if (!isPopup && !isBrambleExtensionTab(sourceContents)) {
+  if (!isUiWindow && !isBrambleExtensionTab(sourceContents)) {
     throw new Error("Only a Bramble UI page can open Bramble Setup / Restore.");
   }
   await openBrambleSetup();
@@ -1176,8 +1185,9 @@ export async function closeBrambleSetupTab(
 }
 
 /**
- * chrome.tabs from Bramble's popup or one of its pages in a Surffish tab (Settings → Backups → Restore
- * and Import call tabs.create), or null for any other sender (the offscreen host, web pages, frames).
+ * chrome.tabs from Bramble's popup, its detached window, or one of its pages in a Surffish tab
+ * (Settings → Backups → Restore and Import call tabs.create), or null for any other sender
+ * (the offscreen host, web pages, frames).
  */
 export function brambleTabsCallerForSender(
   sender: WebContents,
@@ -1192,11 +1202,11 @@ export function brambleTabsCallerForSender(
   )
     return null;
   if (!isBrambleExtensionUrl(senderFrame.url, extension.url)) return null;
-  const fromPopup =
-    !!popupWindow &&
-    !popupWindow.isDestroyed() &&
-    popupWindow.webContents === sender;
-  if (!fromPopup && !isBrambleExtensionTab(sender)) return null;
+  const fromUiWindow = [popupWindow, detachedWindow].some(
+    (window) =>
+      !!window && !window.isDestroyed() && window.webContents === sender,
+  );
+  if (!fromUiWindow && !isBrambleExtensionTab(sender)) return null;
   const declared = (list: readonly string[]) =>
     list.filter((entry) => !entry.startsWith("Optional: "));
   return {
@@ -1269,11 +1279,17 @@ export function closeBramblePopoutFromBackground(): void {
 }
 
 export function isBrambleUiWindow(win: BrowserWindow | null): boolean {
-  return !!win && win === popupWindow;
+  return !!win && (win === popupWindow || win === detachedWindow);
 }
 
-/** Allow clipboard writes only from Bramble's popup, hidden clear-clipboard host, or extension tabs. */
-export function isBrambleClipboardSource(
+/**
+ * Bramble's own pages that may use the privileged bridges (clipboard, native biometrics, the
+ * desktop-app link): the toolbar popup, the detached "Continue in a window" window, the hidden
+ * offscreen host, and Bramble's pages in Surffish tabs. The detached window matters: it is a
+ * real Bramble page (vault unlock, Desktop app link), so excluding it rejected its biometrics
+ * and native-messaging calls with "Only a Bramble extension UI page can use native biometrics."
+ */
+export function isBrambleTrustedSource(
   win: BrowserWindow | null,
   contents: WebContents,
 ): boolean {
@@ -1285,6 +1301,7 @@ export function isBrambleClipboardSource(
     return false;
   return (
     win === popupWindow ||
+    win === detachedWindow ||
     win === offscreenWindow ||
     isBrambleExtensionTab(contents)
   );
@@ -1292,6 +1309,71 @@ export function isBrambleClipboardSource(
 
 export function writeBrambleClipboardText(text: string): void {
   clipboard.writeText(text);
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar context menu (Alt-click / right-click on the Bramble toolbar button)
+
+export type BrambleMenuAction = ExtensionToolbarMenuAction | null;
+
+/**
+ * Edge-style menu for the built-in Bramble toolbar button. Open/Setup/Install/Update run here;
+ * pin, manage and customize report back so the renderer (which owns the pin map and the
+ * settings surface) can apply them.
+ */
+export function showBrambleMenu(options: {
+  pinned: boolean;
+}): Promise<BrambleMenuAction> {
+  return new Promise((resolve) => {
+    let action: BrambleMenuAction = null;
+    const installed = state.installed && !!loadedExtension;
+    const template: MenuItemConstructorOptions[] = buildBrambleMenu(
+      {
+        installed,
+        hostPermissions: [
+          ...new Set(
+            state.hostPermissions.map((pattern) =>
+              pattern.replace(/^Optional: /, ""),
+            ),
+          ),
+        ],
+        pinned: options.pinned,
+        updateAvailable: state.updateAvailable,
+        busy: state.loading,
+      },
+      {
+        open: () => {
+          void openBramblePoc();
+        },
+        setup: () => {
+          void openBrambleSetup();
+        },
+        install: () => {
+          void installLatestBramble();
+        },
+        installUpdate: () => {
+          void installLatestBramble();
+        },
+        checkForUpdates: () => {
+          void checkForBrambleUpdates();
+        },
+        togglePin: () => {
+          action = "toggle-pin";
+        },
+        manage: () => {
+          action = "manage";
+        },
+        customize: () => {
+          action = "customize";
+        },
+      },
+    );
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({
+      window: mainWindow(),
+      callback: () => resolve(action),
+    });
+  });
 }
 
 export function setBramblePopupBlurHold(hold: boolean): void {

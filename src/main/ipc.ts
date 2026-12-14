@@ -98,7 +98,7 @@ import {
   getBramblePocState,
   installLatestBramble,
   closeBramblePopoutFromBackground,
-  isBrambleClipboardSource,
+  isBrambleTrustedSource,
   isBrambleOffscreenSource,
   isBrambleUiWindow,
   openBramblePopoutFromBackground,
@@ -107,6 +107,7 @@ import {
   openBrambleSetup,
   setBramblePopupBlurHold,
   setBrambleToolbarAnchor,
+  showBrambleMenu,
   writeBrambleClipboardText,
 } from "./bramble-poc";
 // The native bridge is loaded on its first call, not at startup.
@@ -586,6 +587,15 @@ export function registerIpc(): void {
     assertMainRenderer(event);
     return openBrambleSetup();
   });
+  // Alt-click / right-click on the Bramble toolbar button (Edge-style extension menu).
+  ipcMain.handle("browser:bramble:show-menu", (event, options: unknown) => {
+    assertMainRenderer(event);
+    const input =
+      typeof options === "object" && options !== null
+        ? (options as Record<string, unknown>)
+        : {};
+    return showBrambleMenu({ pinned: input.pinned === true });
+  });
   ipcMain.handle("browser:bramble:open-options-from-ui", async (event) => {
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
     if (
@@ -640,7 +650,7 @@ export function registerIpc(): void {
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
     if (
       event.senderFrame !== event.sender.mainFrame ||
-      !isBrambleClipboardSource(sourceWindow, event.sender)
+      !isBrambleTrustedSource(sourceWindow, event.sender)
     ) {
       throw new Error(
         "Only a Bramble extension UI page can write to the clipboard.",
@@ -664,7 +674,7 @@ export function registerIpc(): void {
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
     if (
       event.senderFrame !== event.sender.mainFrame ||
-      !isBrambleClipboardSource(sourceWindow, event.sender)
+      !isBrambleTrustedSource(sourceWindow, event.sender)
     ) {
       throw new Error(
         "Only a Bramble extension UI page can use native biometrics.",

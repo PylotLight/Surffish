@@ -14,7 +14,6 @@ import {
   Menu,
   screen,
   type BaseWindow,
-  type MenuItemConstructorOptions,
   type WebContents,
 } from "electron";
 import {
@@ -89,6 +88,10 @@ import {
   type StagedActivation,
 } from "./extension-staging";
 import { ensureExtensionWorkerPreload } from "./extension-worker-preload";
+import {
+  buildWebStoreExtensionMenu,
+  type ExtensionToolbarMenuAction,
+} from "./extension-toolbar-menu";
 import { setExtensionAdblockExemptHosts } from "./extension-adblock-exemptions";
 import {
   collectDnrRulesets,
@@ -1276,7 +1279,7 @@ function closeWebStoreExtensionSidePanel(id: string): void {
 // ---------------------------------------------------------------------------
 // Toolbar context menu (Alt-click / right-click)
 
-export type WebStoreExtensionMenuAction = "toggle-pin" | "manage" | null;
+export type WebStoreExtensionMenuAction = ExtensionToolbarMenuAction | null;
 
 export function showWebStoreExtensionMenu(
   id: unknown,
@@ -1284,6 +1287,7 @@ export function showWebStoreExtensionMenu(
 ): Promise<WebStoreExtensionMenuAction> {
   const entry = isChromeExtensionId(id) ? loaded.get(id) : undefined;
   if (!entry) return Promise.resolve(null);
+  const record = records.get(entry.extension.id);
   const hasOptions = manifestOptionsPath(entry.manifest) !== null;
   const panelOptions = getExtensionSidePanelOptions(
     entry.extension.id,
@@ -1293,46 +1297,41 @@ export function showWebStoreExtensionMenu(
 
   return new Promise((resolve) => {
     let action: WebStoreExtensionMenuAction = null;
-    const template: MenuItemConstructorOptions[] = [
-      { label: entry.extension.name, enabled: false },
-      { type: "separator" },
-    ];
-    if (hasOptions) {
-      template.push({
-        label: "Options",
-        click: () => {
+    const template = buildWebStoreExtensionMenu(
+      {
+        name: entry.extension.name,
+        hostPermissions: record ? summary(record).hostPermissions : [],
+        hasOptions,
+        hasSidePanel,
+        pinned: options.pinned,
+        canPin: options.canPin,
+        enabled: record?.enabled ?? true,
+        busy: state.busy,
+      },
+      {
+        openOptions: () => {
           openWebStoreExtensionOptions(entry.extension.id);
         },
-      });
-    }
-    if (hasSidePanel) {
-      template.push({
-        label: "Open side panel",
-        click: () => {
+        openSidePanel: () => {
           openWebStoreExtensionSidePanel(entry.extension.id);
         },
-      });
-    }
-    if (options.canPin) {
-      template.push({
-        label: options.pinned ? "Unpin from toolbar" : "Pin to toolbar",
-        click: () => {
+        checkForUpdate: () => {
+          void checkWebStoreExtensionUpdate(entry.extension.id);
+        },
+        setEnabled: (enabled) => {
+          void setWebStoreExtensionEnabled(entry.extension.id, enabled);
+        },
+        remove: () => {
+          void uninstallWebStoreExtension(entry.extension.id);
+        },
+        togglePin: () => {
           action = "toggle-pin";
         },
-      });
-    }
-    template.push(
-      {
-        label: "Manage extensions",
-        click: () => {
+        manage: () => {
           action = "manage";
         },
-      },
-      { type: "separator" },
-      {
-        label: "Remove from Surffish…",
-        click: () => {
-          void uninstallWebStoreExtension(entry.extension.id);
+        customize: () => {
+          action = "customize";
         },
       },
     );

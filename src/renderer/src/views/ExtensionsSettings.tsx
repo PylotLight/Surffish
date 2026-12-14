@@ -138,6 +138,11 @@ export function ExtensionsSettings({
               </ul>
             </details>
           )}
+          {extension.permissions.length > 0 && (
+            <p className="settings-help">
+              <strong>Permissions:</strong> {extension.permissions.join(", ")}
+            </p>
+          )}
           {extension.hostPermissions.length > 0 && (
             <p className="settings-help">
               <strong>Site access:</strong>{" "}

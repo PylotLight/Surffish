@@ -1899,6 +1899,15 @@ export default function Browser({
     }
   }
 
+  async function showBrambleMenu(): Promise<void> {
+    const pinned = extensionPins.isPinned(BRAMBLE_TOOLBAR_ID, true);
+    const action = await window.api.browser.bramble.showMenu({ pinned });
+    if (action === "toggle-pin")
+      extensionPins.setPinned(BRAMBLE_TOOLBAR_ID, !pinned);
+    else if (action === "manage") selectSettingsSection("integrations");
+    else if (action === "customize") customizeToolbar();
+  }
+
   async function handleBrambleToolbarClick(): Promise<void> {
     await dispatchBrambleToolbarAction(bramblePoc, {
       open: () => openBramblePoc(),
@@ -3472,13 +3481,23 @@ export default function Browser({
                             aria-busy={bramblePoc.loading}
                             title={
                               brambleToolbarAction === "install"
-                                ? "Install Bramble in this Surffish profile · verified release and permission confirmation"
+                                ? "Install Bramble in this Surffish profile · verified release and permission confirmation · Alt-click or right-click for menu"
                                 : bramblePoc.version
-                                  ? `Open Bramble ${bramblePoc.version}`
-                                  : "Open Bramble"
+                                  ? `Open Bramble ${bramblePoc.version} · Alt-click or right-click for menu`
+                                  : "Open Bramble · Alt-click or right-click for menu"
                             }
                             disabled={brambleToolbarAction === "busy"}
-                            onClick={() => {
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              void showBrambleMenu();
+                            }}
+                            onClick={(event) => {
+                              if (event.altKey) {
+                                event.preventDefault();
+                                void showBrambleMenu();
+                                return;
+                              }
                               void handleBrambleToolbarClick();
                             }}
                           >
@@ -3494,6 +3513,7 @@ export default function Browser({
                         setState={setWebStoreExtensions}
                         pins={extensionPins}
                         onManage={() => selectSettingsSection("integrations")}
+                        onCustomize={customizeToolbar}
                         onMenuOpenChange={setExtensionsMenuOpen}
                         bramble={{
                           label:
@@ -3504,6 +3524,9 @@ export default function Browser({
                           disabled: brambleToolbarAction === "busy",
                           onOpen: () => {
                             void handleBrambleToolbarClick();
+                          },
+                          onShowMenu: () => {
+                            void showBrambleMenu();
                           },
                         }}
                       />

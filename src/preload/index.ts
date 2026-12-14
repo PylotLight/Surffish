@@ -653,6 +653,11 @@ const api = {
         ipcRenderer.send("browser:bramble:anchor", anchor),
       setup: (): Promise<BrambleExtensionState> =>
         ipcRenderer.invoke("browser:bramble:setup"),
+      /** Alt-click / right-click menu on the Bramble toolbar button. */
+      showMenu: (options: {
+        pinned: boolean;
+      }): Promise<"toggle-pin" | "manage" | "customize" | null> =>
+        ipcRenderer.invoke("browser:bramble:show-menu", options),
       onChange: (
         callback: (state: BrambleExtensionState) => void,
       ): (() => void) => {
@@ -726,7 +731,7 @@ const api = {
       showMenu: (
         id: string,
         options: { pinned: boolean; canPin: boolean },
-      ): Promise<"toggle-pin" | "manage" | null> =>
+      ): Promise<"toggle-pin" | "manage" | "customize" | null> =>
         ipcRenderer.invoke("browser:extensions:show-menu", id, options),
       onChange: (
         callback: (state: WebStoreExtensionsState) => void,
