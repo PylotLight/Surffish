@@ -2111,6 +2111,21 @@ function showBrowserTabContextMenu(id: string): void {
   const bookmarked = Boolean(origin && isUrlBookmarked(currentUrl(tab)));
   const sidebarPinned = Boolean(origin && isBrowserPinnedSite(currentUrl(tab)));
   const items: MenuItemConstructorOptions[] = [
+    tabSubmenu("Copy Link", [
+      {
+        label: "Copy Link",
+        ...tabMenuAccelerator("copyLink"),
+        enabled: Boolean(origin),
+        click: () => clipboard.writeText(currentUrl(tab)),
+      },
+      {
+        label: "Copy Clean Link",
+        ...tabMenuAccelerator("copyCleanLink"),
+        enabled: Boolean(origin),
+        click: () => clipboard.writeText(cleanLinkUrl(currentUrl(tab))),
+      },
+    ]),
+    { type: "separator" },
     {
       label: bookmarked ? "Remove Bookmark" : "Bookmark Tab",
       ...tabMenuAccelerator("bookmark"),
@@ -2158,20 +2173,6 @@ function showBrowserTabContextMenu(id: string): void {
       click: () => reloadBrowserTab(id),
     },
     { type: "separator" },
-    tabSubmenu("Copy Link", [
-      {
-        label: "Copy Link",
-        ...tabMenuAccelerator("copyLink"),
-        enabled: Boolean(origin),
-        click: () => clipboard.writeText(currentUrl(tab)),
-      },
-      {
-        label: "Copy Clean Link",
-        ...tabMenuAccelerator("copyCleanLink"),
-        enabled: Boolean(origin),
-        click: () => clipboard.writeText(cleanLinkUrl(currentUrl(tab))),
-      },
-    ]),
     tabSubmenu("Tab Actions", [
       ...(tab.pinned ? pinnedTabMoveItems(tab) : []),
       {
