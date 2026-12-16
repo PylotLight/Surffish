@@ -11,7 +11,7 @@
  * Nothing is loaded at startup: the first Bramble IPC call imports this module.
  */
 import { ChildProcess, execFile, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -22,6 +22,7 @@ import {
   webContents as allWebContents,
 } from "electron";
 import { brambleExtensionUrl } from "./bramble-poc";
+import { discoverBrambleHost } from "./bramble-host-discovery";
 import { writeJsonAtomic } from "./extension-staging";
 import {
   BRAMBLE_NATIVE_EVENT_CHANNEL,
@@ -32,7 +33,6 @@ import {
   type BrambleNativeHostManifest,
   decodeBrambleNativeFrames,
   encodeBrambleNativeFrame,
-  parseBrambleNativeHostManifest,
 } from "../shared/bramble-native-messaging";
 
 const CONFIG_FILENAME = "bramble-native-messaging.json";
@@ -157,45 +157,6 @@ function manifestDirectories(): string[] {
   return directories;
 }
 
-/** Bounded home scan for browsers installed outside the standard tables (Flatpak, portable builds). */
-function findHostFilesInHome(): string[] {
-  const found: string[] = [];
-  const queue: Array<{ path: string; depth: number }> = [
-    { path: homedir(), depth: 0 },
-  ];
-  let visited = 0;
-  while (queue.length > 0 && visited < 6000) {
-    const current = queue.shift()!;
-    visited++;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = readdirSync(current.path, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (
-        entry.name === HOST_FILE &&
-        current.path.endsWith("NativeMessagingHosts")
-      )
-        found.push(join(current.path, entry.name));
-      else if (
-        entry.isDirectory() &&
-        current.depth < 6 &&
-        !entry.name.startsWith(".") &&
-        entry.name !== "node_modules" &&
-        entry.name !== "Cache" &&
-        entry.name !== "Caches"
-      )
-        queue.push({
-          path: join(current.path, entry.name),
-          depth: current.depth + 1,
-        });
-    }
-  }
-  return found;
-}
-
 async function windowsRegistryPaths(): Promise<string[]> {
   if (process.platform !== "win32") return [];
   const found: string[] = [];
@@ -249,29 +210,14 @@ function bundledProxyPaths(): string[] {
 }
 
 async function findBrambleHost(): Promise<BrambleNativeHostManifest | null> {
-  const files = [
-    ...manifestDirectories().map((directory) => join(directory, HOST_FILE)),
-    ...(await windowsRegistryPaths()),
-    ...findHostFilesInHome(),
-  ];
-  for (const file of files) {
-    if (!isAbsolute(file) || !existsSync(file)) continue;
-    try {
-      const manifest = parseBrambleNativeHostManifest(
-        JSON.parse(readFileSync(file, "utf8")),
-      );
-      if (!manifest || !isAbsolute(manifest.path) || !existsSync(manifest.path))
-        continue;
-      if (!statSync(manifest.path).isFile()) continue;
-      return manifest;
-    } catch {
-      // Another browser's stale or half-written manifest must not stop the search.
-    }
-  }
-  for (const path of bundledProxyPaths()) {
-    if (existsSync(path) && statSync(path).isFile()) return { path };
-  }
-  return null;
+  return discoverBrambleHost({
+    hostFile: HOST_FILE,
+    home: homedir(),
+    platform: process.platform,
+    manifestDirectories: manifestDirectories(),
+    registryPaths: await windowsRegistryPaths(),
+    bundledPaths: bundledProxyPaths(),
+  });
 }
 
 export function isBrambleNativePermissionGranted(): boolean {

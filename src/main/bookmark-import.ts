@@ -2,14 +2,13 @@ import { app, dialog, shell, type BaseWindow } from "electron";
 import { execFile } from "node:child_process";
 import {
   copyFileSync,
-  existsSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -78,10 +77,10 @@ const BROWSER_LABELS: Record<BookmarkImportBrowser, string> = {
   safari: "Safari",
 };
 
-function arcWindowsUserData(): string[] {
+async function arcWindowsUserData(): Promise<string[]> {
   const packages = join(localAppData(), "Packages");
   try {
-    return readdirSync(packages)
+    return (await readdir(packages))
       .filter((name) => name.startsWith("TheBrowserCompany.Arc_"))
       .map((name) =>
         join(packages, name, "LocalCache", "Local", "Arc", "User Data"),
@@ -92,9 +91,9 @@ function arcWindowsUserData(): string[] {
 }
 
 /** Chromium "User Data" directories per browser on this platform. */
-function chromiumUserDataDirs(
+async function chromiumUserDataDirs(
   browser: Exclude<BookmarkImportBrowser, "firefox" | "safari">,
-): string[] {
+): Promise<string[]> {
   const support = join(home(), "Library", "Application Support");
   if (process.platform === "darwin") {
     return {
@@ -105,13 +104,13 @@ function chromiumUserDataDirs(
     }[browser];
   }
   if (process.platform === "win32") {
+    if (browser === "arc") return arcWindowsUserData();
     return {
       chrome: [join(localAppData(), "Google", "Chrome", "User Data")],
       brave: [
         join(localAppData(), "BraveSoftware", "Brave-Browser", "User Data"),
       ],
       edge: [join(localAppData(), "Microsoft", "Edge", "User Data")],
-      arc: arcWindowsUserData(),
     }[browser];
   }
   const config = process.env.XDG_CONFIG_HOME || join(home(), ".config");
@@ -144,34 +143,43 @@ function chromiumUserDataDirs(
   }[browser];
 }
 
-function isDirectory(path: string): boolean {
+async function isDirectory(path: string): Promise<boolean> {
   try {
-    return statSync(path).isDirectory();
+    return (await stat(path)).isDirectory();
   } catch {
     return false;
   }
 }
 
-function readJson(path: string): unknown {
+async function exists(path: string): Promise<boolean> {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as unknown;
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readJson(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as unknown;
   } catch {
     return null;
   }
 }
 
-function scanChromium(
+async function scanChromium(
   browser: Exclude<BookmarkImportBrowser, "firefox" | "safari">,
-): ResolvedSource[] {
+): Promise<ResolvedSource[]> {
   const sources: ResolvedSource[] = [];
-  for (const userData of chromiumUserDataDirs(browser)) {
-    if (!isDirectory(userData)) continue;
+  for (const userData of await chromiumUserDataDirs(browser)) {
+    if (!(await isDirectory(userData))) continue;
     const names = parseChromiumProfileNames(
-      readJson(join(userData, "Local State")),
+      await readJson(join(userData, "Local State")),
     );
     let directories: string[];
     try {
-      directories = readdirSync(userData).filter(
+      directories = (await readdir(userData)).filter(
         (name) =>
           name === "Default" || /^Profile \d+$/.test(name) || names.has(name),
       );
@@ -187,8 +195,8 @@ function scanChromium(
     );
     for (const directory of directories) {
       const path = join(userData, directory);
-      const hasBookmarks = existsSync(join(path, "Bookmarks"));
-      const hasHistory = existsSync(join(path, "History"));
+      const hasBookmarks = await exists(join(path, "Bookmarks"));
+      const hasHistory = await exists(join(path, "History"));
       if (!hasBookmarks && !hasHistory) continue;
       sources.push({
         id: `${browser}:${path}`,
@@ -216,13 +224,13 @@ function firefoxRoots(): string[] {
   ];
 }
 
-function scanFirefox(): ResolvedSource[] {
+async function scanFirefox(): Promise<ResolvedSource[]> {
   const sources: ResolvedSource[] = [];
   for (const root of firefoxRoots()) {
     let profiles: Array<{ name: string; path: string; isDefault: boolean }>;
     try {
       profiles = parseFirefoxProfilesIni(
-        readFileSync(join(root, "profiles.ini"), "utf8"),
+        await readFile(join(root, "profiles.ini"), "utf8"),
       ).map((profile) => ({
         name: profile.name,
         path:
@@ -234,21 +242,20 @@ function scanFirefox(): ResolvedSource[] {
     } catch {
       // No profiles.ini: fall back to any profile folder that has a places database.
       const folder = join(root, "Profiles");
+      const parent = (await isDirectory(folder)) ? folder : root;
       try {
-        profiles = readdirSync(isDirectory(folder) ? folder : root).map(
-          (name) => ({
-            name,
-            path: join(isDirectory(folder) ? folder : root, name),
-            isDefault: false,
-          }),
-        );
+        profiles = (await readdir(parent)).map((name) => ({
+          name,
+          path: join(parent, name),
+          isDefault: false,
+        }));
       } catch {
         continue;
       }
     }
     profiles.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
     for (const profile of profiles) {
-      if (!existsSync(join(profile.path, "places.sqlite"))) continue;
+      if (!(await exists(join(profile.path, "places.sqlite")))) continue;
       sources.push({
         id: `firefox:${profile.path}`,
         browser: "firefox",
@@ -281,13 +288,22 @@ function scanSafari(): ResolvedSource[] {
   ];
 }
 
-export function listBookmarkImportSources(): BookmarkImportSource[] {
+export async function listBookmarkImportSources(): Promise<
+  BookmarkImportSource[]
+> {
+  const [chrome, brave, edge, arc, firefox] = await Promise.all([
+    scanChromium("chrome"),
+    scanChromium("brave"),
+    scanChromium("edge"),
+    scanChromium("arc"),
+    scanFirefox(),
+  ]);
   const sources = [
-    ...scanChromium("chrome"),
-    ...scanChromium("brave"),
-    ...scanChromium("edge"),
-    ...scanChromium("arc"),
-    ...scanFirefox(),
+    ...chrome,
+    ...brave,
+    ...edge,
+    ...arc,
+    ...firefox,
     ...scanSafari(),
   ];
   lastScan = new Map(sources.map((source) => [source.id, source]));
