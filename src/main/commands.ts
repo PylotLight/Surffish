@@ -32,9 +32,13 @@ import {
   stepActiveBrowserTabVolume,
   suspendOtherBrowserTabs,
   togglePdfEditor,
+  toggleSidebarPinnedSite,
   type TabCommand,
 } from "./browser";
-import { getBrowserPinnedSites } from "./browser-persistence";
+import {
+  canToggleBrowserPinnedSite,
+  isBrowserPinnedSite,
+} from "./browser-persistence";
 import {
   focusVisibleShellPage,
   getBrowserChromeState,
@@ -192,15 +196,15 @@ function activeIsNavigablePage(): boolean {
 }
 
 function activeIsBookmarked(): boolean {
-  const url = getBrowserState().url;
-  const origin = normalizeHttpOrigin(url);
-  return Boolean(
-    (origin &&
-      getBrowserPinnedSites().some(
-        (site) => normalizeHttpOrigin(site.url) === origin,
-      )) ||
-    isUrlBookmarked(url),
-  );
+  return isUrlBookmarked(getBrowserState().url);
+}
+
+function activeIsSidebarPinned(): boolean {
+  return isBrowserPinnedSite(getBrowserState().url);
+}
+
+function activeCanToggleSidebarPin(): boolean {
+  return canToggleBrowserPinnedSite(getBrowserState().url);
 }
 
 function tabCommand(
@@ -319,6 +323,18 @@ const COMMANDS: BrowserCommand[] = [
       enabled: activeIsBookmarkable,
     },
   ),
+  {
+    id: "tab.sidebarPin",
+    title: () =>
+      activeIsSidebarPinned()
+        ? "Unpin Site from Sidebar"
+        : "Pin Site to Sidebar",
+    section: "Tab",
+    keywords: ["sidebar", "pin site", "pinned site", "favourite", "favorite"],
+    refocusPage: true,
+    enabled: activeCanToggleSidebarPin,
+    run: () => toggleSidebarPinnedSite(),
+  },
   {
     id: "readingList.add",
     title: "Add to Reading List",

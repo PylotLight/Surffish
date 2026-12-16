@@ -18,6 +18,7 @@ import {
   normalizeSidebarWidth,
   normalizePinnedSites,
   MAX_NEW_TAB_PINNED_SITES,
+  MAX_PINNED_SITES,
   parseBrowserSiteSettings,
   parseBrowserPreferences,
   parseNewTabPreferences,
@@ -40,7 +41,7 @@ import {
   normalizeZoomFactor,
 } from "../shared/zoom";
 import { normalizeTabVolume, withSiteVolume } from "../shared/tab-volume";
-import { getFavouriteSites, saveFavouriteSites } from "./bookmarks";
+import { getFavouriteSites } from "./bookmarks";
 import { createFileTextCache, isOwnerOnlyMode } from "../shared/write-skip";
 import { getProfileDatabase, reportStoreWriteError } from "./store";
 import { SessionStore } from "./store/session-store";
@@ -449,9 +450,76 @@ export function saveBrowserNewTabPreferences(
   return getBrowserNewTabPreferences();
 }
 
-/** The pinned strip is now the first bookmarks of the Favourites folder (see bookmarks.ts). */
+/**
+ * The sidebar strip's pinned sites, device-local and independent of bookmarks.
+ * Seeded once from Favourites (the list the sidebar strip used to share) so
+ * existing pins carry over; after that the two lists evolve independently.
+ */
 export function getBrowserPinnedSites(): PinnedSite[] {
-  return getFavouriteSites();
+  loadPreferencesIfNeeded();
+  if (!preferences.sidebarPinnedSites) {
+    preferences = {
+      ...preferences,
+      sidebarPinnedSites: getFavouriteSites(),
+    };
+    savePreferences();
+  }
+  return preferences.sidebarPinnedSites!.map((site) => ({ ...site }));
+}
+
+/** True when `url`'s site (origin) is pinned in the sidebar strip. */
+export function isBrowserPinnedSite(url: unknown): boolean {
+  const origin = normalizeHttpOrigin(url);
+  return Boolean(
+    origin &&
+    getBrowserPinnedSites().some(
+      (site) => normalizeHttpOrigin(site.url) === origin,
+    ),
+  );
+}
+
+/** True when `url`'s site can be pinned or unpinned (pinned already, or the strip has room). */
+export function canToggleBrowserPinnedSite(url: unknown): boolean {
+  const origin = normalizeHttpOrigin(url);
+  if (!origin) return false;
+  const sites = getBrowserPinnedSites();
+  return (
+    sites.length < MAX_PINNED_SITES ||
+    sites.some((site) => normalizeHttpOrigin(site.url) === origin)
+  );
+}
+
+/**
+ * Pin/unpin the site (origin) of a page in the sidebar strip. Returns the saved
+ * list, or null when the page is not an HTTP(S) page or the strip is full.
+ */
+export function toggleBrowserPinnedSite(input: {
+  url: unknown;
+  title?: string;
+  faviconUrl?: string | null;
+}): PinnedSite[] | null {
+  const origin = normalizeHttpOrigin(input.url);
+  if (!origin) return null;
+  const sites = getBrowserPinnedSites();
+  const pinned = sites.some((site) => normalizeHttpOrigin(site.url) === origin);
+  if (pinned) {
+    return saveBrowserPinnedSites(
+      sites.filter((site) => normalizeHttpOrigin(site.url) !== origin),
+    );
+  }
+  if (sites.length >= MAX_PINNED_SITES) return null;
+  const title =
+    typeof input.title === "string"
+      ? input.title.replace(/\s+/g, " ").trim().slice(0, 80)
+      : "";
+  return saveBrowserPinnedSites([
+    ...sites,
+    {
+      title: title || new URL(origin).hostname,
+      url: origin,
+      ...(input.faviconUrl ? { faviconUrl: input.faviconUrl } : {}),
+    },
+  ]);
 }
 
 /**
@@ -506,7 +574,11 @@ export function getBrowserPreferencesSnapshot(): BrowserPreferencesSnapshot {
 
 export function saveBrowserPinnedSites(value: unknown): PinnedSite[] {
   // The legacy preferences copy is left as it was at migration, so an older build still has a strip.
-  return saveFavouriteSites(normalizePinnedSites(value));
+  loadPreferencesIfNeeded();
+  const sites = normalizePinnedSites(value).slice(0, MAX_PINNED_SITES);
+  preferences = { ...preferences, sidebarPinnedSites: sites };
+  savePreferences();
+  return sites.map((site) => ({ ...site }));
 }
 
 export function getBrowserSiteSettings(

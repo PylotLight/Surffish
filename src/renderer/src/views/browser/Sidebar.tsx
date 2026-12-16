@@ -403,7 +403,7 @@ export function Sidebar(props: SidebarProps) {
           {sidebarMode === "tabs" && (
             <section
               className="sidebar-pinned-sites"
-              aria-label="Pinned tabs and bookmarks"
+              aria-label="Pinned tabs and sites"
             >
               {/* Cmd+drag (Ctrl+drag off macOS) reorders pins; a plain drag does nothing. */}
               <div
@@ -448,7 +448,7 @@ export function Sidebar(props: SidebarProps) {
                   )
                   .map((site: PinnedSite) => (
                     <PinnedSiteIcon
-                      key={`bookmark:${site.url}`}
+                      key={`site:${site.url}`}
                       site={site}
                       cachedFaviconUrl={
                         cachedSiteIcons[httpOrigin(site.url) ?? ""]

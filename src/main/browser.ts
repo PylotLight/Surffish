@@ -143,12 +143,16 @@ import {
   getBrowserNewTabPage,
   getBrowserNewTabPinnedSites,
   getBrowserNewTabPreferences,
+  getBrowserPreferencesSnapshot,
   getBrowserSiteFaviconCache,
   getCachedBrowserSiteFavicon,
   getBrowserSiteSettings,
   getBrowserTabSleepMinutes,
+  canToggleBrowserPinnedSite,
+  isBrowserPinnedSite,
   saveBrowserWindowsSession,
   saveBrowserSiteFavicon,
+  toggleBrowserPinnedSite,
 } from "./browser-persistence";
 import type { SavedWindowState } from "../shared/window-geometry";
 import { toggleBookmarksBar } from "./bookmarks-bar";
@@ -1440,6 +1444,23 @@ function toggleTabBookmark(id: string): void {
   else bookmarkPage(url, pageTitle(tab), tab.faviconUrl, tab.isPrivate);
 }
 
+/** Pin or unpin a tab's site in the sidebar strip (never touches bookmarks). */
+export function toggleSidebarPinnedSite(id?: string): boolean {
+  const tab = id === undefined ? getTab() : getTab(id);
+  if (!tab) return false;
+  const saved = toggleBrowserPinnedSite({
+    url: currentUrl(tab),
+    title: pageTitle(tab),
+    faviconUrl: tab.isPrivate ? null : tab.faviconUrl,
+  });
+  if (!saved) return false;
+  sendToMainWindowRenderers(
+    "browser:preferences-changed",
+    getBrowserPreferencesSnapshot(),
+  );
+  return true;
+}
+
 /** Cmd+D / the star: bookmark the page (into Favourites) and open the edit popover for it. */
 function bookmarkTabAndEdit(id: string): void {
   const tab = getTab(id);
@@ -2072,6 +2093,7 @@ function showBrowserTabContextMenu(id: string): void {
   const tabs = spaceTabsOf(tab.win, tab.spaceId);
   const origin = normalizeHttpOrigin(currentUrl(tab));
   const bookmarked = Boolean(origin && isUrlBookmarked(currentUrl(tab)));
+  const sidebarPinned = Boolean(origin && isBrowserPinnedSite(currentUrl(tab)));
   const items: MenuItemConstructorOptions[] = [
     {
       label: bookmarked ? "Remove Bookmark" : "Bookmark Tab",
@@ -2084,6 +2106,13 @@ function showBrowserTabContextMenu(id: string): void {
       ...tabMenuAccelerator("bookmarkAllTabs"),
       click: () => {
         bookmarkAllBrowserTabs();
+      },
+    },
+    {
+      label: sidebarPinned ? "Unpin Site from Sidebar" : "Pin Site to Sidebar",
+      enabled: canToggleBrowserPinnedSite(currentUrl(tab)),
+      click: () => {
+        toggleSidebarPinnedSite(id);
       },
     },
     // Never for private tabs: the Reading List keeps (and will sync) what it saves.

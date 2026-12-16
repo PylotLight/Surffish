@@ -316,6 +316,7 @@ test("defaults older preference files to Quick Links without losing existing set
   assert.equal(parsed.searchEngine, "google");
   assert.equal(parsed.tabSleepMinutes, 15);
   assert.deepEqual(parsed.pinnedSites, []);
+  assert.equal(parsed.sidebarPinnedSites, null);
   assert.equal(parsed.sidebarWidth, DEFAULT_SIDEBAR_WIDTH);
   assert.deepEqual(parsed.siteSettings, {});
   assert.deepEqual(parsed.siteZoom, {});
@@ -354,6 +355,37 @@ test("normalizes pins and rejects unsafe, credential-bearing, duplicate, or exce
   assert.equal(pins.length, MAX_PINNED_SITES);
   assert.deepEqual(pins[0], { title: "GitHub", url: "https://github.com/" });
   assert.ok(pins.every((pin) => pin.url.startsWith("https://")));
+});
+
+test("sidebar pinned sites stay unseeded (null) until main seeds them once", () => {
+  assert.equal(parseBrowserPreferences(null).sidebarPinnedSites, null);
+  assert.equal(
+    parseBrowserPreferences({ version: 1 }).sidebarPinnedSites,
+    null,
+    "a profile saved before the split has no list yet",
+  );
+  assert.deepEqual(
+    parseBrowserPreferences({ version: 1, sidebarPinnedSites: [] })
+      .sidebarPinnedSites,
+    [],
+    "an explicitly empty list is seeded, not null",
+  );
+  const parsed = parseBrowserPreferences({
+    version: 1,
+    sidebarPinnedSites: [
+      { title: "  Docs  ", url: "https://docs.example.test/guide" },
+      { title: "bad", url: "javascript:alert(1)" },
+      ...Array.from({ length: MAX_PINNED_SITES + 2 }, (_, index) => ({
+        title: `Site ${index}`,
+        url: `https://sidebar${index}.test/`,
+      })),
+    ],
+  });
+  assert.equal(parsed.sidebarPinnedSites?.length, MAX_PINNED_SITES);
+  assert.deepEqual(parsed.sidebarPinnedSites?.[0], {
+    title: "Docs",
+    url: "https://docs.example.test/guide",
+  });
 });
 
 test("new tab pinned sites stay unseeded (null) until main seeds them once", () => {

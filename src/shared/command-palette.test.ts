@@ -182,6 +182,12 @@ test("mixes tabs, favourites and history and de-duplicates URLs", () => {
   const keys = items.map((item) => item.key);
   assert.ok(keys.includes("tab:t1"));
   assert.ok(keys.includes("site:https://github.com/"));
+  const pinned = items.find((item) => item.key === "site:https://github.com/");
+  assert.equal(pinned?.kind, "site");
+  if (pinned?.kind === "site") {
+    assert.equal(pinned.subtitle, "Pinned site · github.com");
+    assert.equal(pinned.source, "pinned");
+  }
   assert.ok(keys.includes("history:https://github.com/notifications"));
   assert.ok(!keys.includes("history:https://github.com/"));
   assert.ok(!keys.some((key) => key.includes("javascript")));

@@ -5,8 +5,8 @@ import type { BookmarkNode, BookmarksSnapshot, PinnedSite } from "./types";
  * (the source of truth); every node's `parentId`/`index` is derived from it when the store is
  * serialised or snapshotted, so moves never leave gaps or duplicate positions.
  *
- * The invisible root holds the top level. "Favourites" is a fixed top-level folder: its first
- * MAX_PINNED_SITES bookmarks are the sidebar strip and the new tab favourites.
+ * The invisible root holds the top level. "Favourites" is a fixed top-level folder for starred
+ * bookmarks; sidebar and New Tab pins are stored separately and seeded from its first entries once.
  */
 
 export const BOOKMARKS_ROOT_ID = "root";
@@ -612,7 +612,7 @@ export function migratePinnedSitesToBookmarks(
   return store;
 }
 
-/** The sidebar strip and new tab favourites: the first `limit` bookmarks directly in Favourites. */
+/** The first `limit` bookmarks directly in Favourites (seeds the pin lists on upgrade). */
 export function favouriteSites(
   store: BookmarkStore,
   limit: number,
@@ -628,64 +628,6 @@ export function favouriteSites(
     if (sites.length >= limit) break;
   }
   return sites;
-}
-
-/**
- * Apply an edit of the visible strip (the legacy pinned-sites API): visible favourites missing
- * from `sites` are deleted, new URLs are added, and the visible ones take the given order.
- * Favourites past the strip limit and sub-folders are left alone.
- */
-export function applyFavouriteSites(
-  store: BookmarkStore,
-  sites: readonly PinnedSite[],
-  limit: number,
-  makeId: IdFactory = defaultId,
-  now = Date.now(),
-): void {
-  const visible = getBookmarkChildren(store, FAVOURITES_FOLDER_ID)
-    .filter((node) => node.type === "bookmark")
-    .slice(0, limit);
-  const wanted: PinnedSite[] = [];
-  const wantedUrls = new Set<string>();
-  for (const site of sites) {
-    const url = normalizeBookmarkUrl(site.url);
-    if (!url || wantedUrls.has(url)) continue;
-    wantedUrls.add(url);
-    wanted.push({ ...site, url });
-    if (wanted.length >= limit) break;
-  }
-  for (const node of visible)
-    if (!wantedUrls.has(node.url!)) removeBookmarkNode(store, node.id);
-  const remaining = new Map(
-    getBookmarkChildren(store, FAVOURITES_FOLDER_ID)
-      .filter((node) => node.type === "bookmark")
-      .map((node) => [node.url!, node.id]),
-  );
-  const list = store.children.get(FAVOURITES_FOLDER_ID)!;
-  // Visible bookmarks keep the slots bookmarks held before; anything else stays after them.
-  const orderedIds = wanted.map((site) => {
-    const existing = remaining.get(site.url);
-    if (existing) {
-      const node = store.nodes.get(existing)!;
-      if (site.title)
-        node.title = normalizeBookmarkTitle(site.title, node.title);
-      return existing;
-    }
-    return addBookmark(
-      store,
-      {
-        parentId: FAVOURITES_FOLDER_ID,
-        title: site.title,
-        url: site.url,
-        faviconUrl: site.faviconUrl,
-      },
-      makeId,
-      now,
-    ).id;
-  });
-  const ordered = new Set(orderedIds);
-  const rest = list.filter((id) => !ordered.has(id));
-  list.splice(0, list.length, ...orderedIds, ...rest);
 }
 
 /** Record a page's favicon on every bookmark of that exact page or that site's root. */

@@ -24,7 +24,7 @@ export function NewTabSiteIcon({
   onOpen: () => void;
   /** Right-click pins a derived (most-visited) tile so it sticks as a favourite. */
   onPin?: () => void;
-  /** Right-click removes a favourite tile (its bookmark leaves Favourites). */
+  /** Right-click removes a pinned tile from the New Tab list. */
   onRemove?: () => void;
 }): React.JSX.Element {
   const fallbackFaviconUrl = `${site.origin}/favicon.ico`;
@@ -100,7 +100,7 @@ function pinnedSiteHost(site: PinnedSite): string {
     : historyHost(site.url);
 }
 
-/** A pinned bookmark's mark: its favicon (cached, declared, then /favicon.ico), else its initial. */
+/** A sidebar-pinned site's mark: its favicon (cached, declared, then /favicon.ico), else its initial. */
 export function PinnedSiteMark({
   site,
   cachedFaviconUrl,
@@ -173,8 +173,8 @@ export function PinnedSiteIcon({
       {...dragProps}
       className="pinned-site-icon-button"
       type="button"
-      title={`${site.title} · ${hostname} (right-click to remove bookmark)`}
-      aria-label={`Open bookmark ${site.title}`}
+      title={`${site.title} · ${hostname} (right-click to unpin from sidebar)`}
+      aria-label={`Open pinned site ${site.title}`}
       onClick={onOpen}
       onContextMenu={(event) => {
         event.preventDefault();

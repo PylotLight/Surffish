@@ -16,6 +16,9 @@ function samplePreferences(): BrowserPreferences {
     tabSleepMinutes: base.tabSleepMinutes,
     sidebarWidth: 300,
     pinnedSites: [{ title: "Old pin", url: "https://pin.test/" }],
+    sidebarPinnedSites: [
+      { title: "Sidebar pin", url: "https://sidebar-pin.test/" },
+    ],
     newTabPinnedSites: [{ title: "Tab pin", url: "https://tab-pin.test/" }],
     siteSettings: {
       "https://maps.test": {
@@ -93,6 +96,7 @@ test("one change writes one row; device-only values are scoped", () => {
   );
   assert.equal(scopes["pref.sidebarWidth"], "device");
   assert.equal(scopes["pref.pinnedSites"], "device");
+  assert.equal(scopes["pref.sidebarPinnedSites"], "device");
   assert.equal(scopes["pref.newTabPinnedSites"], "device");
   assert.equal(scopes["pref.searchEngine"], "synced");
   assert.ok(

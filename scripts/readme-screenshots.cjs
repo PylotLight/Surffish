@@ -167,11 +167,11 @@ function seedProfile() {
   ];
   writeFileSync(
     join(userData, "browser-preferences.json"),
-    // pinnedSites seeds the sidebar strip (via the legacy migration into
-    // Favourites); newTabPinnedSites is the New Tab's own, separate list.
+    // sidebarPinnedSites is the sidebar strip's own list; newTabPinnedSites is
+    // the New Tab's own, separate list.
     `${JSON.stringify({
       version: 1,
-      pinnedSites: seededPins,
+      sidebarPinnedSites: seededPins,
       newTabPinnedSites: seededPins,
     })}\n`,
     { mode: 0o600 },
@@ -607,7 +607,7 @@ const scenes = {
     await shoot(win, "glance");
     await closePopovers(win);
   },
-  // New Tab on its own: photo, clock and favourites, sidebar tucked away
+  // New Tab on its own: photo, clock and pinned sites, sidebar tucked away
   async newtab(win) {
     await setChrome(win, { sidebarMode: "tabs" });
     // the reader / glance pages would land in Most visited without favicons; Favourites only

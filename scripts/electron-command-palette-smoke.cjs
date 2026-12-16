@@ -171,6 +171,7 @@ async function run() {
     "tab.reopenClosed",
     "tab.duplicate",
     "tab.pin",
+    "tab.sidebarPin",
     "tab.mute",
     "nav.find",
     "view.zoomIn",

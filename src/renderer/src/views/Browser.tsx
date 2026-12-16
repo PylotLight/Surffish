@@ -47,7 +47,6 @@ import {
   DEFAULT_NEW_TAB_PREFERENCES,
   DEFAULT_SIDEBAR_WIDTH,
   MAX_NEW_TAB_PINNED_SITES,
-  MAX_PINNED_SITES,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   normalizeSidebarWidth,
@@ -71,7 +70,6 @@ import { addressDisplayValue } from "../../../shared/address-bar-sync";
 import { formatDownloadSize } from "../../../shared/downloads";
 import { useAddressBarSync } from "./useAddressBarSync";
 import { Sidebar } from "./browser/Sidebar";
-import { FAVOURITES_FOLDER_ID } from "../../../shared/bookmarks";
 import { formatZoomPercent, isDefaultZoom } from "../../../shared/zoom";
 import {
   dispatchBrambleToolbarAction,
@@ -479,20 +477,9 @@ export default function Browser({
   const [history, setHistory] = useState<BrowsingHistoryEntry[]>([]);
   const historyStaleRef = useRef(true);
   const bookmarks = useBookmarks();
-  // The sidebar strip: the first bookmarks directly in Favourites.
-  const pinnedSites = useMemo<PinnedSite[]>(
-    () =>
-      (bookmarks.index.children.get(FAVOURITES_FOLDER_ID) ?? [])
-        .filter((node) => node.type === "bookmark" && node.url)
-        .slice(0, MAX_PINNED_SITES)
-        .map((node) => ({
-          title: node.title,
-          url: node.url!,
-          ...(node.faviconUrl ? { faviconUrl: node.faviconUrl } : {}),
-        })),
-    [bookmarks.index],
-  );
-  // Pinned strip: Cmd+drag (Ctrl+drag elsewhere) reorders pinned tabs and Favourites, each among their own kind.
+  // The sidebar strip: its own device-local pinned sites, independent of bookmarks.
+  const [pinnedSites, setPinnedSites] = useState<PinnedSite[]>([]);
+  // Pinned strip: Cmd+drag (Ctrl+drag elsewhere) reorders pinned tabs and pinned sites, each among their own kind.
   const pinnedListRef = useRef<HTMLDivElement>(null);
   const isMacPins = window.api.platform === "darwin";
   const pinReorder = usePinReorderModifier(isMacPins);
@@ -532,6 +519,7 @@ export default function Browser({
               .map((url) => byUrl.get(url))
               .filter((site): site is PinnedSite => Boolean(site)),
           )
+          .then(setPinnedSites)
           .catch(() => undefined);
       },
       [pinnedSites],
@@ -1671,7 +1659,7 @@ export default function Browser({
 
   async function savePinnedSites(next: PinnedSite[]): Promise<void> {
     try {
-      await window.api.browser.pinnedSites.set(next);
+      setPinnedSites(await window.api.browser.pinnedSites.set(next));
     } catch (error) {
       setNavigationError(
         error instanceof Error ? error.message : String(error),
@@ -1955,6 +1943,7 @@ export default function Browser({
       setUiFont(preferences.uiFont);
       setSearchEngineLoaded(true);
       setNewTabPage(preferences.newTabPage);
+      setPinnedSites(preferences.pinnedSites);
       setNewTabPinnedSites(preferences.newTabPinnedSites);
       // Skip echoes of our own edits (a broadcast per save) while a drag or typing is in flight.
       if (

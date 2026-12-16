@@ -11,7 +11,7 @@ import { planRailPinCluster } from "../../../../shared/rail-pin-cluster";
 import { httpOrigin } from "./chrome-helpers";
 
 /**
- * The collapsed sidebar's icon rail (Arc/Zen-style): pinned tabs and bookmarks first, then the
+ * The collapsed sidebar's icon rail (Arc/Zen-style): pinned tabs and pinned sites first, then the
  * open tabs and a New tab +, with the sidebar pin at the bottom. It stays on
  * screen when the panel is collapsed, so the sidebar is never an empty edge.
  *
@@ -21,7 +21,7 @@ import { httpOrigin } from "./chrome-helpers";
 export interface SidebarRailProps {
   /** Pinned tabs in pin order (already resolved from the saved id order). */
   pinnedTabs: BrowserTabSummary[];
-  /** Pinned bookmarks in pin order (already resolved from the saved url order). */
+  /** Pinned sites in pin order (already resolved from the saved url order). */
   pinnedSites: PinnedSite[];
   /** Every open tab in sidebar order, pinned ones included. */
   tabs: BrowserTabSummary[];

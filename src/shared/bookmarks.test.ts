@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   addBookmark,
   addBookmarkFolder,
-  applyFavouriteSites,
   BOOKMARKS_ROOT_ID,
   bookmarksSnapshot,
   createBookmarkStore,
@@ -352,7 +351,7 @@ test("migrates the old pinned-site strip into Favourites in order", () => {
   ]);
 });
 
-test("the strip shows the first N Favourites and strip edits leave the rest alone", () => {
+test("favouriteSites returns the first N bookmarks in Favourites and skips folders", () => {
   const makeId = ids();
   const store = createBookmarkStore(1);
   for (const name of ["a", "b", "c", "d"])
@@ -366,28 +365,13 @@ test("the strip shows the first N Favourites and strip edits leave the rest alon
     favouriteSites(store, 3).map((site) => site.title),
     ["a", "b", "c"],
   );
-  // Remove "b", add "e", reorder: d (beyond the strip) keeps its place after the visible ones.
-  applyFavouriteSites(
-    store,
-    [
-      { title: "c", url: "https://c.test/" },
-      { title: "a", url: "https://a.test/" },
-      { title: "e", url: "https://e.test/" },
-    ],
-    3,
-    makeId,
-  );
   assert.deepEqual(titles(store, FAVOURITES_FOLDER_ID), [
-    "c",
-    "a",
-    "e",
     "Sub",
+    "a",
+    "b",
+    "c",
     "d",
   ]);
-  assert.deepEqual(
-    favouriteSites(store, 3).map((site) => site.title),
-    ["c", "a", "e"],
-  );
 });
 
 test('imports into an "Imported from X" folder, skipping duplicates, unsafe URLs and empty folders', () => {

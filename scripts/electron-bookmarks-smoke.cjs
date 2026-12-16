@@ -225,7 +225,7 @@ async function run() {
   assert.deepEqual(
     preferences.pinnedSites.map((site) => site.url),
     ["https://seed.test/"],
-    "the strip reads from Favourites",
+    "the sidebar strip is seeded once from Favourites",
   );
 
   // --- Cmd/Ctrl+D on a page: bookmark the exact URL and open the popover
@@ -303,6 +303,86 @@ async function run() {
     ),
     true,
     "the star is filled",
+  );
+
+  // --- bookmarks and the sidebar strip are separate lists
+  assert.deepEqual(
+    (await evaluate(toolbar, "window.api.browser.pinnedSites.get()")).map(
+      (site) => site.url,
+    ),
+    ["https://seed.test/"],
+    "bookmarking a page does not pin it to the sidebar",
+  );
+  const sidebarPinCommand = async () =>
+    (
+      await evaluate(toolbar, "window.api.browser.commands.list()")
+    ).commands.find((command) => command.id === "tab.sidebarPin");
+  assert.equal(
+    (await sidebarPinCommand()).title,
+    "Pin Site to Sidebar",
+    "the unpinned page offers to pin its site",
+  );
+  assert.equal(
+    await evaluate(
+      toolbar,
+      'window.api.browser.commands.run("tab.sidebarPin")',
+    ),
+    true,
+    "the pin-to-sidebar command runs on the active page",
+  );
+  await waitFor(
+    async () =>
+      (await evaluate(toolbar, "window.api.browser.pinnedSites.get()"))
+        .map((site) => site.url)
+        .join("|") === `https://seed.test/|${origin}/`,
+    "the active site to pin to the sidebar",
+  );
+  assert.equal(
+    (await sidebarPinCommand()).title,
+    "Unpin Site from Sidebar",
+    "the pinned page offers to unpin its site",
+  );
+  const pinnedBookmarks = await evaluate(
+    toolbar,
+    "window.api.browser.bookmarks.get()",
+  );
+  assert.ok(
+    pinnedBookmarks.nodes.some(
+      (node) => node.url === fixtureUrl && node.title === "Renamed fixture",
+    ),
+    "pinning a site leaves page bookmarks alone",
+  );
+  assert.ok(
+    !pinnedBookmarks.nodes.some(
+      (node) => node.url === origin || node.url === `${origin}/`,
+    ),
+    "pinning a site does not bookmark its origin",
+  );
+  assert.equal(
+    await evaluate(
+      toolbar,
+      'window.api.browser.commands.run("tab.sidebarPin")',
+    ),
+    true,
+    "the unpin-from-sidebar command runs on the active page",
+  );
+  await waitFor(
+    async () =>
+      (await evaluate(toolbar, "window.api.browser.pinnedSites.get()"))
+        .map((site) => site.url)
+        .join("|") === "https://seed.test/",
+    "the site to unpin from the sidebar",
+  );
+  assert.equal(
+    (await sidebarPinCommand()).title,
+    "Pin Site to Sidebar",
+    "the unpinned page offers to pin again",
+  );
+  assert.ok(
+    (await evaluate(toolbar, "window.api.browser.bookmarks.get()")).nodes.some(
+      (node) => node.url === fixtureUrl && node.title === "Renamed fixture",
+    ),
+    "unpinning a site leaves the bookmark in Favourites",
   );
 
   // --- omnibox: bookmarks are suggested

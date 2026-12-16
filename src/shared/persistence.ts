@@ -171,7 +171,14 @@ export interface BrowserPreferences {
   tabSleepMinutes: TabSleepMinutes;
   newTabPage: NewTabPageId;
   newTabPreferences: NewTabPreferences;
+  /** Legacy copy of the old pinned strip, left in place for older builds. */
   pinnedSites: PinnedSite[];
+  /**
+   * The sidebar strip's own pinned sites (device-local). Null means "not seeded
+   * yet": main seeds it once from Favourites so existing sidebar pins carry
+   * over, then it evolves independently of bookmarks.
+   */
+  sidebarPinnedSites: PinnedSite[] | null;
   /**
    * The New Tab page's own pinned sites (device-local, like the legacy
    * `pinnedSites` copy), entirely separate from the sidebar strip. Null means
@@ -643,6 +650,7 @@ export function parseBrowserPreferences(value: unknown): BrowserPreferences {
     newTabPage: DEFAULT_NEW_TAB_PAGE,
     newTabPreferences: { ...DEFAULT_NEW_TAB_PREFERENCES, worldClocks: [] },
     pinnedSites: [],
+    sidebarPinnedSites: null,
     newTabPinnedSites: null,
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     siteSettings: {},
@@ -679,6 +687,12 @@ export function parseBrowserPreferences(value: unknown): BrowserPreferences {
     newTabPreferences: parseNewTabPreferences(value.newTabPreferences),
     pinnedSites: normalizePinnedSites(value.pinnedSites),
     // Missing or null stays null ("not seeded yet"); an array (even empty) is seeded.
+    sidebarPinnedSites: Array.isArray(value.sidebarPinnedSites)
+      ? normalizePinnedSites(value.sidebarPinnedSites).slice(
+          0,
+          MAX_PINNED_SITES,
+        )
+      : null,
     newTabPinnedSites: Array.isArray(value.newTabPinnedSites)
       ? normalizePinnedSites(value.newTabPinnedSites).slice(
           0,

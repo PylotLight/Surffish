@@ -8,8 +8,8 @@ import { RowMirror, type DesiredRow, type MirrorResult } from "./row-mirror";
  * so changing the search engine or one site's zoom writes one row and one change-log op:
  *
  *   pref.<name>        searchEngine, tabSleepMinutes, newTabPage, newTabPreferences (synced);
- *                      sidebarWidth, the legacy pinnedSites copy and newTabPinnedSites
- *                      (device: never synced)
+ *                      sidebarWidth, the legacy pinnedSites copy, sidebarPinnedSites and
+ *                      newTabPinnedSites (device: never synced)
  *   site:<hash>        one site's permissions/settings, value { origin, ...settings } (synced)
  *   zoom:<hash>        one site's page zoom, value { origin, factor } (device, like Chrome/Safari)
  *   volume:<hash>      one site's tab volume, value { origin, volume } (device)
@@ -29,6 +29,7 @@ const SYNCED_PREFS = [
 const DEVICE_PREFS = [
   "sidebarWidth",
   "pinnedSites",
+  "sidebarPinnedSites",
   "newTabPinnedSites",
 ] as const;
 

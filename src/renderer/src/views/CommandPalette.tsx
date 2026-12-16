@@ -60,8 +60,8 @@ function ItemIcon({ item }: { item: PaletteItem }): React.JSX.Element {
           ? "⌕"
           : item.kind === "archived"
             ? "⤓"
-            : item.source === "favorite"
-              ? "★"
+            : item.source === "pinned"
+              ? "◆"
               : "◷";
   return (
     <span className={`palette-item-icon is-${item.kind}`} aria-hidden="true">

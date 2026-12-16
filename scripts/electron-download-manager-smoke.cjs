@@ -324,21 +324,10 @@ async function seedNewTabDemo(siteBases) {
       },
       `synthetic page ${new URL(url).host} to navigate`,
     );
-    await waitFor(
-      async () =>
-        evaluateIn(
-          rendererViews.toolbar,
-          `Boolean(document.querySelector('[aria-label="Bookmark this page"]') && !document.querySelector('[aria-label="Bookmark this page"]').disabled)`,
-        ),
-      "the Bookmark this page control in the toolbar renderer",
-    );
     assert.equal(
-      await evaluateIn(
-        rendererViews.toolbar,
-        `(() => { const button = document.querySelector('[aria-label="Bookmark this page"]'); if (!button || button.disabled) return false; button.click(); return true })()`,
-      ),
+      await evaluate('window.api.browser.commands.run("tab.sidebarPin")'),
       true,
-      "the current synthetic site should be bookmarkable",
+      "the current synthetic site should be pinnable to the sidebar",
     );
     await waitFor(
       async () =>
@@ -367,8 +356,7 @@ async function seedNewTabDemo(siteBases) {
     );
   }
   // The New Tab's pinned sites are its own list, separate from the sidebar
-  // strip above: seed Alpha/Beta into it directly (star-bookmarking them only
-  // pins them in the sidebar).
+  // strip pinned above and from bookmarks: seed Alpha/Beta into it directly.
   await evaluateIn(
     rendererViews.content,
     `window.api.browser.newTabPinnedSites.set([{ title: "Alpha synthetic site", url: ${JSON.stringify(`${siteBases[0]}/`)} }, { title: "Beta synthetic site", url: ${JSON.stringify(`${siteBases[1]}/`)} }])`,

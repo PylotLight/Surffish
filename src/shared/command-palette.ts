@@ -66,7 +66,7 @@ export type PaletteItem =
       subtitle: string;
       url: string;
       faviconUrl: string | null;
-      source: "favorite" | "history";
+      source: "pinned" | "history";
       score: number;
     }
   | {
@@ -307,7 +307,7 @@ const RECENT_BOOST = 40;
 const KIND_WEIGHT = {
   command: 1.1,
   tab: 1.05,
-  favorite: 1,
+  pinned: 1,
   history: 0.85,
   archived: 0.8,
 };
@@ -477,11 +477,11 @@ export function buildPaletteItems(sources: PaletteSources): PaletteItem[] {
       kind: "site",
       key: `site:${site.url}`,
       title: site.title || displayHost(site.url),
-      subtitle: `Favorite · ${displayHost(site.url)}`,
+      subtitle: `Pinned site · ${displayHost(site.url)}`,
       url: site.url,
       faviconUrl: site.faviconUrl ?? null,
-      source: "favorite",
-      score: score * KIND_WEIGHT.favorite,
+      source: "pinned",
+      score: score * KIND_WEIGHT.pinned,
     });
   }
 

@@ -651,7 +651,7 @@ async function run() {
     join(userData, "browser-preferences.json"),
     `${JSON.stringify({
       version: 1,
-      pinnedSites: [
+      sidebarPinnedSites: [
         {
           title: "YouTube",
           url: "https://www.youtube.com/",

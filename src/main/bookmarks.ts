@@ -6,7 +6,6 @@ import { sendToMainWindowRenderers } from "./browser-shell";
 import {
   addBookmark,
   addBookmarkFolder,
-  applyFavouriteSites,
   BOOKMARKS_ROOT_ID,
   bookmarksSnapshot,
   FAVOURITES_FOLDER_ID,
@@ -286,15 +285,9 @@ export function getBookmarksSnapshot(): BookmarksSnapshot {
   return snapshotCache;
 }
 
-/** The sidebar strip: the first 12 bookmarks in Favourites. */
+/** The Favourites folder's first 12 bookmarks (seeds the sidebar and New Tab pin lists once). */
 export function getFavouriteSites(): PinnedSite[] {
   return favouriteSites(loadStore(), MAX_PINNED_SITES);
-}
-
-/** Legacy pinned-sites API: replace the visible strip. */
-export function saveFavouriteSites(sites: readonly PinnedSite[]): PinnedSite[] {
-  mutate((current) => applyFavouriteSites(current, sites, MAX_PINNED_SITES));
-  return getFavouriteSites();
 }
 
 export function findBookmarksForUrl(url: string): BookmarkNode[] {
