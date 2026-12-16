@@ -2086,6 +2086,22 @@ function pinnedTabMoveItems(tab: BrowserTab): MenuItemConstructorOptions[] {
   ];
 }
 
+/** A tab-menu submenu, without the trailing separator a feature group ends with. */
+function tabSubmenu(
+  label: string,
+  items: MenuItemConstructorOptions[],
+): MenuItemConstructorOptions {
+  const submenu = [...items];
+  while (submenu.at(-1)?.type === "separator") submenu.pop();
+  return {
+    label,
+    submenu:
+      submenu.length > 0
+        ? submenu
+        : [{ label: "No actions available", enabled: false }],
+  };
+}
+
 function showBrowserTabContextMenu(id: string): void {
   const tab = getTab(id);
   if (!tab || !isLiveWindow(tab.win)) return;
@@ -2101,13 +2117,22 @@ function showBrowserTabContextMenu(id: string): void {
       enabled: Boolean(origin),
       click: () => toggleTabBookmark(id),
     },
-    {
-      label: "Bookmark All Tabs…",
-      ...tabMenuAccelerator("bookmarkAllTabs"),
-      click: () => {
-        bookmarkAllBrowserTabs();
+    tabSubmenu("Bookmarks and Reading", [
+      {
+        label: "Bookmark All Tabs…",
+        ...tabMenuAccelerator("bookmarkAllTabs"),
+        click: () => {
+          bookmarkAllBrowserTabs();
+        },
       },
-    },
+      // Never for private tabs: the Reading List keeps (and will sync) what it saves.
+      {
+        label: "Add to Reading List",
+        ...tabMenuAccelerator("readingList"),
+        enabled: Boolean(origin) && !tab.isPrivate,
+        click: () => addTabToReadingList(id),
+      },
+    ]),
     {
       label: sidebarPinned ? "Unpin Site from Sidebar" : "Pin Site to Sidebar",
       enabled: canToggleBrowserPinnedSite(currentUrl(tab)),
@@ -2115,19 +2140,11 @@ function showBrowserTabContextMenu(id: string): void {
         toggleSidebarPinnedSite(id);
       },
     },
-    // Never for private tabs: the Reading List keeps (and will sync) what it saves.
-    {
-      label: "Add to Reading List",
-      ...tabMenuAccelerator("readingList"),
-      enabled: Boolean(origin) && !tab.isPrivate,
-      click: () => addTabToReadingList(id),
-    },
     {
       label: tab.pinned ? "Unpin Tab" : "Pin Tab",
       ...tabMenuAccelerator("pin"),
       click: () => setBrowserTabPinned(id, !tab.pinned),
     },
-    ...(tab.pinned ? pinnedTabMoveItems(tab) : []),
     {
       label: "Duplicate Tab",
       ...tabMenuAccelerator("duplicate"),
@@ -2136,96 +2153,104 @@ function showBrowserTabContextMenu(id: string): void {
       },
     },
     {
-      label: "Pop Out to Mini Window",
-      ...tabMenuAccelerator("miniWindow"),
-      enabled: canPopOutTab(tab),
-      click: () => {
-        void popOutTabToMiniWindow(id);
-      },
-    },
-    // Hidden with the menu bar icon set to Never.
-    ...(getMiniWindowSettings().menuBarIcon === "never"
-      ? []
-      : [
-          {
-            label: "Open in Menu Bar",
-            enabled: canPopOutTab(tab),
-            click: () => {
-              void popOutTabToMenuBar(id);
-            },
-          },
-        ]),
-    {
-      label: "Copy Link",
-      ...tabMenuAccelerator("copyLink"),
-      enabled: Boolean(origin),
-      click: () => clipboard.writeText(currentUrl(tab)),
-    },
-    {
-      label: "Copy Clean Link",
-      ...tabMenuAccelerator("copyCleanLink"),
-      enabled: Boolean(origin),
-      click: () => clipboard.writeText(cleanLinkUrl(currentUrl(tab))),
-    },
-    { type: "separator" },
-    {
       label: "Reload Tab",
       ...tabMenuAccelerator("reload"),
       click: () => reloadBrowserTab(id),
     },
-    {
-      label: "Suspend Tab",
-      enabled: !isTabOnScreen(tab) && tab.view !== null,
-      click: () => {
-        suspendBrowserTab(id);
-      },
-    },
-    {
-      label: "Suspend Other Tabs",
-      enabled: tabs.some(
-        (candidate) =>
-          candidate.id !== id &&
-          candidate.id !== activeTabId &&
-          !isTabOnScreen(candidate) &&
-          candidate.view !== null,
-      ),
-      click: () => suspendOtherBrowserTabs(id),
-    },
     { type: "separator" },
-    // Feature items bring their own trailing separator.
-    ...tabMenuExtras(id),
+    tabSubmenu("Copy Link", [
+      {
+        label: "Copy Link",
+        ...tabMenuAccelerator("copyLink"),
+        enabled: Boolean(origin),
+        click: () => clipboard.writeText(currentUrl(tab)),
+      },
+      {
+        label: "Copy Clean Link",
+        ...tabMenuAccelerator("copyCleanLink"),
+        enabled: Boolean(origin),
+        click: () => clipboard.writeText(cleanLinkUrl(currentUrl(tab))),
+      },
+    ]),
+    tabSubmenu("Tab Actions", [
+      ...(tab.pinned ? pinnedTabMoveItems(tab) : []),
+      {
+        label: "Pop Out to Mini Window",
+        ...tabMenuAccelerator("miniWindow"),
+        enabled: canPopOutTab(tab),
+        click: () => {
+          void popOutTabToMiniWindow(id);
+        },
+      },
+      // Hidden with the menu bar icon set to Never.
+      ...(getMiniWindowSettings().menuBarIcon === "never"
+        ? []
+        : [
+            {
+              label: "Open in Menu Bar",
+              enabled: canPopOutTab(tab),
+              click: () => {
+                void popOutTabToMenuBar(id);
+              },
+            },
+          ]),
+      {
+        label: "Suspend Tab",
+        enabled: !isTabOnScreen(tab) && tab.view !== null,
+        click: () => {
+          suspendBrowserTab(id);
+        },
+      },
+      {
+        label: "Suspend Other Tabs",
+        enabled: tabs.some(
+          (candidate) =>
+            candidate.id !== id &&
+            candidate.id !== activeTabId &&
+            !isTabOnScreen(candidate) &&
+            candidate.view !== null,
+        ),
+        click: () => suspendOtherBrowserTabs(id),
+      },
+    ]),
+    tabSubmenu("Split View", splitTabMenuItems(tab)),
+    tabSubmenu("Organize", [
+      ...groupTabMenuItems(tab),
+      ...spaceTabMenuItems(tab),
+      ...moveTabMenuItems(tab),
+    ]),
+    tabSubmenu("Close and Archive", [
+      {
+        label: "Close Tabs Above",
+        enabled: tabs.some(
+          (_candidate, index) =>
+            index < tabs.findIndex((entry) => entry.id === id),
+        ),
+        click: () => closeBrowserTabsRelative(id, "above"),
+      },
+      {
+        label: "Close Tabs Below",
+        enabled: tabs.some(
+          (_candidate, index) =>
+            index > tabs.findIndex((entry) => entry.id === id),
+        ),
+        click: () => closeBrowserTabsRelative(id, "below"),
+      },
+      {
+        label: "Close Other Tabs",
+        ...tabMenuAccelerator("closeOthers"),
+        enabled: tabs.length > 1,
+        click: () => closeBrowserTabsRelative(id, "others"),
+      },
+      // Feature items bring their own trailing separator.
+      ...tabMenuExtras(id),
+    ]),
+    { type: "separator" },
     {
       label: "Close Tab",
       ...tabMenuAccelerator("close"),
       click: () => closeBrowserTab(id),
     },
-    {
-      label: "Close Tabs Above",
-      enabled: tabs.some(
-        (_candidate, index) =>
-          index < tabs.findIndex((entry) => entry.id === id),
-      ),
-      click: () => closeBrowserTabsRelative(id, "above"),
-    },
-    {
-      label: "Close Tabs Below",
-      enabled: tabs.some(
-        (_candidate, index) =>
-          index > tabs.findIndex((entry) => entry.id === id),
-      ),
-      click: () => closeBrowserTabsRelative(id, "below"),
-    },
-    {
-      label: "Close Other Tabs",
-      ...tabMenuAccelerator("closeOthers"),
-      enabled: tabs.length > 1,
-      click: () => closeBrowserTabsRelative(id, "others"),
-    },
-    { type: "separator" },
-    ...splitTabMenuItems(tab),
-    ...groupTabMenuItems(tab),
-    ...spaceTabMenuItems(tab),
-    ...moveTabMenuItems(tab),
   ];
   Menu.buildFromTemplate(items).popup({ window: tab.win.window });
 }

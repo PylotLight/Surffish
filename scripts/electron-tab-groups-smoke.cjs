@@ -137,6 +137,13 @@ Menu.buildFromTemplate = (template) => {
   return menu;
 };
 
+const menuHas = (template, label) =>
+  template.some(
+    (item) =>
+      item.label === label ||
+      (Array.isArray(item.submenu) && menuHas(item.submenu, label)),
+  );
+
 function writeFixtures() {
   mkdirSync(userData, { recursive: true, mode: 0o700 });
   const blocker = ElectronBlocker.parse(
@@ -429,10 +436,7 @@ async function mainPhase() {
       { x: box.x, y: box.y },
     );
     tabMenu = await waitFor(
-      () =>
-        menus.find((template) =>
-          template.some((item) => item.label === "Remove from Group"),
-        ),
+      () => menus.find((template) => menuHas(template, "Remove from Group")),
       "the tab menu with group items",
       3000,
     ).catch(() => null);
@@ -449,7 +453,13 @@ async function mainPhase() {
       );
   }
   assert.ok(tabMenu, "the tab menu with group items (Remove from Group)");
-  assert.ok(tabMenu.some((item) => item.label === "Add Tab to New Group"));
+  const organizeMenu = tabMenu.find((item) => item.label === "Organize");
+  assert.ok(organizeMenu, "group actions are nested under Organize");
+  assert.ok(menuHas(organizeMenu.submenu, "Add Tab to New Group"));
+  assert.ok(
+    !tabMenu.some((item) => item.label === "Add Tab to New Group"),
+    "group actions stay out of the top level",
+  );
 
   // --- the archive keeps the group label
   assert.equal(await api(win, `tabArchive.archive(${json(id.f)})`), true);
