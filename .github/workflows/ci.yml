@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: PR number for the perf comments (the electron bump workflow sets it)
+        description: PR number for the perf comments
         type: string
         default: ""
       perf_mac:
