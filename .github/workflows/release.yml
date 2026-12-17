@@ -149,7 +149,7 @@ jobs:
           security create-keychain -p ci-signing "$KC"
           security unlock-keychain -p ci-signing "$KC"
           security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign -A
-          security find-certificate -a -p -c "Lochy Local Code Signing" "$KC" > "$RUNNER_TEMP/signing.pem"
+          security find-certificate -a -p -c "Fish Apps Release Signing" "$KC" > "$RUNNER_TEMP/signing.pem"
           security add-trusted-cert -p codeSign "$RUNNER_TEMP/signing.pem" &
           cert_pid=$!
           ( sleep 60; kill "$cert_pid" 2>/dev/null ) &
@@ -161,7 +161,7 @@ jobs:
             echo "user-domain trust failed or timed out; falling back to sudo admin-domain trust"
             sudo security add-trusted-cert -d -p codeSign "$RUNNER_TEMP/signing.pem"
           fi
-          security find-identity -v -p codesigning "$KC" | grep -F "Lochy Local Code Signing" >/dev/null || { echo "::error::signing identity is not valid after the trust step"; exit 1; }
+          security find-identity -v -p codesigning "$KC" | grep -F "Fish Apps Release Signing" >/dev/null || { echo "::error::signing identity is not valid after the trust step"; exit 1; }
           security delete-keychain "$KC"
           rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/signing.pem"
       - name: bun run release
@@ -176,7 +176,7 @@ jobs:
           # scoped to that repo, since the workflow token can't write to another repo
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           WORKFLOW_TOKEN: ${{ github.token }}
-          # Hosted runners sign with the stable self-signed identity ("Lochy Local Code
+          # Hosted runners sign with the stable self-signed identity ("Fish Apps Release
           # Signing", not notarized) from CSC_* secrets so keychain items survive
           # updates; the self-hosted Mac auto-discovers the same identity in its
           # login keychain, so CSC_* stays empty there (builder treats empty as unset).

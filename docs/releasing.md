@@ -123,7 +123,7 @@ This repository no longer carries `Casks/surffish.rb`; only its template (`Casks
 
 ## Install note (signed, not notarized)
 
-The published artifacts are signed with a stable self-signed identity ("Lochy Local Code Signing") so keychain items survive updates; they are not notarized and carry no Apple trust. macOS may quarantine downloads and, depending on the OS version, show a “damaged” warning on first open. Only for an app downloaded from the official release that you have verified and trust, remove the quarantine attribute with:
+The published artifacts are signed with a stable self-signed identity ("Fish Apps Release Signing") so keychain items survive updates; they are not notarized and carry no Apple trust. macOS may quarantine downloads and, depending on the OS version, show a “damaged” warning on first open. Only for an app downloaded from the official release that you have verified and trust, remove the quarantine attribute with:
 
 ```bash
 xattr -cr /Applications/Surffish.app
