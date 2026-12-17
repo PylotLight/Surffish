@@ -1,0 +1,188 @@
+name: deps update
+
+# Weekly: run `bun update` for semver-compatible updates within package.json ranges. If package.json
+# or bun.lock changed, open (or update) one PR on chore/deps-update and start ci on it. Never merges.
+# Electron's exact pin is handled by electron-bump.yml; major upgrades stay manual.
+#
+# Token: the job's GITHUB_TOKEN. A push or PR made with it doesn't start other workflows (GitHub's
+# loop guard), but workflow_dispatch is exempt, so this workflow dispatches ci.yml on the update
+# branch itself; those check runs land on the PR's head commit. Re-run that dispatch (Actions -> ci
+# -> Run workflow, branch chore/deps-update) after pushing to the branch by hand, or close and
+# reopen the PR from your own account to get normal pull_request runs. Creating the PR needs "Allow
+# GitHub Actions to create and approve pull requests" (Settings -> Actions -> General); without it
+# the job keeps one tracking issue with a compare link instead, and still runs ci on the branch.
+on:
+  schedule:
+    - cron: "47 20 * * 1" # Tuesday 07:47 Melbourne (AEDT), weekly
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report what would change
+        type: boolean
+        default: false
+      run_ci:
+        description: Start ci on the update branch (off for testing this workflow without CI)
+        type: boolean
+        default: true
+
+concurrency:
+  group: deps-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  update:
+    name: "Surffish · Deps update · ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}${{ inputs.dry_run && ' · dry run' || '' }}"
+    # GitHub-hosted on purpose: never the self-hosted Mac (corporate laptop) or the k3s runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BRANCH: chore/deps-update
+      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+      RUN_CI: ${{ (github.event_name != 'workflow_dispatch' || inputs.run_ci) && 'true' || 'false' }}
+      GH_TOKEN: ${{ github.token }}
+      API: ${{ github.api_url }}/repos/${{ github.repository }}
+    steps:
+      - name: Checkout main (plain git, no third-party actions needed)
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git config http.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git fetch -q --depth 1 origin main
+          git checkout -q -B main FETCH_HEAD
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Bun (pinned to .bun-version)
+        run: |
+          want="$(tr -d ' \nv' < .bun-version)"
+          curl -fsSL https://bun.sh/install | bash -s "bun-v$want"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - name: Run bun update
+        id: update
+        run: |
+          set -euo pipefail
+          bun update --ignore-scripts --no-progress
+          if git diff --quiet -- package.json bun.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No semver-compatible dependency updates."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- package.json bun.lock | tee "$RUNNER_TEMP/deps.stat"
+            git diff -- package.json | tee "$RUNNER_TEMP/package.diff"
+          fi
+      - name: Find open PR
+        id: pr
+        run: |
+          pr="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$API/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" | jq -r '.[0].number // ""')"
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+          echo "open update PR: ${pr:-none}"
+      - name: Nothing newer (close a stale update PR)
+        if: steps.update.outputs.changed != 'true'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          echo "### Dependencies are current" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PR" ] && [ "$DRY_RUN" != true ]; then
+            body="main is already up to date with all semver-compatible dependency updates. Closing."
+            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$PR/comments" -d "$(jq -n --arg b "$body" '{body:$b}')" >/dev/null
+            curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" "$API/pulls/$PR" -d '{"state":"closed"}' >/dev/null
+            echo "closed stale update PR #$PR"
+          fi
+          if [ "$DRY_RUN" != true ]; then
+            for n in $(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$API/issues?state=open&creator=github-actions%5Bbot%5D&per_page=50" | jq -r '.[] | select(.pull_request == null) | select(.title | test("^Dependency updates are available \\(bump branch ready\\)$")) | .number'); do
+              curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$n" -d '{"state":"closed","state_reason":"not_planned"}' >/dev/null
+              echo "closed stale tracking issue #$n"
+            done
+          fi
+      - name: Commit and push the branch
+        id: push
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          # Already pushed the same manifests on top of this main? Then leave the PR and its CI alone.
+          if git fetch -q --depth 2 origin "$BRANCH" 2>/dev/null; then
+            if git show FETCH_HEAD:package.json | cmp -s - package.json \
+              && git show FETCH_HEAD:bun.lock | cmp -s - bun.lock \
+              && [ "$(git rev-parse FETCH_HEAD~1 2>/dev/null || true)" = "$(git rev-parse main)" ]; then
+              echo "$BRANCH already has this update on current main; nothing to push"
+              echo "pushed=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          git add package.json bun.lock
+          git commit -q -m "chore(deps): update dependencies" -m "Automated by .github/workflows/deps-update.yml."
+          if [ "$DRY_RUN" = true ]; then echo "dry run: not pushing"; git show --stat HEAD; echo "pushed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git push -q --force origin "HEAD:refs/heads/$BRANCH"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      - name: Open or update the PR, then start ci on it
+        if: steps.update.outputs.changed == 'true' && env.DRY_RUN != 'true'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+        run: |
+          dispatch_ci() { # $1 = PR number or ''
+            if [ "$RUN_CI" != true ]; then echo "run_ci off: not starting ci"; return 0; fi
+            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$API/actions/workflows/ci.yml/dispatches" \
+              -d "$(jq -n --arg r "$BRANCH" --arg pr "$1" '{ref:$r, inputs:{pr:$pr, perf_mac:"false"}}')"
+            echo "dispatched ci on $BRANCH${1:+ (PR #$1)}"
+          }
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+          title="chore(deps): update dependencies"
+          body="$(cat <<MD
+          Weekly \`bun update\` for semver-compatible dependency updates.
+
+          \`\`\`
+          $(cat "$RUNNER_TEMP/deps.stat")
+          \`\`\`
+
+          \`package.json\`:
+          \`\`\`diff
+          $(cat "$RUNNER_TEMP/package.diff")
+          \`\`\`
+
+          - Opened by [deps update]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). **Not auto-merged**: merge after ci (incl. perf (linux)) is green.
+          - ci was started with workflow_dispatch (pushes made with the workflow token don't trigger it). After a manual push, re-run: Actions → ci → Run workflow → \`$BRANCH\`.
+          - Electron is bumped separately by \`electron-bump.yml\`; major dependency upgrades stay manual.
+          MD
+          )"
+          if [ -n "$PR" ]; then
+            if [ "$PUSHED" = true ]; then
+              curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" "$API/pulls/$PR" -d "$(jq -n --arg t "$title" --arg b "$body" '{title:$t, body:$b}')" >/dev/null
+              echo "updated PR #$PR"
+              dispatch_ci "$PR"
+            else
+              echo "PR #$PR already has this update"
+            fi
+            echo "### Dependency update: PR #$PR" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          resp="$(curl -sS -w '\n%{http_code}' -X POST -H "Authorization: Bearer $GH_TOKEN" "$API/pulls" -d "$(jq -n --arg t "$title" --arg b "$body" --arg h "$BRANCH" '{title:$t, body:$b, head:$h, base:"main"}')")"
+          code="$(echo "$resp" | tail -1)"
+          if [ "$code" = 201 ]; then
+            PR="$(echo "$resp" | head -n -1 | jq -r .number)"
+            echo "opened PR #$PR"
+            dispatch_ci "$PR"
+            echo "### Dependency update: PR #$PR, ci dispatched" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "$resp" | head -n -1
+          # Usually "GitHub Actions is not permitted to create or approve pull requests" (a repo setting).
+          # Fall back to one tracking issue with a one-click compare link, and still run ci on the branch.
+          echo "::warning::could not open the PR (HTTP $code). Enable Settings → Actions → General → Allow GitHub Actions to create and approve pull requests; meanwhile a tracking issue links the branch."
+          [ "$PUSHED" = true ] && dispatch_ci ""
+          issue_title="Dependency updates are available (bump branch ready)"
+          issue_body="$(printf '%s\n\n**Open the PR:** %s\n\n(This issue exists because the workflow token may not open pull requests: Settings → Actions → General → Allow GitHub Actions to create and approve pull requests. ci has been dispatched on `%s`.)' "$body" "$compare" "$BRANCH")"
+          issue="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$API/issues?state=open&creator=github-actions%5Bbot%5D&per_page=50" | jq -r '[.[] | select(.pull_request == null) | select(.title | test("^Dependency updates are available \\(bump branch ready\\)$"))][0].number // ""')"
+          if [ -n "$issue" ]; then
+            curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" "$API/issues/$issue" -d "$(jq -n --arg t "$issue_title" --arg b "$issue_body" '{title:$t, body:$b}')" >/dev/null
+            echo "updated issue #$issue"
+          else
+            issue="$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$API/issues" -d "$(jq -n --arg t "$issue_title" --arg b "$issue_body" '{title:$t, body:$b}')" | jq -r .number)"
+            echo "opened issue #$issue"
+          fi
+          echo "### Dependency update: branch \`$BRANCH\` pushed, PR not allowed for the workflow token, issue #$issue ([open the PR]($compare))" >> "$GITHUB_STEP_SUMMARY"
