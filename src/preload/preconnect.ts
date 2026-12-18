@@ -48,6 +48,6 @@ export const preconnectApi = {
   /** The address bar stopped editing: drop any prerender. */
   typingEnded: (): void => ipcRenderer.send("browser:preconnect:typing-ended"),
   /** The pointer rested on a sleeping tab in the sidebar (dwell already timed); main warms the origin it will wake to. */
-  hoverSleepingTab: (tabId: string): void =>
+  hoverSleepingTab: (tabId: string | null): void =>
     ipcRenderer.send("browser:preconnect:tab-hover", tabId),
 };

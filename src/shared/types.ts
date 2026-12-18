@@ -314,6 +314,8 @@ export interface BrowserTabSummary {
   sleeping: boolean;
   /** Why it sleeps (only while `sleeping`). */
   sleep?: BrowserTabSleep;
+  /** Page frozen (tab-freeze): view and state kept, JS/timers halted until the tab is opened. */
+  frozen?: boolean;
   /** Tab is producing sound (Chromium's audible state, held ~1 s after it goes quiet; muted media never counts). */
   audible: boolean;
   /** Tab audio is muted by the user. */

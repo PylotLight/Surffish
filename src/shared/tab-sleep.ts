@@ -85,3 +85,40 @@ export function timedSleepDelayMs(
 ): number {
   return Math.max(0, minutes * 60_000 - (now - inactiveSince));
 }
+
+/**
+ * How long a tab stays frozen (page lifecycle frozen: timers/network halted, view and state kept)
+ * before the timed sleep discards it. Long enough that flipping back is an instant thaw, short
+ * enough that a frozen tab does not hold its renderer forever when memory is tight. The memory
+ * saver uses the same grace for its freeze-then-discard path.
+ */
+export const TAB_FREEZE_GRACE_MS = 15 * 60_000;
+
+/** On battery, timed sleep never waits longer than this (the user's shorter choice wins). */
+export const BATTERY_SLEEP_CAP_MINUTES = 5;
+
+/**
+ * The sleep interval that applies right now: on battery the timer is capped (a background tab's
+ * timers and sockets cost charge), otherwise the user's setting stands. "Never" (0) stays never.
+ */
+export function effectiveSleepMinutes(
+  minutes: number,
+  onBattery: boolean,
+): number {
+  if (!onBattery || minutes <= 0) return minutes;
+  return Math.min(minutes, BATTERY_SLEEP_CAP_MINUTES);
+}
+
+/** Extra delay step when timers are re-armed together (system resume): each tab waits its turn. */
+export const RESUME_STAGGER_STEP_MS = 250;
+/** The re-arm spread never delays a tab more than this after a resume/battery switch. */
+export const RESUME_STAGGER_MAX_MS = 10_000;
+
+/** Stagger for the tab at `index` in a re-arm sweep (0, 250 ms, 500 ms, …, capped). */
+export function resumeStaggerMs(index: number): number {
+  if (!Number.isFinite(index) || index <= 0) return 0;
+  return Math.min(
+    Math.floor(index) * RESUME_STAGGER_STEP_MS,
+    RESUME_STAGGER_MAX_MS,
+  );
+}

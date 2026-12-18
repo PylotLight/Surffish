@@ -42,6 +42,15 @@ export const SOFT_FLOOR_MS = 15 * 60_000;
 export const NEVER_TIMER_FLOOR_MS = 60 * 60_000;
 /** At most this many tabs per check, so a squeeze frees memory gradually instead of in one sweep. */
 export const MAX_DISCARDS_PER_CHECK = 2;
+/** Under critical pressure each check may discard more: the squeeze is already costing the user. */
+export const CRITICAL_MAX_DISCARDS_PER_CHECK = 6;
+
+/** How many tabs one check may discard (or freeze) for this pressure: more when critical. */
+export function discardsPerCheck(reason: MemoryPressureReason): number {
+  return reason === "critical"
+    ? CRITICAL_MAX_DISCARDS_PER_CHECK
+    : MAX_DISCARDS_PER_CHECK;
+}
 
 export interface MemorySample {
   /** Physical RAM, MB. */
@@ -133,8 +142,10 @@ export function discardFloorMs(
 
 export interface DiscardCandidate {
   id: string;
-  /** Has a live renderer (sleeping tabs have nothing to free). */
+  /** Has a live renderer (sleeping tabs have nothing to free; frozen tabs count as live). */
   live: boolean;
+  /** Renderer working set in MB when sampled; null when unknown (order falls back to recency). */
+  memoryMB?: number | null;
   /** Active tab or a pane of the split on screen. */
   onScreen: boolean;
   audible: boolean;
@@ -155,19 +166,27 @@ export function discardOrder(
   candidates: readonly DiscardCandidate[],
   now: number,
   minBackgroundMs = MIN_BACKGROUND_MS,
+  options?: { heavyFirst?: boolean },
 ): DiscardCandidate[] {
-  return candidates
-    .filter(
-      (tab) =>
-        tab.live &&
-        !tab.onScreen &&
-        !tab.audible &&
-        !tab.pinned &&
-        !tab.protected &&
-        tab.inactiveSince !== null &&
-        now - tab.inactiveSince >= minBackgroundMs,
-    )
-    .sort((a, b) => (a.inactiveSince ?? 0) - (b.inactiveSince ?? 0));
+  const eligible = candidates.filter(
+    (tab) =>
+      tab.live &&
+      !tab.onScreen &&
+      !tab.audible &&
+      !tab.pinned &&
+      !tab.protected &&
+      tab.inactiveSince !== null &&
+      now - tab.inactiveSince >= minBackgroundMs,
+  );
+  // Critical pressure frees the most memory first: heaviest renderer, then least recently used.
+  // Otherwise plain recency (the tab least likely to be reopened goes).
+  return eligible.sort((a, b) => {
+    if (options?.heavyFirst) {
+      const byMemory = (b.memoryMB ?? -1) - (a.memoryMB ?? -1);
+      if (byMemory !== 0) return byMemory;
+    }
+    return (a.inactiveSince ?? 0) - (b.inactiveSince ?? 0);
+  });
 }
 
 /**

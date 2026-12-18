@@ -21,7 +21,7 @@ const { mkdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { app, BaseWindow, webContents } = require("electron");
+const { app, BaseWindow, powerMonitor, webContents } = require("electron");
 const { ElectronBlocker } = require("@ghostery/adblocker-electron");
 
 const phase = (
@@ -200,6 +200,45 @@ async function runSave() {
     "tab 1 to be active again",
   );
 
+  step(
+    "idle freeze pauses a live page, then activation resumes the same renderer",
+  );
+  const idle = (await tabs()).find((tab) => tab.url === `${origin}/y`);
+  const idlePage = pageFor("/y");
+  await idlePage.executeJavaScript(
+    "window.ticks = 0; setInterval(() => document.title = String(++window.ticks), 50); 0",
+  );
+  await waitFor(
+    () => /^\d+$/.test(idlePage.getTitle()),
+    "background timer to start",
+  );
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 2 * 60_000;
+    idlePage.debugger.attach("1.3");
+    await api("window.api.browser.setTabSleepMinutes(1)");
+    await delay(250);
+    assert.equal(idlePage.debugger.isAttached(), true);
+    assert.ok(!(await tabs()).find((tab) => tab.id === idle.id)?.frozen);
+    idlePage.debugger.detach();
+    await api("window.api.browser.setTabSleepMinutes(1)");
+    await waitFor(
+      async () => (await tabs()).find((tab) => tab.id === idle.id)?.frozen,
+      "background tab to freeze",
+    );
+    await delay(300);
+    const title = idlePage.getTitle();
+    await delay(1200);
+    assert.equal(idlePage.getTitle(), title);
+    await api(`window.api.browser.tabs.activate(${JSON.stringify(idle.id)})`);
+    await waitFor(() => idlePage.getTitle() !== title, "same renderer to thaw");
+    assert.equal(pageFor("/y"), idlePage);
+    await api("window.api.browser.setTabSleepMinutes(0)");
+    await api(`window.api.browser.tabs.activate(${JSON.stringify(first)})`);
+  } finally {
+    Date.now = realNow;
+  }
+
   step("a private tab browses (never saved)");
   await api(
     `window.api.browser.tabs.createPrivate(${JSON.stringify(`${origin}/private-1`)})`,
@@ -311,9 +350,27 @@ async function runRestore() {
   await api("window.api.browser.forward()");
   await loaded("/c");
 
-  step("tab 2 wakes with its list");
+  step(
+    "hover pre-wake is cancellable and reuses its renderer and history on activation",
+  );
+  powerMonitor.isOnBatteryPower = () => false;
+  const hint = `window.api.browser.preconnect.hoverSleepingTab(${JSON.stringify(second.id)})`;
+  await api(hint);
+  const canceledPage = await waitFor(
+    () => pageFor("/y"),
+    "hidden pre-wake page",
+  );
+  assert.ok((await tabs()).find((tab) => tab.id === second.id).sleeping);
+  await api("window.api.browser.preconnect.hoverSleepingTab(null)");
+  await waitFor(() => canceledPage.isDestroyed(), "canceled page to close");
+  await api(hint);
+  const warmedPage = await waitFor(() => {
+    const page = pageFor("/y");
+    return page && !page.isLoadingMainFrame() ? page : null;
+  }, "pre-wake page to load");
   await api(`window.api.browser.tabs.activate(${JSON.stringify(second.id)})`);
   await loaded("/y");
+  assert.equal(pageFor("/y"), warmedPage, "activation adopts the warmed view");
   await waitFor(
     async () => (await state()).canGoBack === true,
     "Back on the woken tab",

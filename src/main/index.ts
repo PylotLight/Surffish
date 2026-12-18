@@ -20,6 +20,7 @@ import {
   registerMemorySaverIpc,
 } from "./memory-saver";
 import { registerPreconnectIpc } from "./preconnect";
+import { cancelTabPrewake } from "./tab-prewake";
 import { registerWakeSnapshotIpc } from "./wake-snapshot";
 import {
   getBrowserProxySettings,
@@ -40,6 +41,7 @@ import { quietRetiredShellSenders } from "./ipc-retired";
 import {
   freezeBrowserSession,
   pruneSavedWakeSnapshots,
+  rescheduleBrowserTabSleep,
   setBrowserSearchEngine,
   TAB_COMMAND_SHORTCUTS,
 } from "./browser";
@@ -301,6 +303,11 @@ app
     initializeTabArchive();
     // Discard least recently used background tabs when memory is tight (on by default).
     initializeMemorySaver();
+    powerMonitor.on("resume", rescheduleBrowserTabSleep);
+    powerMonitor.on("on-ac", rescheduleBrowserTabSleep);
+    powerMonitor.on("on-battery", rescheduleBrowserTabSleep);
+    powerMonitor.on("on-battery", () => cancelTabPrewake());
+    powerMonitor.on("suspend", () => cancelTabPrewake());
     // Release-feed update notifications: first check ~30s after launch, then every 6h.
     initializeUpdates();
     // Page watchers: checks run in main on their own schedule (never for private tabs). Off in

@@ -16,6 +16,31 @@ const geometry = {
 };
 
 describe("window session", () => {
+  test("validates and remaps saved scroll positions", () => {
+    const session = normalizeWindowsSession(
+      [
+        {
+          urls: ["https://a.example/", "invalid://page", "https://b.example/"],
+          activeIndex: 0,
+          pinnedIndexes: [],
+          geometry: null,
+          scrolls: [
+            { x: 4.3, y: 800 },
+            { x: 9, y: 9 },
+            { x: 1, y: 42 },
+          ],
+        },
+      ],
+      0,
+    );
+    expect(session.windows[0]?.scrolls).toEqual([
+      { x: 4, y: 800 },
+      { x: 1, y: 42 },
+    ]);
+    expect(parseWindowsSession(serializeWindowsSession(session))).toEqual(
+      session,
+    );
+  });
   test("round-trips several windows with their own tabs, active tab, pins and geometry", () => {
     const session = normalizeWindowsSession(
       [

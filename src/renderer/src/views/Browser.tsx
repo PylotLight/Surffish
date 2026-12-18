@@ -2180,14 +2180,21 @@ export default function Browser({
     };
   }, [surface]);
   // Resting on a sleeping tab in the sidebar warms the origin it will wake to (main checks it sleeps).
-  const sleepingTabHoverRef = useRef<Debouncer<string> | null>(null);
+  const sleepingTabHoverRef = useRef<{
+    push: (id: string) => void;
+    cancel: () => void;
+  } | null>(null);
   useEffect(() => {
     const debouncer = new Debouncer<string>(HOVER_DWELL_MS, (id) =>
       window.api.browser.preconnect.hoverSleepingTab(id),
     );
-    sleepingTabHoverRef.current = debouncer;
-    return () => {
+    const cancel = (): void => {
       debouncer.cancel();
+      window.api.browser.preconnect.hoverSleepingTab(null);
+    };
+    sleepingTabHoverRef.current = { push: (id) => debouncer.push(id), cancel };
+    return () => {
+      cancel();
       sleepingTabHoverRef.current = null;
     };
   }, []);

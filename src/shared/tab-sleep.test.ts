@@ -2,10 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   describeTabSleep,
+  effectiveSleepMinutes,
+  resumeStaggerMs,
   tabIsOnScreen,
   timedSleepApplies,
   timedSleepDelayMs,
 } from "./tab-sleep.ts";
+
+test("battery sleep respects never and shorter user settings", () => {
+  assert.equal(effectiveSleepMinutes(0, true), 0);
+  assert.equal(effectiveSleepMinutes(1, true), 1);
+  assert.equal(effectiveSleepMinutes(30, true), 5);
+  assert.equal(effectiveSleepMinutes(30, false), 30);
+  assert.equal(resumeStaggerMs(0), 0);
+  assert.equal(resumeStaggerMs(1), 250);
+  assert.equal(resumeStaggerMs(1000), 10_000);
+});
 
 test("active and split-pane tabs count on screen, unless their window is hidden", () => {
   assert.equal(

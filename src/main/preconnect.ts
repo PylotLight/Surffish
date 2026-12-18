@@ -18,6 +18,7 @@ import {
   getActiveTabNetworkContext,
   getSelectedSearchEngine,
   getSleepingTabPreconnectTarget,
+  prewakeSleepingTab,
 } from "./browser";
 import {
   isMainWindowRenderer,
@@ -33,6 +34,7 @@ import {
   type PrerenderStats,
 } from "./omnibox-prerender";
 import { getProxyGuardStatus } from "./proxy-kill-switch";
+import { cancelTabPrewake, tabPrewakeAllowed } from "./tab-prewake";
 import { resolveAddressInput } from "./search-keywords";
 import { readUserJson, writeUserJson } from "./user-json";
 
@@ -57,6 +59,8 @@ let settings: PreconnectSettings | null = null;
 const limiter = new PreconnectLimiter();
 const hoverDwell = new WeakMap<WebContents, Debouncer<string>>();
 let issued = 0;
+let hoverRequest: { sender: WebContents; id: string } | null = null;
+let hoverMemorySample: Promise<boolean> | null = null;
 
 function current(): PreconnectSettings {
   settings ??= parsePreconnectSettings(readUserJson(FILE));
@@ -149,6 +153,8 @@ export function registerPreconnectIpc(): void {
       if (!settings.enabled) {
         limiter.clear();
         cancelOmniboxPrerender();
+        hoverRequest = null;
+        cancelTabPrewake();
       }
       sendToMainWindowRenderers("browser:preconnect:changed", snapshot());
     }
@@ -168,10 +174,34 @@ export function registerPreconnectIpc(): void {
   // origin it will wake to, in its own session, so the click's reload skips DNS/TCP/TLS.
   ipcMain.on("browser:preconnect:tab-hover", (event, tabId: unknown) => {
     if (!isMainWindowRenderer(event.sender, event.senderFrame)) return;
+    if (tabId === null) {
+      if (hoverRequest?.sender === event.sender) {
+        cancelTabPrewake(hoverRequest.id);
+        hoverRequest = null;
+      }
+      return;
+    }
     if (typeof tabId !== "string" || !current().enabled) return;
+    if (hoverRequest) cancelTabPrewake(hoverRequest.id);
+    const request = { sender: event.sender, id: tabId };
+    hoverRequest = request;
     const target = getSleepingTabPreconnectTarget(tabId);
-    if (target)
-      speculativePreconnect(target.url, target.context, "sleeping-tab");
+    if (!target) return;
+    speculativePreconnect(target.url, target.context, "sleeping-tab");
+    if (!tabPrewakeAllowed()) return;
+    hoverMemorySample ??= isMemoryTight()
+      .catch(() => true)
+      .finally(() => {
+        hoverMemorySample = null;
+      });
+    void hoverMemorySample
+      .then((tight) => {
+        if (!tight && hoverRequest === request && !request.sender.isDestroyed())
+          prewakeSleepingTab(tabId, request.sender);
+      })
+      .catch((error: unknown) =>
+        console.warn("Could not pre-wake tab:", error),
+      );
   });
   // Address bar, already debounced in the renderer: the typed text and the suggestion Enter is
   // about (the selected row, else the top one) with its source. A sure match is also prerendered

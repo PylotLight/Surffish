@@ -24,6 +24,7 @@ import {
 } from "../shared/navigation";
 import { isAlwaysAllowedPermission } from "../shared/site-permissions";
 import { screenShareAllowedFor } from "../shared/screen-share";
+import { prewakingPages } from "./tab-visibility";
 import { sendToMainWindowRenderers } from "./browser-shell";
 import {
   activeProxyEndpoints,
@@ -420,6 +421,7 @@ function installWebRTCPolicyHook(): void {
 function applyPermissionPolicy(target: Electron.Session): void {
   target.setPermissionCheckHandler(
     (_webContents, permission, requestingOrigin, details) => {
+      if (_webContents && prewakingPages.has(_webContents)) return false;
       // Bramble's own pages: camera (video only) for its Join a device "Scan QR".
       const bramble = brambleCameraCheckDecision(
         permission,
@@ -438,6 +440,10 @@ function applyPermissionPolicy(target: Electron.Session): void {
   );
   target.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
+      if (prewakingPages.has(webContents)) {
+        callback(false);
+        return;
+      }
       const requestingUrl = details.requestingUrl || webContents.getURL();
       const denied = (): void => {
         for (const listener of permissionDeniedListeners)

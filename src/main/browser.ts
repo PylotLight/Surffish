@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { planSetupTabClose } from "../shared/bramble-setup-close";
-import { MAX_SAVED_TAB_TITLE } from "../shared/window-session";
+import {
+  MAX_SAVED_TAB_TITLE,
+  normalizeTabScroll,
+  type SavedTabScroll,
+} from "../shared/window-session";
 import {
   capturePageWithin,
   nativeImagePixelSize,
@@ -42,6 +46,7 @@ import {
   clipboard,
   dialog,
   Menu,
+  powerMonitor,
   screen,
   WebContentsView,
   type BaseWindow,
@@ -268,14 +273,24 @@ import {
 } from "../shared/quick-links";
 import { noteLinkHover } from "./preconnect";
 import {
+  cancelOtherTabPrewake,
+  cancelTabPrewake,
+  startTabPrewake,
+  takeTabPrewake,
+} from "./tab-prewake";
+import {
   inputMayChangePage,
   restorableSleepHistory,
 } from "../shared/wake-snapshot";
 import {
+  effectiveSleepMinutes,
+  resumeStaggerMs,
+  TAB_FREEZE_GRACE_MS,
   tabIsOnScreen,
   timedSleepApplies,
   timedSleepDelayMs,
 } from "../shared/tab-sleep";
+import { UNSAVED_FORM_PROBE } from "../shared/memory-saver";
 import {
   forgetTabHistoryEntries,
   forgottenEntryIndexes,
@@ -341,7 +356,11 @@ import {
   type MacTrackpadSwipeBeginRequest,
   type MacTrackpadSwipeDirection,
 } from "./mac-trackpad-swipe";
-import { setPageViewOnScreen, type TabProcessEntry } from "./tab-visibility";
+import {
+  isPageHeldForCapture,
+  setPageViewOnScreen,
+  type TabProcessEntry,
+} from "./tab-visibility";
 import {
   framePageArea,
   initialPageViewBounds,
@@ -633,7 +652,7 @@ const THUMBNAIL_WIDTH = 640;
 /** When each tab last came on screen as the active tab (wake snapshots skip tabs only passed through). */
 const tabShownAt = new WeakMap<BrowserTab, number>();
 /** A tab must have been the active tab this long before leaving for its picture to be kept (wake-snapshot.ts). */
-const WAKE_SNAPSHOT_MIN_SHOWN_MS = 1500;
+const WAKE_SNAPSHOT_MIN_SHOWN_MS = 400;
 /**
  * Leaving a tab captures it (capturePage) and encodes an overview thumbnail plus a wake snapshot: the
  * biggest main-process cost of a tab switch. A page that nothing has changed since its last picture
@@ -658,8 +677,6 @@ const tabPictureTaken = new WeakMap<
 >();
 /** Tabs whose page is playing media right now (always treated as changed). */
 const tabsPlayingMedia = new WeakSet<BrowserTab>();
-/** Memory saver on (memory-saver.ts pushes it): background tabs may be discarded, so they may need a wake snapshot. */
-let memorySaverActive = true;
 /** Preconnect cooldown key for the private session (its partition name is ''). */
 const PRIVATE_PRECONNECT_KEY = "(private)";
 const FAVICON_MIME_TYPES = new Set([
@@ -843,6 +860,7 @@ function syncWindowScreenState(
   if (
     wakeUrl &&
     active?.view &&
+    !active.view.webContents.getURL() &&
     !active.pdfEditor &&
     !readerViewFor(active.view.webContents)
   ) {
@@ -1027,6 +1045,9 @@ function getTabSummaries(w = currentWindowState()): BrowserTabSummary[] {
       active: tab.id === w.activeTabId,
       pinned: tab.pinned,
       sleeping: isBrowserTabSleeping(tab.view !== null, currentUrl(tab)),
+      ...(tab.view && frozenTabs.has(tab.view.webContents)
+        ? { frozen: true }
+        : {}),
       ...(tab.view === null && tab.sleep ? { sleep: tab.sleep } : {}),
       private: tab.isPrivate,
       ...tabAudioSummary(tab),
@@ -1344,6 +1365,10 @@ const lastSessionHistory = new WeakMap<
   BrowserTab,
   BrowserTab["restoreHistory"]
 >();
+const tabSleepScroll = new WeakMap<
+  BrowserTab,
+  { url: string; position: SavedTabScroll }
+>();
 
 /**
  * What a tab's back/forward list is for the saved session: the live page's, else the one it went
@@ -1436,6 +1461,10 @@ function persistOpenTabs(captureHistoryNow = false): void {
     return {
       urls: kept.map(currentUrl),
       titles: kept.map(sessionTitle),
+      scrolls: kept.map((tab) => {
+        const saved = tabSleepScroll.get(tab);
+        return saved?.url === currentUrl(tab) ? saved.position : null;
+      }),
       // Settings active at quit: the tab used before it comes back as the active one.
       activeIndex: sessionActiveIndex(w, kept),
       pinnedIndexes: kept.flatMap((tab, index) => (tab.pinned ? [index] : [])),
@@ -1636,6 +1665,7 @@ function applyTabBounds(w: BrowserWindowState): void {
         : browserBounds;
     // Reader view stands in for the page while it is open; the page stays loaded off screen.
     const reader = readerViewFor(tab.view.webContents);
+    const freezing = pendingTabFreezes.has(tab.view.webContents);
     // Only the page on screen stays in the window. A zero-size view still counts as visible on
     // macOS, so background tabs used to keep running rAF/timers at full speed and kept the GPU
     // process waking up; detached + hidden, Chromium throttles them like Chrome's background tabs.
@@ -1651,8 +1681,16 @@ function applyTabBounds(w: BrowserWindowState): void {
       setPageViewOnScreen(
         w.window,
         tab.view,
-        visible && pageAreaShown && !reader,
+        visible && pageAreaShown && !reader && !freezing,
       );
+      if (
+        visible &&
+        pageAreaShown &&
+        !reader &&
+        !freezing &&
+        !screenOffWindows.has(w.window)
+      )
+        frozenTabs.delete(tab.view.webContents);
       if (reader)
         setPageViewOnScreen(w.window, reader, visible && pageAreaShown);
     }
@@ -1676,6 +1714,145 @@ function cancelSleepTimer(tab: BrowserTab): void {
   tab.sleepTimer = null;
 }
 
+const pendingTabFreezes = new WeakSet<WebContents>();
+const frozenTabs = new WeakMap<WebContents, number>();
+
+function readPageBeforeSleep(
+  contents: WebContents,
+  code: string,
+): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    contents.executeJavaScript(code, false).catch(() => null),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 300);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Freeze only detached pages; activation waits to attach until the CDP command settles. */
+async function freezeIdleTab(tab: BrowserTab, minutes: number): Promise<void> {
+  const view = tab.view;
+  const contents = view?.webContents;
+  if (!view || !contents || contents.isDestroyed() || isTabOnScreen(tab))
+    return;
+  const reason: BrowserTabSleep = { reason: "idle", minutes };
+  if (
+    frozenTabs.has(contents) ||
+    (tab.inactiveSince !== null &&
+      Date.now() - tab.inactiveSince >= minutes * 60_000 + TAB_FREEZE_GRACE_MS)
+  ) {
+    await hibernateTab(tab, reason);
+    return;
+  }
+  const inactiveSince = tab.inactiveSince;
+  const url = currentUrl(tab);
+  const eligible = (): boolean =>
+    tab.view === view &&
+    !contents.isDestroyed() &&
+    tab.inactiveSince === inactiveSince &&
+    currentUrl(tab) === url &&
+    tabSleepMinutes > 0 &&
+    !isTabOnScreen(tab) &&
+    !tab.win.window.isDestroyed() &&
+    !tab.win.window.contentView.children.includes(view) &&
+    !contents.isLoadingMainFrame() &&
+    !contents.isDevToolsOpened() &&
+    !contents.debugger.isAttached() &&
+    !tabHoldsMediaSession(contents) &&
+    !isPageHeldForCapture(contents) &&
+    !readerViewFor(contents);
+  if (pendingTabFreezes.has(contents)) return;
+  if (!eligible() || !/^https?:\/\//i.test(url)) {
+    if (contents.isDevToolsOpened() || contents.debugger.isAttached())
+      retryIdleSleep(tab, minutes);
+    else await hibernateTab(tab, reason);
+    return;
+  }
+  const probe = await readPageBeforeSleep(
+    contents,
+    `${UNSAVED_FORM_PROBE} ? null : ({ x: window.scrollX, y: window.scrollY })`,
+  );
+  if (!eligible()) {
+    if (
+      tab.view === view &&
+      tab.inactiveSince === inactiveSince &&
+      !isTabOnScreen(tab) &&
+      tabSleepMinutes > 0 &&
+      !tab.sleepTimer
+    )
+      retryIdleSleep(tab, minutes);
+    return;
+  }
+  const position = normalizeTabScroll(probe);
+  if (!position) {
+    // Keep editing tabs live and check again later.
+    retryIdleSleep(tab, minutes);
+    return;
+  }
+  const debuggerApi = contents.debugger;
+  let attached = false;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  pendingTabFreezes.add(contents);
+  try {
+    debuggerApi.attach("1.3");
+    attached = true;
+    await Promise.race([
+      debuggerApi.sendCommand("Page.enable").then(async () => {
+        if (tab.view !== view || isTabOnScreen(tab) || tabSleepMinutes === 0)
+          return false;
+        await debuggerApi.sendCommand("Page.setWebLifecycleState", {
+          state: "frozen",
+        });
+        return true;
+      }),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Freeze timed out")), 500);
+      }),
+    ]).then((frozen) => {
+      if (!frozen) return;
+      frozenTabs.set(contents, Date.now());
+      tabSleepScroll.set(tab, { url, position });
+    });
+  } catch {
+    // A DevTools attach can interrupt the command. Leave the page live and retry later.
+  } finally {
+    clearTimeout(deadline);
+    if (attached && !contents.isDestroyed() && debuggerApi.isAttached()) {
+      try {
+        debuggerApi.detach();
+      } catch {
+        // DevTools may have detached it while the command was in flight.
+      }
+    }
+    pendingTabFreezes.delete(contents);
+  }
+  if (tab.view !== view || contents.isDestroyed()) return;
+  if (isTabOnScreen(tab)) {
+    applyTabBounds(tab.win);
+    if (isActiveTab(tab) && view.getVisible() && tab.win.window.isFocused())
+      contents.focus();
+  } else if (tabSleepMinutes > 0 && !tab.sleepTimer) {
+    retryIdleSleep(
+      tab,
+      minutes,
+      frozenTabs.has(contents) ? TAB_FREEZE_GRACE_MS : 60_000,
+    );
+  }
+  publishTabs(tab.win);
+}
+
+function retryIdleSleep(
+  tab: BrowserTab,
+  minutes: number,
+  delay = 60_000,
+): void {
+  tab.sleepTimer = setTimeout(() => {
+    tab.sleepTimer = null;
+    void freezeIdleTab(tab, minutes);
+  }, delay);
+}
+
 /**
  * `keepPausedMedia`: timed sleep leaves a paused media session (Now Playing / media keys) alone;
  * Hibernate Tab doesn't. `reason` is shown on the sidebar moon (shared/tab-sleep.ts).
@@ -1684,11 +1861,26 @@ function hibernateTab(
   tab: BrowserTab,
   reason: BrowserTabSleep,
   keepPausedMedia = true,
-): void {
-  if (isTabOnScreen(tab) || !tab.view) return;
+): Promise<boolean> {
+  if (
+    isTabOnScreen(tab) ||
+    !tab.view ||
+    tab.pdfEditor ||
+    tab.extensionPageOrigin
+  )
+    return Promise.resolve(false);
   // A blob: page can't be loaded again from main (it only resolves for the page that made it), so it stays awake.
-  if (pageMadeUrlKind(currentUrl(tab)) === "blob") return;
+  if (pageMadeUrlKind(currentUrl(tab)) === "blob")
+    return Promise.resolve(false);
   const contents = tab.view.webContents;
+  if (
+    pendingTabFreezes.has(contents) ||
+    isPageHeldForCapture(contents) ||
+    (reason.reason !== "manual" &&
+      !contents.isDestroyed() &&
+      (contents.isDevToolsOpened() || contents.debugger.isAttached()))
+  )
+    return Promise.resolve(false);
   if (
     !contents.isDestroyed() &&
     (contents.isCurrentlyAudible() ||
@@ -1699,8 +1891,64 @@ function hibernateTab(
       () => hibernateTab(tab, reason),
       contents.isCurrentlyAudible() ? 60_000 : tabMediaHoldRecheckMs(contents),
     );
-    return;
+    return Promise.resolve(false);
   }
+  if (frozenTabs.has(contents)) {
+    finishHibernateTab(tab, contents, reason);
+    return Promise.resolve(true);
+  }
+  const url = currentUrl(tab);
+  // A hung or already-gone renderer must not hold up hibernation indefinitely.
+  const inactiveSince = tab.inactiveSince;
+  const automatic = reason.reason === "idle" || reason.reason === "memory";
+  const scrollProbe = "({ x: window.scrollX, y: window.scrollY })";
+  return (
+    contents.isDestroyed()
+      ? Promise.resolve(null)
+      : readPageBeforeSleep(
+          contents,
+          automatic
+            ? `${UNSAVED_FORM_PROBE} ? null : ${scrollProbe}`
+            : scrollProbe,
+        )
+  ).then((value: unknown) => {
+    if (
+      tab.view?.webContents !== contents ||
+      isTabOnScreen(tab) ||
+      currentUrl(tab) !== url ||
+      tab.inactiveSince !== inactiveSince ||
+      isPageHeldForCapture(contents) ||
+      (reason.reason === "memory" && tab.pinned) ||
+      (reason.reason === "idle" && tabSleepMinutes === 0)
+    )
+      return false;
+    // Recheck media after the asynchronous probe.
+    if (
+      !contents.isDestroyed() &&
+      (contents.isCurrentlyAudible() ||
+        (keepPausedMedia && tabHoldsMediaSession(contents)))
+    ) {
+      void hibernateTab(tab, reason, keepPausedMedia);
+      return false;
+    }
+    const position = normalizeTabScroll(value);
+    if (!position && !contents.isDestroyed() && automatic) {
+      if (reason.reason === "idle" && !tab.sleepTimer)
+        retryIdleSleep(tab, reason.minutes ?? tabSleepMinutes);
+      return false;
+    }
+    if (position) tabSleepScroll.set(tab, { url, position });
+    else tabSleepScroll.delete(tab);
+    finishHibernateTab(tab, contents, reason);
+    return true;
+  });
+}
+
+function finishHibernateTab(
+  tab: BrowserTab,
+  contents: WebContents,
+  reason: BrowserTabSleep,
+): void {
   tab.lastUrl = currentUrl(tab);
   tab.pendingUrl = tab.lastUrl;
   const history = sleepHistoryOf(contents, tab.lastUrl);
@@ -1732,7 +1980,7 @@ function sleepHistoryOf(
   }
 }
 
-function scheduleTabSleep(tab: BrowserTab): void {
+function scheduleTabSleep(tab: BrowserTab, staggerMs = 0): void {
   cancelSleepTimer(tab);
   // An editor tab holds unsaved edits in memory, so it never sleeps.
   if (
@@ -1747,16 +1995,34 @@ function scheduleTabSleep(tab: BrowserTab): void {
     tab.inactiveSince === null
   )
     return;
-  const delay = timedSleepDelayMs(
-    tabSleepMinutes,
-    tab.inactiveSince,
-    Date.now(),
-  );
-  const minutes = tabSleepMinutes;
+  let onBattery = false;
+  try {
+    onBattery = powerMonitor.isOnBatteryPower();
+  } catch {
+    // Battery status is not available on every platform.
+  }
+  const minutes = effectiveSleepMinutes(tabSleepMinutes, onBattery);
+  const delay =
+    timedSleepDelayMs(minutes, tab.inactiveSince, Date.now()) + staggerMs;
+  const frozenAt = tab.view && frozenTabs.get(tab.view.webContents);
   tab.sleepTimer = setTimeout(
-    () => hibernateTab(tab, { reason: "idle", minutes }),
-    delay,
+    () => {
+      tab.sleepTimer = null;
+      void freezeIdleTab(tab, minutes);
+    },
+    frozenAt
+      ? Math.max(0, frozenAt + TAB_FREEZE_GRACE_MS - Date.now()) + staggerMs
+      : delay,
   );
+}
+
+/** Re-arm background tabs after a power change without firing all overdue timers at once. */
+export function rescheduleBrowserTabSleep(): void {
+  let index = 0;
+  for (const tab of allTabs()) {
+    if (isTabOnScreen(tab)) continue;
+    scheduleTabSleep(tab, resumeStaggerMs(index++));
+  }
 }
 
 function markTabInactive(tab: BrowserTab): void {
@@ -1809,6 +2075,7 @@ function disposeStashedPdfSource(tab: BrowserTab): void {
 }
 
 function disposeTabView(tab: BrowserTab): void {
+  cancelTabPrewake(tab.id);
   disposeStashedPdfSource(tab);
   cancelSleepTimer(tab);
   // A view replaced or dropped for another load never comes back through an older history.
@@ -1832,6 +2099,28 @@ function ensureTabLoaded(tab: BrowserTab): void {
     tab.pendingUrl = "";
     return;
   }
+  const warmed = takeTabPrewake(
+    tab.id,
+    tab.win.window,
+    target,
+    pageSessionForTab(tab),
+    tab.restoreHistory,
+  );
+  const hasSavedPageState = Boolean(
+    tab.restoreHistory?.entries[tab.restoreHistory.index]?.pageState,
+  );
+  if (warmed && adoptPrerenderedView(tab, warmed, true)) {
+    const scroll = tabSleepScroll.get(tab);
+    if (scroll?.url === target && !hasSavedPageState)
+      void warmed.webContents
+        .executeJavaScript(
+          `window.scrollTo(${scroll.position.x}, ${scroll.position.y})`,
+          false,
+        )
+        .catch(() => {});
+    tabSleepScroll.delete(tab);
+    return;
+  }
   tab.pendingUrl = target;
   const view = createTabView(tab);
   if (!view) return;
@@ -1849,6 +2138,33 @@ function ensureTabLoaded(tab: BrowserTab): void {
         )
       : Promise.resolve();
   const restore = tab.restoreHistory;
+  const scroll = tabSleepScroll.get(tab);
+  let useScrollFallback = !restore?.entries[restore.index]?.pageState;
+  if (scroll?.url === target) {
+    let interacted = false;
+    const onInput = (): void => {
+      interacted = true;
+    };
+    contents.on("before-input-event", onInput);
+    contents.on("before-mouse-event", onInput);
+    contents.once("did-finish-load", () => {
+      contents.off("before-input-event", onInput);
+      contents.off("before-mouse-event", onInput);
+      if (
+        useScrollFallback &&
+        !interacted &&
+        tab.view?.webContents === contents &&
+        contents.getURL() === target
+      )
+        void contents
+          .executeJavaScript(
+            `window.scrollTo(${scroll.position.x}, ${scroll.position.y})`,
+            false,
+          )
+          .catch(() => {});
+      tabSleepScroll.delete(tab);
+    });
+  }
   const clearPendingRestore = (): void => {
     if (restore && tab.restoreHistory === restore) tab.restoreHistory = null;
   };
@@ -1871,6 +2187,7 @@ function ensureTabLoaded(tab: BrowserTab): void {
           // A navigation replaced the restore: leave that navigation alone.
           if (isAbortedNavigation(error)) throw error;
           // Stale or unusable entries: a plain load of the tab's own URL still wakes it.
+          useScrollFallback = true;
           await contents.loadURL(target);
           return;
         }
@@ -1933,6 +2250,7 @@ function noteLoadRejection(
 function activateTabInternal(id: string): boolean {
   const tab = getTab(id);
   if (!tab) return false;
+  cancelOtherTabPrewake(id);
   const w = tab.win;
   if (w.activeTabId !== id) cancelActiveMacTrackpadSwipe();
   // A wake snapshot belongs to the tab it was shown for; switching away takes it down at once.
@@ -2004,6 +2322,7 @@ function activateTabInternal(id: string): boolean {
   if (
     wakeUrl &&
     tab.view &&
+    !tab.view.webContents.getURL() &&
     !tab.pdfEditor &&
     !readerViewFor(tab.view.webContents)
   ) {
@@ -3691,12 +4010,18 @@ function canTakePrerender(tab: BrowserTab): boolean {
  * the old page closes. Its load already happened unobserved, so the tab state a load would have set
  * (URL, favicon, history visit, zoom, volume) is set here. Keeps the old page's mute.
  */
-function adoptPrerenderedView(tab: BrowserTab, view: WebContentsView): boolean {
+function adoptPrerenderedView(
+  tab: BrowserTab,
+  view: WebContentsView,
+  prewake = false,
+): boolean {
   const contents = view.webContents;
   if (
     contents.isDestroyed() ||
     !isLiveWindow(tab.win) ||
-    !canTakePrerender(tab)
+    !(prewake
+      ? !tab.view && !tab.pdfEditor && !tab.extensionPageOrigin && !tab.win.mini
+      : canTakePrerender(tab))
   ) {
     if (!contents.isDestroyed()) contents.close();
     return false;
@@ -3724,6 +4049,7 @@ function adoptPrerenderedView(tab: BrowserTab, view: WebContentsView): boolean {
     return false;
   }
   if (muted) contents.setAudioMuted(true);
+  else if (prewake) contents.setAudioMuted(false);
   tab.sleep = null;
   if (isActiveTab(tab)) tab.inactiveSince = null;
   applySavedZoom(tab, url);
@@ -4515,6 +4841,7 @@ export interface BrowserWindowInit {
     histories?: ReadonlyArray<SavedTabHistory | null>;
     /** Each tab's title from the last run ("" for none), same order as `urls`. */
     titles?: readonly string[];
+    scrolls?: ReadonlyArray<SavedTabScroll | null>;
   };
   /** Move this existing tab (no reload) into the new window instead of opening a New Tab. */
   adoptTabId?: string;
@@ -4618,6 +4945,9 @@ export function attachBrowserView(
       restoredIds.push(id);
       // Keep "last used" across restarts so tab auto-archive counts real idle time, not time since launch.
       const tab = id ? getTab(id) : undefined;
+      const scroll = saved.scrolls?.[index];
+      if (tab && scroll)
+        tabSleepScroll.set(tab, { url: currentUrl(tab), position: scroll });
       // Its title from the last run, so the sidebar shows it before (or without) the page loading.
       const savedTitle = saved.titles?.[index];
       if (tab && savedTitle)
@@ -4924,6 +5254,7 @@ function canMoveTabTo(tab: BrowserTab, w: BrowserWindowState): boolean {
 
 /** Take a tab out of its window without closing it. The window picks another tab, or closes when it was the last. */
 function detachTabFromWindow(tab: BrowserTab): void {
+  cancelTabPrewake(tab.id);
   const from = tab.win;
   const index = from.tabs.indexOf(tab);
   if (index < 0) return;
@@ -6226,6 +6557,45 @@ export function getSleepingTabPreconnectTarget(id: string): {
   return context ? { url, context } : null;
 }
 
+export function prewakeSleepingTab(id: string, sender: WebContents): void {
+  const tab = findTab(id);
+  if (
+    !tab ||
+    tab.view ||
+    tab.isPrivate ||
+    tab.win.mini ||
+    splitOf(tab) ||
+    tab.pdfEditor ||
+    tab.extensionPageOrigin ||
+    !isLiveWindow(tab.win) ||
+    !getWindowRenderers(tab.win.window).includes(sender) ||
+    !tab.win.window.isFocused() ||
+    screenOffWindows.has(tab.win.window)
+  )
+    return;
+  const window = tab.win.window;
+  const url = tab.pendingUrl || tab.lastUrl;
+  const partition = partitionForTab(tab);
+  const history = tab.restoreHistory;
+  startTabPrewake({
+    id,
+    window,
+    url,
+    history,
+    bounds: initialPageViewBounds(tab.win.browserBounds),
+    preferences: tabWebPreferences(tab, false),
+    ready: () => whenPageSessionReady(partition),
+    stillEligible: () =>
+      findTab(id) === tab &&
+      tab.win.window === window &&
+      !tab.view &&
+      !splitOf(tab) &&
+      (tab.pendingUrl || tab.lastUrl) === url &&
+      tab.restoreHistory === history &&
+      partitionForTab(tab) === partition,
+  });
+}
+
 function networkContextForTab(
   tab: BrowserTab,
 ): { session: Electron.Session; partition: string; isPrivate: boolean } | null {
@@ -6649,9 +7019,11 @@ export function reloadBrowserTab(id: string, ignoreCache = false): void {
 export function suspendBrowserTab(
   id: string,
   reason: "manual" | "memory" = "manual",
-): void {
+): Promise<boolean> {
   const tab = getTab(id);
-  if (tab && !isTabOnScreen(tab)) hibernateTab(tab, { reason }, false);
+  if (tab && !isTabOnScreen(tab))
+    return hibernateTab(tab, { reason }, reason === "memory");
+  return Promise.resolve(false);
 }
 
 /** Suspend every other tab in the same window (the active one stays awake). */
@@ -7257,19 +7629,11 @@ function tabPictureChanged(tab: BrowserTab): void {
   tabPictureRevision.set(tab, (tabPictureRevision.get(tab) ?? 0) + 1);
 }
 
-/** Memory saver (memory-saver.ts) turned on or off. */
-export function setBrowserMemorySaverActive(active: boolean): void {
-  memorySaverActive = active;
-}
-
 /**
- * Whether a background tab can ever be put to sleep or discarded without the user asking (timed
- * sleep, memory saver): only then is a wake snapshot worth encoding when it leaves the screen.
- * (A tab hibernated by hand without one just reloads as before.)
+ * A page can be suspended manually even with automatic sleep disabled or when pinned.
  */
 function tabCanSleep(tab: BrowserTab): boolean {
-  if (tab.extensionPageOrigin || tab.pdfEditor) return false;
-  return tabSleepMinutes > 0 || (memorySaverActive && !tab.pinned);
+  return !tab.extensionPageOrigin && !tab.pdfEditor;
 }
 
 /** The tab's last picture still shows its page as it is now (see TAB_PICTURE_MAX_AGE_MS). */

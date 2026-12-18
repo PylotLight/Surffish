@@ -43,6 +43,34 @@ export const MAX_RESTORED_WINDOWS = 12;
 /** Longest tab title kept in the session (longer ones are cut). */
 export const MAX_SAVED_TAB_TITLE = 300;
 
+/** A tab's scroll position when it went to sleep (kept even when its history page state is not). */
+export interface SavedTabScroll {
+  x: number;
+  y: number;
+}
+
+/** Scroll offsets past this are a corrupt/hand-edited file talking; clamp to a plausible page. */
+export const MAX_SAVED_SCROLL = 100_000_000;
+
+/** A scroll position worth saving (finite, non-negative, clamped); null for anything else. */
+export function normalizeTabScroll(value: unknown): SavedTabScroll | null {
+  if (!isRecord(value)) return null;
+  const { x, y } = value;
+  if (
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    y < 0
+  )
+    return null;
+  return {
+    x: Math.min(Math.round(x), MAX_SAVED_SCROLL),
+    y: Math.min(Math.round(y), MAX_SAVED_SCROLL),
+  };
+}
+
 export interface SavedSessionWindow {
   urls: string[];
   activeIndex: number;
@@ -59,6 +87,8 @@ export interface SavedSessionWindow {
   histories?: Array<SavedTabHistory | null>;
   /** Each tab's page title ("" for none), same order as `urls`; left out when no tab has one. */
   titles?: string[];
+  /** Each tab's saved scroll position (tab-history page state can be stripped under the size cap; this survives), same order as `urls`; left out when none has one. */
+  scrolls?: Array<SavedTabScroll | null>;
   /** Runtime tab ids, same order as `urls` (lets the profile database keep stable row ids). Not written to JSON. */
   tabIds?: string[];
   /** Runtime window key (BaseWindow id). Not written to JSON. */
@@ -83,6 +113,8 @@ export interface SessionWindowInput {
   histories?: readonly unknown[];
   /** Page titles, same order as `urls` (validated here). */
   titles?: readonly unknown[];
+  /** Scroll positions, same order as `urls` (validated here). */
+  scrolls?: readonly unknown[];
   tabIds?: readonly string[];
   windowKey?: string;
 }
@@ -208,6 +240,21 @@ function normalizeTitles(
   return out.some(Boolean) ? out : null;
 }
 
+/** Scrolls re-pointed at the kept tabs (validated, clamped); null when none is left. */
+function normalizeScrolls(
+  window: SessionWindowInput,
+  keptCount: number,
+): Array<SavedTabScroll | null> | null {
+  if (!window.scrolls || window.scrolls.length === 0) return null;
+  const out: Array<SavedTabScroll | null> = Array.from(
+    { length: keptCount },
+    () => null,
+  );
+  for (const [index, at] of keptIndexMap(window, keptCount))
+    out[at] = normalizeTabScroll(window.scrolls[index]);
+  return out.some(Boolean) ? out : null;
+}
+
 /** One size cap over every window's lists together (tab-history.ts). */
 function capHistories(windows: SavedSessionWindow[]): void {
   const flat = windows.flatMap(
@@ -279,6 +326,7 @@ export function normalizeWindowsSession(
     const tabIds = normalizeTabIds(window, session.urls.length);
     const histories = normalizeHistories(window, session.urls);
     const titles = normalizeTitles(window, session.urls.length);
+    const scrolls = normalizeScrolls(window, session.urls.length);
     kept.push({
       ...session,
       geometry: window.geometry ? parseSavedWindowState(window.geometry) : null,
@@ -287,6 +335,7 @@ export function normalizeWindowsSession(
       ...(groups.length > 0 ? { groups } : {}),
       ...(histories ? { histories } : {}),
       ...(titles ? { titles } : {}),
+      ...(scrolls ? { scrolls } : {}),
       ...(tabIds ? { tabIds } : {}),
       ...(typeof window.windowKey === "string"
         ? { windowKey: window.windowKey }
@@ -322,6 +371,7 @@ export function serializeWindowsSession(
         : {}),
       ...(window.histories ? { histories: window.histories } : {}),
       ...(window.titles ? { titles: window.titles } : {}),
+      ...(window.scrolls ? { scrolls: window.scrolls } : {}),
       ...(window.geometry
         ? {
             bounds: window.geometry.bounds,
@@ -379,6 +429,9 @@ export function parseWindowsSession(
           : [],
         titles: Array.isArray(window.titles)
           ? (window.titles as unknown[])
+          : [],
+        scrolls: Array.isArray(window.scrolls)
+          ? (window.scrolls as unknown[])
           : [],
       }));
     const focused =

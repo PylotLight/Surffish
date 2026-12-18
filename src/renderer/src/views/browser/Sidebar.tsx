@@ -722,11 +722,19 @@ export function Sidebar(props: SidebarProps) {
                         )}
                         <TabAudioButton tab={tab} />
                         {castTabId === tab.id && <TabCastBadge />}
-                        {tab.sleeping && (
+                        {(tab.sleeping || tab.frozen) && (
                           <span
-                            className={`tab-sleep-indicator${isRestoredSleep(tab.sleep) ? " is-restored" : ""}`}
-                            title={describeTabSleep(tab.sleep)}
-                            aria-label={`Sleeping tab: ${describeTabSleep(tab.sleep)}`}
+                            className={`tab-sleep-indicator${tab.sleeping && isRestoredSleep(tab.sleep) ? " is-restored" : ""}`}
+                            title={
+                              tab.frozen
+                                ? "Paused in the background"
+                                : describeTabSleep(tab.sleep)
+                            }
+                            aria-label={
+                              tab.frozen
+                                ? "Paused in the background"
+                                : `Sleeping tab: ${describeTabSleep(tab.sleep)}`
+                            }
                           >
                             ☾
                           </span>

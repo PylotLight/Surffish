@@ -181,6 +181,7 @@ export class SessionStore {
       );
       const extra = (parseJson(window.extra) ?? {}) as {
         spaceActiveTabs?: Record<string, string>;
+        scrolls?: Record<string, { x: number; y: number }>;
       };
       const savedGroups: SavedTabGroup[] = groups
         .map((group) => ({
@@ -219,6 +220,11 @@ export class SessionStore {
         urls: tabs.map((tab) => tab.url),
         ...(tabs.some((tab) => tab.title)
           ? { titles: tabs.map((tab) => tab.title ?? "") }
+          : {}),
+        ...(tabs.some((tab) => extra.scrolls?.[tab.id])
+          ? {
+              scrolls: tabs.map((tab) => extra.scrolls?.[tab.id] ?? null),
+            }
           : {}),
         activeIndex: Math.max(
           0,
@@ -289,6 +295,11 @@ export class SessionStore {
         const id = tabIds[index];
         if (id) spaceActiveTabs[space] = id;
       }
+      const scrolls: Record<string, { x: number; y: number }> = {};
+      (window.scrolls ?? []).forEach((scroll, index) => {
+        const id = tabIds[index];
+        if (scroll && id) scrolls[id] = scroll;
+      });
       desired.push({
         table: "session_windows",
         id: windowId,
@@ -298,8 +309,14 @@ export class SessionStore {
           geometry: window.geometry ? JSON.stringify(window.geometry) : null,
           active_space_id: window.spaces?.activeSpace ?? null,
           extra:
-            Object.keys(spaceActiveTabs).length > 0
-              ? JSON.stringify({ spaceActiveTabs })
+            Object.keys(spaceActiveTabs).length > 0 ||
+            Object.keys(scrolls).length > 0
+              ? JSON.stringify({
+                  ...(Object.keys(spaceActiveTabs).length > 0
+                    ? { spaceActiveTabs }
+                    : {}),
+                  ...(Object.keys(scrolls).length > 0 ? { scrolls } : {}),
+                })
               : null,
         },
       });

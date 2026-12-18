@@ -1,5 +1,8 @@
 import type { BaseWindow, WebContents, WebContentsView } from "electron";
 
+/** Speculative pages must not receive site permissions before they are adopted. */
+export const prewakingPages = new WeakSet<WebContents>();
+
 /** A tab as diagnostics sees it (from the tab registry in browser.ts). */
 export interface TabProcessEntry {
   id: string;

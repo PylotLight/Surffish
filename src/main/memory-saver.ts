@@ -4,20 +4,19 @@ import { freemem, totalmem } from "node:os";
 import {
   discardFloorMs,
   discardOrder,
-  MAX_DISCARDS_PER_CHECK,
+  discardsPerCheck,
   MEMORY_CHECK_INTERVAL_MS,
   memoryPressure,
   parseMemorySaverSettings,
-  UNSAVED_FORM_PROBE,
   type MemorySample,
   type MemorySaverSettings,
 } from "../shared/memory-saver";
 import {
   getBrowserTabArchiveCandidates,
   getBrowserTabWebContents,
-  setBrowserMemorySaverActive,
   suspendBrowserTab,
 } from "./browser";
+import { cancelTabPrewake } from "./tab-prewake";
 import { getBrowserTabSleepMinutes } from "./browser-persistence";
 import {
   isMainWindowRenderer,
@@ -102,20 +101,7 @@ export async function isMemoryTight(): Promise<boolean> {
   return memoryPressure(await sample()) !== null;
 }
 
-function hasUnsavedFormInput(id: string): Promise<boolean> {
-  const contents = getBrowserTabWebContents(id);
-  if (!contents) return Promise.resolve(false);
-  return Promise.race([
-    contents.executeJavaScript(UNSAVED_FORM_PROBE, false).then(
-      (value: unknown) => value !== false,
-      () => true,
-    ),
-    // A hung page can't answer: leave it alone (the hung-tab handling covers it).
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1_000)),
-  ]);
-}
-
-/** One check: sample memory and discard up to MAX_DISCARDS_PER_CHECK tabs when it's tight. */
+/** One check: sample memory and discard eligible tabs up to the pressure-specific limit. */
 export async function checkMemoryPressure(): Promise<number> {
   if (checking || !current().enabled) return 0;
   checking = true;
@@ -134,18 +120,58 @@ export async function checkMemoryPressure(): Promise<number> {
     if (discardOrder(candidates, now).length === 0) return 0;
     const reason = memoryPressure(await sample());
     if (!reason) return 0;
+    cancelTabPrewake();
+    const processCounts = new Map<number, number>();
+    for (const entry of getBrowserTabArchiveCandidates()) {
+      const contents = getBrowserTabWebContents(entry.id);
+      if (!contents) continue;
+      const pid = contents.getOSProcessId();
+      if (pid > 0) processCounts.set(pid, (processCounts.get(pid) ?? 0) + 1);
+    }
+    const memory = new Map(
+      app
+        .getAppMetrics()
+        .map((metric) => [
+          metric.pid,
+          (metric.memory?.workingSetSize ?? 0) / 1024,
+        ]),
+    );
+    const measured = candidates.map((candidate) => {
+      const pid = getBrowserTabWebContents(candidate.id)?.getOSProcessId();
+      return {
+        ...candidate,
+        // A shared renderer cannot be attributed to any one tab.
+        memoryMB:
+          pid && processCounts.get(pid) === 1
+            ? (memory.get(pid) ?? null)
+            : null,
+      };
+    });
     // Short of critical pressure, never sooner than the user's own sleep timer (and never under 15 min).
     const order = discardOrder(
-      candidates,
+      measured,
       now,
       discardFloorMs(reason, getBrowserTabSleepMinutes()),
+      { heavyFirst: reason === "critical" },
     );
     let discarded = 0;
     for (const tab of order) {
-      if (discarded >= MAX_DISCARDS_PER_CHECK) break;
-      if (await hasUnsavedFormInput(tab.id)) continue;
-      suspendBrowserTab(tab.id, "memory");
-      discarded += 1;
+      if (discarded >= discardsPerCheck(reason)) break;
+      const currentTab = getBrowserTabArchiveCandidates().find(
+        (candidate) => candidate.id === tab.id,
+      );
+      if (
+        !currentTab ||
+        currentTab.active ||
+        currentTab.audible ||
+        currentTab.pinned ||
+        currentTab.extensionPage ||
+        currentTab.unsavedPdfEdits ||
+        currentTab.inactiveSince !== tab.inactiveSince ||
+        !getBrowserTabWebContents(tab.id)
+      )
+        continue;
+      if (await suspendBrowserTab(tab.id, "memory")) discarded += 1;
     }
     if (discarded > 0) {
       discardedForMemory += discarded;
@@ -160,7 +186,6 @@ export async function checkMemoryPressure(): Promise<number> {
 }
 
 function applySchedule(): void {
-  setBrowserMemorySaverActive(current().enabled);
   if (current().enabled && !timer) {
     timer = setInterval(() => {
       void checkMemoryPressure().catch((error: unknown) =>
