@@ -88,6 +88,8 @@ contextBridge.exposeInMainWorld("miniWindow", {
     ipcRenderer.send("mini-window:address-submit", String(text).slice(0, 8192)),
   addressPick: (index) =>
     ipcRenderer.send("mini-window:address-pick", Math.round(Number(index))),
+  addressRemove: (index) =>
+    ipcRenderer.send("mini-window:address-remove", Math.round(Number(index))),
   addressFocus: () => ipcRenderer.send("mini-window:address-focus"),
   addressBlur: () => ipcRenderer.send("mini-window:address-blur"),
   // The mini window's New Tab page (main/mini-window-newtab-page.ts).

@@ -300,6 +300,14 @@ test("uses a validated default tab-sleep interval for new and older preferences"
     parseBrowserPreferences({
       version: 1,
       searchEngine: "google",
+      tabSleepMinutes: 1,
+    }).tabSleepMinutes,
+    1,
+  );
+  assert.equal(
+    parseBrowserPreferences({
+      version: 1,
+      searchEngine: "google",
       tabSleepMinutes: 10,
     }).tabSleepMinutes,
     DEFAULT_TAB_SLEEP_MINUTES,

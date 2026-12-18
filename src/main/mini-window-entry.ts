@@ -91,6 +91,8 @@ export interface MiniWindowHost {
   navigate(win: BaseWindow, input: string): Promise<{ ok: boolean }>;
   /** What the mini window's address field suggests from: the tabs of its home browser window, history, bookmarks, search keywords. */
   omniboxSources(win: BaseWindow): MiniOmniboxSources;
+  /** Forget a page from browsing history (a History row removed in the address field). */
+  removeHistory(url: string): number;
   /** The mini window's New Tab tiles: favourites, then frequently visited sites (the New Tab page's own lists). */
   newTabSites(win: BaseWindow): QuickLinkSite[];
   /** The New Tab settings (Settings → New Tab: background dim / blur, clock, icon size, labels). */

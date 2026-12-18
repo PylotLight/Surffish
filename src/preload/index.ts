@@ -507,6 +507,8 @@ const api = {
       get: (): Promise<BrowsingHistoryEntry[]> =>
         ipcRenderer.invoke("browser:history:get"),
       clear: (): Promise<void> => ipcRenderer.invoke("browser:history:clear"),
+      remove: (url: string): Promise<number> =>
+        ipcRenderer.invoke("browser:history:remove", url),
       onChange: (callback: () => void): (() => void) => {
         const listener = (): void => callback();
         ipcRenderer.on("browser:history-changed", listener);

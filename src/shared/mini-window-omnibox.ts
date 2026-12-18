@@ -12,7 +12,9 @@
  * shows it on any page, Esc (or leaving it, on a web page) hides it again.
  */
 import {
+  canDeleteAddressSuggestion,
   omniboxSuggestions,
+  removeHistorySuggestion,
   type AddressSuggestion,
   type OmniboxSuggestionSources,
 } from "./autocomplete";
@@ -113,6 +115,17 @@ export function escapeMiniOmnibox(
     : { kind: "close" };
 }
 
+/** The suggestion row at `index`, if there is one. */
+export function miniOmniboxRow(
+  model: MiniOmnibox,
+  sources: MiniOmniboxSources,
+  index: number,
+  limit = MINI_OMNIBOX_LIMIT,
+): AddressSuggestion | null {
+  if (!Number.isInteger(index) || index < 0) return null;
+  return suggestionsFor(model, sources, limit)[index] ?? null;
+}
+
 /** A clicked row: its URL. */
 export function miniOmniboxRowUrl(
   model: MiniOmnibox,
@@ -120,7 +133,43 @@ export function miniOmniboxRowUrl(
   index: number,
   limit = MINI_OMNIBOX_LIMIT,
 ): string | null {
-  return suggestionsFor(model, sources, limit)[index]?.url ?? null;
+  return miniOmniboxRow(model, sources, index, limit)?.url ?? null;
+}
+
+export interface MiniOmniboxRemoval {
+  /** The page to forget from history. */
+  url: string;
+  /** The field after the row is gone (back to the typed text if it was filled in). */
+  model: MiniOmnibox;
+  /** Sources with that page removed from history. */
+  sources: MiniOmniboxSources;
+}
+
+/** Remove a History row from the mini window's dropdown (its X, or Shift+Delete on it). */
+export function removeMiniOmniboxRow(
+  model: MiniOmnibox,
+  sources: MiniOmniboxSources,
+  index: number,
+  limit = MINI_OMNIBOX_LIMIT,
+): MiniOmniboxRemoval | null {
+  const row = miniOmniboxRow(model, sources, index, limit);
+  if (!row || !canDeleteAddressSuggestion(row)) return null;
+  const nextSources = {
+    ...sources,
+    history: removeHistorySuggestion(sources.history, row.url),
+  };
+  let nextModel = model;
+  if (model.preview) {
+    if (index === model.preview.index) {
+      nextModel = { text: model.preview.typed, preview: null };
+    } else if (index < model.preview.index) {
+      nextModel = {
+        ...model,
+        preview: { ...model.preview, index: model.preview.index - 1 },
+      };
+    }
+  }
+  return { url: row.url, model: nextModel, sources: nextSources };
 }
 
 /** What the field and its dropdown show for `model` (no rows for an empty field). */

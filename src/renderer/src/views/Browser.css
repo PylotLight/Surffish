@@ -1584,6 +1584,48 @@
   color: rgba(226, 232, 240, 0.62);
   font-size: 11px;
 }
+.suggestion-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(226, 232, 240, 0.5);
+  cursor: pointer;
+  opacity: 0.55;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+.suggestion-delete svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.address-suggestion:hover .suggestion-delete,
+.address-suggestion.is-selected .suggestion-delete,
+.address-suggestion:focus-within .suggestion-delete,
+.suggestion-delete:hover,
+.suggestion-delete:focus-visible {
+  color: #f8fafc;
+  opacity: 1;
+}
+.suggestion-delete:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.suggestion-delete:focus-visible {
+  outline: 2px solid rgba(165, 200, 255, 0.85);
+  outline-offset: -2px;
+}
 
 .settings-subnav {
   z-index: 2;

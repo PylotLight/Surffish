@@ -47,7 +47,11 @@ import { isSearchEngineId } from "../shared/navigation";
 import { isNavHistoryDisposition } from "../shared/nav-history-menu";
 import { registerCommandIpc } from "./command-ipc";
 import { broadcastSiteSettings } from "./adblock-stats";
-import { clearBrowsingHistory, getBrowsingHistory } from "./history";
+import {
+  clearBrowsingHistory,
+  getBrowsingHistory,
+  removeBrowsingHistoryUrl,
+} from "./history";
 import {
   getBrowserProxySettings,
   setBrowserProxySettings,
@@ -981,6 +985,13 @@ export function registerIpc(): void {
     // Open tabs' back/forward lists (and the saved session's) go too, as in Chrome.
     forgetTabNavigationHistory("all");
     sendToMainWindowRenderers("browser:history-changed");
+  });
+  ipcMain.handle("browser:history:remove", (event, url: unknown) => {
+    assertMainRenderer(event);
+    if (typeof url !== "string") return 0;
+    const removed = removeBrowsingHistoryUrl(url);
+    if (removed > 0) sendToMainWindowRenderers("browser:history-changed");
+    return removed;
   });
   ipcMain.handle("browser:proxy:get", (event) => {
     assertMainRenderer(event);

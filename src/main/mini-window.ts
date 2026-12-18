@@ -116,6 +116,7 @@ import {
   miniOmniboxLimit,
   miniOmniboxRowUrl,
   miniOmniboxView,
+  removeMiniOmniboxRow,
   typedMiniOmnibox,
   type MiniOmnibox,
   type MiniOmniboxSources,
@@ -2297,6 +2298,23 @@ function registerIpc(): void {
       addressLimit(m),
     );
     if (url) navigateFromAddress(m, url);
+  });
+  ipcMain.on("mini-window:address-remove", (event, index: unknown) => {
+    const m = fromHeader(event);
+    if (!m?.address || typeof index !== "number" || !Number.isInteger(index))
+      return;
+    const removal = removeMiniOmniboxRow(
+      m.address.model,
+      m.address.sources,
+      index,
+      addressLimit(m),
+    );
+    if (!removal) return;
+    host().removeHistory(removal.url);
+    const textChanged = removal.model.text !== m.address.model.text;
+    m.address.model = removal.model;
+    m.address.sources = removal.sources;
+    pushAddress(m, { setText: textChanged, caretToEnd: textChanged });
   });
   ipcMain.on("mini-window:address-focus", (event) => {
     const m = fromHeader(event);

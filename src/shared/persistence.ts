@@ -58,7 +58,9 @@ export const DEFAULT_BROWSER_UI_FONT: BrowserUiFont = "system";
 export const DEFAULT_SIDEBAR_WIDTH = 320;
 export const MIN_SIDEBAR_WIDTH = 220;
 export const MAX_SIDEBAR_WIDTH = 520;
-export const TAB_SLEEP_OPTIONS: readonly TabSleepMinutes[] = [0, 5, 15, 30, 60];
+export const TAB_SLEEP_OPTIONS: readonly TabSleepMinutes[] = [
+  0, 1, 5, 15, 30, 60,
+];
 export const DEFAULT_NEW_TAB_PREFERENCES: NewTabPreferences = {
   showClock: true,
   showDate: true,

@@ -15,7 +15,7 @@ import type { TabSplitInfo } from "./split-view";
 import type { TabGroupInfo } from "./tab-groups";
 /** Shared type-only contracts between the main, preload, and renderer processes. */
 export type SearchEngineId = "brave" | "duckduckgo" | "google" | "bing";
-export type TabSleepMinutes = 0 | 5 | 15 | 30 | 60;
+export type TabSleepMinutes = 0 | 1 | 5 | 15 | 30 | 60;
 /** Why a tab has no live page (shared/tab-sleep.ts). */
 export type TabSleepReason =
   "restored" | "idle" | "memory" | "manual" | "crashed";

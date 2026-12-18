@@ -105,6 +105,7 @@ import {
 import {
   getBrowsingHistory,
   recordBrowsingVisit,
+  removeBrowsingHistoryUrl,
   updateLatestVisitFavicon,
   updateLatestVisitTitle,
 } from "./history";
@@ -270,6 +271,11 @@ import {
   inputMayChangePage,
   restorableSleepHistory,
 } from "../shared/wake-snapshot";
+import {
+  tabIsOnScreen,
+  timedSleepApplies,
+  timedSleepDelayMs,
+} from "../shared/tab-sleep";
 import {
   forgetTabHistoryEntries,
   forgottenEntryIndexes,
@@ -614,6 +620,8 @@ interface BrowserWindowState {
   miniHome: BrowserWindowState | null;
 }
 const windowStates: BrowserWindowState[] = [];
+/** Windows hidden or minimized: their tabs count as off screen for sleep, discard and archive. */
+const screenOffWindows = new WeakSet<BaseWindow>();
 let selectedSearchEngine: SearchEngineId = DEFAULT_SEARCH_ENGINE;
 let tabSleepMinutes: TabSleepMinutes = DEFAULT_TAB_SLEEP_MINUTES;
 let activeMacTrackpadSwipe: ActiveMacTrackpadSwipe | null = null;
@@ -780,11 +788,76 @@ function onScreenTabIds(w: BrowserWindowState | undefined): string[] {
  * like a tucked mini window's tab.
  */
 function isTabOnScreen(tab: BrowserTab): boolean {
-  return (
-    tab.win.mini ||
-    isActiveTab(tab) ||
-    Boolean(splitOf(activeTabOf(tab.win))?.tabIds.includes(tab.id))
-  );
+  return tabIsOnScreen({
+    mini: tab.win.mini,
+    windowOffScreen: screenOffWindows.has(tab.win.window),
+    active: isActiveTab(tab),
+    inActiveSplit: Boolean(
+      splitOf(activeTabOf(tab.win))?.tabIds.includes(tab.id),
+    ),
+  });
+}
+
+/** Tabs of `w` that would be on screen if its window were visible (active tab and its split panes). */
+function windowScreenTabs(w: BrowserWindowState): BrowserTab[] {
+  return onScreenTabIds(w)
+    .map((id) => findTab(id))
+    .filter((tab): tab is BrowserTab => Boolean(tab && tab.win === w));
+}
+
+/**
+ * A window was minimized/hidden or brought back: its active tab and split panes leave or return
+ * to the screen. Leaving starts their sleep clocks (so a minimized window still frees memory);
+ * returning cancels them and wakes anything that slept under its snapshot or saved history.
+ */
+function syncWindowScreenState(
+  w: BrowserWindowState,
+  offScreen: boolean,
+): void {
+  if (!isLiveWindow(w)) return;
+  if (offScreen) {
+    for (const tab of windowScreenTabs(w)) {
+      if (tab.inactiveSince === null) markTabInactive(tab);
+      else scheduleTabSleep(tab);
+    }
+    return;
+  }
+  const shown = windowScreenTabs(w);
+  const active = activeTabOf(w);
+  const wakeUrl =
+    active && shown.length === 1 && shown[0] === active && !active.view
+      ? active.pendingUrl || active.lastUrl
+      : null;
+  for (const tab of shown) {
+    cancelSleepTimer(tab);
+    tab.inactiveSince = null;
+    tab.pauseAutoplayUntilVisited = false;
+    // Only the active tab waking from sleep under its picture keeps a snapshot.
+    if (tab !== active || wakeUrl === null) dropWakeSnapshot(tab.id);
+    ensureTabLoaded(tab);
+    const contents = tab.view?.webContents;
+    if (contents && !contents.isDestroyed())
+      contents.send(BACKGROUND_YOUTUBE_AUTOPLAY_ALLOW_CHANNEL);
+  }
+  applyTabBounds(w);
+  if (
+    wakeUrl &&
+    active?.view &&
+    !active.pdfEditor &&
+    !readerViewFor(active.view.webContents)
+  ) {
+    presentWakeSnapshot(
+      w.window,
+      active.id,
+      active.view.webContents,
+      onScreenPageBoundsOf(active),
+      wakeUrl,
+      active.isPrivate ? null : partitionForTab(active),
+    );
+  } else if (wakeUrl && active) {
+    dropWakeSnapshot(active.id);
+  }
+  publishState(w);
 }
 
 /** Where a tab's page is drawn (window coordinates): its pane in a split on screen, else the page area. */
@@ -1279,8 +1352,11 @@ const lastSessionHistory = new WeakMap<
  */
 function sessionHistoryOf(tab: BrowserTab): BrowserTab["restoreHistory"] {
   if (tab.pdfEditor || tab.extensionPageOrigin) return null;
+  // A sleeping tab, or one still waking through navigationHistory.restore, keeps the list it
+  // will restore with until the live page commits it (its fresh view has no history yet).
+  if (tab.restoreHistory) return tab.restoreHistory;
   const contents = tab.view?.webContents;
-  if (!contents) return tab.restoreHistory;
+  if (!contents) return lastSessionHistory.get(tab) ?? null;
   if (contents.isDestroyed()) return lastSessionHistory.get(tab) ?? null;
   try {
     const history = {
@@ -1633,6 +1709,8 @@ function hibernateTab(
   // Waking restores the back/forward list with Chromium's page state (scroll position, form
   // values) as a history load that prefers the HTTP cache, instead of a fresh loadURL at the top.
   tab.restoreHistory = history;
+  // One copy only while the view is gone: restoreHistory is all a sleeping tab needs.
+  if (history) lastSessionHistory.delete(tab);
   persistOpenTabs();
   publishState(tab.win);
 }
@@ -1658,17 +1736,21 @@ function scheduleTabSleep(tab: BrowserTab): void {
   cancelSleepTimer(tab);
   // An editor tab holds unsaved edits in memory, so it never sleeps.
   if (
-    tabSleepMinutes === 0 ||
-    !tab.view ||
-    tab.extensionPageOrigin ||
-    tab.pdfEditor ||
-    isTabOnScreen(tab) ||
+    !timedSleepApplies({
+      minutes: tabSleepMinutes,
+      hasView: Boolean(tab.view),
+      extensionPage: Boolean(tab.extensionPageOrigin),
+      pdfEditor: Boolean(tab.pdfEditor),
+      onScreen: isTabOnScreen(tab),
+      inactiveSince: tab.inactiveSince,
+    }) ||
     tab.inactiveSince === null
   )
     return;
-  const delay = Math.max(
-    0,
-    tabSleepMinutes * 60_000 - (Date.now() - tab.inactiveSince),
+  const delay = timedSleepDelayMs(
+    tabSleepMinutes,
+    tab.inactiveSince,
+    Date.now(),
   );
   const minutes = tabSleepMinutes;
   tab.sleepTimer = setTimeout(
@@ -1767,17 +1849,40 @@ function ensureTabLoaded(tab: BrowserTab): void {
         )
       : Promise.resolve();
   const restore = tab.restoreHistory;
-  tab.restoreHistory = null;
+  const clearPendingRestore = (): void => {
+    if (restore && tab.restoreHistory === restore) tab.restoreHistory = null;
+  };
+  // The pending restore list stays on the tab until the restored page commits (did-navigate) or
+  // the restore settles, so a session save during the wake still has the back/forward list.
   void ready
-    .then(() =>
-      contents.isDestroyed()
-        ? undefined
-        : restore
-          ? contents.navigationHistory.restore(restore)
-          : contents.loadURL(target),
-    )
+    .then(async () => {
+      if (contents.isDestroyed()) {
+        clearPendingRestore();
+        return;
+      }
+      if (restore && tab.view?.webContents === contents) {
+        try {
+          await contents.navigationHistory.restore(restore);
+          clearPendingRestore();
+          return;
+        } catch (error) {
+          if (tab.view?.webContents !== contents) return;
+          clearPendingRestore();
+          // A navigation replaced the restore: leave that navigation alone.
+          if (isAbortedNavigation(error)) throw error;
+          // Stale or unusable entries: a plain load of the tab's own URL still wakes it.
+          await contents.loadURL(target);
+          return;
+        }
+      }
+      await contents.loadURL(target);
+    })
     .catch((error: unknown) => {
-      if (tab.view?.webContents !== contents) return;
+      if (tab.view?.webContents !== contents) {
+        clearPendingRestore();
+        return;
+      }
+      clearPendingRestore();
       // Superseded by a redirect, history replace or another load: not a failure.
       if (isAbortedNavigation(error)) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -1872,8 +1977,9 @@ function activateTabInternal(id: string): boolean {
       ? tab.pendingUrl || tab.lastUrl
       : null;
   for (const pane of shown) {
-    if (pane.view === null && (pane !== tab || wakeUrl === null))
-      dropWakeSnapshot(pane.id);
+    // Only the tab waking from sleep under its picture keeps a snapshot; every live or split
+    // pane drops any stored one (nothing retained for a page that is already awake).
+    if (pane !== tab || wakeUrl === null) dropWakeSnapshot(pane.id);
     cancelSleepTimer(pane);
     pane.inactiveSince = null;
     pane.pauseAutoplayUntilVisited = false;
@@ -2949,6 +3055,8 @@ function createTabView(
   });
   contents.on("did-navigate", (_event, url) => {
     if (!isCurrentContents()) return;
+    // The restored list has committed (or the user navigated elsewhere): live history takes over.
+    tab.restoreHistory = null;
     // Something committed: no longer a tab that only exists for a download.
     tab.closeIfOnlyDownload = false;
     applySavedZoom(tab, url);
@@ -4088,6 +4196,11 @@ setMiniWindowHost({
       engines: getCustomSearchEngines(),
     };
   },
+  removeHistory: (url) => {
+    const removed = removeBrowsingHistoryUrl(url);
+    if (removed > 0) sendToMainWindowRenderers("browser:history-changed");
+    return removed;
+  },
   newTabSites: () => {
     // The New Tab page's lists (Browser.tsx): its own pinned sites, then frequently visited.
     const pinnedSites = getBrowserNewTabPinnedSites();
@@ -4695,6 +4808,16 @@ export function attachBrowserView(
     "leave-full-screen",
   ] as const)
     win.on(event as "resize", persistGeometry);
+  const setWindowOffScreen = (offScreen: boolean): void => {
+    if (w.mini || offScreen === screenOffWindows.has(win)) return;
+    if (offScreen) screenOffWindows.add(win);
+    else screenOffWindows.delete(win);
+    syncWindowScreenState(w, offScreen);
+  };
+  win.on("minimize", () => setWindowOffScreen(true));
+  win.on("hide", () => setWindowOffScreen(true));
+  win.on("restore", () => setWindowOffScreen(false));
+  win.on("show", () => setWindowOffScreen(false));
   win.on("close", (event) => {
     if (geometryTimer) clearTimeout(geometryTimer);
     const unsaved = hasUnsavedPdfEdits(w);

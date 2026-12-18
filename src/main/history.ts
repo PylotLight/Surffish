@@ -5,6 +5,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowsingHistoryEntry } from "../shared/types";
 import { normalizeFaviconUrl } from "../shared/persistence";
+import { sameAddressUrl } from "../shared/autocomplete";
 import { getProfileDatabase, reportStoreWriteError } from "./store";
 import { HistoryStore } from "./store/history-store";
 import {
@@ -191,6 +192,12 @@ export function removeBrowsingHistory(
     writeHistory();
   }
   return removed;
+}
+
+/** Forget every visit of the page a History suggestion points at (removing that suggestion). */
+export function removeBrowsingHistoryUrl(url: string): number {
+  if (!url) return 0;
+  return removeBrowsingHistory((entry) => sameAddressUrl(entry.url, url));
 }
 
 /**

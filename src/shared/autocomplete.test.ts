@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildAddressSuggestions } from "./autocomplete.ts";
+import {
+  buildAddressSuggestions,
+  canDeleteAddressSuggestion,
+  normalizedAddressUrl,
+  removeHistorySuggestion,
+  sameAddressUrl,
+} from "./autocomplete.ts";
 import type {
   BrowserTabSummary,
   BrowsingHistoryEntry,
@@ -163,5 +169,57 @@ test("the Settings tab is never an address suggestion", () => {
   assert.deepEqual(
     buildAddressSuggestions("surffish", [], [settingsTab], []),
     [],
+  );
+});
+
+test("normalizes and compares address URLs the same way suggestions do", () => {
+  assert.equal(
+    normalizedAddressUrl("https://EXAMPLE.com/path"),
+    "https://example.com/path",
+  );
+  assert.equal(normalizedAddressUrl("javascript:alert(1)"), null);
+  assert.equal(normalizedAddressUrl("not a url"), null);
+  assert.equal(
+    sameAddressUrl("https://EXAMPLE.com/", "https://example.com/"),
+    true,
+  );
+  assert.equal(
+    sameAddressUrl("https://example.com/", "https://example.com/x"),
+    false,
+  );
+  assert.equal(
+    sameAddressUrl("javascript:alert(1)", "javascript:alert(1)"),
+    false,
+  );
+});
+
+test("only History suggestions can be removed", () => {
+  assert.equal(canDeleteAddressSuggestion({ source: "History" }), true);
+  assert.equal(canDeleteAddressSuggestion({ source: "Pinned site" }), false);
+  assert.equal(canDeleteAddressSuggestion({ source: "Bookmark" }), false);
+  assert.equal(canDeleteAddressSuggestion({ source: "Open tab" }), false);
+});
+
+test("removes every history visit for a deleted suggestion URL, keeping the rest", () => {
+  const visits = [
+    ...history,
+    {
+      id: "h3",
+      title: "Docs again",
+      url: "https://DOCS.github.com/",
+      visitedAt: 1,
+    },
+  ];
+  assert.deepEqual(
+    removeHistorySuggestion(visits, "https://docs.github.com/").map(
+      (entry) => entry.id,
+    ),
+    ["history-2"],
+  );
+  assert.deepEqual(
+    removeHistorySuggestion(visits, "javascript:alert(1)").map(
+      (entry) => entry.id,
+    ),
+    visits.map((entry) => entry.id),
   );
 });

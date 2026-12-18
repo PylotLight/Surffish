@@ -51,7 +51,13 @@ import {
   MIN_SIDEBAR_WIDTH,
   normalizeSidebarWidth,
 } from "../../../shared/persistence";
-import { omniboxSuggestions } from "../../../shared/autocomplete";
+import {
+  canDeleteAddressSuggestion,
+  omniboxSuggestions,
+  removeHistorySuggestion,
+  sameAddressUrl,
+  type AddressSuggestion,
+} from "../../../shared/autocomplete";
 import {
   arrowSuggestion,
   escapeOmnibox,
@@ -2555,6 +2561,36 @@ export default function Browser({
       setTranslationBusy(false);
     }
   }
+  function removeSuggestionFromOmnibox(suggestion: AddressSuggestion): void {
+    if (!canDeleteAddressSuggestion(suggestion)) return;
+    const url = suggestion.url;
+    const removedIndex = addressSuggestions.findIndex((candidate) =>
+      sameAddressUrl(candidate.url, url),
+    );
+    // Drop the row at once (the main process broadcast refreshes the list too).
+    setHistory((current) => removeHistorySuggestion(current, url));
+    if (omniboxPreview && removedIndex === omniboxPreview.index) {
+      setOmniboxPreview(null);
+      omniboxCaretToEndRef.current = true;
+      setAddress(omniboxPreview.typed);
+      addressSync.rememberDraft(omniboxPreview.typed);
+    } else if (
+      omniboxPreview &&
+      removedIndex >= 0 &&
+      removedIndex < omniboxPreview.index
+    ) {
+      // The highlighted row stayed; it just moved up one.
+      setOmniboxPreview({
+        ...omniboxPreview,
+        index: omniboxPreview.index - 1,
+      });
+    }
+    historyStaleRef.current = true;
+    void window.api.browser.history.remove(url).then(
+      () => undefined,
+      () => void refreshHistory(),
+    );
+  }
   function handleAddressKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
     if (event.key === "Escape") {
       const escape = escapeOmnibox(omniboxPreview);
@@ -2584,6 +2620,21 @@ export default function Browser({
       event.metaKey
     )
       return;
+    // Shift+Delete (Shift+Backspace on Mac keyboards) forgets the highlighted History suggestion,
+    // as in Edge and Chrome; the dropdown stays open with the row gone.
+    if (
+      event.shiftKey &&
+      activeSuggestionIndex >= 0 &&
+      (event.key === "Delete" || event.key === "Backspace")
+    ) {
+      const target = addressSuggestions[activeSuggestionIndex];
+      if (target) {
+        event.preventDefault();
+        if (canDeleteAddressSuggestion(target))
+          removeSuggestionFromOmnibox(target);
+        return;
+      }
+    }
     // Up/Down (and Tab/Shift+Tab, as in Chrome and Firefox) fill the bar with the row's URL, caret at
     // the end, so it can be edited into a similar address. Enter then submits whatever the bar shows.
     const direction =
@@ -3290,10 +3341,9 @@ export default function Browser({
                       </button>
                     )}
                     {addressSuggestions.map((suggestion, index) => (
-                      <button
+                      <div
                         className={`address-suggestion${index === activeSuggestionIndex ? " is-selected" : ""}`}
                         key={`${suggestion.source}-${suggestion.url}`}
-                        type="button"
                         role="option"
                         aria-selected={index === activeSuggestionIndex}
                         onMouseDown={(event) => event.preventDefault()}
@@ -3339,7 +3389,27 @@ export default function Browser({
                         <span className="suggestion-source">
                           {suggestion.source}
                         </span>
-                      </button>
+                        {canDeleteAddressSuggestion(suggestion) && (
+                          <button
+                            className="suggestion-delete"
+                            type="button"
+                            aria-label={`Remove ${suggestion.title || suggestion.url} from history`}
+                            title="Remove from history (Shift+Delete)"
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                            }}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              removeSuggestionFromOmnibox(suggestion);
+                            }}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M4 4l8 8M12 4l-8 8" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 )}
@@ -4469,6 +4539,7 @@ export default function Browser({
                             aria-label="Hibernate inactive tabs after"
                           >
                             <option value={0}>Never</option>
+                            <option value={1}>After 1 minute</option>
                             <option value={5}>After 5 minutes</option>
                             <option value={15}>After 15 minutes</option>
                             <option value={30}>After 30 minutes</option>

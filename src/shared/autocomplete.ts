@@ -14,7 +14,8 @@ export interface AddressSuggestion {
   source: AddressSuggestionSource;
 }
 
-function normalizedUrl(value: string): string | null {
+/** The URL a suggestion (and history entry) is identified by; null for anything not web/file. */
+export function normalizedAddressUrl(value: string): string | null {
   try {
     const url = new URL(value);
     return url.protocol === "http:" ||
@@ -66,7 +67,7 @@ export function buildAddressSuggestions(
   const matches: AddressSuggestion[] = [];
 
   for (const candidate of candidates) {
-    const url = normalizedUrl(candidate.url);
+    const url = normalizedAddressUrl(candidate.url);
     if (!url || seen.has(url)) continue;
     const haystack =
       `${candidate.title} ${candidate.url} ${displayHost(candidate.url)}`.toLocaleLowerCase();
@@ -76,6 +77,31 @@ export function buildAddressSuggestions(
     if (matches.length >= limit) break;
   }
   return matches;
+}
+
+/** Whether two addresses are the same page, ignoring URL spelling that normalizes the same way. */
+export function sameAddressUrl(first: string, second: string): boolean {
+  const a = normalizedAddressUrl(first);
+  return a !== null && a === normalizedAddressUrl(second);
+}
+
+/**
+ * Only History rows can be removed from the dropdown: deleting one forgets the page from browsing
+ * history (pinned sites, bookmarks and open tabs are managed elsewhere).
+ */
+export function canDeleteAddressSuggestion(
+  suggestion: Pick<AddressSuggestion, "source">,
+): boolean {
+  return suggestion.source === "History";
+}
+
+/** `history` without the visits for `url` (one deleted suggestion), keeping the same order. */
+export function removeHistorySuggestion<T extends { url: string }>(
+  history: readonly T[],
+  url: string,
+): T[] {
+  if (normalizedAddressUrl(url) === null) return history.slice();
+  return history.filter((entry) => !sameAddressUrl(entry.url, url));
 }
 
 /** Where an address bar's suggestions come from: the window's open tabs, local history and bookmarks. */

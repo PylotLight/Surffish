@@ -119,6 +119,11 @@ export const MINI_WINDOW_PAGE_HTML = `<!doctype html>
   .row .m { color: var(--accent); }
   .row .src, .row .chip { flex: none; font-size: 10.5px; color: var(--muted); }
   .row .chip { border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+  .row .rm { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); opacity: .55; cursor: pointer; }
+  .row .rm svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .row:hover .rm, .row.sel .rm, .row:focus-within .rm, .row .rm:hover, .row .rm:focus-visible { opacity: 1; color: var(--text); }
+  .row .rm:hover { background: var(--hover); }
+  .row .rm:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   /* Menu bar popout: one slim strip, always there (no reveal, no motion), tabs and actions in one row. */
   #more { display: none; }
   body.popout header { height: 28px; gap: 1px; padding: 0 3px 0 4px; -webkit-app-region: no-drag; }
@@ -667,6 +672,18 @@ export const MINI_WINDOW_PAGE_HTML = `<!doctype html>
       source.className = 'src'
       source.textContent = suggestion.source
       row.append(main, source)
+      if (suggestion.source === 'History') {
+        const remove = document.createElement('button')
+        remove.type = 'button'
+        remove.className = 'rm'
+        remove.setAttribute('aria-label', 'Remove from history')
+        remove.title = 'Remove from history (Shift+Delete)'
+        remove.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
+        // Never takes the focus from the field (it would close the dropdown before the click lands).
+        remove.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation() })
+        remove.addEventListener('click', (event) => { event.stopPropagation(); window.miniWindow.addressRemove(index) })
+        row.append(remove)
+      }
       // Never takes the focus from the field (it would close the dropdown before the click lands).
       row.addEventListener('mousedown', (event) => event.preventDefault())
       row.addEventListener('click', () => window.miniWindow.addressPick(index))
@@ -704,6 +721,14 @@ export const MINI_WINDOW_PAGE_HTML = `<!doctype html>
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); window.miniWindow.addressKey('escape'); return }
     if (event.altKey || event.ctrlKey || event.metaKey) return
     const rows = address.view ? address.view.rows.length : 0
+    if (event.shiftKey && (event.key === 'Delete' || event.key === 'Backspace')) {
+      const selected = address.view ? address.view.selected : -1
+      if (rows > 0 && selected >= 0) {
+        event.preventDefault()
+        window.miniWindow.addressRemove(selected)
+      }
+      return
+    }
     const direction = event.key === 'ArrowDown' || (event.key === 'Tab' && !event.shiftKey) ? 'down' : event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey) ? 'up' : null
     if (!direction || (event.key !== 'Tab' && event.shiftKey) || rows === 0) return
     event.preventDefault()
