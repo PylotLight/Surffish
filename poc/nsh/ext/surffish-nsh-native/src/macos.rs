@@ -217,6 +217,72 @@ fn navigation_json(web_view: &WKWebView, loading: bool, title: Option<&str>) -> 
     }
 }
 
+/// Reads a JavaScript string result out of an evaluate completion handler.
+fn js_string(result: *mut AnyObject) -> String {
+    if result.is_null() {
+        return "{}".to_owned();
+    }
+    // SAFETY: WebKit hands the completion a retained NSString for a string
+    // result; UTF8String is a standard NSString method.
+    let ns = unsafe { &*(result as *const NSString) };
+    let bytes: *const std::ffi::c_char = unsafe { msg_send![ns, UTF8String] };
+    if bytes.is_null() {
+        return "{}".to_owned();
+    }
+    unsafe { std::ffi::CStr::from_ptr(bytes) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Find-in-page: wrap every match in a `<mark>`, keep the list on `window`,
+/// and answer with `{count,index}`. A step script moves the current mark.
+const FIND_JS: &str = r##"(function(){
+  var q = %QUERY%;
+  var old = document.querySelectorAll("mark.surf-find");
+  for (var i = 0; i < old.length; i++) {
+    var m = old[i]; var p = m.parentNode;
+    p.replaceChild(document.createTextNode(m.textContent), m); p.normalize();
+  }
+  window.__surfFindMarks = []; window.__surfFindIndex = -1;
+  if (!q) return JSON.stringify({ count: 0, index: -1 });
+  var needle = q.toLowerCase(); var nodes = [];
+  var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  var marks = [];
+  for (var n = 0; n < nodes.length; n++) {
+    var node = nodes[n]; var hay = node.nodeValue.toLowerCase();
+    var idx = hay.indexOf(needle);
+    while (idx !== -1) {
+      var range = document.createRange();
+      range.setStart(node, idx); range.setEnd(node, idx + q.length);
+      var mark = document.createElement("mark"); mark.className = "surf-find";
+      range.surroundContents(mark); marks.push(mark);
+      idx = hay.indexOf(needle, idx + q.length);
+    }
+  }
+  window.__surfFindMarks = marks;
+  if (marks.length) {
+    window.__surfFindIndex = 0;
+    marks[0].style.backgroundColor = "#f59e0b";
+    marks[0].scrollIntoView({ block: "center" });
+  }
+  return JSON.stringify({ count: marks.length, index: window.__surfFindIndex });
+})()"##;
+
+const STEP_JS: &str = r##"(function(){
+  var delta = %DELTA%;
+  var marks = window.__surfFindMarks || []; var len = marks.length;
+  if (!len) return JSON.stringify({ count: 0, index: -1 });
+  var cur = window.__surfFindIndex == null ? -1 : window.__surfFindIndex;
+  if (cur >= 0) { marks[cur].style.backgroundColor = "#fde68a"; marks[cur].classList.remove("surf-find-current"); }
+  var next = ((cur + delta) % len + len) % len;
+  window.__surfFindIndex = next;
+  marks[next].classList.add("surf-find-current");
+  marks[next].style.backgroundColor = "#f59e0b";
+  marks[next].scrollIntoView({ block: "center" });
+  return JSON.stringify({ count: len, index: next });
+})()"##;
+
 impl TabNavDelegate {
     fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(context);
@@ -464,8 +530,56 @@ impl NativeComponent for TabWebView {
                         page.web_view.reload();
                     }
                 }
+                "find" => {
+                    if let Some(query) = args.get("query").and_then(JsonValue::as_str) {
+                        let web_view = page.web_view.clone();
+                        self.run_find(&web_view, query);
+                    }
+                }
+                "findStep" => {
+                    let delta = args
+                        .get("delta")
+                        .and_then(JsonValue::as_i64)
+                        .unwrap_or(1);
+                    let web_view = page.web_view.clone();
+                    self.step_find(&web_view, delta);
+                }
+                "zoom" => {
+                    if let Some(factor) = args.get("factor").and_then(JsonValue::as_f64) {
+                        page.web_view.setPageZoom(factor);
+                    }
+                }
                 _ => {}
             }
+        }
+    }
+}
+
+impl TabWebView {
+    /// Runs the find script (search or step) and emits its `{count,index}`
+    /// result to the frame as a `find` event.
+    fn run_find(&self, web_view: &WKWebView, query: &str) {
+        let query = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_owned());
+        self.eval_find(web_view, &FIND_JS.replace("%QUERY%", &query));
+    }
+
+    fn step_find(&self, web_view: &WKWebView, delta: i64) {
+        self.eval_find(web_view, &STEP_JS.replace("%DELTA%", &delta.to_string()));
+    }
+
+    fn eval_find(&self, web_view: &WKWebView, script: &str) {
+        let js = NSString::from_str(script);
+        let context = self.context.clone();
+        let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+            block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+                if let Ok(value) = serde_json::from_str::<JsonValue>(&js_string(result)) {
+                    context.emit("find", value);
+                }
+            });
+        // SAFETY: the web view outlives the call and WebKit keeps the block
+        // until the script answers (or drops it).
+        unsafe {
+            web_view.evaluateJavaScript_completionHandler(&js, Some(&*block));
         }
     }
 }

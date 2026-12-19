@@ -33,6 +33,13 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
     await app.submit(input);
     expect(app.value(input)).toBe(url);
   }
+
+  await app.keyboard.press("mod+f");
+  expect(app.shows("id:find-bar")).toBe(true);
+  await app.type("id:find-input", "example");
+  await app.submit("id:find-input");
+  await app.press("label:Close find");
+  expect(app.shows("id:find-bar")).toBe(false);
 });
 
 test("tabs switch and the shelf pops out without replacing the pages", async () => {

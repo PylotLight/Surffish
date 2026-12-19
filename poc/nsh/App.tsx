@@ -42,10 +42,11 @@ const TabWeb = nativeComponent<
   {
     navigation: Navigation;
     openTab: { url: string; active: boolean; request: number };
+    find: { count: number; index: number };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
-  events: ["navigation", "openTab"],
+  events: ["navigation", "openTab", "find"],
 });
 
 const HOME = "https://example.com";
@@ -121,19 +122,27 @@ const bookmarks = signal<Bookmark[]>([]);
 const history = signal<HistoryEntry[]>([]);
 const notes = signal("");
 const settingsOpen = signal(false);
+const findOpen = signal(false);
+const findQuery = signal("");
+const findResult = signal<{ count: number; index: number }>({
+  count: 0,
+  index: -1,
+});
+const zoomByOrigin = signal<Record<string, number>>({});
 
 function persist(key: string, value: unknown): void {
   void Storage.setItem(key, JSON.stringify(value)).catch(() => undefined);
 }
 
 async function hydrate(): Promise<void> {
-  const [themeRaw, searchRaw, bookmarksRaw, historyRaw, notesRaw] =
+  const [themeRaw, searchRaw, bookmarksRaw, historyRaw, notesRaw, zoomRaw] =
     await Promise.all([
       Storage.getItem("surffish.theme"),
       Storage.getItem("surffish.search"),
       Storage.getItem("surffish.bookmarks"),
       Storage.getItem("surffish.history"),
       Storage.getItem("surffish.notes"),
+      Storage.getItem("surffish.zoom"),
     ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -148,6 +157,7 @@ async function hydrate(): Promise<void> {
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(parse(historyRaw, []));
   notes.set(parse(notesRaw, ""));
+  zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
 }
 
 const SEARCH_URLS: Record<SearchEngineId, (query: string) => string> = {
@@ -689,6 +699,28 @@ function App() {
     });
   };
 
+  const originOf = (url: string): string => {
+    try {
+      return new URL(url).origin;
+    } catch {
+      return "";
+    }
+  };
+  const applyZoom = (url: string) => {
+    const factor = zoomByOrigin()[originOf(url)] ?? 1;
+    command("zoom", { factor });
+  };
+  const setZoom = (factor: number) => {
+    const url = activeTab()?.url ?? "";
+    const clamped = Math.min(3, Math.max(0.25, factor));
+    zoomByOrigin.update((map) => {
+      const next = { ...map, [originOf(url)]: clamped };
+      persist("surffish.zoom", next);
+      return next;
+    });
+    command("zoom", { factor: clamped });
+  };
+
   const cancelAddress = () => {
     draft.set(null);
     addressRef?.blur();
@@ -701,6 +733,20 @@ function App() {
     },
     { when: "always" },
   );
+  keymap.bind("mod+f", () => findOpen.set(true), { when: "always" });
+  keymap.bind(
+    "mod+plus",
+    () =>
+      setZoom((zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) * 1.25),
+    { when: "always" },
+  );
+  keymap.bind(
+    "mod+minus",
+    () =>
+      setZoom((zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) / 1.25),
+    { when: "always" },
+  );
+  keymap.bind("mod+0", () => setZoom(1), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     if (shelfHideTimer) clearTimeout(shelfHideTimer);
@@ -886,6 +932,30 @@ function App() {
       label: "View",
       submenu: [
         {
+          label: "Find…",
+          shortcut: "mod+f",
+          onSelect: () => findOpen.set(true),
+        },
+        { type: "separator" },
+        {
+          label: "Zoom In",
+          shortcut: "mod+plus",
+          onSelect: () =>
+            setZoom(
+              (zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) * 1.25,
+            ),
+        },
+        {
+          label: "Zoom Out",
+          shortcut: "mod+minus",
+          onSelect: () =>
+            setZoom(
+              (zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) / 1.25,
+            ),
+        },
+        { label: "Actual Size", shortcut: "mod+0", onSelect: () => setZoom(1) },
+        { type: "separator" },
+        {
           label: vertical() ? "Horizontal Tabs" : "Vertical Tabs",
           onSelect: () => vertical.set(!vertical()),
         },
@@ -1045,6 +1115,60 @@ function App() {
         />
       </View>
 
+      {findOpen() && (
+        <View
+          testID="find-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <Input
+            testID="find-input"
+            value={findQuery()}
+            placeholder="Find in page"
+            accessibilityLabel="Find in page"
+            autoCorrect={false}
+            submitBehavior="submit"
+            onChange={(event) => findQuery.set(event.value)}
+            onSubmit={(event) => command("find", { query: event.text })}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 28,
+              borderRadius: 8,
+              paddingHorizontal: 10,
+              backgroundColor: pal().field,
+              color: pal().ink,
+              fontSize: 12,
+            }}
+          />
+          <FrameButton
+            glyph="‹"
+            label="Previous match"
+            onPress={() => command("findStep", { delta: -1 })}
+          />
+          <FrameButton
+            glyph="›"
+            label="Next match"
+            onPress={() => command("findStep", { delta: 1 })}
+          />
+          <Text style={{ fontSize: 11, color: pal().muted, minWidth: 70 }}>
+            {findResult().count
+              ? `${findResult().index + 1} of ${findResult().count}`
+              : "no matches"}
+          </Text>
+          <FrameButton
+            glyph="×"
+            label="Close find"
+            onPress={() => findOpen.set(false)}
+          />
+        </View>
+      )}
+
       {!vertical() && !settingsOpen() && (
         <View
           testID="horizontal-tabs"
@@ -1135,8 +1259,13 @@ function App() {
                   initial={tab().initial}
                   active={tab().id === activeId()}
                   onOpenTab={(event) => addTab(event.url, false, event.request)}
+                  onFind={(result) => {
+                    if (tab().id === activeId()) findResult.set(result);
+                  }}
                   onNavigation={(navigation) => {
+                    const previous = tab().url;
                     updateTab(tab().id, navigation);
+                    if (navigation.url !== previous) applyZoom(navigation.url);
                     if (tab().id === activeId())
                       recordHistory(navigation.url, navigation.title);
                   }}
