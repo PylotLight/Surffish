@@ -31,8 +31,8 @@ use nsh_platform_macos::{
         NSTextField,
     },
     objc2_foundation::{
-        NSArray, NSData, NSError, NSNumber, NSObjectProtocol, NSProcessInfo, NSRect, NSString,
-        NSURL, NSURLRequest, NSURLResponse,
+        NSArray, NSData, NSError, NSNumber, NSObjectProtocol, NSProcessInfo, NSProgressReporting,
+        NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
@@ -1041,6 +1041,24 @@ impl NativeComponent for TabWebView {
                     let progress = page.web_view.estimatedProgress();
                     self.context
                         .emit("progress", json!({ "progress": progress }));
+                    // Report live downloads' progress too, so the downloads
+                    // panel's percentage tracks while files download.
+                    let reports: Vec<(u64, f64)> = ACTIVE_DOWNLOADS.with(|active| {
+                        active
+                            .borrow()
+                            .iter()
+                            .map(|(id, download)| {
+                                (*id, download.progress().fractionCompleted())
+                            })
+                            .filter(|(_, fraction)| fraction.is_finite())
+                            .collect()
+                    });
+                    for (id, fraction) in reports {
+                        self.context.emit(
+                            "downloadProgress",
+                            json!({ "id": id, "progress": fraction }),
+                        );
+                    }
                 }
                 "reader" => {
                     if let Some(on) = args.get("on").and_then(JsonValue::as_bool) {

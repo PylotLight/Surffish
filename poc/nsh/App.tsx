@@ -79,6 +79,7 @@ const TabWeb = nativeComponent<
       state: "downloading" | "done" | "failed";
       path: string;
     };
+    downloadProgress: { id: number; progress: number };
     failed: { url: string; message: string };
     audio: { playing: boolean };
     progress: { progress: number };
@@ -95,6 +96,7 @@ const TabWeb = nativeComponent<
     "openTab",
     "find",
     "download",
+    "downloadProgress",
     "failed",
     "audio",
     "progress",
@@ -207,6 +209,7 @@ interface DownloadItem {
   name: string;
   state: "downloading" | "done" | "failed";
   path: string;
+  progress?: number;
 }
 
 interface ArchivedTab {
@@ -2539,6 +2542,15 @@ function App() {
       return next.slice(0, 50);
     });
   };
+  const recordDownloadProgress = (id: number, progress: number) => {
+    downloads.update((current) =>
+      current.map((entry) =>
+        entry.id === id && entry.state === "downloading"
+          ? { ...entry, progress }
+          : entry,
+      ),
+    );
+  };
   const revealDownload = (item: DownloadItem) => {
     if (!item.path) return;
     command("openPath", { path: item.path });
@@ -4150,6 +4162,9 @@ function App() {
                         if (tab().id === activeId()) findResult.set(result);
                       }}
                       onDownload={(item) => recordDownload(item)}
+                      onDownloadProgress={(event) =>
+                        recordDownloadProgress(event.id, event.progress)
+                      }
                       onFailed={(event) => failTab(tab().id, event.message)}
                       onAudio={(event) =>
                         updateTab(tab().id, { audio: event.playing })
@@ -4621,7 +4636,9 @@ function App() {
                             }}
                           >
                             {item().state === "downloading"
-                              ? "downloading…"
+                              ? item().progress === undefined
+                                ? "downloading…"
+                                : `downloading… ${Math.round((item().progress ?? 0) * 100)}%`
                               : item().state === "done"
                                 ? item().path
                                 : item().path === "cancelled"

@@ -323,6 +323,12 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
     path: "",
   });
   expect(app.texts()).toContain("downloading…");
+  // Progress events update the item's percentage.
+  await app.nativeEvent("id:page-1", "downloadProgress", {
+    id: 2,
+    progress: 0.42,
+  });
+  expect(app.texts()).toContain("downloading… 42%");
   await app.press("id:cancel-download-2");
   expect(app.texts()).toContain("cancelled");
   await app.press("label:Close shelf");
