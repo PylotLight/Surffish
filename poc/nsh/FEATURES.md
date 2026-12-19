@@ -52,9 +52,11 @@ A settings surface with section navigation and search (Electron has
 - ◐ **General** — search engine picker, a configurable homepage (+ the
   toolbar's Home button), on-startup behaviour (restore session / new tab /
   homepage) and the bookmark bar; default browser missing
-- ◐ **Appearance** — app theme (dark/light) and a 12/24-hour clock format
-  for the New Tab and world clocks; new-tab theme, clock size and UI font
-  missing
+- ✅ **Appearance** — app theme (dark/light) and a 12/24-hour clock
+  format for the New Tab and world clocks; a clock-size picker (the New
+  Tab clock scales), a New Tab background theme (card/dim/tint) and a
+  New Tab font choice (System / Maple Mono — NSH's font styles sit on
+  text, so the choice scopes to that page's typography)
 - ✅ **Privacy** — clear history, history retention (never/30d/90d/1y,
   applied on record, hydrate and change)
 - ✅ **Extensions** — loaded-extension status, Bramble load, ad-block toggle

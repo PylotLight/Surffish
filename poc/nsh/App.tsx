@@ -424,6 +424,54 @@ const translationUrl = (value: string): string | null => {
   });
   return `https://translate.google.com/translate?${params.toString()}`;
 };
+
+// Appearance: the New Tab page's clock size, background theme and font.
+type ClockScaleId = "s" | "m" | "l";
+const CLOCK_SCALES: { id: ClockScaleId; label: string; scale: number }[] = [
+  { id: "s", label: "Small", scale: 0.8 },
+  { id: "m", label: "Normal", scale: 1 },
+  { id: "l", label: "Large", scale: 1.3 },
+];
+const clockScale = signal<ClockScaleId>("m");
+const setClockScale = (id: ClockScaleId) => {
+  clockScale.set(id);
+  persist("surffish.clockscale", id);
+};
+const clockScaleOf = (): number =>
+  CLOCK_SCALES.find((entry) => entry.id === clockScale())?.scale ?? 1;
+
+type NewTabThemeId = "card" | "dim" | "tint";
+const NEW_TAB_THEMES: { id: NewTabThemeId; label: string }[] = [
+  { id: "card", label: "Card" },
+  { id: "dim", label: "Dim" },
+  { id: "tint", label: "Tint" },
+];
+const newTabTheme = signal<NewTabThemeId>("card");
+const setNewTabTheme = (id: NewTabThemeId) => {
+  newTabTheme.set(id);
+  persist("surffish.newtabtheme", id);
+};
+const newTabBackground = (): string =>
+  newTabTheme() === "dim"
+    ? pal().frame
+    : newTabTheme() === "tint"
+      ? pal().rowSelected
+      : pal().card;
+
+type UiFontId = "system" | "maple-mono";
+const UI_FONTS: { id: UiFontId; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "maple-mono", label: "Maple Mono" },
+];
+const uiFont = signal<UiFontId>("system");
+const setUiFont = (id: UiFontId) => {
+  uiFont.set(id);
+  persist("surffish.uifont", id);
+};
+// NSH's font styles sit on text, so the choice scopes to the New Tab
+// page's typography; Maple Mono must be installed to show.
+const newTabFont = (): string | undefined =>
+  uiFont() === "maple-mono" ? "Maple Mono" : undefined;
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -498,6 +546,9 @@ async function hydrate(): Promise<void> {
     startupRaw,
     clockFormatRaw,
     translationRaw,
+    clockScaleRaw,
+    newTabThemeRaw,
+    uiFontRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -518,6 +569,9 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.startup"),
     Storage.getItem("surffish.clockformat"),
     Storage.getItem("surffish.translate"),
+    Storage.getItem("surffish.clockscale"),
+    Storage.getItem("surffish.newtabtheme"),
+    Storage.getItem("surffish.uifont"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -549,6 +603,16 @@ async function hydrate(): Promise<void> {
       ? translateCode
       : "en",
   );
+  const scaleId = parse<ClockScaleId>(clockScaleRaw, "m");
+  clockScale.set(
+    CLOCK_SCALES.some((entry) => entry.id === scaleId) ? scaleId : "m",
+  );
+  const themeId = parse<NewTabThemeId>(newTabThemeRaw, "card");
+  newTabTheme.set(
+    NEW_TAB_THEMES.some((entry) => entry.id === themeId) ? themeId : "card",
+  );
+  const fontId = parse<UiFontId>(uiFontRaw, "system");
+  uiFont.set(UI_FONTS.some((entry) => entry.id === fontId) ? fontId : "system");
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -987,17 +1051,39 @@ function NewTabView(props: {
         justifyContent: "center",
         gap: 16,
         padding: 24,
-        backgroundColor: pal().card,
+        backgroundColor: newTabBackground(),
       }}
     >
-      <Text style={{ fontSize: 46, fontWeight: "700", color: pal().ink }}>
+      <Text
+        testID="newtab-clock"
+        style={{
+          fontSize: 46 * clockScaleOf(),
+          fontWeight: "700",
+          color: pal().ink,
+          fontFamily: newTabFont(),
+        }}
+      >
         {formatClock(now())}
       </Text>
-      <Text style={{ fontSize: 13, color: pal().muted }}>
+      <Text
+        style={{
+          fontSize: 13,
+          color: pal().muted,
+          fontFamily: newTabFont(),
+        }}
+      >
         {formatDate(now())}
       </Text>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text style={{ fontSize: 14, color: pal().ink }}>{weatherLabel()}</Text>
+        <Text
+          style={{
+            fontSize: 14,
+            color: pal().ink,
+            fontFamily: newTabFont(),
+          }}
+        >
+          {weatherLabel()}
+        </Text>
         <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
           {(entry) => (
             <View
@@ -1024,7 +1110,13 @@ function NewTabView(props: {
         <Each of={WORLD_CLOCK} key={(zone) => zone.tz}>
           {(zone) => (
             <View style={{ alignItems: "center", gap: 2 }}>
-              <Text style={{ fontSize: 12, color: pal().ink }}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: pal().ink,
+                  fontFamily: newTabFont(),
+                }}
+              >
                 {zoneTime(now(), zone().tz)}
               </Text>
               <Text style={{ fontSize: 10, color: pal().muted }}>
@@ -1489,6 +1581,99 @@ function SettingsPanel(props: {
                         borderRadius: 6,
                         backgroundColor:
                           clockFormat() === entry().id
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("clock size", "scale", "big clock") ? (
+            <SettingRow label="Clock size" hint="The New Tab clock's size.">
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={CLOCK_SCALES} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Clock size ${entry().label}`}
+                      onPress={() => setClockScale(entry().id)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          clockScale() === entry().id
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("new tab", "background", "theme", "dim", "tint") ? (
+            <SettingRow
+              label="New tab background"
+              hint="The New Tab page's backdrop."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={NEW_TAB_THEMES} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`New tab background ${entry().label}`}
+                      onPress={() => setNewTabTheme(entry().id)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          newTabTheme() === entry().id
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("font", "maple", "mono", "typeface") ? (
+            <SettingRow
+              label="New tab font"
+              hint="The New Tab page's typography; Maple Mono must be installed."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={UI_FONTS} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`New tab font ${entry().label}`}
+                      onPress={() => setUiFont(entry().id)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          uiFont() === entry().id
                             ? pal().rowSelected
                             : pal().field,
                       }}

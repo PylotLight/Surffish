@@ -325,6 +325,26 @@ test("translate sends the page through Google Translate", async () => {
   expect(app.value("id:omnibox")).toContain("tl=es");
 });
 
+test("the new tab clock scales with the clock size", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.press("label:New tab");
+  const normal = app.layout("id:newtab-clock")?.height ?? 0;
+  expect(normal).toBeGreaterThan(0);
+
+  await app.press("label:Settings");
+  await app.press("label:Clock size Large");
+  await app.press("label:Close settings");
+  const large = app.layout("id:newtab-clock")?.height ?? 0;
+  expect(large).toBeGreaterThan(normal);
+
+  await app.press("label:Settings");
+  await app.press("label:Clock size Small");
+  await app.press("label:Close settings");
+  const small = app.layout("id:newtab-clock")?.height ?? 0;
+  expect(small).toBeLessThan(normal);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 
