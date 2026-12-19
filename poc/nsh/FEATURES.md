@@ -104,7 +104,9 @@ A settings surface with section navigation and search (Electron has
   and a live progress percentage (WKDownload's NSProgress, polled with
   the media-state tick)
 - ◐ **Site permissions** — camera/mic prompts (a held WebKit decision +
-  a frame Allow/Deny bar per tab); location and notifications ☐
+  a frame Allow/Deny bar per tab); notifications via the app's system
+  permission (Settings → Privacy row, test notification); location
+  rides WKWebView's own system prompt (no UI-delegate hook)
 - ◐ Ad blocking — curated WKContentRuleList, a global toggle and per-site
   control (the toolbar shield toggles the current origin, persisted and
   re-applied on navigation); ☐ list management and counts/diagnostics

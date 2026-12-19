@@ -269,6 +269,12 @@ test("settings open and the SSH proxy validates its port", async () => {
   await app.press("label:Retention 30d");
   await app.press("label:Clear history now");
 
+  // Privacy's Notifications row asks for the system permission.
+  await app.type("id:settings-search", "notification");
+  expect(app.texts()).toContain("Notifications");
+  await app.press("label:Allow notifications");
+  await app.clear("id:settings-search");
+
   // Section nav: a chip reveals its section (About, at the bottom, scrolls
   // up to the top of the pane).
   const beforeY = app.layout("id:section-about")?.y ?? 0;

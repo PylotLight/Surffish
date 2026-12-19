@@ -8,6 +8,7 @@ import {
   keymap,
   mount,
   nativeComponent,
+  Notifications,
   Scroll,
   signal,
   Storage,
@@ -15,6 +16,7 @@ import {
   View,
   type InputRef,
   type NativeComponentRef,
+  type NotificationPermission,
   type ViewRef,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
@@ -388,6 +390,24 @@ const RETENTIONS: Record<RetentionId, number> = {
 };
 const retention = signal<RetentionId>("never");
 
+// The app's notification permission (NSH's Notifications module); pages'
+// Notification API rides the same system permission.
+const notificationPermission = signal<NotificationPermission>("default");
+const requestNotifications = () => {
+  Notifications.requestPermission()
+    .then((permission) => {
+      notificationPermission.set(permission);
+      if (permission === "granted") {
+        void Notifications.show({
+          id: "surffish-test",
+          title: "Surffish",
+          body: "Notifications work.",
+        });
+      }
+    })
+    .catch(() => notificationPermission.set("unavailable"));
+};
+
 function pruneHistory(entries: HistoryEntry[]): HistoryEntry[] {
   const ms = RETENTIONS[retention()];
   if (!ms) return entries;
@@ -476,6 +496,9 @@ async function hydrate(): Promise<void> {
     model: loadedAi.model || "",
   });
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
+  void Notifications.permission()
+    .then((permission) => notificationPermission.set(permission))
+    .catch(() => notificationPermission.set("unavailable"));
 }
 
 const SEARCH_URLS: Record<SearchEngineId, (query: string) => string> = {
@@ -1555,6 +1578,38 @@ function SettingsPanel(props: {
                     </View>
                   )}
                 </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("notifications", "notify", "permission", "badge") ? (
+            <SettingRow
+              label="Notifications"
+              hint="The app's system notification permission; pages' Notification API rides it too."
+            >
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+              >
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {notificationPermission()}
+                </Text>
+                <View
+                  role="button"
+                  accessibilityLabel="Allow notifications"
+                  onPress={requestNotifications}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    {notificationPermission() === "granted"
+                      ? "Test notification"
+                      : "Allow"}
+                  </Text>
+                </View>
               </View>
             </SettingRow>
           ) : null}
