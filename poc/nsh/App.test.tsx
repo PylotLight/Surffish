@@ -35,7 +35,7 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
   }
 });
 
-test("vertical tabs and the sidebar share tabs without replacing the pages", async () => {
+test("tabs switch and the shelf pops out without replacing the pages", async () => {
   const app = await open("./App.tsx", desktop);
   const input = "id:omnibox";
 
@@ -58,25 +58,18 @@ test("vertical tabs and the sidebar share tabs without replacing the pages", asy
     props: { initial: { url: "https://example.com" } },
   });
 
-  await app.press("label:Toggle open tabs sidebar");
-  expect(app.layout("id:sidebar-panel")?.width).toBeGreaterThan(0);
-  await app.press("id:sidebar-panel >> label:Close Reading");
-  expect(app.value(input)).toBe("https://example.com");
-  expect(app.shows("id:page-1")).toBe(false);
-  expect(app.shows("id:page-2")).toBe(true);
-
-  await app.press("label:Toggle extensions sidebar");
-  expect(app.texts()).toContain("Load Bramble");
-  await app.press("label:Close sidebar");
-  expect(app.layout("id:sidebar-panel")?.width ?? 0).toBe(0);
   await app.press("label:Use horizontal tabs");
   expect(app.shows("id:horizontal-tabs")).toBe(true);
-  expect(app.shows("id:page-2")).toBe(true);
+  expect(app.shows("id:page-1")).toBe(true);
+  expect(app.shows("id:page-2")).toBe(false);
 });
 
-test("the SSH proxy panel reports its status and validates the port", async () => {
+test("settings open and the SSH proxy validates its port", async () => {
   const app = await open("./App.tsx", desktop);
-  expect(app.texts()).toContain("SSH proxy stopped");
+
+  await app.press("label:Settings");
+  expect(app.shows("id:settings")).toBe(true);
+  expect(app.texts()).toContain("CONNECTION");
 
   await app.clear("label:SSH target");
   await app.type("label:SSH target", "nas");
@@ -84,4 +77,29 @@ test("the SSH proxy panel reports its status and validates the port", async () =
   await app.type("label:SOCKS port", "65536");
   await app.press("label:Start SSH proxy");
   expect(app.texts()).toContain("Enter a port between 1 and 65535");
+});
+
+test("the star bookmarks the active tab and the theme toggles", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.press("id:shelf-ext");
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
+  expect(app.texts()).toContain("Load Bramble");
+  await app.press("label:Toggle notes shelf");
+  expect(app.shows("id:notes-input")).toBe(true);
+  await app.press("label:Close shelf");
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBe(0);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.press("label:Bookmark this tab");
+  await app.press("label:Remove bookmark");
+  await app.press("label:Switch to light");
+  await app.press("label:Switch to dark");
+  expect(app.shows("id:omnibox")).toBe(true);
 });

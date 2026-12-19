@@ -1,3 +1,7 @@
+// Surffish NSH — the PoC's browser frame: a slim seamless chrome (toolbar +
+// tab strips + a left rail and a right shelf), one WKWebView per tab (the
+// Rust `surffish.tab` component, with the shared WKWebExtensionController and
+// ad-block rules behind it), persisted library stores and a Settings surface.
 import {
   cleanup,
   effect,
@@ -6,14 +10,15 @@ import {
   nativeComponent,
   Scroll,
   signal,
+  Storage,
   Text,
   View,
   type InputRef,
   type NativeComponentRef,
-  type ViewRef,
 } from "nsh";
-import { Button, Input, Switch, Tooltip } from "nsh/base";
-import { Application, Window } from "nsh/desktop";
+import type { JSX } from "nsh/jsx-runtime";
+import { Input, Switch, Tooltip } from "nsh/base";
+import { Application, Menu, Window, type MenuItem } from "nsh/desktop";
 import { SshProxy, WebExtensions } from "surffish-nsh-native";
 
 interface Navigation {
@@ -29,6 +34,7 @@ interface Tab extends Navigation {
   // Creation URL and the optional acknowledgment of a WebKit tab request.
   // The prop never changes afterwards; later loads are native commands.
   initial: { url: string; request?: number };
+  private: boolean;
 }
 
 const TabWeb = nativeComponent<
@@ -44,14 +50,114 @@ const TabWeb = nativeComponent<
 
 const HOME = "https://example.com";
 const BRAMBLE_PATH = "extensions/bramble";
-const PANEL_WIDTH = 226;
-const INK = "#ecf3fa";
-const MUTED = "#a4b5c8";
-const ACCENT = "#a1e3da";
-const ROW_HOVER = "#e1f0ff1c";
-const ROW_SELECTED = "#7ee8d62a";
+const SHELF_WIDTH = 250;
+const SHELF_GRACE_MS = 320;
+const HISTORY_LIMIT = 500;
+const REOPEN_LIMIT = 20;
 
-type Panel = "tabs" | "extensions";
+type ShelfPanel = "extensions" | "notes";
+type Theme = "dark" | "light";
+type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave";
+
+interface Palette {
+  ink: string;
+  muted: string;
+  accent: string;
+  rowHover: string;
+  rowSelected: string;
+  frame: string;
+  field: string;
+  panel: string;
+  card: string;
+  hairline: string;
+}
+
+const PALETTES: Record<Theme, Palette> = {
+  dark: {
+    ink: "#ecf3fa",
+    muted: "#a4b5c8",
+    accent: "#a1e3da",
+    rowHover: "#e1f0ff1c",
+    rowSelected: "#7ee8d62a",
+    frame: "#101c2bd8",
+    field: "#0b152b69",
+    panel: "#c0dcff10",
+    card: "#ffffff",
+    hairline: "#e1f0ff21",
+  },
+  light: {
+    ink: "#1b2733",
+    muted: "#5c6c7d",
+    accent: "#0e7569",
+    rowHover: "#1b273314",
+    rowSelected: "#0e756922",
+    frame: "#e9eef6f2",
+    field: "#ffffffd9",
+    panel: "#1b27330a",
+    card: "#ffffff",
+    hairline: "#1b273321",
+  },
+};
+
+const pal = (): Palette => PALETTES[theme()];
+
+// ---- persisted library ----------------------------------------------------
+
+interface Bookmark {
+  url: string;
+  title: string;
+  pinned: boolean;
+}
+
+interface HistoryEntry {
+  url: string;
+  title: string;
+  at: number;
+}
+
+const theme = signal<Theme>("dark");
+const searchEngine = signal<SearchEngineId>("duckduckgo");
+const bookmarks = signal<Bookmark[]>([]);
+const history = signal<HistoryEntry[]>([]);
+const notes = signal("");
+const settingsOpen = signal(false);
+
+function persist(key: string, value: unknown): void {
+  void Storage.setItem(key, JSON.stringify(value)).catch(() => undefined);
+}
+
+async function hydrate(): Promise<void> {
+  const [themeRaw, searchRaw, bookmarksRaw, historyRaw, notesRaw] =
+    await Promise.all([
+      Storage.getItem("surffish.theme"),
+      Storage.getItem("surffish.search"),
+      Storage.getItem("surffish.bookmarks"),
+      Storage.getItem("surffish.history"),
+      Storage.getItem("surffish.notes"),
+    ]);
+  const parse = <T,>(raw: string | null, fallback: T): T => {
+    if (raw === null) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  };
+  theme.set(parse(themeRaw, "dark"));
+  searchEngine.set(parse(searchRaw, "duckduckgo"));
+  bookmarks.set(parse(bookmarksRaw, []));
+  history.set(parse(historyRaw, []));
+  notes.set(parse(notesRaw, ""));
+}
+
+const SEARCH_URLS: Record<SearchEngineId, (query: string) => string> = {
+  duckduckgo: (q) => `https://duckduckgo.com/?q=${encodeURIComponent(q)}`,
+  google: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+  bing: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
+  brave: (q) => `https://search.brave.com/search?q=${encodeURIComponent(q)}`,
+};
+
+// ---- frame primitives -----------------------------------------------------
 
 function addressTarget(text: string): string | null {
   const value = text.trim();
@@ -67,7 +173,7 @@ function addressTarget(text: string): string | null {
   }
   // The tab only accepts WebKit page URLs; don't send other schemes to search.
   if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/\s/.test(value)) return null;
-  return `https://duckduckgo.com/?q=${encodeURIComponent(value)}`;
+  return SEARCH_URLS[searchEngine()](value);
 }
 
 function FrameTooltip(props: { label: string }) {
@@ -78,10 +184,10 @@ function FrameTooltip(props: { label: string }) {
         paddingHorizontal: 8,
         paddingVertical: 5,
         borderRadius: 6,
-        backgroundColor: "#1d3045",
+        backgroundColor: pal().field,
       }}
     >
-      <Text style={{ numberOfLines: 1, fontSize: 11, color: INK }}>
+      <Text style={{ numberOfLines: 1, fontSize: 11, color: pal().ink }}>
         {props.label}
       </Text>
     </Tooltip>
@@ -95,30 +201,40 @@ function FrameButton(props: {
   selected?: boolean;
   disabled?: boolean;
   compact?: boolean;
+  testID?: string;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }) {
   return (
     <View
       role="button"
+      testID={props.testID}
       tooltip={<FrameTooltip label={props.label} />}
       accessibilityLabel={props.label}
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
       disabled={props.disabled}
-      hoverStyle={{ backgroundColor: ROW_HOVER }}
-      focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+      hoverStyle={{ backgroundColor: pal().rowHover }}
+      focusVisibleStyle={{ backgroundColor: pal().rowHover }}
       style={{
-        width: props.compact ? 24 : 32,
-        height: props.compact ? 24 : 32,
+        width: props.compact ? 24 : 30,
+        height: props.compact ? 24 : 30,
         alignItems: "center",
         justifyContent: "center",
         borderRadius: 8,
-        backgroundColor: props.selected ? ROW_SELECTED : "transparent",
+        backgroundColor: props.selected ? pal().rowSelected : "transparent",
       }}
     >
       <Text
         style={{
-          fontSize: props.compact ? 13 : 17,
-          color: props.disabled ? "#64768b" : props.selected ? ACCENT : INK,
+          fontSize: props.compact ? 13 : 16,
+          color: props.disabled
+            ? pal().muted
+            : props.selected
+              ? pal().accent
+              : pal().ink,
         }}
       >
         {props.glyph}
@@ -142,83 +258,124 @@ function TabStrip(props: {
         style={{ flexDirection: horizontal() ? "row" : "column", gap: 4 }}
       >
         <Each of={props.tabs} key={(tab) => tab.id}>
-          {(tab) => {
-            const selected = () => tab().id === props.activeId;
-            const title = () =>
-              tab().title || tab().url.replace(/^https?:\/\//, "");
-            return (
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  width: horizontal() ? 178 : undefined,
-                  paddingRight: 4,
-                  minHeight: 32,
-                  backgroundColor: selected() ? ROW_SELECTED : "transparent",
-                  borderRadius: 8,
-                }}
-              >
-                <View
-                  role="tab"
-                  accessibilityLabel={title()}
-                  accessibilityState={{ selected: selected() }}
-                  tooltip={<FrameTooltip label={tab().url} />}
-                  onPress={() => props.onSelect(tab().id)}
-                  hoverStyle={{ backgroundColor: ROW_HOVER }}
-                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 8,
-                    height: 32,
-                    paddingHorizontal: 9,
-                    borderRadius: 8,
-                  }}
-                >
-                  <Text
-                    style={{ fontSize: 12, color: selected() ? ACCENT : MUTED }}
-                  >
-                    {tab().loading ? "◌" : "◎"}
-                  </Text>
-                  <Text
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      numberOfLines: 1,
-                      fontSize: 12,
-                      color: selected() ? INK : MUTED,
-                    }}
-                  >
-                    {title()}
-                  </Text>
-                </View>
-                <FrameButton
-                  compact
-                  glyph="×"
-                  label={`Close ${title()}`}
-                  onPress={() => props.onClose(tab().id)}
-                />
-              </View>
-            );
-          }}
+          {(tab) => (
+            <TabRow
+              tab={tab()}
+              selected={tab().id === props.activeId}
+              horizontal={horizontal()}
+              onSelect={() => props.onSelect(tab().id)}
+              onClose={() => props.onClose(tab().id)}
+            />
+          )}
         </Each>
       </View>
     </Scroll>
   );
 }
 
-const proxyInputStyle = {
-  backgroundColor: "#0b152b69",
-  borderRadius: 6,
-  color: INK,
-  fontSize: 13,
-  paddingHorizontal: 8,
-  paddingVertical: 5,
-};
+function TabRow(props: {
+  tab: Tab;
+  selected: boolean;
+  horizontal: boolean;
+  onSelect: () => void;
+  onClose: () => void;
+}) {
+  const title = () =>
+    props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        width: props.horizontal ? 178 : undefined,
+        paddingRight: 4,
+        minHeight: 32,
+        backgroundColor: props.selected ? pal().rowSelected : "transparent",
+        borderRadius: 8,
+      }}
+    >
+      <View
+        role="tab"
+        accessibilityLabel={title()}
+        accessibilityState={{ selected: props.selected }}
+        tooltip={<FrameTooltip label={props.tab.url} />}
+        onPress={props.onSelect}
+        hoverStyle={{ backgroundColor: pal().rowHover }}
+        focusVisibleStyle={{ backgroundColor: pal().rowHover }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          height: 32,
+          paddingHorizontal: 9,
+          borderRadius: 8,
+        }}
+      >
+        <Text
+          style={{
+            fontSize: 12,
+            color: props.selected ? pal().accent : pal().muted,
+          }}
+        >
+          {props.tab.loading ? "◌" : props.tab.private ? "○" : "◎"}
+        </Text>
+        <Text
+          style={{
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            fontSize: 12,
+            color: props.selected ? pal().ink : pal().muted,
+          }}
+        >
+          {title()}
+        </Text>
+      </View>
+      <FrameButton
+        compact
+        glyph="×"
+        label={`Close ${title()}`}
+        onPress={props.onClose}
+      />
+    </View>
+  );
+}
 
-function ProxyPanel(props: { onConnected: () => void }) {
+// ---- settings -------------------------------------------------------------
+
+function SettingRow(props: {
+  label: string;
+  hint?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <View style={{ gap: 4, paddingVertical: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Text style={{ fontSize: 13, color: pal().ink, minWidth: 150 }}>
+          {props.label}
+        </Text>
+        {props.children}
+      </View>
+      {props.hint ? (
+        <Text style={{ fontSize: 11, color: pal().muted, paddingLeft: 160 }}>
+          {props.hint}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function SettingsPanel(props: {
+  onClose: () => void;
+  reloadTabs: () => void;
+  extensionStatus: () => string;
+  brambleState: () => "unloaded" | "loading" | "loaded";
+  loadBramble: () => void;
+  blocking: () => boolean;
+  setBlocking: (enabled: boolean) => void;
+}) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
   const lan = signal(false);
@@ -229,10 +386,9 @@ function ProxyPanel(props: { onConnected: () => void }) {
   effect(() =>
     SshProxy.onStatus((next) => {
       status.set(next);
-      if (next.phase === "connected") props.onConnected();
+      if (next.phase === "connected") props.reloadTabs();
     }),
   );
-  effect(() => Application.on("quit", () => SshProxy.stop()));
 
   const start = () => {
     inputError.set("");
@@ -245,89 +401,240 @@ function ProxyPanel(props: { onConnected: () => void }) {
   };
 
   return (
-    <View style={{ gap: 5, paddingHorizontal: 12, paddingBottom: 8 }}>
+    <View
+      testID="settings"
+      style={{ flex: 1, minWidth: 0, padding: 24, gap: 14, overflow: "hidden" }}
+    >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text style={{ color: MUTED, fontSize: 12 }}>SSH proxy</Text>
-        <Input
-          value={target()}
-          onChange={(event) => target.set(event.value)}
-          readonly={active()}
-          autoCapitalize="none"
-          autoCorrect={false}
-          accessibilityLabel="SSH target"
-          placeholder="SSH alias or user@host"
-          style={{ ...proxyInputStyle, width: 185 }}
-        />
-        <Input
-          value={port()}
-          onChange={(event) => port.set(event.value)}
-          readonly={active()}
-          accessibilityLabel="SOCKS port"
-          placeholder="Port"
-          style={{ ...proxyInputStyle, width: 52 }}
-        />
-        <Switch
-          checked={lan()}
-          disabled={active()}
-          onChange={(event) => lan.set(event.checked)}
-          trackStyle={{
-            width: 24,
-            height: 14,
-            borderRadius: 7,
-            backgroundColor: lan() ? ACCENT : "#45455a",
-          }}
-          thumbStyle={{
-            width: 10,
-            height: 10,
-            margin: 2,
-            borderRadius: 5,
-            backgroundColor: INK,
-            transform: [{ translateX: lan() ? 10 : 0 }],
-          }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
-        >
-          <Text style={{ color: MUTED, fontSize: 12 }}>Share on LAN</Text>
-        </Switch>
-        <Button
-          accessibilityLabel={active() ? "Stop SSH proxy" : "Start SSH proxy"}
-          onPress={active() ? () => SshProxy.stop() : start}
-          disabled={status().phase === "stopping"}
-          style={{
-            backgroundColor: ROW_SELECTED,
-            borderRadius: 6,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-          }}
-        >
-          <Text style={{ color: ACCENT, fontSize: 12 }}>
-            {active() ? "Stop" : "Start"}
-          </Text>
-        </Button>
-        {lan() && (
-          <Text style={{ color: "#e0b369", fontSize: 11 }}>
-            LAN clients can connect without authentication
-          </Text>
-        )}
+        <Text style={{ fontSize: 20, fontWeight: "700", color: pal().ink }}>
+          Settings
+        </Text>
+        <FrameButton glyph="×" label="Close settings" onPress={props.onClose} />
       </View>
-      <Text
-        style={{
-          fontSize: 11,
-          color:
-            inputError() || status().phase === "failed" ? "#ffaaa0" : MUTED,
-        }}
-      >
-        {inputError() ||
-          [status().message || "SSH proxy stopped", status().endpoint]
-            .filter(Boolean)
-            .join(" · ")}
-      </Text>
+      <Scroll style={{ flex: 1 }}>
+        <View style={{ gap: 6, maxWidth: 640 }}>
+          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
+            GENERAL
+          </Text>
+          <SettingRow label="Search engine">
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {(Object.keys(SEARCH_URLS) as SearchEngineId[]).map((id) => (
+                <View
+                  role="button"
+                  accessibilityLabel={`Search engine ${id}`}
+                  onPress={() => {
+                    searchEngine.set(id);
+                    persist("surffish.search", id);
+                  }}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor:
+                      searchEngine() === id ? pal().rowSelected : pal().field,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
+                </View>
+              ))}
+            </View>
+          </SettingRow>
+
+          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
+            APPEARANCE
+          </Text>
+          <SettingRow
+            label="Theme"
+            hint="The frame's tint; pages keep their own."
+          >
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {(["dark", "light"] as Theme[]).map((id) => (
+                <View
+                  role="button"
+                  accessibilityLabel={`Theme ${id}`}
+                  onPress={() => {
+                    theme.set(id);
+                    persist("surffish.theme", id);
+                  }}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor:
+                      theme() === id ? pal().rowSelected : pal().field,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
+                </View>
+              ))}
+            </View>
+          </SettingRow>
+
+          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
+            EXTENSIONS
+          </Text>
+          <SettingRow label="Bramble" hint={props.extensionStatus()}>
+            <View
+              role="button"
+              accessibilityLabel={
+                props.brambleState() === "loaded" ? "Bramble" : "Load Bramble"
+              }
+              onPress={props.loadBramble}
+              disabled={props.brambleState() === "loading"}
+              hoverStyle={{ backgroundColor: pal().rowHover }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                backgroundColor: pal().rowSelected,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: pal().accent }}>
+                {props.brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
+              </Text>
+            </View>
+          </SettingRow>
+          <SettingRow
+            label="Ad blocking"
+            hint="Curated WKContentRuleList; toggles every tab."
+          >
+            <Switch
+              checked={props.blocking()}
+              onChange={(event) => props.setBlocking(event.checked)}
+              trackStyle={{
+                width: 28,
+                height: 16,
+                borderRadius: 8,
+                backgroundColor: props.blocking() ? pal().accent : pal().field,
+              }}
+              thumbStyle={{
+                width: 12,
+                height: 12,
+                margin: 2,
+                borderRadius: 6,
+                backgroundColor: pal().ink,
+                transform: [{ translateX: props.blocking() ? 12 : 0 }],
+              }}
+            />
+          </SettingRow>
+
+          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
+            CONNECTION
+          </Text>
+          <SettingRow
+            label="SSH proxy"
+            hint={
+              inputError() ||
+              [status().message || "SSH proxy stopped", status().endpoint]
+                .filter(Boolean)
+                .join(" · ")
+            }
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                flexWrap: "wrap",
+              }}
+            >
+              <Input
+                value={target()}
+                onChange={(event) => target.set(event.value)}
+                readonly={active()}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="SSH target"
+                placeholder="SSH alias or user@host"
+                style={{
+                  backgroundColor: pal().field,
+                  borderRadius: 6,
+                  color: pal().ink,
+                  fontSize: 13,
+                  paddingHorizontal: 8,
+                  paddingVertical: 5,
+                  width: 180,
+                }}
+              />
+              <Input
+                value={port()}
+                onChange={(event) => port.set(event.value)}
+                readonly={active()}
+                accessibilityLabel="SOCKS port"
+                placeholder="Port"
+                style={{
+                  backgroundColor: pal().field,
+                  borderRadius: 6,
+                  color: pal().ink,
+                  fontSize: 13,
+                  paddingHorizontal: 8,
+                  paddingVertical: 5,
+                  width: 60,
+                }}
+              />
+              <Switch
+                checked={lan()}
+                disabled={active()}
+                onChange={(event) => lan.set(event.checked)}
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: lan() ? pal().accent : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: lan() ? 12 : 0 }],
+                }}
+              />
+              <Text style={{ fontSize: 12, color: pal().muted }}>
+                Share on LAN
+              </Text>
+              <View
+                role="button"
+                accessibilityLabel={
+                  active() ? "Stop SSH proxy" : "Start SSH proxy"
+                }
+                onPress={active() ? () => SshProxy.stop() : start}
+                disabled={status().phase === "stopping"}
+                hoverStyle={{ backgroundColor: pal().rowHover }}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 6,
+                  backgroundColor: pal().rowSelected,
+                }}
+              >
+                <Text style={{ fontSize: 12, color: pal().accent }}>
+                  {active() ? "Stop" : "Start"}
+                </Text>
+              </View>
+            </View>
+          </SettingRow>
+
+          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
+            ABOUT
+          </Text>
+          <Text style={{ fontSize: 12, color: pal().muted }}>
+            Surffish NSH — a WebKit shell PoC on NSH. macOS only.
+          </Text>
+        </View>
+      </Scroll>
     </View>
   );
 }
 
+// ---- the app --------------------------------------------------------------
+
 function App() {
   let nextTabId = 1;
-  const newTab = (url = HOME, request?: number): Tab => ({
+  const newTab = (url = HOME, request?: number, isPrivate = false): Tab => ({
     id: nextTabId++,
     initial: { url, request },
     url,
@@ -335,6 +642,7 @@ function App() {
     loading: false,
     canGoBack: false,
     canGoForward: false,
+    private: isPrivate,
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -342,15 +650,19 @@ function App() {
   const draft = signal<string | null>(null);
   const addressFocused = signal(false);
   const vertical = signal(false);
-  const panel = signal<Panel>("tabs");
-  const sidebarOpen = signal(false);
+  const pinnedShelf = signal<ShelfPanel | null>(null);
+  const hoverShelf = signal<ShelfPanel | null>(null);
   const extensionStatus = signal("Bramble not loaded");
   const brambleState = signal<"unloaded" | "loading" | "loaded">("unloaded");
   const blocking = signal(true);
+  const closedTabs = signal<Tab[]>([]);
   const tabRefs = new Map<number, NativeComponentRef>();
   let addressRef: InputRef | undefined;
-  let panelRef: ViewRef | undefined;
+  let shelfHideTimer: ReturnType<typeof setTimeout> | undefined;
   let unbindEscape: (() => void) | undefined;
+
+  const activeShelf = (): ShelfPanel | null => hoverShelf() ?? pinnedShelf();
+  const shelfOpen = (): boolean => activeShelf() !== null;
 
   const activeTab = () => tabs().find((tab) => tab.id === activeId());
   const address = () => draft() ?? activeTab()?.url ?? "";
@@ -360,6 +672,21 @@ function App() {
     tabs.update((current) =>
       current.map((tab) => (tab.id === id ? { ...tab, ...changes } : tab)),
     );
+  };
+  const reloadTabs = () => {
+    for (const tab of tabRefs.values()) tab.command("reload");
+  };
+
+  const recordHistory = (url: string, title: string) => {
+    if (!/^https?:/.test(url)) return;
+    history.update((current) => {
+      const next = [
+        { url, title, at: Date.now() },
+        ...current.filter((entry) => entry.url !== url),
+      ].slice(0, HISTORY_LIMIT);
+      persist("surffish.history", next);
+      return next;
+    });
   };
 
   const cancelAddress = () => {
@@ -374,7 +701,10 @@ function App() {
     },
     { when: "always" },
   );
-  cleanup(() => unbindEscape?.());
+  cleanup(() => {
+    unbindEscape?.();
+    if (shelfHideTimer) clearTimeout(shelfHideTimer);
+  });
 
   const submitAddress = (text: string) => {
     const url = addressTarget(text);
@@ -389,28 +719,77 @@ function App() {
     activeId.set(id);
     cancelAddress();
   };
-  const addTab = (url = HOME, active = true, request?: number) => {
-    const tab = newTab(url, request);
+  const addTab = (url = HOME, isPrivate = false, request?: number) => {
+    const tab = newTab(url, request, isPrivate);
     tabs.update((current) => [...current, tab]);
-    if (active) selectTab(tab.id);
+    selectTab(tab.id);
   };
   const closeTab = (id: number) => {
     const current = tabs();
     const index = current.findIndex((tab) => tab.id === id);
     if (index < 0) return;
+    const closing = current[index];
     const remaining = current.filter((tab) => tab.id !== id);
     if (remaining.length === 0) remaining.push(newTab());
     tabRefs.delete(id);
+    closedTabs.update((stack) =>
+      closing?.private ? stack : [closing, ...stack].slice(0, REOPEN_LIMIT),
+    );
     tabs.set(remaining);
     if (activeId() === id) {
       selectTab(remaining[Math.min(index, remaining.length - 1)].id);
     }
   };
-  const togglePanel = (next: Panel) => {
-    const open = !sidebarOpen() || panel() !== next;
-    panelRef?.animateLayout({ duration: 200, type: "easeInEaseOut" });
-    panel.set(next);
-    sidebarOpen.set(open);
+  const reopenClosedTab = () => {
+    const stack = closedTabs();
+    if (stack.length === 0) return;
+    const [restored, ...rest] = stack;
+    closedTabs.set(rest);
+    addTab(restored.url, restored.private, restored.initial.request);
+  };
+  const duplicateTab = () => {
+    const tab = activeTab();
+    if (tab) addTab(tab.url, tab.private, tab.initial.request);
+  };
+
+  const toggleShelf = (panel: ShelfPanel) => {
+    pinnedShelf.set(panel === pinnedShelf() ? null : panel);
+    hoverShelf.set(null);
+  };
+  const hoverShelfPanel = (panel: ShelfPanel) => {
+    if (shelfHideTimer) clearTimeout(shelfHideTimer);
+    hoverShelf.set(panel);
+  };
+  const leaveShelf = () => {
+    if (shelfHideTimer) clearTimeout(shelfHideTimer);
+    shelfHideTimer = setTimeout(() => {
+      hoverShelf.set(null);
+      shelfHideTimer = undefined;
+    }, SHELF_GRACE_MS);
+  };
+
+  const setBlockingEnabled = (enabled: boolean) => {
+    command("setBlocking", { enabled });
+    blocking.set(enabled);
+  };
+
+  const bookmarked = (): boolean => {
+    const url = activeTab()?.url;
+    return !!url && bookmarks().some((entry) => entry.url === url);
+  };
+  const toggleBookmark = () => {
+    const tab = activeTab();
+    if (!tab) return;
+    bookmarks.update((current) => {
+      const next = current.some((entry) => entry.url === tab.url)
+        ? current.filter((entry) => entry.url !== tab.url)
+        : [
+            ...current,
+            { url: tab.url, title: tab.title || tab.url, pinned: false },
+          ];
+      persist("surffish.bookmarks", next);
+      return next;
+    });
   };
 
   const loadBramble = async () => {
@@ -439,20 +818,114 @@ function App() {
     }
   };
 
+  // Persisted-library hydration + the SSH quit hook + the menu bar.
+  const menuItems = (): MenuItem[] => [
+    {
+      label: "Surffish",
+      submenu: [
+        {
+          label: "Settings…",
+          shortcut: "mod+,",
+          onSelect: () => settingsOpen.set(true),
+        },
+        { type: "separator" },
+        { role: "hide" },
+        { role: "quit" },
+      ],
+    },
+    {
+      label: "File",
+      submenu: [
+        { label: "New Tab", shortcut: "mod+t", onSelect: () => addTab() },
+        {
+          label: "New Private Tab",
+          shortcut: "mod+shift+n",
+          onSelect: () => addTab(HOME, true),
+        },
+        { type: "separator" },
+        {
+          label: "Close Tab",
+          shortcut: "mod+w",
+          onSelect: () => closeTab(activeId()),
+        },
+        {
+          label: "Reopen Closed Tab",
+          shortcut: "mod+shift+t",
+          onSelect: reopenClosedTab,
+        },
+        {
+          label: "Duplicate Tab",
+          shortcut: "mod+shift+j",
+          onSelect: duplicateTab,
+        },
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "Bookmarks",
+      submenu: [
+        {
+          label: bookmarked() ? "Remove Bookmark" : "Bookmark This Tab",
+          shortcut: "mod+d",
+          onSelect: toggleBookmark,
+        },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        {
+          label: vertical() ? "Horizontal Tabs" : "Vertical Tabs",
+          onSelect: () => vertical.set(!vertical()),
+        },
+        {
+          label: blocking() ? "Ad Block: On" : "Ad Block: Off",
+          checked: blocking(),
+          onSelect: () => setBlockingEnabled(!blocking()),
+        },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }],
+    },
+  ];
+
+  // Persisted-library hydration, the SSH quit hook and the menu bar.
+  effect(() => {
+    void hydrate();
+    Application.on("quit", () => SshProxy.stop());
+  });
+  effect(() => {
+    Menu.setApplicationMenu(menuItems());
+  });
+
   return (
     <View
       macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}
-      style={{ flex: 1, backgroundColor: "#101c2bd8" }}
+      style={{ flex: 1, backgroundColor: pal().frame }}
     >
+      {/* One continuous top band: nav + omnibox + the right-side actions. */}
       <View
         desktop={{ windowDrag: true }}
         style={{
-          height: 54,
+          height: 52,
           flexDirection: "row",
           alignItems: "center",
           paddingLeft: 88,
-          paddingRight: 8,
-          gap: 4,
+          paddingRight: 6,
+          gap: 2,
         }}
       >
         <FrameButton
@@ -476,19 +949,19 @@ function App() {
           style={{
             flex: 1,
             minWidth: 0,
-            height: 34,
-            marginHorizontal: 12,
-            borderRadius: 10,
+            height: 32,
+            marginHorizontal: 10,
+            borderRadius: 9,
             borderWidth: 1,
-            borderColor: addressFocused() ? "#7ee8d68a" : "#e1f0ff21",
-            backgroundColor: "#0b152b69",
+            borderColor: addressFocused() ? pal().accent : pal().hairline,
+            backgroundColor: pal().field,
             paddingHorizontal: 10,
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
           }}
         >
-          <Text style={{ fontSize: 17, color: MUTED }}>⌕</Text>
+          <Text style={{ fontSize: 16, color: pal().muted }}>⌕</Text>
           <Input
             ref={(node) => {
               addressRef = node;
@@ -516,25 +989,63 @@ function App() {
             }}
             onChange={(event) => draft.set(event.value)}
             onSubmit={(event) => submitAddress(event.text)}
-            style={{ flex: 1, minWidth: 0, color: INK, fontSize: 13 }}
+            style={{ flex: 1, minWidth: 0, color: pal().ink, fontSize: 13 }}
           />
-          <Text style={{ fontSize: 11, color: MUTED }}>⌘L</Text>
+          <Text style={{ fontSize: 11, color: pal().muted }}>⌘L</Text>
         </View>
+        <FrameButton
+          glyph={bookmarked() ? "★" : "☆"}
+          label={bookmarked() ? "Remove bookmark" : "Bookmark this tab"}
+          selected={bookmarked()}
+          onPress={toggleBookmark}
+        />
+        <FrameButton
+          glyph="🛡"
+          label={blocking() ? "Ad block: On" : "Ad block: Off"}
+          selected={blocking()}
+          onPress={() => setBlockingEnabled(!blocking())}
+        />
+        <FrameButton
+          glyph={theme() === "dark" ? "◐" : "◑"}
+          label={theme() === "dark" ? "Switch to light" : "Switch to dark"}
+          onPress={() => {
+            const next = theme() === "dark" ? "light" : "dark";
+            theme.set(next);
+            persist("surffish.theme", next);
+          }}
+        />
+        <FrameButton
+          glyph="◇"
+          testID="shelf-ext"
+          label="Toggle extensions shelf"
+          selected={pinnedShelf() === "extensions"}
+          onPress={() => toggleShelf("extensions")}
+          onMouseEnter={() => hoverShelfPanel("extensions")}
+          onMouseLeave={leaveShelf}
+        />
+        <FrameButton
+          glyph="✎"
+          label="Toggle notes shelf"
+          selected={pinnedShelf() === "notes"}
+          onPress={() => toggleShelf("notes")}
+          onMouseEnter={() => hoverShelfPanel("notes")}
+          onMouseLeave={leaveShelf}
+        />
         <FrameButton
           glyph={vertical() ? "▤" : "◫"}
           label={vertical() ? "Use horizontal tabs" : "Use vertical tabs"}
           selected={vertical()}
           onPress={() => vertical.set(!vertical())}
         />
+        <FrameButton
+          glyph="⚙"
+          label="Settings"
+          selected={settingsOpen()}
+          onPress={() => settingsOpen.set(!settingsOpen())}
+        />
       </View>
 
-      <ProxyPanel
-        onConnected={() => {
-          for (const tab of tabRefs.values()) tab.command("reload");
-        }}
-      />
-
-      {!vertical() && (
+      {!vertical() && !settingsOpen() && (
         <View
           testID="horizontal-tabs"
           desktop={{ windowDrag: true }}
@@ -566,7 +1077,7 @@ function App() {
           paddingLeft: 8,
         }}
       >
-        {vertical() && (
+        {vertical() && !settingsOpen() && (
           <View
             testID="vertical-tabs"
             style={{ width: 186, gap: 4, paddingRight: 8 }}
@@ -580,7 +1091,7 @@ function App() {
                 paddingLeft: 7,
               }}
             >
-              <Text style={{ fontSize: 11, color: MUTED }}>TABS</Text>
+              <Text style={{ fontSize: 11, color: pal().muted }}>TABS</Text>
               <FrameButton glyph="+" label="New tab" onPress={() => addTab()} />
             </View>
             <TabStrip
@@ -593,60 +1104,79 @@ function App() {
           </View>
         )}
 
-        {/* Chrome layout changes never move this subtree or re-create the WKWebViews. */}
-        <View
-          style={{
-            flex: 1,
-            minWidth: 0,
-            overflow: "hidden",
-            borderRadius: 10,
-            backgroundColor: "#fff",
-          }}
-        >
-          <Each of={tabs()} key={(tab) => tab.id}>
-            {(tab) => (
-              <TabWeb
-                ref={(node) => {
-                  tabRefs.set(tab().id, node);
-                }}
-                testID={`page-${tab().id}`}
-                initial={tab().initial}
-                active={tab().id === activeId()}
-                onOpenTab={(event) =>
-                  addTab(event.url, event.active, event.request)
-                }
-                onNavigation={(navigation) => updateTab(tab().id, navigation)}
-                style={{
-                  flex: 1,
-                  display: tab().id === activeId() ? "flex" : "none",
-                }}
-              />
-            )}
-          </Each>
-        </View>
-
-        <View
-          ref={(node) => {
-            panelRef = node;
-          }}
-          testID="sidebar-panel"
-          accessibilityElementsHidden={!sidebarOpen()}
-          disabled={!sidebarOpen()}
-          style={{
-            width: sidebarOpen() ? PANEL_WIDTH + 8 : 0,
-            overflow: "hidden",
-            pointerEvents: sidebarOpen() ? "auto" : "none",
-          }}
-        >
+        {settingsOpen() ? (
+          <SettingsPanel
+            onClose={() => settingsOpen.set(false)}
+            reloadTabs={reloadTabs}
+            extensionStatus={extensionStatus}
+            brambleState={brambleState}
+            loadBramble={loadBramble}
+            blocking={blocking}
+            setBlocking={setBlockingEnabled}
+          />
+        ) : (
+          /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
           <View
             style={{
               flex: 1,
-              width: PANEL_WIDTH,
+              minWidth: 0,
+              overflow: "hidden",
+              borderRadius: 10,
+              backgroundColor: pal().card,
+            }}
+          >
+            <Each of={tabs()} key={(tab) => tab.id}>
+              {(tab) => (
+                <TabWeb
+                  ref={(node) => {
+                    tabRefs.set(tab().id, node);
+                  }}
+                  testID={`page-${tab().id}`}
+                  initial={tab().initial}
+                  active={tab().id === activeId()}
+                  onOpenTab={(event) => addTab(event.url, false, event.request)}
+                  onNavigation={(navigation) => {
+                    updateTab(tab().id, navigation);
+                    if (tab().id === activeId())
+                      recordHistory(navigation.url, navigation.title);
+                  }}
+                  style={{
+                    flex: 1,
+                    display: tab().id === activeId() ? "flex" : "none",
+                  }}
+                />
+              )}
+            </Each>
+          </View>
+        )}
+
+        {/* The right shelf: extensions / notes. Pops out on hover, pins on click. */}
+        <View
+          testID="shelf-panel"
+          accessibilityElementsHidden={!shelfOpen()}
+          disabled={!shelfOpen()}
+          onMouseLeave={leaveShelf}
+          style={{
+            width: shelfOpen() ? SHELF_WIDTH + 8 : 0,
+            overflow: "hidden",
+            pointerEvents: shelfOpen() ? "auto" : "none",
+          }}
+        >
+          <View
+            onMouseEnter={() => {
+              if (shelfHideTimer) {
+                clearTimeout(shelfHideTimer);
+                shelfHideTimer = undefined;
+              }
+            }}
+            style={{
+              flex: 1,
+              width: SHELF_WIDTH,
               marginLeft: 8,
               padding: 10,
               gap: 10,
               borderRadius: 10,
-              backgroundColor: "#c0dcff10",
+              backgroundColor: pal().panel,
             }}
           >
             <View
@@ -656,23 +1186,41 @@ function App() {
                 alignItems: "center",
               }}
             >
-              <Text style={{ fontSize: 14, fontWeight: "600", color: INK }}>
-                {panel() === "tabs" ? "Open tabs" : "Extensions"}
+              <Text
+                style={{ fontSize: 14, fontWeight: "600", color: pal().ink }}
+              >
+                {activeShelf() === "notes" ? "Notes" : "Extensions"}
               </Text>
               <FrameButton
                 compact
                 glyph="×"
-                label="Close sidebar"
-                onPress={() => togglePanel(panel())}
+                label="Close shelf"
+                onPress={() => {
+                  pinnedShelf.set(null);
+                  hoverShelf.set(null);
+                }}
               />
             </View>
-            {panel() === "tabs" ? (
-              <TabStrip
-                tabs={tabs()}
-                activeId={activeId()}
-                orientation="vertical"
-                onSelect={selectTab}
-                onClose={closeTab}
+            {activeShelf() === "notes" ? (
+              <Input
+                testID="notes-input"
+                multiline
+                submitBehavior="newline"
+                value={notes()}
+                placeholder="Notes for this browser…"
+                onChange={(event) => {
+                  notes.set(event.value);
+                  persist("surffish.notes", event.value);
+                }}
+                style={{
+                  flex: 1,
+                  minHeight: 160,
+                  borderRadius: 8,
+                  padding: 8,
+                  backgroundColor: pal().field,
+                  color: pal().ink,
+                  fontSize: 12,
+                }}
               />
             ) : (
               <View
@@ -680,15 +1228,17 @@ function App() {
                   gap: 8,
                   padding: 10,
                   borderRadius: 8,
-                  backgroundColor: "#0b152b69",
+                  backgroundColor: pal().field,
                 }}
               >
-                <Text style={{ fontSize: 13, fontWeight: "600", color: INK }}>
+                <Text
+                  style={{ fontSize: 13, fontWeight: "600", color: pal().ink }}
+                >
                   Bramble
                 </Text>
                 <Text
                   accessibilityLiveRegion="polite"
-                  style={{ fontSize: 12, color: MUTED }}
+                  style={{ fontSize: 12, color: pal().muted }}
                 >
                   {extensionStatus()}
                 </Text>
@@ -699,17 +1249,16 @@ function App() {
                   }
                   onPress={loadBramble}
                   disabled={brambleState() === "loading"}
-                  hoverStyle={{ backgroundColor: ROW_HOVER }}
-                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
                   style={{
                     alignSelf: "flex-start",
                     paddingHorizontal: 8,
                     paddingVertical: 6,
                     borderRadius: 6,
-                    backgroundColor: ROW_SELECTED,
+                    backgroundColor: pal().rowSelected,
                   }}
                 >
-                  <Text style={{ fontSize: 12, color: ACCENT }}>
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
                     {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
                   </Text>
                 </View>
@@ -718,44 +1267,23 @@ function App() {
                   accessibilityLabel={
                     blocking() ? "Ad block: On" : "Ad block: Off"
                   }
-                  onPress={() => {
-                    const enabled = !blocking();
-                    command("setBlocking", { enabled });
-                    blocking.set(enabled);
-                  }}
-                  hoverStyle={{ backgroundColor: ROW_HOVER }}
-                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                  onPress={() => setBlockingEnabled(!blocking())}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
                   style={{
                     alignSelf: "flex-start",
                     paddingHorizontal: 8,
                     paddingVertical: 6,
                     borderRadius: 6,
-                    backgroundColor: ROW_SELECTED,
+                    backgroundColor: pal().rowSelected,
                   }}
                 >
-                  <Text style={{ fontSize: 12, color: ACCENT }}>
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
                     {blocking() ? "Ad block: On" : "Ad block: Off"}
                   </Text>
                 </View>
               </View>
             )}
           </View>
-        </View>
-        <View
-          style={{ width: 48, paddingTop: 1, alignItems: "center", gap: 5 }}
-        >
-          <FrameButton
-            glyph="☰"
-            label="Toggle open tabs sidebar"
-            selected={sidebarOpen() && panel() === "tabs"}
-            onPress={() => togglePanel("tabs")}
-          />
-          <FrameButton
-            glyph="◇"
-            label="Toggle extensions sidebar"
-            selected={sidebarOpen() && panel() === "extensions"}
-            onPress={() => togglePanel("extensions")}
-          />
         </View>
       </View>
     </View>
@@ -766,7 +1294,7 @@ mount(() => (
   <Window
     id="main"
     title="Surffish NSH"
-    titleBar={{ style: "hidden", height: 54, controls: "system" }}
+    titleBar={{ style: "hidden", height: 52, controls: "system" }}
     backdrop="sidebar"
     defaultSize={{ width: 1100, height: 760 }}
     minSize={{ width: 710, height: 420 }}
