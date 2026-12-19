@@ -41,7 +41,7 @@ use objc2_web_kit::{
     WKNavigationAction, WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin,
     WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKWebExtension,
     WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -54,6 +54,105 @@ use security_framework_sys::trust::{
 };
 
 mod extensions;
+
+pub async fn bramble_fill(secret: String) -> Result<String, String> {
+    extensions::bramble_fill(secret).await
+}
+
+pub async fn bramble_capture() -> Result<String, String> {
+    extensions::bramble_capture().await
+}
+
+pub async fn bramble_captured() -> Result<String, String> {
+    extensions::bramble_captured().await
+}
+
+/// An in-place SF Symbol image view for the frame.
+pub struct SymbolIcon {
+    view: Retained<nsh_platform_macos::objc2_app_kit::NSImageView>,
+    name: String,
+    size: f64,
+    color: String,
+    weight: String,
+    scale: String,
+}
+
+impl SymbolIcon {
+    pub fn new() -> Self {
+        use nsh_platform_macos::objc2_app_kit::NSImageView;
+        let mtm = MainThreadMarker::new().expect("surffish.icon needs the main thread");
+        Self {
+            view: NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::ZERO),
+            name: String::new(),
+            size: 16.0,
+            color: "#ffffff".to_owned(),
+            weight: String::new(),
+            scale: String::new(),
+        }
+    }
+
+    fn update(&self) {
+        use nsh_platform_macos::objc2_app_kit::{
+            NSColor, NSImageSymbolConfiguration, NSImageSymbolScale,
+            NSFontWeightUltraLight, NSFontWeightThin, NSFontWeightLight, NSFontWeightRegular,
+            NSFontWeightMedium, NSFontWeightSemibold, NSFontWeightBold, NSFontWeightHeavy,
+            NSFontWeightBlack,
+        };
+        let weight = unsafe {
+            match self.weight.as_str() {
+                "ultraLight" => NSFontWeightUltraLight, "thin" => NSFontWeightThin,
+                "light" => NSFontWeightLight, "medium" => NSFontWeightMedium,
+                "semibold" | "semiBold" => NSFontWeightSemibold, "bold" => NSFontWeightBold,
+                "heavy" => NSFontWeightHeavy, "black" => NSFontWeightBlack,
+                _ => NSFontWeightRegular,
+            }
+        };
+        // AppKit exposes only small, medium and large; larger requests use large.
+        let scale = match self.scale.as_str() {
+            "small" => NSImageSymbolScale::Small,
+            "large" | "largeExtra" => NSImageSymbolScale::Large,
+            _ => NSImageSymbolScale::Medium,
+        };
+        let hex = self.color.strip_prefix('#').unwrap_or(&self.color);
+        let rgb = if hex.len() == 3 && hex.is_ascii() {
+            u32::from_str_radix(&format!("{0}{0}{1}{1}{2}{2}", &hex[0..1], &hex[1..2], &hex[2..3]), 16).ok()
+        } else if hex.len() == 6 {
+            u32::from_str_radix(hex, 16).ok()
+        } else { None }.unwrap_or(0xffffff);
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            ((rgb >> 16) & 255) as f64 / 255.0,
+            ((rgb >> 8) & 255) as f64 / 255.0,
+            (rgb & 255) as f64 / 255.0, 1.0,
+        );
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(&self.name), None,
+        );
+        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
+            self.size, weight, scale,
+        );
+        let config = config.configurationByApplyingConfiguration(
+            &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
+        );
+        self.view.setImage(image.as_deref());
+        self.view.setSymbolConfiguration(Some(&config));
+        self.view.setContentTintColor(Some(&color));
+    }
+}
+
+impl NativeComponent for SymbolIcon {
+    fn view(&self) -> Retained<NSView> { self.view.clone().into_super().into_super() }
+    fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        match name {
+            "name" => self.name = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+            "size" => self.size = value.and_then(JsonValue::as_f64).filter(|v| *v > 0.0).unwrap_or(16.0),
+            "color" => self.color = value.and_then(JsonValue::as_str).unwrap_or("#ffffff").to_owned(),
+            "weight" => self.weight = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+            "scale" => self.scale = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+            _ => return,
+        }
+        self.update();
+    }
+}
 
 /// An extension the app loaded; `WebExtensions.list` reports these.
 #[derive(Clone, Serialize)]
@@ -75,6 +174,9 @@ thread_local! {
     /// PoC has one profile.)
     static DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
         const { RefCell::new(None) };
+    static PRIVATE_DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
+        const { RefCell::new(None) };
+    static POPUP_VIEWS: RefCell<HashMap<u64, Retained<WKWebView>>> = RefCell::new(HashMap::new());
     /// The compiled ad-block rules, once they are.
     static RULES: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
     /// Live controllers, so toggles and async compilation reach all open tabs.
@@ -93,6 +195,14 @@ fn shared_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     })
 }
 
+fn private_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    PRIVATE_DATA_STORE.with(|store| {
+        store.borrow_mut()
+            .get_or_insert_with(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) })
+            .clone()
+    })
+}
+
 // Network.framework's nw_*_t types are Objective-C objects on macOS.
 // Both create functions return an owning reference.
 #[link(name = "Network", kind = "framework")]
@@ -105,8 +215,8 @@ unsafe extern "C" {
 /// Changes the shared store in place, so existing and newly created tabs agree.
 pub fn apply_proxy(port: Option<u16>) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("WebKit proxy changes require the main thread")?;
-    let store = shared_data_store(mtm);
-    if !store.respondsToSelector(sel!(setProxyConfigurations:)) {
+    let stores = [shared_data_store(mtm), private_data_store(mtm)];
+    if stores.iter().any(|store| !store.respondsToSelector(sel!(setProxyConfigurations:))) {
         return Err("WebKit SOCKS configuration requires macOS 14 or later".to_owned());
     }
     // SAFETY: the receiver supports WebKit's NSArray<nw_proxy_config_t>
@@ -124,7 +234,9 @@ pub fn apply_proxy(port: Option<u16>) -> Result<(), String> {
         } else {
             NSArray::<AnyObject>::new()
         };
-        let _: () = msg_send![&*store, setProxyConfigurations: &*configs];
+        for store in &stores {
+            let _: () = msg_send![&**store, setProxyConfigurations: &*configs];
+        }
     }
     Ok(())
 }
@@ -556,15 +668,19 @@ impl TabWebView {
             // Private tabs get a non-persistent store; normal tabs share the
             // app's store (the one the SSH proxy routes).
             let store = if private {
-                WKWebsiteDataStore::nonPersistentDataStore(mtm)
+                private_data_store(mtm)
             } else {
                 shared_data_store(mtm)
             };
-            let extension_configuration = NSURL::URLWithString(&NSString::from_str(url))
-                .and_then(|url| controller.extensionContextForURL(&url))
-                .and_then(|context| context.webViewConfiguration());
-            let (configuration, rules_controller) =
-                if let Some(configuration) = extension_configuration {
+            let pending = request.and_then(|id| POPUP_VIEWS.with(|views| views.borrow_mut().remove(&id)));
+            let extension_configuration = if pending.is_none() {
+                NSURL::URLWithString(&NSString::from_str(url))
+                    .and_then(|url| controller.extensionContextForURL(&url))
+                    .and_then(|context| context.webViewConfiguration())
+            } else { None };
+            let (configuration, rules_controller) = if let Some(view) = &pending {
+                    (view.configuration(), None)
+                } else if let Some(configuration) = extension_configuration {
                     configuration.setWebsiteDataStore(&store);
                     (configuration, None)
                 } else {
@@ -575,11 +691,17 @@ impl TabWebView {
                     attach_rules(&rules_controller);
                     (configuration, Some(rules_controller))
                 };
-            let web_view = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                self.container.bounds(),
-                &configuration,
-            );
+            let is_popup = pending.is_some();
+            let web_view = pending.unwrap_or_else(|| WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm), self.container.bounds(), &configuration,
+            ));
+            web_view.setFrame(self.container.bounds());
+            if web_view.respondsToSelector(sel!(setUnderPageBackgroundColor:)) {
+                let color = nsh_platform_macos::objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(
+                    17.0 / 255.0, 30.0 / 255.0, 49.0 / 255.0, 1.0,
+                );
+                let _: () = msg_send![&*web_view, setUnderPageBackgroundColor: &*color];
+            }
             web_view.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -603,7 +725,9 @@ impl TabWebView {
             if self.active {
                 extensions::activate_tab(&extension_tab);
             }
-            Self::load(&web_view, url);
+            if !is_popup {
+                Self::load(&web_view, url);
+            }
             if let Some(request) = request {
                 extensions::acknowledge_open(request, &extension_tab);
             }
@@ -809,6 +933,31 @@ define_class!(
     unsafe impl NSObjectProtocol for TabUIDelegate {}
 
     unsafe impl WKUIDelegate for TabUIDelegate {
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        unsafe fn create_web_view(
+            &self,
+            _web_view: &WKWebView,
+            configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            let mtm = MainThreadMarker::new().expect("WebKit UI runs on the main thread");
+            let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, configuration) };
+            let request = extensions::next_request();
+            POPUP_VIEWS.with(|views| views.borrow_mut().insert(request, view.clone()));
+            let timeout: block2::RcBlock<dyn Fn(std::ptr::NonNull<nsh_platform_macos::objc2_foundation::NSTimer>)> =
+                block2::RcBlock::new(move |_| {
+                    POPUP_VIEWS.with(|views| views.borrow_mut().remove(&request));
+                });
+            unsafe { nsh_platform_macos::objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(10.0, false, &timeout) };
+            let url = unsafe { action.request().URL() }
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_else(|| "about:blank".to_owned());
+            self.ivars().context.emit("openTab", json!({ "request": request, "url": url, "active": true }));
+            Some(view)
+        }
+
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
         unsafe fn run_alert(
             &self,
@@ -1309,7 +1458,7 @@ impl NativeComponent for TabWebView {
                 }
                 "stopSpeak" => {
                     if let Some(synthesizer) = page.speech.borrow().as_ref() {
-                        let _: () = msg_send![&**synthesizer, stopSpeaking];
+                        let _: Bool = msg_send![&**synthesizer, stopSpeakingAtBoundary: 0isize];
                     }
                     self.context.emit("speech", json!({ "speaking": false }));
                 }
@@ -1354,8 +1503,18 @@ impl NativeComponent for TabWebView {
                                 }
                                 let rep: *mut AnyObject =
                                     msg_send![representations, objectAtIndex: 0];
-                                let png: Retained<NSData> =
-                                    msg_send![rep, PNGRepresentation];
+                                let is_bitmap: Bool = msg_send![rep, respondsToSelector: sel!(representationUsingType:properties:)];
+                                if !is_bitmap.as_bool() {
+                                    context.emit("screenshot", json!({ "saved": false, "path": "snapshot is not a bitmap" }));
+                                    return;
+                                }
+                                let properties = nsh_platform_macos::objc2_foundation::NSDictionary::<NSString, AnyObject>::new();
+                                let png: Option<Retained<NSData>> =
+                                    msg_send![rep, representationUsingType: 4usize, properties: &*properties];
+                                let Some(png) = png else {
+                                    context.emit("screenshot", json!({ "saved": false, "path": "PNG encoding failed" }));
+                                    return;
+                                };
                                 let len: usize = msg_send![&*png, length];
                                 let bytes: *const u8 = msg_send![&*png, bytes];
                                 let millis = std::time::SystemTime::now()
@@ -1365,15 +1524,15 @@ impl NativeComponent for TabWebView {
                                 let path = unique_download_path(&format!(
                                     "surffish-shot-{millis}.png"
                                 ));
-                                if !bytes.is_null() {
-                                    let _ = std::fs::write(
+                                let saved = if !bytes.is_null() {
+                                    std::fs::write(
                                         &path,
                                         std::slice::from_raw_parts(bytes, len),
-                                    );
-                                }
+                                    ).is_ok()
+                                } else { false };
                                 context.emit(
                                     "screenshot",
-                                    json!({ "saved": true, "path": path }),
+                                    json!({ "saved": saved, "path": path }),
                                 );
                             },
                         );

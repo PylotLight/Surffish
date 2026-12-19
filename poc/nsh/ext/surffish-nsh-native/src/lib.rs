@@ -48,6 +48,21 @@ impl WebExtensions {
     pub fn list() -> String {
         macos::list_extensions()
     }
+
+    /// Fill and submit the open Bramble unlock form.
+    pub async fn bramble_fill(secret: String) -> Result<String, String> {
+        macos::bramble_fill(secret).await
+    }
+
+    /// Install the submit capture listener in the open popup.
+    pub async fn bramble_capture() -> Result<String, String> {
+        macos::bramble_capture().await
+    }
+
+    /// Take and clear the last captured password, encoded as JSON.
+    pub async fn bramble_captured() -> Result<String, String> {
+        macos::bramble_captured().await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -61,6 +76,18 @@ impl WebExtensions {
     /// As above; empty where WebKit has no Web Extensions.
     pub fn list() -> String {
         "[]".to_owned()
+    }
+
+    pub async fn bramble_fill(_secret: String) -> Result<String, String> {
+        Ok("{\"filled\":false}".to_owned())
+    }
+
+    pub async fn bramble_capture() -> Result<String, String> {
+        Ok("false".to_owned())
+    }
+
+    pub async fn bramble_captured() -> Result<String, String> {
+        Ok("null".to_owned())
     }
 }
 
@@ -78,6 +105,12 @@ fn components(components: &nsh_platform_macos::Components) {
         "surffish.tab",
         Rc::new(|context: ComponentContext| -> Box<dyn NativeComponent> {
             Box::new(macos::TabWebView::new(context))
+        }),
+    );
+    components.register(
+        "surffish.icon",
+        Rc::new(|_context: ComponentContext| -> Box<dyn NativeComponent> {
+            Box::new(macos::SymbolIcon::new())
         }),
     );
 }

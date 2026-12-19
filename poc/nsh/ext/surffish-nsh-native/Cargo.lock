@@ -1716,6 +1716,7 @@ dependencies = [
  "libc",
  "nsh-core",
  "nsh-platform-macos",
+ "objc2-app-kit",
  "objc2-security",
  "objc2-web-kit",
  "security-framework",

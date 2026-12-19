@@ -65,7 +65,7 @@ mod macos {
         runtime::{AnyObject, Bool},
         class, msg_send,
     };
-    use nsh_platform_macos::objc2_foundation::NSError;
+    use nsh_platform_macos::objc2_foundation::{NSError, NSString};
 
     pub async fn store(
         service: String,
@@ -98,8 +98,7 @@ mod macos {
         }
     }
 
-    // LAContextPolicyDeviceOwnerAuthentication is 0: Touch ID when
-    // enrolled, the passcode otherwise.
+    // Device-owner authentication permits the device password as a fallback.
     pub async fn touch_id() -> Result<bool, String> {
         let receiver = run_on_main_thread(|| {
             let (sender, receiver) = std::sync::mpsc::channel();
@@ -109,14 +108,35 @@ mod macos {
                 Retained::from_raw(msg_send![alloc, init])
                     .expect("LAContext init returned null")
             };
+            let mut error: *mut NSError = std::ptr::null_mut();
+            // SAFETY: LAContext documents this policy and NSError out parameter.
+            let available: Bool = unsafe {
+                msg_send![&*context, canEvaluatePolicy: 2i64, error: &mut error]
+            };
+            if !available.as_bool() {
+                let detail = if error.is_null() {
+                    "unknown reason".to_owned()
+                } else {
+                    unsafe { (&*error).localizedDescription().to_string() }
+                };
+                let _ = sender.send(Err(format!("Authentication unavailable: {detail}")));
+                return receiver;
+            }
             let block: block2::RcBlock<dyn Fn(Bool, *mut NSError)> =
-                block2::RcBlock::new(move |success: Bool, _error: *mut NSError| {
-                    let _ = sender.send(success.as_bool());
+                block2::RcBlock::new(move |success: Bool, error: *mut NSError| {
+                    let result = if success.as_bool() {
+                        Ok(true)
+                    } else if error.is_null() {
+                        Err("Authentication failed".to_owned())
+                    } else {
+                        Err(unsafe { (&*error).localizedDescription().to_string() })
+                    };
+                    let _ = sender.send(result);
                 });
-            // LAContextPolicyDeviceOwnerAuthentication is 0: Touch ID when
-            // enrolled, the passcode otherwise.
-            let _: Bool = unsafe {
-                msg_send![&*context, evaluatePolicy: 0i64, reply: &*block]
+            let reason = NSString::from_str("Unlock Bramble");
+            // SAFETY: the reply block has LAContext's documented signature.
+            let _: () = unsafe {
+                msg_send![&*context, evaluatePolicy: 2i64, localizedReason: &*reason, reply: &*block]
             };
             receiver
         })
@@ -124,6 +144,6 @@ mod macos {
         .map_err(|error| error.to_string())?;
         receiver
             .recv_timeout(std::time::Duration::from_secs(60))
-            .map_err(|_| "the biometric prompt timed out".to_owned())
+            .map_err(|_| "the biometric prompt timed out".to_owned())?
     }
 }

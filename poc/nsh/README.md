@@ -18,7 +18,9 @@ against each — the build order and the parity scorecard.
 - **Frame (TSX, `App.tsx`):** a continuous, tinted AppKit surface with a
   hidden title bar, native window controls, a draggable toolbar, horizontal
   or vertical tab strips, and a popout sidebar. One `surffish.tab` page per
-  tab stays mounted as the frame changes layout.
+  tab stays mounted as the frame changes layout. Floating surfaces use glass
+  materials, gradients and shadows with native SF Symbol icons; the New Tab
+  page has a glass search, clock, weather and quick links.
 - **`surffish.tab` (Rust, `ext/surffish-nsh-native`):** a `WKWebView`
   native component, made with the app's shared `WKWebExtensionController`
   and a shared `WKWebsiteDataStore` (the SSH proxy's route) on its
@@ -173,11 +175,13 @@ request fails with or without the blocker. The login form does not submit.
   management and diagnostics are in).
 - The delegate only models one window. New tabs append to the strip and
   honor the URL and active flag; requested indices and per-tab mute are
-  in; new-window requests open as Glance sheets or mini windows.
+  in; extension and website popup requests can open as Glance sheets or
+  tabs via the extension delegate and WKUIDelegate.
 - Native messaging callbacks return an unsupported-host error. Bramble's
   desktop link needs a host bridge for `app.bramble.desktop` (including
   persistent message ports); Electron implements this separately. The NSH
-  PoC's quick unlock (a keychain PIN + Touch ID/passcode) is in; the Chrome
+  PoC's quick unlock (keychain master password fill + Touch ID/passcode,
+  using the corrected Touch ID selector) is in; the Chrome
   password-manager privacy setting integration is not. Vault storage worked
   within the running app; persistence across app relaunches was not
   checked, and the extension still has to be loaded manually.

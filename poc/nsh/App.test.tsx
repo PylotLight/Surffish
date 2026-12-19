@@ -135,8 +135,11 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
   await app.press("label:Reading");
   expect(app.value(input)).toBe("https://example.com/read");
+  // The page's creation URL tracks where the tab is: a remount (a wake,
+  // a split, a mini window's return) reloads the current page, not the
+  // one the tab was born on.
   expect(app.nativeProps("id:page-1")).toMatchObject({
-    props: { initial: { url: "https://example.com" } },
+    props: { initial: { url: "https://example.com/read" } },
   });
 
   await app.press("label:Use horizontal tabs");
@@ -213,8 +216,9 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.shows("id:certificate-panel")).toBe(false);
 
   // Dragging a tab row onto another reorders the strip. (Glance off first
-  // so the link request below becomes a real tab.)
-  await app.press("label:Settings");
+  // so the link request below becomes a real tab.) The rail is pinned open
+  // here, so name the toolbar's gear: the footer's is `id:rail-settings`.
+  await app.press("label:Settings >> nth=0");
   await app.press("label:Glance setting");
   await app.press("label:Close settings");
   await app.nativeEvent("id:page-1", "openTab", {
@@ -222,7 +226,8 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     active: false,
     request: 1,
   });
-  await app.drag("label:example.org/x", "label:Reading");
+  // The rail panel lists the same tabs as the strip; name the strip's rows.
+  await app.drag("label:example.org/x >> nth=0", "label:Reading >> nth=0");
   const order = app.texts();
   expect(order.indexOf("example.org/x")).toBeLessThan(order.indexOf("Reading"));
 
@@ -626,8 +631,9 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   expect(app.texts()).toContain("Switch to light");
   await app.submit("id:palette-input");
   expect(app.shows("id:command-palette")).toBe(false);
-  // The theme button now shows the light glyph (◑) instead of dark (◐).
-  expect(app.texts()).toContain("◑");
+  // The theme button flipped to light: its label (and tooltip) now offers
+  // to switch back to dark.
+  expect(app.shows("label:Switch to dark")).toBe(true);
 });
 
 test("bookmark folders group the shelf's bookmarks", async () => {

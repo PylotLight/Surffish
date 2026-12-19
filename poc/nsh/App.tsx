@@ -19,6 +19,7 @@ import {
   type NativeComponentRef,
   type NotificationPermission,
   type ViewRef,
+  type ViewStyle,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Input, Switch, Tooltip } from "nsh/base";
@@ -132,6 +133,21 @@ const TabWeb = nativeComponent<
   ],
 });
 
+/** An SF Symbol drawn by AppKit — the frame's real icons. macOS only;
+ *  an unknown name simply renders nothing. */
+const SymbolIcon = nativeComponent<
+  {
+    name: string;
+    size?: number;
+    color?: string;
+    weight?: string;
+    scale?: string;
+  },
+  {}
+>("surffish.icon", {
+  props: ["name", "size", "color", "weight", "scale"],
+});
+
 const HOME = "https://example.com";
 const BRAMBLE_PATH = "extensions/bramble";
 const SHELF_WIDTH = 250;
@@ -172,6 +188,10 @@ interface Palette {
   panel: string;
   card: string;
   hairline: string;
+  /** The tint the glass material takes (`glassEffect`'s `glassTintColor`). */
+  glassTint: string;
+  /** The elevation shadow under floating surfaces. */
+  shadow: string;
 }
 
 const PALETTES: Record<Theme, Palette> = {
@@ -181,11 +201,13 @@ const PALETTES: Record<Theme, Palette> = {
     accent: "#a1e3da",
     rowHover: "#e1f0ff1c",
     rowSelected: "#7ee8d62a",
-    frame: "#101c2bd8",
-    field: "#0b152b69",
-    panel: "#c0dcff10",
-    card: "#ffffff",
+    frame: "#0c1725a6",
+    field: "#0b152b52",
+    panel: "#c0dcff0d",
+    card: "#111e31c4",
     hairline: "#e1f0ff21",
+    glassTint: "#9fc8ff12",
+    shadow: "#00000045",
   },
   light: {
     ink: "#1b2733",
@@ -193,15 +215,54 @@ const PALETTES: Record<Theme, Palette> = {
     accent: "#0e7569",
     rowHover: "#1b273314",
     rowSelected: "#0e756922",
-    frame: "#e9eef6f2",
-    field: "#ffffffd9",
-    panel: "#1b27330a",
-    card: "#ffffff",
+    frame: "#e9eef6b4",
+    field: "#ffffffb3",
+    panel: "#1b273308",
+    card: "#ffffffcf",
     hairline: "#1b273321",
+    glassTint: "#ffffff4d",
+    shadow: "#1b273329",
   },
 };
 
 const pal = (): Palette => PALETTES[theme()];
+
+// The glass recipe every floating surface shares: Apple's glass material
+// where the system draws it (macOS 26+), a blur fallback before that, a
+// directional sheen, a one-point inset highlight along the raised edge and
+// — for the floating ones — an elevation shadow. Surfaces keep their own
+// radius; the translucent palette does the rest.
+const glassSurface = (radius: number, floating = true): Partial<ViewStyle> => {
+  const p = pal();
+  return {
+    glassEffect: "regular",
+    glassTintColor: p.glassTint,
+    backdropFilter: "blur(28px) saturate(1.5)",
+    backgroundImage: "linear-gradient(155deg, #ffffff16, #ffffff03)",
+    borderWidth: 1,
+    borderColor: p.hairline,
+    borderRadius: radius,
+    boxShadow: floating
+      ? `0 12px 32px ${p.shadow}, inset 0 1px 0 #ffffff16`
+      : "inset 0 1px 0 #ffffff10",
+  };
+};
+
+// The frosted scrim behind a palette, the overview, the certificate panel
+// and the glance sheet: the frame's ground, blurred, so what's beneath
+// reads as depth instead of a flat wash. It fades in with the entrance.
+const scrimStyle = (): Partial<ViewStyle> => ({
+  position: "absolute",
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  backgroundColor: pal().frame,
+  backdropFilter: "blur(14px)",
+  opacity: entranceFlip() ? 0.72 : 0,
+  transitionProperty: "opacity",
+  transitionDuration: 160,
+});
 
 // ---- persisted library ----------------------------------------------------
 
@@ -779,6 +840,20 @@ const newTabBackground = (): string =>
     : newTabTheme() === "tint"
       ? pal().rowSelected
       : pal().card;
+const newTabGlow = (): string => {
+  const dark = theme() === "dark";
+  if (newTabTheme() === "tint")
+    return dark
+      ? "radial-gradient(circle at 50% 10%, #799aff55, #17233100 75%)"
+      : "radial-gradient(circle at 50% 10%, #849cff55, #ffffff00 75%)";
+  if (newTabTheme() === "dim")
+    return dark
+      ? "radial-gradient(circle at 50% 5%, #7288a42b, #17233100 70%)"
+      : "radial-gradient(circle at 50% 5%, #a8b8d04a, #ffffff00 70%)";
+  return dark
+    ? "radial-gradient(circle at 50% 10%, #769dd93a, #17233100 70%)"
+    : "radial-gradient(circle at 50% 10%, #a9c5ff55, #ffffff00 70%)";
+};
 
 type UiFontId = "system" | "maple-mono";
 const UI_FONTS: { id: UiFontId; label: string }[] = [
@@ -807,6 +882,17 @@ const findResult = signal<{ count: number; index: number }>({
 const paletteOpen = signal(false);
 const paletteQuery = signal("");
 const paletteIndex = signal(0);
+// Entrance transitions: an overlay mounts hidden and flips visible a frame
+// later, so its opacity/scale transition plays instead of snapping. One flip
+// serves every overlay — they animate together when they share a screen.
+const entranceFlip = signal(0);
+const entranceStyle = (): Partial<ViewStyle> => ({
+  opacity: entranceFlip() ? 1 : 0,
+  transform: entranceFlip() ? "scale(1)" : "scale(0.97) translateY(-8px)",
+  transitionProperty: "opacity, transform",
+  transitionDuration: 160,
+  transitionTimingFunction: "ease-out",
+});
 const zoomByOrigin = signal<Record<string, number>>({});
 
 type RetentionId = "never" | "30d" | "90d" | "1y";
@@ -1101,6 +1187,8 @@ function FrameTooltip(props: { label: string }) {
 function FrameButton(props: {
   label: string;
   glyph: string;
+  /** An SF Symbol name; when set it is drawn instead of the glyph. */
+  icon?: string;
   onPress: () => void;
   selected?: boolean;
   disabled?: boolean;
@@ -1131,20 +1219,41 @@ function FrameButton(props: {
         justifyContent: "center",
         borderRadius: 8,
         backgroundColor: props.selected ? pal().rowSelected : "transparent",
+        transitionProperty: "colors",
+        transitionDuration: 120,
       }}
     >
-      <Text
-        style={{
-          fontSize: props.compact ? 13 : 16,
-          color: props.disabled
-            ? pal().muted
-            : props.selected
-              ? pal().accent
-              : pal().ink,
-        }}
-      >
-        {props.glyph}
-      </Text>
+      {props.icon ? (
+        <SymbolIcon
+          name={props.icon}
+          size={props.compact ? 13 : 16}
+          color={
+            props.disabled
+              ? pal().muted
+              : props.selected
+                ? pal().accent
+                : pal().ink
+          }
+          weight="medium"
+          style={{
+            width: props.compact ? 13 : 16,
+            height: props.compact ? 13 : 16,
+          }}
+        />
+      ) : (
+        <Text
+          style={{
+            fontSize: props.compact ? 13 : 16,
+            color: props.disabled
+              ? pal().muted
+              : props.selected
+                ? pal().accent
+                : pal().ink,
+          }}
+        >
+          {props.glyph}
+        </Text>
+      )}
     </View>
   );
 }
@@ -1255,6 +1364,8 @@ function TabRow(props: {
         minHeight: 32,
         backgroundColor: props.selected ? pal().rowSelected : "transparent",
         borderRadius: 8,
+        transitionProperty: "colors",
+        transitionDuration: 120,
       }}
     >
       <View
@@ -1318,6 +1429,7 @@ function TabRow(props: {
         <FrameButton
           compact
           glyph="×"
+          icon="xmark"
           label={`Close ${title()}`}
           onPress={props.onClose}
         />
@@ -1457,11 +1569,30 @@ function NewTabView(props: {
       ),
     ].slice(0, 8);
 
-  const weatherLabel = (): string => {
-    const current = weather();
-    if (current)
-      return `${weatherGlyph(current.code)} ${Math.round(current.temp)}°`;
-    return weatherFailed() ? "Weather unavailable" : "Weather…";
+  const glass = () => ({
+    borderWidth: 1,
+    borderColor: pal().hairline,
+    backgroundColor: theme() === "dark" ? "#17233170" : "#ffffff90",
+    backgroundImage: "linear-gradient(155deg, #ffffff16, #ffffff03)",
+    boxShadow: "0 12px 32px #00000038, inset 0 1px 0 #ffffff16",
+    backdropFilter: "blur(24px)",
+  });
+  const host = (url: string): string => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  };
+  const condition = (code: number): string => {
+    if (code === 0) return "Clear";
+    if (code <= 3) return "Cloudy";
+    if (code === 45 || code === 48) return "Fog";
+    if (code >= 51 && code <= 67) return "Rain";
+    if (code >= 71 && code <= 77) return "Snow";
+    if (code >= 80 && code <= 82) return "Showers";
+    if (code >= 95) return "Thunderstorms";
+    return "Current conditions";
   };
 
   return (
@@ -1471,139 +1602,251 @@ function NewTabView(props: {
         flex: 1,
         alignItems: "center",
         justifyContent: "center",
-        gap: 16,
         padding: 24,
         backgroundColor: newTabBackground(),
+        backgroundImage: newTabGlow(),
       }}
     >
-      <Text
-        testID="newtab-clock"
-        style={{
-          fontSize: 46 * clockScaleOf(),
-          fontWeight: "700",
-          color: pal().ink,
-          fontFamily: newTabFont(),
-        }}
+      <View
+        style={{ width: "100%", maxWidth: 800, alignItems: "center", gap: 20 }}
       >
-        {formatClock(now())}
-      </Text>
-      <Text
-        style={{
-          fontSize: 13,
-          color: pal().muted,
-          fontFamily: newTabFont(),
-        }}
-      >
-        {formatDate(now())}
-      </Text>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text
+        <View style={{ alignItems: "center", gap: 2 }}>
+          <Text
+            testID="newtab-clock"
+            style={{
+              fontSize: 64 * clockScaleOf(),
+              fontWeight: "200",
+              letterSpacing: -2,
+              color: pal().ink,
+              fontFamily: newTabFont(),
+            }}
+          >
+            {formatClock(now())}
+          </Text>
+          <Text
+            style={{
+              fontSize: 14,
+              letterSpacing: 0.4,
+              color: pal().muted,
+              fontFamily: newTabFont(),
+            }}
+          >
+            {formatDate(now())}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Each of={WORLD_CLOCK} key={(zone) => zone.tz}>
+            {(zone) => (
+              <View
+                style={{
+                  ...glass(),
+                  borderRadius: 14,
+                  paddingHorizontal: 14,
+                  paddingVertical: 6,
+                  alignItems: "center",
+                  gap: 2,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: "500",
+                    color: pal().ink,
+                    fontFamily: newTabFont(),
+                  }}
+                >
+                  {zoneTime(now(), zone().tz)}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    color: pal().muted,
+                    fontFamily: newTabFont(),
+                  }}
+                >
+                  {zone().name}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+        <Input
+          testID="newtab-search"
+          value=""
+          placeholder="Search or enter an address"
+          accessibilityLabel="Search or enter an address"
+          autoCorrect={false}
+          submitBehavior="submit"
+          onSubmit={(event) => props.onSearch(event.text)}
+          focusStyle={{
+            borderColor: pal().accent,
+            boxShadow: `0 0 0 3px ${pal().accent}55, 0 12px 32px #00000038`,
+          }}
           style={{
-            fontSize: 14,
+            ...glass(),
+            width: "100%",
+            maxWidth: 620,
+            height: 54,
+            borderRadius: 20,
+            paddingHorizontal: 20,
             color: pal().ink,
-            fontFamily: newTabFont(),
+            fontSize: 16,
+          }}
+        />
+        <View
+          style={{
+            ...glass(),
+            borderRadius: 18,
+            paddingHorizontal: 18,
+            paddingVertical: 12,
+            alignItems: "center",
+            gap: 10,
           }}
         >
-          {weatherLabel()}
-        </Text>
-        <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
-          {(entry) => (
-            <View
-              role="button"
-              accessibilityLabel={`Weather city ${entry().name}`}
-              onPress={() => loadWeather(entry())}
-              hoverStyle={{ backgroundColor: pal().rowHover }}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
               style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 6,
-                backgroundColor:
-                  city().id === entry().id ? pal().rowSelected : pal().field,
+                fontSize: 25,
+                fontWeight: "200",
+                color: pal().ink,
+                fontFamily: newTabFont(),
               }}
             >
-              <Text style={{ fontSize: 10, color: pal().muted }}>
-                {entry().name}
-              </Text>
-            </View>
-          )}
-        </Each>
-      </View>
-      <View style={{ flexDirection: "row", gap: 16 }}>
-        <Each of={WORLD_CLOCK} key={(zone) => zone.tz}>
-          {(zone) => (
-            <View style={{ alignItems: "center", gap: 2 }}>
-              <Text
-                style={{
-                  fontSize: 12,
-                  color: pal().ink,
-                  fontFamily: newTabFont(),
-                }}
-              >
-                {zoneTime(now(), zone().tz)}
-              </Text>
-              <Text style={{ fontSize: 10, color: pal().muted }}>
-                {zone().name}
-              </Text>
-            </View>
-          )}
-        </Each>
-      </View>
-      <Input
-        testID="newtab-search"
-        value=""
-        placeholder="Search or enter an address"
-        accessibilityLabel="Search or enter an address"
-        autoCorrect={false}
-        submitBehavior="submit"
-        onSubmit={(event) => props.onSearch(event.text)}
-        style={{
-          width: 420,
-          maxWidth: "80%",
-          height: 36,
-          borderRadius: 10,
-          paddingHorizontal: 12,
-          backgroundColor: pal().field,
-          color: pal().ink,
-          fontSize: 13,
-        }}
-      />
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: 10,
-          justifyContent: "center",
-          maxWidth: 560,
-        }}
-      >
-        <Each of={links()} key={(link) => link.url}>
-          {(link) => (
-            <View
-              role="button"
-              accessibilityLabel={`Open ${link().title}`}
-              onPress={() => props.onOpen(link().url)}
-              hoverStyle={{ backgroundColor: pal().rowHover }}
+              {weatherFailed()
+                ? "Weather unavailable"
+                : weather()
+                  ? `${weatherGlyph(weather()!.code)} ${Math.round(weather()!.temp)}°`
+                  : "Weather…"}
+            </Text>
+            <Text
               style={{
-                width: 96,
-                alignItems: "center",
-                gap: 6,
-                padding: 8,
-                borderRadius: 10,
+                fontSize: 12,
+                color: pal().muted,
+                fontFamily: newTabFont(),
               }}
             >
-              <Text style={{ fontSize: 20, color: pal().accent }}>◎</Text>
-              <Text
+              {weather() && !weatherFailed()
+                ? `${city().name} · ${condition(weather()!.code)}`
+                : city().name}
+            </Text>
+          </View>
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: 5,
+            }}
+          >
+            <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
+              {(entry) => (
+                <View
+                  role="button"
+                  accessibilityLabel={`Weather city ${entry().name}`}
+                  onPress={() => loadWeather(entry())}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 12,
+                    backgroundColor:
+                      city().id === entry().id
+                        ? pal().rowSelected
+                        : "#ffffff08",
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      color:
+                        city().id === entry().id ? pal().accent : pal().muted,
+                      fontFamily: newTabFont(),
+                    }}
+                  >
+                    {entry().name}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </View>
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            gap: 10,
+            justifyContent: "center",
+            maxWidth: 720,
+          }}
+        >
+          <Each of={links()} key={(link) => link.url}>
+            {(link) => (
+              <View
+                role="button"
+                accessibilityLabel={`Open ${link().title}`}
+                onPress={() => props.onOpen(link().url)}
+                hoverStyle={{
+                  transform: "translateY(-2px)",
+                  backgroundColor: pal().rowHover,
+                  boxShadow: "0 16px 36px #00000045",
+                }}
                 style={{
-                  numberOfLines: 1,
-                  fontSize: 11,
-                  color: pal().muted,
+                  ...glass(),
+                  width: 164,
+                  gap: 7,
+                  padding: 12,
+                  borderRadius: 16,
+                  transitionProperty: "transform, box-shadow",
+                  transitionDuration: 150,
                 }}
               >
-                {link().title}
-              </Text>
-            </View>
-          )}
-        </Each>
+                <View
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 16,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: "bold",
+                      color: pal().accent,
+                    }}
+                  >
+                    {(link().title || host(link().url) || "?")
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    numberOfLines: 1,
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: pal().ink,
+                    fontFamily: newTabFont(),
+                  }}
+                >
+                  {link().title}
+                </Text>
+                <Text
+                  style={{
+                    numberOfLines: 1,
+                    fontSize: 10,
+                    color: pal().muted,
+                    fontFamily: newTabFont(),
+                  }}
+                >
+                  {host(link().url)}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
       </View>
     </View>
   );
@@ -1715,7 +1958,12 @@ function SettingsPanel(props: {
         <Text style={{ fontSize: 20, fontWeight: "700", color: pal().ink }}>
           Settings
         </Text>
-        <FrameButton glyph="×" label="Close settings" onPress={props.onClose} />
+        <FrameButton
+          glyph="×"
+          icon="xmark"
+          label="Close settings"
+          onPress={props.onClose}
+        />
       </View>
       <Input
         testID="settings-search"
@@ -2293,6 +2541,7 @@ function SettingsPanel(props: {
                   <FrameButton
                     compact
                     glyph="🔑"
+                    icon="key.fill"
                     testID="quick-unlock-setup"
                     label={
                       quickUnlockSetupOpen()
@@ -2308,6 +2557,7 @@ function SettingsPanel(props: {
                   <FrameButton
                     compact
                     glyph="🔓"
+                    icon="lock.open"
                     testID="quick-unlock"
                     label="Unlock Bramble"
                     onPress={props.quickUnlockUnlock}
@@ -3168,7 +3418,7 @@ function App() {
             gap: 6,
             paddingHorizontal: 10,
             paddingVertical: 8,
-            backgroundColor: pal().card,
+            ...glassSurface(0, false),
           }}
         >
           <Text
@@ -3184,6 +3434,7 @@ function App() {
           <FrameButton
             compact
             glyph="⏎"
+            icon="return"
             testID="mini-return"
             label="Return to browser"
             onPress={() => miniWindowRefs.get(id)?.close()}
@@ -3191,6 +3442,7 @@ function App() {
           <FrameButton
             compact
             glyph="×"
+            icon="xmark"
             testID="mini-close"
             label="Close this tab"
             onPress={() => {
@@ -3215,7 +3467,14 @@ function App() {
           <View style={{ flex: 1, position: "relative" }}>
             <TabWeb
               testID={`mini-page-${id}`}
-              initial={tab()?.initial ?? { url: "" }}
+              initial={
+                tab()?.page === "web"
+                  ? {
+                      ...(tab()?.initial ?? { url: "" }),
+                      url: tab()?.url ?? "",
+                    }
+                  : (tab()?.initial ?? { url: "" })
+              }
               active={true}
               style={{ flex: 1, width: "100%", height: "100%" }}
               onNavigation={(navigation) => updateTab(id, navigation)}
@@ -3378,20 +3637,23 @@ function App() {
     const remaining = current.filter((tab) => tab.id !== id);
     if (remaining.length === 0) remaining.push(newTab());
     tabRefs.delete(id);
-    archivedTabs.update((stack) => {
-      const next = [
-        {
-          url: archived.url,
-          title: archived.title,
-          page: archived.page,
-          private: archived.private,
-          pinned: archived.pinned,
-        },
-        ...stack,
-      ].slice(0, 50);
-      persist("surffish.archived", next);
-      return next;
-    });
+    // A private tab closes without entering the persisted archive.
+    if (!archived.private) {
+      archivedTabs.update((stack) => {
+        const next = [
+          {
+            url: archived.url,
+            title: archived.title,
+            page: archived.page,
+            private: archived.private,
+            pinned: archived.pinned,
+          },
+          ...stack,
+        ].slice(0, 50);
+        persist("surffish.archived", next);
+        return next;
+      });
+    }
     tabs.set(remaining);
     if (activeId() === id) {
       selectTab(remaining[Math.min(index, remaining.length - 1)].id);
@@ -4388,10 +4650,14 @@ function App() {
       }
     });
   });
-  // Persist the session whenever tabs or the selection change.
+  // Persist the session whenever tabs or the selection change. Private
+  // browsing stays out of it: a restart restores neither the private tab
+  // nor its place in the selection.
   effect(() => {
+    const persisted = tabs().filter((tab) => !tab.private);
+    const active = tabs().findIndex((tab) => tab.id === activeId());
     persist("surffish.session", {
-      tabs: tabs().map((tab) => ({
+      tabs: persisted.map((tab) => ({
         url: tab.url,
         page: tab.page,
         isPrivate: tab.private,
@@ -4401,7 +4667,7 @@ function App() {
       })),
       activeIndex: Math.max(
         0,
-        tabs().findIndex((tab) => tab.id === activeId()),
+        persisted.findIndex((tab) => tab.id === activeId()),
       ),
     });
   });
@@ -4438,11 +4704,34 @@ function App() {
   effect(() => {
     queueMicrotask(checkUpdates);
   });
+  // The overlays' entrance flip: hidden at mount, visible a frame later.
+  effect(() => {
+    const open =
+      paletteOpen() ||
+      overviewOpen() ||
+      certificateOpen() ||
+      settingsOpen() ||
+      glanceTarget() !== null;
+    if (!open) {
+      entranceFlip.set(0);
+      return;
+    }
+    entranceFlip.set(0);
+    const timer = setTimeout(() => entranceFlip.set(1), 24);
+    return () => clearTimeout(timer);
+  });
 
   return (
     <View
       macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}
-      style={{ flex: 1, backgroundColor: pal().frame }}
+      style={{
+        flex: 1,
+        backgroundColor: pal().frame,
+        // A sheen across the continuous frame: light from above, depth
+        // below — the vibrancy still shows through the translucent fill.
+        backgroundImage:
+          "linear-gradient(168deg, #ffffff0a, #ffffff02 34%, #00000000 55%, #00000014)",
+      }}
     >
       {/* One continuous top band: nav + omnibox + the right-side actions. */}
       <View
@@ -4473,6 +4762,7 @@ function App() {
         </View>
         <FrameButton
           glyph="‹"
+          icon="chevron.backward"
           label="Back"
           disabled={!activeTab()?.canGoBack}
           onPress={() => command("back")}
@@ -4480,6 +4770,7 @@ function App() {
         />
         <FrameButton
           glyph="›"
+          icon="chevron.forward"
           label="Forward"
           disabled={!activeTab()?.canGoForward}
           onPress={() => command("forward")}
@@ -4487,17 +4778,20 @@ function App() {
         />
         <FrameButton
           glyph={activeTab()?.loading ? "×" : "⟳"}
+          icon={activeTab()?.loading ? "xmark" : "arrow.clockwise"}
           label={activeTab()?.loading ? "Stop loading" : "Reload"}
           onPress={() => command(activeTab()?.loading ? "stop" : "reload")}
         />
         <FrameButton
           glyph="⌂"
+          icon="house"
           label="Home"
           onPress={() => navigateTo(homepage())}
         />
         {activeTab()?.page === "web" ? (
           <FrameButton
             glyph="📖"
+            icon="book"
             label={
               readerTabs()[activeId()]
                 ? "Turn off reader mode"
@@ -4510,6 +4804,7 @@ function App() {
         {activeTab()?.page === "web" ? (
           <FrameButton
             glyph="🔈"
+            icon="speaker.wave.2"
             label={
               speechTabs()[activeId()] ? "Stop reading aloud" : "Read aloud"
             }
@@ -4522,6 +4817,7 @@ function App() {
         {activeTab()?.page === "web" ? (
           <FrameButton
             glyph="📸"
+            icon="camera"
             label="Screenshot"
             onPress={() => command("screenshot")}
           />
@@ -4540,6 +4836,12 @@ function App() {
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
+            // Recessed: an inner shadow, and an accent glow while focused.
+            boxShadow: addressFocused()
+              ? `inset 0 1px 3px #00000026, 0 0 0 3px ${pal().rowSelected}`
+              : "inset 0 1px 3px #00000026",
+            transitionProperty: "colors",
+            transitionDuration: 140,
           }}
         >
           <Text style={{ fontSize: 16, color: pal().muted }}>⌕</Text>
@@ -4597,12 +4899,14 @@ function App() {
         </View>
         <FrameButton
           glyph={bookmarked() ? "★" : "☆"}
+          icon={bookmarked() ? "star.fill" : "star"}
           label={bookmarked() ? "Remove bookmark" : "Bookmark this tab"}
           selected={bookmarked()}
           onPress={toggleBookmark}
         />
         <FrameButton
           glyph="🛡"
+          icon="shield"
           testID="site-ad-shield"
           label={
             siteAdBlocked(activeTab()?.url ?? "")
@@ -4614,6 +4918,7 @@ function App() {
         />
         <FrameButton
           glyph={theme() === "dark" ? "◐" : "◑"}
+          icon="circle.lefthalf.filled"
           label={theme() === "dark" ? "Switch to light" : "Switch to dark"}
           onPress={() => {
             const next = theme() === "dark" ? "light" : "dark";
@@ -4623,6 +4928,7 @@ function App() {
         />
         <FrameButton
           glyph="❏"
+          icon="sidebar.right"
           testID="shelf-toggle"
           label="Toggle shelf"
           selected={shelfOpenSig()}
@@ -4638,6 +4944,7 @@ function App() {
         />
         <FrameButton
           glyph="⇋"
+          icon="rectangle.split.2x1"
           testID="split-toggle"
           label={splitActive() ? "Close split view" : "Open split view"}
           selected={splitActive()}
@@ -4645,6 +4952,7 @@ function App() {
         />
         <FrameButton
           glyph="⚙"
+          icon="gearshape"
           label="Settings"
           selected={settingsOpen()}
           onPress={() => settingsOpen.set(!settingsOpen())}
@@ -4808,10 +5116,7 @@ function App() {
             zIndex: 30,
             padding: 6,
             gap: 2,
-            borderRadius: 10,
-            backgroundColor: pal().panel,
-            borderWidth: 1,
-            borderColor: pal().hairline,
+            ...glassSurface(10),
           }}
         >
           <Each
@@ -4876,15 +5181,7 @@ function App() {
           <View
             accessibilityLabel="Close command palette"
             onPress={() => paletteOpen.set(false)}
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: pal().frame,
-              opacity: 0.6,
-            }}
+            style={{ ...scrimStyle() }}
           />
           <View
             style={{
@@ -4892,10 +5189,8 @@ function App() {
               marginHorizontal: 140,
               padding: 10,
               gap: 8,
-              borderRadius: 12,
-              backgroundColor: pal().panel,
-              borderWidth: 1,
-              borderColor: pal().hairline,
+              ...glassSurface(12),
+              ...entranceStyle(),
             }}
           >
             <Input
@@ -5013,11 +5308,13 @@ function App() {
           />
           <FrameButton
             glyph="‹"
+            icon="chevron.backward"
             label="Previous match"
             onPress={() => command("findStep", { delta: -1 })}
           />
           <FrameButton
             glyph="›"
+            icon="chevron.forward"
             label="Next match"
             onPress={() => command("findStep", { delta: 1 })}
           />
@@ -5028,6 +5325,7 @@ function App() {
           </Text>
           <FrameButton
             glyph="×"
+            icon="xmark"
             label="Close find"
             onPress={() => findOpen.set(false)}
           />
@@ -5050,11 +5348,13 @@ function App() {
           </Text>
           <FrameButton
             glyph="✓"
+            icon="checkmark"
             label="Allow"
             onPress={() => decidePermission(true)}
           />
           <FrameButton
             glyph="✕"
+            icon="xmark"
             label="Deny"
             onPress={() => decidePermission(false)}
           />
@@ -5076,15 +5376,7 @@ function App() {
           <View
             accessibilityLabel="Dismiss certificate"
             onPress={() => certificateOpen.set(false)}
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: pal().frame,
-              opacity: 0.6,
-            }}
+            style={{ ...scrimStyle() }}
           />
           <View
             style={{
@@ -5092,10 +5384,8 @@ function App() {
               marginHorizontal: 140,
               padding: 12,
               gap: 8,
-              borderRadius: 12,
-              backgroundColor: pal().panel,
-              borderWidth: 1,
-              borderColor: pal().hairline,
+              ...glassSurface(12),
+              ...entranceStyle(),
             }}
           >
             <View
@@ -5113,6 +5403,7 @@ function App() {
               <View style={{ flex: 1 }} />
               <FrameButton
                 glyph="×"
+                icon="xmark"
                 label="Close certificate"
                 onPress={() => certificateOpen.set(false)}
               />
@@ -5167,15 +5458,7 @@ function App() {
           <View
             accessibilityLabel="Dismiss overview"
             onPress={() => overviewOpen.set(false)}
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: pal().frame,
-              opacity: 0.6,
-            }}
+            style={{ ...scrimStyle() }}
           />
           <View
             style={{
@@ -5183,10 +5466,8 @@ function App() {
               marginHorizontal: 100,
               padding: 12,
               gap: 10,
-              borderRadius: 12,
-              backgroundColor: pal().panel,
-              borderWidth: 1,
-              borderColor: pal().hairline,
+              ...glassSurface(12),
+              ...entranceStyle(),
             }}
           >
             <View
@@ -5204,6 +5485,7 @@ function App() {
               <View style={{ flex: 1 }} />
               <FrameButton
                 glyph="×"
+                icon="xmark"
                 label="Close overview"
                 onPress={() => overviewOpen.set(false)}
               />
@@ -5352,7 +5634,12 @@ function App() {
             onSplitWith={splitWithTab}
             onPopOut={popOutTab}
           />
-          <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
+          <FrameButton
+            glyph="+"
+            icon="plus"
+            label="New tab"
+            onPress={() => addTabPage()}
+          />
         </View>
       )}
 
@@ -5362,6 +5649,10 @@ function App() {
           minHeight: 0,
           flexDirection: "row",
           paddingBottom: 8,
+          // The panels position against this row: unpinned they float
+          // above the page (the page never reflows on hover); pinned, the
+          // content column reserves their width.
+          position: "relative",
         }}
       >
         {vertical() && !settingsOpen() && (
@@ -5480,208 +5771,17 @@ function App() {
               </Scroll>
               <FrameButton
                 glyph="+"
+                icon="plus"
                 label="New tab"
                 onPress={() => addTabPage()}
               />
               <FrameButton
                 glyph={railPinned() ? "◫" : "▯"}
+                icon={railPinned() ? "pin.fill" : "pin"}
                 testID="rail-pin"
                 label={railPinned() ? "Unpin tab panel" : "Pin tab panel open"}
                 selected={railPinned()}
                 onPress={() => setRailPinned(!railPinned())}
-              />
-            </View>
-            {/* The panel pops out on hover and stays with the pin. */}
-            <View
-              testID="rail-panel"
-              accessibilityElementsHidden={!railOpen()}
-              disabled={!railOpen()}
-              style={{
-                position: "relative",
-                width: railOpen() ? railPanelWidth() : 0,
-                overflow: "hidden",
-                pointerEvents: railOpen() ? "auto" : "none",
-                transitionProperty: "all",
-                transitionDuration: 180,
-                transitionTimingFunction: "ease-out",
-              }}
-            >
-              <View
-                onMouseEnter={enterRail}
-                onMouseLeave={leaveRail}
-                style={{ width: railPanelWidth(), gap: 4, paddingRight: 24 }}
-              >
-                <View
-                  style={{
-                    height: 32,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingLeft: 7,
-                  }}
-                >
-                  <Text style={{ fontSize: 11, color: pal().muted }}>
-                    {`${activeSpaceName()} · TABS`}
-                  </Text>
-                  <FrameButton
-                    glyph="×"
-                    label="Close panel"
-                    onPress={collapseRail}
-                  />
-                </View>
-                <TabStrip
-                  tabsOf={visibleTabs}
-                  activeIdOf={activeId}
-                  orientation="vertical"
-                  onSelect={selectTab}
-                  onClose={closeTab}
-                  onDropTab={moveTab}
-                  onGroupColor={setTabGroupColor}
-                  onSplitWith={splitWithTab}
-                  onPopOut={popOutTab}
-                />
-                {railArchiveOpen() ? (
-                  <Scroll style={{ height: 150 }}>
-                    <View style={{ gap: 2, paddingBottom: 4 }}>
-                      <Text
-                        style={{
-                          fontSize: 10,
-                          color: pal().muted,
-                          marginBottom: 2,
-                        }}
-                      >
-                        ARCHIVED
-                      </Text>
-                      <Each of={archivedTabs()} key={(entry) => entry.url}>
-                        {(entry) => (
-                          <View
-                            role="button"
-                            accessibilityLabel={`Restore ${entry().title || entry().url}`}
-                            onPress={() => {
-                              railArchiveOpen.set(false);
-                              restoreArchived(entry().url);
-                            }}
-                            hoverStyle={{ backgroundColor: pal().rowHover }}
-                            style={{
-                              paddingVertical: 4,
-                              paddingHorizontal: 4,
-                              borderRadius: 6,
-                            }}
-                          >
-                            <Text
-                              style={{
-                                numberOfLines: 1,
-                                fontSize: 12,
-                                color: pal().ink,
-                              }}
-                            >
-                              {entry().title || entry().url}
-                            </Text>
-                          </View>
-                        )}
-                      </Each>
-                      {archivedTabs().length === 0 ? (
-                        <Text style={{ fontSize: 11, color: pal().muted }}>
-                          No archived tabs
-                        </Text>
-                      ) : null}
-                    </View>
-                  </Scroll>
-                ) : null}
-                <View style={{ height: 1, backgroundColor: pal().hairline }} />
-                <View style={{ flexDirection: "row", gap: 4 }}>
-                  <View
-                    role="button"
-                    testID="rail-space"
-                    accessibilityLabel={`Space ${activeSpaceName()}`}
-                    onPress={() =>
-                      void Menu.popup([
-                        ...spaces().map((space) => ({
-                          label:
-                            space.id === activeSpaceId()
-                              ? `${space.name} ✓`
-                              : space.name,
-                          onSelect: () => switchSpace(space.id),
-                        })),
-                        { label: "New space", onSelect: () => newSpace() },
-                      ])
-                    }
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 4,
-                      paddingHorizontal: 6,
-                      paddingVertical: 4,
-                      borderRadius: 6,
-                      backgroundColor: pal().field,
-                    }}
-                  >
-                    <Text style={{ fontSize: 11, color: pal().accent }}>◫</Text>
-                    <Text
-                      style={{
-                        numberOfLines: 1,
-                        fontSize: 11,
-                        color: pal().ink,
-                      }}
-                    >
-                      {activeSpaceName()}
-                    </Text>
-                  </View>
-                  <FrameButton
-                    compact
-                    glyph="🗃"
-                    testID="rail-archive-toggle"
-                    label={
-                      railArchiveOpen()
-                        ? "Hide archived tabs"
-                        : "Show archived tabs"
-                    }
-                    selected={railArchiveOpen()}
-                    onPress={() => railArchiveOpen.set(!railArchiveOpen())}
-                  />
-                  <View style={{ flex: 1 }} />
-                  <FrameButton
-                    compact
-                    glyph="⚙"
-                    testID="rail-settings"
-                    label="Settings"
-                    onPress={() => {
-                      collapseRail();
-                      settingsOpen.set(true);
-                    }}
-                  />
-                  <FrameButton
-                    compact
-                    glyph="⏻"
-                    testID="rail-quit"
-                    label="Quit Surffish"
-                    onPress={() => Menu.perform("quit")}
-                  />
-                </View>
-              </View>
-              {/* The right edge drags the panel's width. */}
-              <View
-                testID="rail-resize"
-                onMouseMove={(event) => {
-                  if (event.pressedButton === "left") {
-                    railResizeFrom(event.pagePosition.x);
-                  }
-                }}
-                onTouchMove={(event) => railResizeFrom(event.pageX)}
-                onMouseUp={() => {
-                  railResizeDrag = null;
-                }}
-                onTouchEnd={() => {
-                  railResizeDrag = null;
-                }}
-                style={{
-                  position: "absolute",
-                  right: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: 24,
-                }}
               />
             </View>
           </View>
@@ -5689,46 +5789,47 @@ function App() {
 
         {/* The rail sits flush with the window's left edge (Electron's
             `left: 0`); the content column keeps the card's gap whenever
-            the rail is away. */}
+            the rail is away. Pinned panels reserve their width — the page
+            reflows once, on purpose; hover-floated ones float above a
+            stable page instead. */}
         <View
           style={{
             flex: 1,
             minWidth: 0,
             flexDirection: "row",
-            paddingLeft: vertical() && !settingsOpen() ? 0 : 8,
+            position: "relative",
+            paddingLeft:
+              vertical() && !settingsOpen()
+                ? railPinned() && railOpen()
+                  ? railPanelWidth() + 8
+                  : 0
+                : 8,
+            paddingRight: shelfOpenSig() ? shelfWidth() + 8 : 0,
+            transitionProperty: "all",
+            transitionDuration: 180,
+            transitionTimingFunction: "ease-out",
           }}
         >
-          {settingsOpen() ? (
-            <SettingsPanel
-              onClose={() => settingsOpen.set(false)}
-              reloadTabs={reloadTabs}
-              extensionStatus={extensionStatus}
-              brambleState={brambleState}
-              loadBramble={loadBramble}
-              quickUnlockSetup={setupQuickUnlock}
-              quickUnlockUnlock={unlockBramble}
-              blocking={blocking}
-              setBlocking={setBlockingEnabled}
-              clearHistory={clearHistory}
-              setRetention={setRetention}
-              translatePage={translatePage}
-              toggleAdRule={toggleAdRule}
-              checkDefaultBrowser={checkDefaultBrowser}
-              makeDefaultBrowser={makeDefaultBrowser}
-              exportLibrary={exportLibrary}
-              importLibrary={importLibrary}
-            />
-          ) : (
-            /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
+          {/* The page host stays mounted whatever the frame does: Settings
+              overlays it, so forms, history, scroll and media survive
+              opening it. */}
+          <View
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: settingsOpen() ? "none" : "flex",
+            }}
+          >
             <View
               style={{
                 position: "relative",
                 flex: 1,
                 minWidth: 0,
                 overflow: "hidden",
-                borderRadius: 10,
-                backgroundColor: pal().card,
                 flexDirection: splitActive() ? "row" : "column",
+                // The page stays a glass card inset from the band: a hairline
+                // edge, a soft elevation, and the page's own pixels on top.
+                ...glassSurface(10),
               }}
             >
               <Each
@@ -5749,7 +5850,6 @@ function App() {
                           tab().id === activeId() || tab().id === splitWith()
                             ? "flex"
                             : "none",
-                        backgroundColor: pal().card,
                       }}
                     >
                       <Text style={{ fontSize: 12, color: pal().muted }}>
@@ -5786,6 +5886,11 @@ function App() {
                           tab().id === activeId() || tab().id === splitWith()
                             ? "flex"
                             : "none",
+                        // The page settles in: it eases up as its load
+                        // finishes instead of snapping from white.
+                        opacity: tab().loading ? 0.85 : 1,
+                        transitionProperty: "opacity",
+                        transitionDuration: 240,
                       }}
                     >
                       <TabWeb
@@ -5793,7 +5898,14 @@ function App() {
                           tabRefs.set(tab().id, node);
                         }}
                         testID={`page-${tab().id}`}
-                        initial={tab().initial}
+                        // A remount (a wake, a new-window request, a split)
+                        // reloads where the tab actually is, not where it
+                        // was created.
+                        initial={
+                          tab().page === "web"
+                            ? { ...tab().initial, url: tab().url }
+                            : tab().initial
+                        }
                         active={tab().id === activeId()}
                         onOpenTab={(event) => {
                           // With Glance on, a new-window request becomes a
@@ -5880,7 +5992,8 @@ function App() {
                             applyZoom(navigation.url);
                             applySiteBlocking(tab().id, navigation.url);
                           }
-                          if (tab().id === activeId())
+                          // Private browsing leaves no history entry.
+                          if (tab().id === activeId() && !tab().private)
                             recordHistory(navigation.url, navigation.title);
                         }}
                         style={{ flex: 1 }}
@@ -5898,7 +6011,6 @@ function App() {
                             justifyContent: "center",
                             gap: 10,
                             padding: 24,
-                            backgroundColor: pal().card,
                           }}
                         >
                           <Text
@@ -5922,11 +6034,13 @@ function App() {
                           <View style={{ flexDirection: "row", gap: 8 }}>
                             <FrameButton
                               glyph="⟳"
+                              icon="arrow.clockwise"
                               label="Retry"
                               onPress={() => retryTab(tab().id)}
                             />
                             <FrameButton
                               glyph="⌂"
+                              icon="house"
                               label="Go home"
                               onPress={() => retryTab(tab().id, HOME)}
                             />
@@ -5948,8 +6062,12 @@ function App() {
                     right: 0,
                     bottom: 0,
                     backgroundColor: pal().frame,
+                    backdropFilter: "blur(14px)",
                     justifyContent: "center",
                     padding: 24,
+                    opacity: entranceFlip() ? 1 : 0,
+                    transitionProperty: "opacity",
+                    transitionDuration: 160,
                   }}
                   onPress={() => glanceTarget.set(null)}
                 >
@@ -5957,11 +6075,11 @@ function App() {
                     testID="glance-card"
                     style={{
                       flex: 1,
-                      borderRadius: 12,
                       overflow: "hidden",
-                      backgroundColor: pal().card,
                       gap: 6,
                       padding: 8,
+                      ...glassSurface(12),
+                      ...entranceStyle(),
                     }}
                     onPress={() => undefined}
                   >
@@ -5985,11 +6103,13 @@ function App() {
                       </Text>
                       <FrameButton
                         glyph="⧉"
+                        icon="rectangle.badge.plus"
                         label="Open as tab"
                         onPress={promoteGlance}
                       />
                       <FrameButton
                         glyph="×"
+                        icon="xmark"
                         label="Close glance"
                         onPress={() => glanceTarget.set(null)}
                       />
@@ -6018,18 +6138,57 @@ function App() {
                 </View>
               ) : null}
             </View>
-          )}
+          </View>
+          {settingsOpen() ? (
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                position: "relative",
+                // Above the rail/shelf panels (zIndex 30): Settings covers
+                // the frame's floats, like the palette and the overview.
+                zIndex: 40,
+                ...entranceStyle(),
+              }}
+            >
+              <SettingsPanel
+                onClose={() => settingsOpen.set(false)}
+                reloadTabs={reloadTabs}
+                extensionStatus={extensionStatus}
+                brambleState={brambleState}
+                loadBramble={loadBramble}
+                quickUnlockSetup={setupQuickUnlock}
+                quickUnlockUnlock={unlockBramble}
+                blocking={blocking}
+                setBlocking={setBlockingEnabled}
+                clearHistory={clearHistory}
+                setRetention={setRetention}
+                translatePage={translatePage}
+                toggleAdRule={toggleAdRule}
+                checkDefaultBrowser={checkDefaultBrowser}
+                makeDefaultBrowser={makeDefaultBrowser}
+                exportLibrary={exportLibrary}
+                importLibrary={importLibrary}
+              />
+            </View>
+          ) : null}
 
-          {/* The right shelf: extensions / notes / library. Pops out on hover. */}
+          {/* The right shelf: extensions / notes / library. It floats above
+              the page on hover; the pin reserves its width. */}
           <View
             testID="shelf-panel"
             accessibilityElementsHidden={!shelfOpen()}
             disabled={!shelfOpen()}
             onMouseLeave={leaveShelf}
             style={{
-              position: "relative",
+              position: "absolute",
+              right: 0,
+              top: 0,
+              bottom: 0,
               width: shelfOpen() ? shelfWidth() + 8 : 0,
               overflow: "hidden",
+              zIndex: 30,
+              opacity: shelfOpen() ? 1 : 0,
               pointerEvents: shelfOpen() ? "auto" : "none",
               transitionProperty: "all",
               transitionDuration: 180,
@@ -6044,8 +6203,7 @@ function App() {
                 marginLeft: 8,
                 padding: 10,
                 gap: 10,
-                borderRadius: 10,
-                backgroundColor: pal().panel,
+                ...glassSurface(10),
               }}
             >
               <View
@@ -6091,6 +6249,7 @@ function App() {
                 <FrameButton
                   compact
                   glyph="×"
+                  icon="xmark"
                   label="Close shelf"
                   onPress={() => {
                     shelfOpenSig.set(false);
@@ -6154,6 +6313,7 @@ function App() {
                       />
                       <FrameButton
                         glyph="↑"
+                        icon="arrow.up"
                         label="Send AI message"
                         onPress={sendAiMessage}
                       />
@@ -6191,6 +6351,7 @@ function App() {
                       <FrameButton
                         compact
                         glyph="+"
+                        icon="plus"
                         testID="new-bookmark-folder"
                         label="New bookmark folder"
                         onPress={newBookmarkFolder}
@@ -6270,6 +6431,7 @@ function App() {
                                 <FrameButton
                                   compact
                                   glyph={entry().pinned ? "★" : "☆"}
+                                  icon={entry().pinned ? "star.fill" : "star"}
                                   label={`Pin ${entry().title}`}
                                   selected={entry().pinned}
                                   onPress={() => togglePin(entry().url)}
@@ -6277,6 +6439,7 @@ function App() {
                                 <FrameButton
                                   compact
                                   glyph="×"
+                                  icon="xmark"
                                   label={`Remove ${entry().title}`}
                                   onPress={() => removeBookmark(entry().url)}
                                 />
@@ -6346,6 +6509,7 @@ function App() {
                     </Each>
                     <FrameButton
                       glyph="⌫"
+                      icon="delete.left"
                       label="Clear history"
                       onPress={clearHistory}
                     />
@@ -6402,6 +6566,7 @@ function App() {
                             <FrameButton
                               compact
                               glyph="×"
+                              icon="xmark"
                               testID={`cancel-download-${item().id}`}
                               label={`Cancel ${item().name}`}
                               onPress={() => cancelDownload(item())}
@@ -6411,6 +6576,7 @@ function App() {
                             <FrameButton
                               compact
                               glyph="↩"
+                              icon="arrow.uturn.backward"
                               label={`Reveal ${item().name}`}
                               onPress={() => revealDownload(item())}
                             />
@@ -6467,12 +6633,14 @@ function App() {
                           <FrameButton
                             compact
                             glyph={entry().read ? "●" : "○"}
+                            icon={entry().read ? "circle.fill" : "circle"}
                             label={`Mark ${entry().read ? "unread" : "read"}`}
                             onPress={() => toggleReadingRead(entry().url)}
                           />
                           <FrameButton
                             compact
                             glyph="×"
+                            icon="xmark"
                             label={`Remove ${entry().title}`}
                             onPress={() => removeReading(entry().url)}
                           />
@@ -6504,6 +6672,7 @@ function App() {
                       <FrameButton
                         compact
                         glyph="＋"
+                        icon="plus"
                         testID="feed-add"
                         label="Add feed"
                         onPress={() => addFeed(feedDraft())}
@@ -6532,12 +6701,14 @@ function App() {
                             <FrameButton
                               compact
                               glyph="⟳"
+                              icon="arrow.clockwise"
                               label={`Refresh ${feed().title || feed().url}`}
                               onPress={() => refreshFeed(feed().url)}
                             />
                             <FrameButton
                               compact
                               glyph="×"
+                              icon="xmark"
                               label={`Remove ${feed().title || feed().url}`}
                               onPress={() => removeFeed(feed().url)}
                             />
@@ -6747,6 +6918,216 @@ function App() {
               style={{
                 position: "absolute",
                 left: 0,
+                top: 0,
+                bottom: 0,
+                width: 24,
+              }}
+            />
+          </View>
+          {/* The panel floats above the page on hover (the page never
+              reflows) and the pin turns that float into reserved width. */}
+          <View
+            testID="rail-panel"
+            accessibilityElementsHidden={!railOpen()}
+            disabled={!railOpen()}
+            style={{
+              position: "absolute",
+              left: 52,
+              top: 0,
+              bottom: 0,
+              width: railOpen() ? railPanelWidth() : 0,
+              overflow: "hidden",
+              zIndex: 30,
+              opacity: railOpen() ? 1 : 0,
+              pointerEvents: railOpen() ? "auto" : "none",
+              transitionProperty: "all",
+              transitionDuration: 180,
+              transitionTimingFunction: "ease-out",
+            }}
+          >
+            <View
+              onMouseEnter={enterRail}
+              onMouseLeave={leaveRail}
+              style={{
+                width: railPanelWidth(),
+                gap: 4,
+                paddingRight: 24,
+                // Flush with the window's left edge: a full-bleed glass
+                // material, no corners, no elevation.
+                ...glassSurface(0, false),
+              }}
+            >
+              <View
+                style={{
+                  height: 32,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingLeft: 7,
+                }}
+              >
+                <Text style={{ fontSize: 11, color: pal().muted }}>
+                  {`${activeSpaceName()} · TABS`}
+                </Text>
+                <FrameButton
+                  glyph="×"
+                  icon="xmark"
+                  label="Close panel"
+                  onPress={collapseRail}
+                />
+              </View>
+              <TabStrip
+                tabsOf={visibleTabs}
+                activeIdOf={activeId}
+                orientation="vertical"
+                onSelect={selectTab}
+                onClose={closeTab}
+                onDropTab={moveTab}
+                onGroupColor={setTabGroupColor}
+                onSplitWith={splitWithTab}
+                onPopOut={popOutTab}
+              />
+              {railArchiveOpen() ? (
+                <Scroll style={{ height: 150 }}>
+                  <View style={{ gap: 2, paddingBottom: 4 }}>
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        color: pal().muted,
+                        marginBottom: 2,
+                      }}
+                    >
+                      ARCHIVED
+                    </Text>
+                    <Each of={archivedTabs()} key={(entry) => entry.url}>
+                      {(entry) => (
+                        <View
+                          role="button"
+                          accessibilityLabel={`Restore ${entry().title || entry().url}`}
+                          onPress={() => {
+                            railArchiveOpen.set(false);
+                            restoreArchived(entry().url);
+                          }}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{
+                            paddingVertical: 4,
+                            paddingHorizontal: 4,
+                            borderRadius: 6,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              numberOfLines: 1,
+                              fontSize: 12,
+                              color: pal().ink,
+                            }}
+                          >
+                            {entry().title || entry().url}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                    {archivedTabs().length === 0 ? (
+                      <Text style={{ fontSize: 11, color: pal().muted }}>
+                        No archived tabs
+                      </Text>
+                    ) : null}
+                  </View>
+                </Scroll>
+              ) : null}
+              <View style={{ height: 1, backgroundColor: pal().hairline }} />
+              <View style={{ flexDirection: "row", gap: 4 }}>
+                <View
+                  role="button"
+                  testID="rail-space"
+                  accessibilityLabel={`Space ${activeSpaceName()}`}
+                  onPress={() =>
+                    void Menu.popup([
+                      ...spaces().map((space) => ({
+                        label:
+                          space.id === activeSpaceId()
+                            ? `${space.name} ✓`
+                            : space.name,
+                        onSelect: () => switchSpace(space.id),
+                      })),
+                      { label: "New space", onSelect: () => newSpace() },
+                    ])
+                  }
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 6,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    backgroundColor: pal().field,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: pal().accent }}>◫</Text>
+                  <Text
+                    style={{
+                      numberOfLines: 1,
+                      fontSize: 11,
+                      color: pal().ink,
+                    }}
+                  >
+                    {activeSpaceName()}
+                  </Text>
+                </View>
+                <FrameButton
+                  compact
+                  glyph="🗃"
+                  icon="archivebox"
+                  testID="rail-archive-toggle"
+                  label={
+                    railArchiveOpen()
+                      ? "Hide archived tabs"
+                      : "Show archived tabs"
+                  }
+                  selected={railArchiveOpen()}
+                  onPress={() => railArchiveOpen.set(!railArchiveOpen())}
+                />
+                <View style={{ flex: 1 }} />
+                <FrameButton
+                  compact
+                  glyph="⚙"
+                  icon="gearshape"
+                  testID="rail-settings"
+                  label="Settings"
+                  onPress={() => {
+                    collapseRail();
+                    settingsOpen.set(true);
+                  }}
+                />
+                <FrameButton
+                  compact
+                  glyph="⏻"
+                  icon="power"
+                  testID="rail-quit"
+                  label="Quit Surffish"
+                  onPress={() => Menu.perform("quit")}
+                />
+              </View>
+            </View>
+            {/* The right edge drags the panel's width. */}
+            <View
+              testID="rail-resize"
+              onMouseMove={(event) => {
+                if (event.pressedButton === "left") {
+                  railResizeFrom(event.pagePosition.x);
+                }
+              }}
+              onTouchMove={(event) => railResizeFrom(event.pageX)}
+              onMouseUp={() => {
+                railResizeDrag = null;
+              }}
+              onTouchEnd={() => {
+                railResizeDrag = null;
+              }}
+              style={{
+                position: "absolute",
+                right: 0,
                 top: 0,
                 bottom: 0,
                 width: 24,

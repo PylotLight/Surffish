@@ -10,11 +10,11 @@ use block2::{DynBlock, RcBlock};
 use nsh_platform_macos::{
     ComponentContext,
     objc2::{
-        DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+        ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
         rc::Retained,
         runtime::{AnyObject, NSObject, ProtocolObject},
     },
-    objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSPopover, NSPopoverBehavior},
+    objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSPopover, NSPopoverBehavior, NSView},
     objc2_foundation::{
         NSArray, NSDate, NSDictionary, NSError, NSLocalizedDescriptionKey, NSObjectProtocol,
         NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSTimer, NSURL,
@@ -86,6 +86,14 @@ pub fn acknowledge_open(request: u64, tab: &BrowserTab) {
         Some(ProtocolObject::from_ref(tab)),
         ptr::null_mut(),
     );
+}
+
+pub fn next_request() -> u64 {
+    NEXT_REQUEST.with(|next| {
+        let id = next.get();
+        next.set(id + 1);
+        id
+    })
 }
 
 pub fn tab_navigated(web_view: &WKWebView) {
@@ -162,6 +170,98 @@ fn close_popup() {
     if let Some(popover) = popup {
         popover.close();
     }
+}
+
+fn find_web_view(view: &NSView) -> Option<Retained<WKWebView>> {
+    if view.isKindOfClass(WKWebView::class()) {
+        // SAFETY: isKindOfClass checked the dynamic type.
+        return Some(unsafe { (&*(view as *const NSView as *const WKWebView)).retain() });
+    }
+    view.subviews().iter().find_map(|child| find_web_view(&child))
+}
+
+async fn popup_script(script: String) -> Result<Option<String>, String> {
+    let receiver = nsh_core::prelude::run_on_main_thread(move || {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let view = POPUP.with(|popup| {
+            popup.borrow().as_ref().filter(|popup| popup.isShown())
+                .and_then(|popup| popup.contentViewController())
+                .and_then(|controller| find_web_view(&controller.view()))
+        });
+        if let Some(view) = view {
+            let sender = RefCell::new(Some(sender));
+            let block: RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+                if let Some(sender) = sender.borrow_mut().take() {
+                    let answer = if !error.is_null() { None } else { Some(super::js_string(value)) };
+                    let _ = sender.send(answer);
+                }
+            });
+            unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), Some(&block)) };
+        } else {
+            let _ = sender.send(None);
+        }
+        receiver
+    }).await.map_err(|error| error.to_string())?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), receiver).await
+        .map_err(|_| "Bramble popup evaluation timed out".to_owned())?
+        .map_err(|_| "Bramble popup evaluation was cancelled".to_owned())
+}
+
+pub async fn bramble_fill(secret: String) -> Result<String, String> {
+    let secret = serde_json::to_string(&secret).map_err(|error| error.to_string())?;
+    let script = format!(r#"JSON.stringify((() => {{
+      const secret = {secret};
+      const input = Array.from(document.querySelectorAll('input[name="masterPassword"]')).find(e => e.isConnected && e.form);
+      if (!input || input.disabled || input.readOnly) return {{filled:false}};
+      const form = input.form;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, secret);
+      input.dispatchEvent(new Event('input', {{bubbles:true}}));
+      input.dispatchEvent(new Event('change', {{bubbles:true}}));
+      const submit = form.querySelector('button[type="submit"], input[type="submit"]');
+      if (submit && submit.disabled) return {{filled:false}};
+      if (form.requestSubmit) form.requestSubmit(submit || undefined); else form.submit();
+      return {{filled:true}};
+    }})())"#);
+    for attempt in 0..11 {
+        if let Some(result) = popup_script(script.clone()).await? {
+            if serde_json::from_str::<serde_json::Value>(&result).ok()
+                .and_then(|value| value.get("filled").and_then(|v| v.as_bool())) == Some(true) {
+                return Ok(result);
+            }
+        }
+        if attempt < 10 { tokio::time::sleep(std::time::Duration::from_millis(150)).await; }
+    }
+    Ok("{\"filled\":false}".to_owned())
+}
+
+pub async fn bramble_capture() -> Result<String, String> {
+    let script = r#"JSON.stringify((() => {
+      const state = globalThis.__surffishQuickUnlockCapture || (globalThis.__surffishQuickUnlockCapture = {value:null, active:false, installed:false});
+      state.active = true;
+      if (!state.installed) {
+        state.installed = true;
+        document.addEventListener('submit', event => {
+          if (!state.active) return;
+          const form = event.target;
+          if (!form || typeof form.querySelectorAll !== 'function') return;
+          const fields = form.querySelectorAll('input[type="password"], input[name="masterPassword"]');
+          if (fields.length !== 1 || fields[0].name !== 'masterPassword') return;
+          const value = fields[0].value;
+          if (typeof value === 'string' && value) state.value = value;
+        }, true);
+      }
+      return true;
+    })())"#;
+    Ok(popup_script(script.to_owned()).await?.unwrap_or_else(|| "false".to_owned()))
+}
+
+pub async fn bramble_captured() -> Result<String, String> {
+    let script = r#"JSON.stringify((() => {
+      const state = globalThis.__surffishQuickUnlockCapture;
+      if (!state || typeof state.value !== 'string') return null;
+      const value = state.value; state.value = null; return value;
+    })())"#;
+    Ok(popup_script(script.to_owned()).await?.unwrap_or_else(|| "null".to_owned()))
 }
 
 pub(super) struct TabState {
@@ -284,11 +384,7 @@ fn request_tab(
         }
     }
     close_popup();
-    let request = NEXT_REQUEST.with(|next| {
-        let id = next.get();
-        next.set(id + 1);
-        id
-    });
+    let request = next_request();
     OPEN_REQUESTS.with(|requests| requests.borrow_mut().insert(request, completion));
     let timeout: RcBlock<dyn Fn(NonNull<NSTimer>)> = RcBlock::new(move |_| {
         let error = extension_error("The frame did not open the requested tab");

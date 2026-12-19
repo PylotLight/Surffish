@@ -19,6 +19,9 @@ clean pop-out motion.
 
 - ✅ Hidden title bar + native window controls on a draggable toolbar band
 - ✅ Vibrancy/backdrop material on the frame (`macos` backdrop, "sidebar")
+- ✅ **Material system** — glass surfaces (glassEffect with blur fallback),
+  gradients, inset highlights and elevation shadows across floating frame
+  surfaces; SF Symbol icons via a native component
 - ✅ **Slim seamless top band** — toolbar, tab strip, rail and shelf draw
   no surfaces of their own over one shared frame ground (Electron's
   "no seam in any state"); the load bar is a flush hairline, the rail
@@ -137,7 +140,7 @@ A settings surface with section navigation and search (Electron has
 - ✅ Translate — a page translation flow: Google Translate's page URL
   (auto-source, persisted target language) sent through the current tab;
   a Settings → General row picks the language and translates, and the
-  command palette offers it too
+  command palette offers it too; it does not translate the DOM in place
 - ◐ PDF — WebKit's built-in viewer renders PDFs in the tab (a `.pdf`
   link opens there); the bundled pdf.js editor's annotation, forms and
   signature layers are a Chromium-side mechanism (⊘)
@@ -154,19 +157,25 @@ A settings surface with section navigation and search (Electron has
   watched set persists); the feeds reader is in too: the shelf's feeds
   segment adds RSS/Atom URLs (fetched with the app's `fetch`, a tiny
   parser pulls titles, links and dates), lists their items with
-  read state, opens an item in a tab, and the feed list persists
-- ✅ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
+  read state, opens an item in a tab, and the feed list persists. The reader
+  has no unread counts, per-feed intervals or new-item notifications;
+  watchers only compare mounted pages, without scheduling or meaningful diffs
+- ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
   marker in the strip, persisted in the session; Spaces are in (separate
   tab sets: the palette's New space / Go to Space N, ⌘1…⌘9, the strips
   showing the active space's tabs, a space switcher in the rail panel's
-  footer, spaces persisted)
-- ✅ Split view — a toolbar/menu/palette toggle shows the active tab
+  footer, spaces persisted). The switcher UI, per-space selection persistence
+  and collapsed-rail visibility remain partial
+- ◐ Split view — a toolbar/menu/palette toggle shows the active tab
   beside a partner tab (right-click a tab → "Split with this tab"
-  re-partners); the page area lays the two panes side by side
+  re-partners); the page area lays the two panes side by side using partner
+  IDs, without explicit pane, ratio or focus management
 - ✅ Glance (floating preview sheet) — with the setting on (default), a
   new-window link request opens in a floating sheet over the page
   instead of a new tab: the backdrop or Esc closes it, its button
-  promotes the sheet's page to a real tab; Settings → General toggles it
+  promotes the sheet's page to a real tab; Settings → General toggles it.
+  Extension openTab events are wired; website target=_blank popups are
+  being added through WKUIDelegate
 - ✅ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
   the overview shows an ARCHIVED section to restore it
 - ✅ Mini windows — a tab pops out (tab right-click, View menu or the
@@ -182,7 +191,8 @@ A settings surface with section navigation and search (Electron has
   sleep (idle tabs unload)
 - ✅ Memory saver / tab sleep — Settings → General's "Sleep tabs"
   unloads idle tabs' pages after 5/15/30/60 minutes (off by default); a
-  slept tab shows a placeholder and wakes — reloading — when selected
+  slept tab shows a placeholder and wakes — reloading — when selected;
+  there are no state snapshots
 - ✅ Weather + world clock on New Tab (Open-Meteo current conditions for
   a persisted preset city with city chips; a London/New York/Tokyo clock
   row via `Intl`; both degrade gracefully offline)
