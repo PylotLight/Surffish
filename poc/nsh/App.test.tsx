@@ -128,6 +128,19 @@ test("settings open and the SSH proxy validates its port", async () => {
   await app.type("label:SOCKS port", "65536");
   await app.press("label:Start SSH proxy");
   expect(app.texts()).toContain("Enter a port between 1 and 65535");
+
+  // Settings search filters rows; Privacy manages retention.
+  await app.type("id:settings-search", "theme");
+  expect(app.texts()).toContain("Theme");
+  expect(app.texts()).not.toContain("Search engine");
+  await app.clear("id:settings-search");
+  await app.type("id:settings-search", "ssh");
+  expect(app.texts()).toContain("SSH proxy");
+  expect(app.texts()).not.toContain("Theme");
+  await app.clear("id:settings-search");
+  expect(app.texts()).toContain("History retention");
+  await app.press("label:Retention 30d");
+  await app.press("label:Clear history now");
 });
 
 test("the star bookmarks the active tab and the theme toggles", async () => {

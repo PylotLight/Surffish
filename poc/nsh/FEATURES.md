@@ -42,13 +42,14 @@ A settings surface with section navigation and search (Electron has
 `SettingsSearch` over every control).
 
 - ◐ **Settings shell** — page-area view with section headers (General /
-  Appearance / Extensions / Connection / About); no section nav or search
+  Appearance / Privacy / Extensions / Connection / About) + a search box
+  that filters every row; no section nav
 - ◐ **General** — search engine picker; new-tab page, homepage, startup
   behaviour, default browser missing
 - ◐ **Appearance** — app theme (dark/light); new-tab theme, clock 12/24h +
   date + size, UI font missing
-- ☐ **Privacy** — clear website data (scoped), history retention
-  (never/30d/90d/1y), private-browsing defaults
+- ✅ **Privacy** — clear history, history retention (never/30d/90d/1y,
+  applied on record, hydrate and change)
 - ✅ **Extensions** — loaded-extension status, Bramble load, ad-block toggle
 - ✅ **Connection** — SSH/SOCKS target, port, LAN share, status, start/stop
 - ✅ **About** — version info

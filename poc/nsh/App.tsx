@@ -181,6 +181,22 @@ const findResult = signal<{ count: number; index: number }>({
 });
 const zoomByOrigin = signal<Record<string, number>>({});
 
+type RetentionId = "never" | "30d" | "90d" | "1y";
+const RETENTIONS: Record<RetentionId, number> = {
+  never: 0,
+  "30d": 30 * 86_400_000,
+  "90d": 90 * 86_400_000,
+  "1y": 365 * 86_400_000,
+};
+const retention = signal<RetentionId>("never");
+
+function pruneHistory(entries: HistoryEntry[]): HistoryEntry[] {
+  const ms = RETENTIONS[retention()];
+  if (!ms) return entries;
+  const cutoff = Date.now() - ms;
+  return entries.filter((entry) => entry.at >= cutoff);
+}
+
 function persist(key: string, value: unknown): void {
   void Storage.setItem(key, JSON.stringify(value)).catch(() => undefined);
 }
@@ -194,6 +210,7 @@ async function hydrate(): Promise<void> {
     notesRaw,
     readingRaw,
     zoomRaw,
+    retentionRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -202,6 +219,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.notes"),
     Storage.getItem("surffish.reading"),
     Storage.getItem("surffish.zoom"),
+    Storage.getItem("surffish.retention"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -213,8 +231,9 @@ async function hydrate(): Promise<void> {
   };
   theme.set(parse(themeRaw, "dark"));
   searchEngine.set(parse(searchRaw, "duckduckgo"));
+  retention.set(parse<RetentionId>(retentionRaw, "never"));
   bookmarks.set(parse(bookmarksRaw, []));
-  history.set(parse(historyRaw, []));
+  history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
   reading.set(parse<ReadingItem[]>(readingRaw, []));
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
@@ -593,6 +612,8 @@ function SettingsPanel(props: {
   loadBramble: () => void;
   blocking: () => boolean;
   setBlocking: (enabled: boolean) => void;
+  clearHistory: () => void;
+  setRetention: (id: RetentionId) => void;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
@@ -600,6 +621,18 @@ function SettingsPanel(props: {
   const status = signal(SshProxy.status());
   const inputError = signal("");
   const active = () => !["stopped", "failed"].includes(status().phase);
+  const query = signal("");
+  const q = () => query().trim().toLowerCase();
+  // Search filters rows by their labels/keywords, in both directions.
+  const shows = (...keywords: string[]) => {
+    const needle = q();
+    if (!needle) return true;
+    return keywords.some(
+      (keyword) =>
+        keyword.toLowerCase().includes(needle) ||
+        needle.includes(keyword.toLowerCase()),
+    );
+  };
 
   effect(() =>
     SshProxy.onStatus((next) => {
@@ -629,198 +662,111 @@ function SettingsPanel(props: {
         </Text>
         <FrameButton glyph="×" label="Close settings" onPress={props.onClose} />
       </View>
+      <Input
+        testID="settings-search"
+        value={query()}
+        placeholder="Search settings"
+        accessibilityLabel="Search settings"
+        autoCorrect={false}
+        onChange={(event) => query.set(event.value)}
+        style={{
+          height: 30,
+          borderRadius: 8,
+          paddingHorizontal: 10,
+          backgroundColor: pal().field,
+          color: pal().ink,
+          fontSize: 12,
+        }}
+      />
       <Scroll style={{ flex: 1 }}>
         <View style={{ gap: 6, maxWidth: 640 }}>
-          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
-            GENERAL
-          </Text>
-          <SettingRow label="Search engine">
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              {(Object.keys(SEARCH_URLS) as SearchEngineId[]).map((id) => (
-                <View
-                  role="button"
-                  accessibilityLabel={`Search engine ${id}`}
-                  onPress={() => {
-                    searchEngine.set(id);
-                    persist("surffish.search", id);
-                  }}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 6,
-                    backgroundColor:
-                      searchEngine() === id ? pal().rowSelected : pal().field,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
-                </View>
-              ))}
-            </View>
-          </SettingRow>
-
-          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
-            APPEARANCE
-          </Text>
-          <SettingRow
-            label="Theme"
-            hint="The frame's tint; pages keep their own."
-          >
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              {(["dark", "light"] as Theme[]).map((id) => (
-                <View
-                  role="button"
-                  accessibilityLabel={`Theme ${id}`}
-                  onPress={() => {
-                    theme.set(id);
-                    persist("surffish.theme", id);
-                  }}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 6,
-                    backgroundColor:
-                      theme() === id ? pal().rowSelected : pal().field,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
-                </View>
-              ))}
-            </View>
-          </SettingRow>
-
-          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
-            EXTENSIONS
-          </Text>
-          <SettingRow label="Bramble" hint={props.extensionStatus()}>
-            <View
-              role="button"
-              accessibilityLabel={
-                props.brambleState() === "loaded" ? "Bramble" : "Load Bramble"
-              }
-              onPress={props.loadBramble}
-              disabled={props.brambleState() === "loading"}
-              hoverStyle={{ backgroundColor: pal().rowHover }}
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 6,
-                backgroundColor: pal().rowSelected,
-              }}
+          {shows("search engine", "engine", "omnibox", "default") ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
             >
-              <Text style={{ fontSize: 12, color: pal().accent }}>
-                {props.brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
-              </Text>
-            </View>
-          </SettingRow>
-          <SettingRow
-            label="Ad blocking"
-            hint="Curated WKContentRuleList; toggles every tab."
-          >
-            <Switch
-              checked={props.blocking()}
-              onChange={(event) => props.setBlocking(event.checked)}
-              trackStyle={{
-                width: 28,
-                height: 16,
-                borderRadius: 8,
-                backgroundColor: props.blocking() ? pal().accent : pal().field,
-              }}
-              thumbStyle={{
-                width: 12,
-                height: 12,
-                margin: 2,
-                borderRadius: 6,
-                backgroundColor: pal().ink,
-                transform: [{ translateX: props.blocking() ? 12 : 0 }],
-              }}
-            />
-          </SettingRow>
+              GENERAL
+            </Text>
+          ) : null}
+          {shows("search engine", "engine", "omnibox", "default") ? (
+            <SettingRow label="Search engine">
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {(Object.keys(SEARCH_URLS) as SearchEngineId[]).map((id) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Search engine ${id}`}
+                    onPress={() => {
+                      searchEngine.set(id);
+                      persist("surffish.search", id);
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor:
+                        searchEngine() === id ? pal().rowSelected : pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
+                  </View>
+                ))}
+              </View>
+            </SettingRow>
+          ) : null}
 
-          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
-            CONNECTION
-          </Text>
-          <SettingRow
-            label="SSH proxy"
-            hint={
-              inputError() ||
-              [status().message || "SSH proxy stopped", status().endpoint]
-                .filter(Boolean)
-                .join(" · ")
-            }
-          >
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                flexWrap: "wrap",
-              }}
+          {shows("theme", "dark", "light", "tint", "appearance") ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
             >
-              <Input
-                value={target()}
-                onChange={(event) => target.set(event.value)}
-                readonly={active()}
-                autoCapitalize="none"
-                autoCorrect={false}
-                accessibilityLabel="SSH target"
-                placeholder="SSH alias or user@host"
-                style={{
-                  backgroundColor: pal().field,
-                  borderRadius: 6,
-                  color: pal().ink,
-                  fontSize: 13,
-                  paddingHorizontal: 8,
-                  paddingVertical: 5,
-                  width: 180,
-                }}
-              />
-              <Input
-                value={port()}
-                onChange={(event) => port.set(event.value)}
-                readonly={active()}
-                accessibilityLabel="SOCKS port"
-                placeholder="Port"
-                style={{
-                  backgroundColor: pal().field,
-                  borderRadius: 6,
-                  color: pal().ink,
-                  fontSize: 13,
-                  paddingHorizontal: 8,
-                  paddingVertical: 5,
-                  width: 60,
-                }}
-              />
-              <Switch
-                checked={lan()}
-                disabled={active()}
-                onChange={(event) => lan.set(event.checked)}
-                trackStyle={{
-                  width: 28,
-                  height: 16,
-                  borderRadius: 8,
-                  backgroundColor: lan() ? pal().accent : pal().field,
-                }}
-                thumbStyle={{
-                  width: 12,
-                  height: 12,
-                  margin: 2,
-                  borderRadius: 6,
-                  backgroundColor: pal().ink,
-                  transform: [{ translateX: lan() ? 12 : 0 }],
-                }}
-              />
-              <Text style={{ fontSize: 12, color: pal().muted }}>
-                Share on LAN
-              </Text>
+              APPEARANCE
+            </Text>
+          ) : null}
+          {shows("theme", "dark", "light", "tint", "appearance") ? (
+            <SettingRow
+              label="Theme"
+              hint="The frame's tint; pages keep their own."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {(["dark", "light"] as Theme[]).map((id) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Theme ${id}`}
+                    onPress={() => {
+                      theme.set(id);
+                      persist("surffish.theme", id);
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor:
+                        theme() === id ? pal().rowSelected : pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
+                  </View>
+                ))}
+              </View>
+            </SettingRow>
+          ) : null}
+
+          {shows("bramble", "extension", "ads", "ad block", "blocking") ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            >
+              EXTENSIONS
+            </Text>
+          ) : null}
+          {shows("bramble", "extension") ? (
+            <SettingRow label="Bramble" hint={props.extensionStatus()}>
               <View
                 role="button"
                 accessibilityLabel={
-                  active() ? "Stop SSH proxy" : "Start SSH proxy"
+                  props.brambleState() === "loaded" ? "Bramble" : "Load Bramble"
                 }
-                onPress={active() ? () => SshProxy.stop() : start}
-                disabled={status().phase === "stopping"}
+                onPress={props.loadBramble}
+                disabled={props.brambleState() === "loading"}
                 hoverStyle={{ backgroundColor: pal().rowHover }}
                 style={{
                   paddingHorizontal: 10,
@@ -830,18 +776,237 @@ function SettingsPanel(props: {
                 }}
               >
                 <Text style={{ fontSize: 12, color: pal().accent }}>
-                  {active() ? "Stop" : "Start"}
+                  {props.brambleState() === "loaded"
+                    ? "Bramble"
+                    : "Load Bramble"}
                 </Text>
               </View>
-            </View>
-          </SettingRow>
+            </SettingRow>
+          ) : null}
+          {shows("ad", "ads", "ad block", "blocking", "rules") ? (
+            <SettingRow
+              label="Ad blocking"
+              hint="Curated WKContentRuleList; toggles every tab."
+            >
+              <Switch
+                checked={props.blocking()}
+                onChange={(event) => props.setBlocking(event.checked)}
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: props.blocking()
+                    ? pal().accent
+                    : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: props.blocking() ? 12 : 0 }],
+                }}
+              />
+            </SettingRow>
+          ) : null}
 
-          <Text style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}>
-            ABOUT
-          </Text>
-          <Text style={{ fontSize: 12, color: pal().muted }}>
-            Surffish NSH — a WebKit shell PoC on NSH. macOS only.
-          </Text>
+          {shows(
+            "privacy",
+            "history",
+            "retention",
+            "data",
+            "cookies",
+            "clear",
+          ) ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            >
+              PRIVACY
+            </Text>
+          ) : null}
+          {shows("history", "retention", "never", "30d", "90d", "1y") ? (
+            <SettingRow
+              label="History retention"
+              hint="Older visits are dropped."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {(Object.keys(RETENTIONS) as RetentionId[]).map((id) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Retention ${id}`}
+                    onPress={() => props.setRetention(id)}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor:
+                        retention() === id ? pal().rowSelected : pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
+                  </View>
+                ))}
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("clear", "browsing data", "cookies", "clear history") ? (
+            <SettingRow
+              label="Clear browsing data"
+              hint="History; bookmarks and notes stay."
+            >
+              <View
+                role="button"
+                accessibilityLabel="Clear history now"
+                onPress={props.clearHistory}
+                hoverStyle={{ backgroundColor: pal().rowHover }}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 6,
+                  backgroundColor: pal().rowSelected,
+                }}
+              >
+                <Text style={{ fontSize: 12, color: pal().accent }}>
+                  Clear history
+                </Text>
+              </View>
+            </SettingRow>
+          ) : null}
+
+          {shows(
+            "ssh",
+            "proxy",
+            "socks",
+            "connection",
+            "lan",
+            "network",
+            "port",
+          ) ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            >
+              CONNECTION
+            </Text>
+          ) : null}
+          {shows(
+            "ssh",
+            "proxy",
+            "socks",
+            "connection",
+            "lan",
+            "network",
+            "port",
+          ) ? (
+            <SettingRow
+              label="SSH proxy"
+              hint={
+                inputError() ||
+                [status().message || "SSH proxy stopped", status().endpoint]
+                  .filter(Boolean)
+                  .join(" · ")
+              }
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Input
+                  value={target()}
+                  onChange={(event) => target.set(event.value)}
+                  readonly={active()}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel="SSH target"
+                  placeholder="SSH alias or user@host"
+                  style={{
+                    backgroundColor: pal().field,
+                    borderRadius: 6,
+                    color: pal().ink,
+                    fontSize: 13,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    width: 180,
+                  }}
+                />
+                <Input
+                  value={port()}
+                  onChange={(event) => port.set(event.value)}
+                  readonly={active()}
+                  accessibilityLabel="SOCKS port"
+                  placeholder="Port"
+                  style={{
+                    backgroundColor: pal().field,
+                    borderRadius: 6,
+                    color: pal().ink,
+                    fontSize: 13,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    width: 60,
+                  }}
+                />
+                <Switch
+                  checked={lan()}
+                  disabled={active()}
+                  onChange={(event) => lan.set(event.checked)}
+                  trackStyle={{
+                    width: 28,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: lan() ? pal().accent : pal().field,
+                  }}
+                  thumbStyle={{
+                    width: 12,
+                    height: 12,
+                    margin: 2,
+                    borderRadius: 6,
+                    backgroundColor: pal().ink,
+                    transform: [{ translateX: lan() ? 12 : 0 }],
+                  }}
+                />
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  Share on LAN
+                </Text>
+                <View
+                  role="button"
+                  accessibilityLabel={
+                    active() ? "Stop SSH proxy" : "Start SSH proxy"
+                  }
+                  onPress={active() ? () => SshProxy.stop() : start}
+                  disabled={status().phase === "stopping"}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    {active() ? "Stop" : "Start"}
+                  </Text>
+                </View>
+              </View>
+            </SettingRow>
+          ) : null}
+
+          {shows("about", "version", "poc") ? (
+            <Text
+              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            >
+              ABOUT
+            </Text>
+          ) : null}
+          {shows("about", "version", "poc") ? (
+            <Text style={{ fontSize: 12, color: pal().muted }}>
+              Surffish NSH — a WebKit shell PoC on NSH. macOS only.
+            </Text>
+          ) : null}
         </View>
       </Scroll>
     </View>
@@ -910,10 +1075,12 @@ function App() {
   const recordHistory = (url: string, title: string) => {
     if (!/^https?:/.test(url)) return;
     history.update((current) => {
-      const next = [
-        { url, title, at: Date.now() },
-        ...current.filter((entry) => entry.url !== url),
-      ].slice(0, HISTORY_LIMIT);
+      const next = pruneHistory(
+        [
+          { url, title, at: Date.now() },
+          ...current.filter((entry) => entry.url !== url),
+        ].slice(0, HISTORY_LIMIT),
+      );
       persist("surffish.history", next);
       return next;
     });
@@ -1237,6 +1404,15 @@ function App() {
   const clearHistory = () => {
     history.set([]);
     persist("surffish.history", []);
+  };
+  const setRetention = (id: RetentionId) => {
+    retention.set(id);
+    persist("surffish.retention", id);
+    history.update((current) => {
+      const next = pruneHistory(current);
+      persist("surffish.history", next);
+      return next;
+    });
   };
   const recordDownload = (item: DownloadItem) => {
     downloads.update((current) => {
@@ -1827,6 +2003,8 @@ function App() {
             loadBramble={loadBramble}
             blocking={blocking}
             setBlocking={setBlockingEnabled}
+            clearHistory={clearHistory}
+            setRetention={setRetention}
           />
         ) : (
           /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
