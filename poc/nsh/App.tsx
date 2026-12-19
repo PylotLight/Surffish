@@ -223,6 +223,23 @@ const setRailPinned = (enabled: boolean) => {
   persist("surffish.rail", enabled);
 };
 const pinnedSites = signal<PinnedSite[]>([]);
+
+type StartupId = "restore" | "newtab" | "homepage";
+const STARTUPS: { id: StartupId; label: string }[] = [
+  { id: "restore", label: "Restore session" },
+  { id: "newtab", label: "New tab" },
+  { id: "homepage", label: "Homepage" },
+];
+const homepage = signal(HOME);
+const startup = signal<StartupId>("restore");
+const setHomepage = (url: string) => {
+  homepage.set(url);
+  persist("surffish.homepage", url);
+};
+const setStartup = (id: StartupId) => {
+  startup.set(id);
+  persist("surffish.startup", id);
+};
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -271,6 +288,8 @@ async function hydrate(): Promise<void> {
     bookmarkBarRaw,
     railRaw,
     pinnedSitesRaw,
+    homepageRaw,
+    startupRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -283,6 +302,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.bookmarkbar"),
     Storage.getItem("surffish.rail"),
     Storage.getItem("surffish.pinnedsites"),
+    Storage.getItem("surffish.homepage"),
+    Storage.getItem("surffish.startup"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -298,6 +319,11 @@ async function hydrate(): Promise<void> {
   bookmarkBar.set(parse(bookmarkBarRaw, false));
   railPinned.set(parse(railRaw, false));
   pinnedSites.set(parse(pinnedSitesRaw, []));
+  homepage.set(homepageRaw && homepageRaw.trim() ? homepageRaw : HOME);
+  const startupId = parse<StartupId>(startupRaw, "restore");
+  startup.set(
+    STARTUPS.some((entry) => entry.id === startupId) ? startupId : "restore",
+  );
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
@@ -971,6 +997,62 @@ function SettingsPanel(props: {
                     >
                       <Text style={{ fontSize: 12, color: pal().ink }}>
                         {id()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("homepage", "home", "startup", "on startup") ? (
+            <SettingRow
+              label="Homepage"
+              hint="The address the toolbar's Home button opens."
+            >
+              <Input
+                value={homepage()}
+                onChange={(event) => setHomepage(event.value)}
+                accessibilityLabel="Homepage"
+                placeholder="https://example.com"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{
+                  backgroundColor: pal().field,
+                  borderRadius: 6,
+                  color: pal().ink,
+                  fontSize: 13,
+                  paddingHorizontal: 8,
+                  paddingVertical: 5,
+                  width: 220,
+                }}
+              />
+            </SettingRow>
+          ) : null}
+          {shows("startup", "on startup", "restore", "new tab") ? (
+            <SettingRow
+              label="On startup"
+              hint="What Surffish opens when it launches."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={STARTUPS} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Startup ${entry().label}`}
+                      onPress={() => setStartup(entry().id)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          startup() === entry().id
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
                       </Text>
                     </View>
                   )}
@@ -2261,8 +2343,26 @@ function App() {
   });
   // Session restore: rebuild the tab list from the last run's snapshot.
   effect(() => {
-    void Storage.getItem("surffish.session").then((raw) => {
-      if (!raw) return;
+    void Promise.all([
+      Storage.getItem("surffish.session"),
+      Storage.getItem("surffish.startup"),
+    ]).then(([raw, startupRaw]) => {
+      let mode: StartupId = "restore";
+      if (startupRaw) {
+        try {
+          const parsed = JSON.parse(startupRaw) as StartupId;
+          if (STARTUPS.some((entry) => entry.id === parsed)) mode = parsed;
+        } catch {
+          // A malformed preference just restores the session.
+        }
+      }
+      if (mode === "newtab") {
+        const fresh = newTab("", undefined, false, "newtab");
+        tabs.set([fresh]);
+        activeId.set(fresh.id);
+        return;
+      }
+      if (mode === "homepage" || !raw) return;
       try {
         const session = JSON.parse(raw) as {
           tabs: {
@@ -2360,6 +2460,11 @@ function App() {
           glyph={activeTab()?.loading ? "×" : "⟳"}
           label={activeTab()?.loading ? "Stop loading" : "Reload"}
           onPress={() => command(activeTab()?.loading ? "stop" : "reload")}
+        />
+        <FrameButton
+          glyph="⌂"
+          label="Home"
+          onPress={() => navigateTo(homepage())}
         />
         {activeTab()?.page === "web" ? (
           <FrameButton

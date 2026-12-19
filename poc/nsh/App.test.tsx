@@ -248,6 +248,13 @@ test("settings open and the SSH proxy validates its port", async () => {
   await app.wait(350);
   const afterY = app.layout("id:section-about")?.y ?? 0;
   expect(afterY).toBeLessThan(beforeY);
+
+  // Homepage + the toolbar's Home button: set a homepage, then Home opens it.
+  await app.clear("label:Homepage");
+  await app.type("label:Homepage", "https://surffish.test");
+  await app.press("label:Close settings");
+  await app.press("label:Home");
+  expect(app.value("id:omnibox")).toBe("https://surffish.test");
 });
 
 test("the star bookmarks the active tab and the theme toggles", async () => {
