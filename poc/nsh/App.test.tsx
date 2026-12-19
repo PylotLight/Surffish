@@ -391,6 +391,38 @@ test("bookmark folders group the shelf's bookmarks", async () => {
   expect(after.indexOf("Folder 1")).toBeLessThan(after.indexOf("Org"));
 });
 
+test("bookmark bar folders open as menus", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.press("label:Bookmark this tab");
+
+  // ⌘⇧B reveals the bar; the bookmark sits as a root chip.
+  await app.keyboard.press("mod+shift+b");
+  expect(app.shows("label:Bookmark Org")).toBe(true);
+
+  // Move it into a new folder via the shelf's context menu.
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment bookmarks");
+  await app.press("id:new-bookmark-folder");
+  await app.rightClick("label:Open Org");
+  await app.chooseMenuItem("Move to Folder 1");
+  expect(app.shows("label:Bookmark Org")).toBe(false);
+  expect(app.shows("label:Folder Folder 1")).toBe(true);
+
+  // The folder chip opens its bookmarks.
+  await app.press("label:Folder Folder 1");
+  const labels = app.menu()?.map((entry) => entry.label) ?? [];
+  expect(labels).toContain("Open Org");
+  await app.chooseMenuItem("Open Org");
+});
+
 test("history groups by host in the shelf", async () => {
   const app = await open("./App.tsx", desktop);
 

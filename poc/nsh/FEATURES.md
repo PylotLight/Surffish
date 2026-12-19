@@ -91,10 +91,11 @@ A settings surface with section navigation and search (Electron has
 - ✅ Private browsing (non-persistent WKWebsiteDataStore per tab)
 - ✅ **Audio/mute indicator per tab** (♪ when media plays; polled via
   WKWebView's media-playback-state API)
-- ◐ **Bookmarks** — add/remove/pin + shelf panel + **bookmark bar**
+- ✅ **Bookmarks** — add/remove/pin + shelf panel + **bookmark bar**
   (⌘⇧B / Settings→General; chips open on press, right-click opens a
   popup) + shelf folders (create a folder, move bookmarks in/out via the
-  row's context menu); bookmark bar folders ☐
+  row's context menu) + bookmark bar folders (a folder chip opens its
+  bookmarks as a menu)
 - ✅ **History** — record visits + shelf panel with search/clear and a
   per-host grouping (hosts ordered by their most recent visit)
 - ✅ **Reading list** — add/read/remove + shelf panel

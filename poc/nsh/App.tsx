@@ -3145,6 +3145,7 @@ function App() {
             <View style={{ flexDirection: "row", gap: 6 }}>
               <Each
                 of={bookmarks()
+                  .filter((entry) => !entry.folder)
                   .slice()
                   .sort((a, b) => Number(b.pinned) - Number(a.pinned))}
                 key={(entry) => entry.url}
@@ -3201,7 +3202,50 @@ function App() {
                   </View>
                 )}
               </Each>
-              {bookmarks().length === 0 ? (
+              <Each of={bookmarkFolders()} key={(folder) => folder}>
+                {(folder) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Folder ${folder()}`}
+                    onPress={() => {
+                      const entries = bookmarks().filter(
+                        (entry) => entry.folder === folder(),
+                      );
+                      void Menu.popup(
+                        entries.length > 0
+                          ? entries.map((entry) => ({
+                              label: `Open ${entry.title}`,
+                              onSelect: () => navigateTo(entry.url),
+                            }))
+                          : [{ label: "Empty folder", disabled: true }],
+                      );
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      maxWidth: 180,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, color: pal().accent }}>▸</Text>
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 11,
+                        color: pal().ink,
+                      }}
+                    >
+                      {folder()}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+              {bookmarks().length === 0 && bookmarkFolders().length === 0 ? (
                 <Text style={{ fontSize: 11, color: pal().muted }}>
                   No bookmarks yet — use the star in the toolbar.
                 </Text>
