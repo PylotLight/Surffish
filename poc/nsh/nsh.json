@@ -1,0 +1,11 @@
+{
+  "name": "Surffish NSH",
+  "id": "com.pylotlight.surffish-nsh",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "surffish-nsh-native": {
+      "path": "ext/surffish-nsh-native"
+    }
+  }
+}

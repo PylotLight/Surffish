@@ -1,0 +1,76 @@
+//! Surffish NSH — the app's own Rust, an nshm of `poc/nsh`.
+//!
+//! Two things, both answering the PoC's question — can an NSH shell drive
+//! WebKit's browser APIs:
+//!
+//! - `surffish.tab`: a native component, one `WKWebView` per tab, made with
+//!   the shared `WKWebExtensionController` on its configuration and the
+//!   starter `WKContentRuleList` ad block on its user content controller.
+//! - `WebExtensions`: loads and lists WebKit Web Extensions (Bramble & co)
+//!   from a directory.
+//!
+//! The Apple side is macOS-only (`objc2-web-kit`); other targets get the
+//! module's "not here" answers and the component renders empty.
+
+use std::rc::Rc;
+
+use nsh_core::prelude::*;
+
+/// What the nshm exports to TSX, imported from `surffish-nsh-native`.
+#[native_module("surffish-nsh-native")]
+fn native(registry: &mut Registry) {
+    registry.module::<WebExtensions>();
+}
+
+/// WebKit Web Extensions: loading and listing (macOS 15.4+).
+#[module]
+pub struct WebExtensions;
+
+#[cfg(target_os = "macos")]
+#[module]
+impl WebExtensions {
+    /// Loads the extension at `path` — a directory holding a
+    /// `manifest.json`, resolved against the working directory when it is
+    /// relative — into the app's shared controller, granting the
+    /// permissions it declared. Resolves with a JSON result:
+    /// `{"name": …, "version": …}`.
+    pub async fn load(path: String) -> Result<String, String> {
+        macos::load_extension(path).await
+    }
+
+    /// The loaded extensions as JSON: `[{"name": …, "version": …}]`.
+    pub fn list() -> String {
+        macos::list_extensions()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[module]
+impl WebExtensions {
+    /// As above; unavailable where WebKit has no Web Extensions.
+    pub async fn load(_path: String) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
+    }
+
+    /// As above; empty where WebKit has no Web Extensions.
+    pub fn list() -> String {
+        "[]".to_owned()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// Registers the app's native components on macOS: `surffish.tab`.
+#[cfg(target_os = "macos")]
+#[native_components(macos)]
+fn components(components: &nsh_platform_macos::Components) {
+    use nsh_platform_macos::{ComponentContext, NativeComponent};
+
+    components.register(
+        "surffish.tab",
+        Rc::new(|context: ComponentContext| -> Box<dyn NativeComponent> {
+            Box::new(macos::TabWebView::new(context))
+        }),
+    );
+}
