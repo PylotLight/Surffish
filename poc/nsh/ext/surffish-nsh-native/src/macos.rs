@@ -45,11 +45,12 @@ use objc2_web_kit::{
 };
 use serde::Serialize;
 use serde_json::json;
+use objc2_security::SecTrust;
 use security_framework_sys::certificate::SecCertificateCopySubjectSummary;
 #[allow(deprecated)]
 use security_framework_sys::trust::{
     SecTrustEvaluateWithError, SecTrustGetCertificateAtIndex, SecTrustGetCertificateCount,
-    SecTrustRef,
+    __SecTrust,
 };
 
 mod extensions;
@@ -1218,12 +1219,13 @@ impl NativeComponent for TabWebView {
                     }
                 }
                 "certificate" => {
-                    // The typed serverTrust binding needs objc2-security
-                    // (not a dependency here), so send the message raw.
+                    // The typed serverTrust binding (objc2-security) — the
+                    // raw send's return type didn't match SecTrustRef's
+                    // encoding, which the runtime checked at send time.
                     let web_view = &*page.web_view;
-                    let trust: *mut AnyObject = msg_send![web_view, serverTrust];
-                    if !trust.is_null() {
-                        let trust_ref = trust as SecTrustRef;
+                    if let Some(trust) = web_view.serverTrust() {
+                        let trust_ref: *mut __SecTrust =
+                            &*trust as *const SecTrust as *mut __SecTrust;
                         let count = SecTrustGetCertificateCount(trust_ref);
                         let mut chain: Vec<String> = Vec::new();
                         #[allow(deprecated)]

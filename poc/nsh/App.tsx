@@ -5501,7 +5501,7 @@ function App() {
                 width: railOpen() ? railPanelWidth() : 0,
                 overflow: "hidden",
                 pointerEvents: railOpen() ? "auto" : "none",
-                transitionProperty: "width",
+                transitionProperty: "all",
                 transitionDuration: 180,
                 transitionTimingFunction: "ease-out",
               }}
@@ -6031,7 +6031,7 @@ function App() {
               width: shelfOpen() ? shelfWidth() + 8 : 0,
               overflow: "hidden",
               pointerEvents: shelfOpen() ? "auto" : "none",
-              transitionProperty: "width",
+              transitionProperty: "all",
               transitionDuration: 180,
               transitionTimingFunction: "ease-out",
             }}

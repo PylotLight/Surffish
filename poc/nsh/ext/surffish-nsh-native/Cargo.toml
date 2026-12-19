@@ -23,6 +23,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "block2",
   "objc2-app-kit",
   "objc2-core-foundation",
+  "objc2-security",
   "WKNavigation",
   "WKWebView",
   "WKWebViewConfiguration",
@@ -55,3 +56,4 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKBackForwardListItem",
   "WKWebsiteDataStore",
 ] }
+objc2-security = "0.3.2"
