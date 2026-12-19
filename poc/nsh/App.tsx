@@ -67,6 +67,7 @@ const TabWeb = nativeComponent<
     audio: { playing: boolean };
     permission: { id: number; host: string; kind: string };
     history: { back: NavItem[]; forward: NavItem[] };
+    certificate: { url: string; valid: boolean; chain: string[] };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -79,6 +80,7 @@ const TabWeb = nativeComponent<
     "audio",
     "permission",
     "history",
+    "certificate",
   ],
 });
 
@@ -194,6 +196,10 @@ const permissionPrompts = signal<
 const backForward = signal<
   Record<number, { back: NavItem[]; forward: NavItem[] }>
 >({});
+const certificates = signal<
+  Record<number, { url: string; valid: boolean; chain: string[] }>
+>({});
+const certificateOpen = signal(false);
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1532,6 +1538,11 @@ function App() {
       run: () => toggleReader(),
     },
     {
+      label: "Certificate…",
+      keywords: "certificate security tls trust",
+      run: () => certificateOpen.set(true),
+    },
+    {
       label: "Zoom in",
       keywords: "zoom bigger",
       run: () =>
@@ -1768,6 +1779,10 @@ function App() {
         {
           label: "Reader Mode",
           onSelect: () => toggleReader(),
+        },
+        {
+          label: "Certificate…",
+          onSelect: () => certificateOpen.set(true),
         },
         { type: "separator" },
         {
@@ -2307,6 +2322,90 @@ function App() {
         </View>
       ) : null}
 
+      {certificateOpen() ? (
+        <View
+          testID="certificate-panel"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 40,
+          }}
+        >
+          <View
+            accessibilityLabel="Dismiss certificate"
+            onPress={() => certificateOpen.set(false)}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: pal().frame,
+              opacity: 0.6,
+            }}
+          />
+          <View
+            style={{
+              marginTop: 90,
+              marginHorizontal: 140,
+              padding: 12,
+              gap: 8,
+              borderRadius: 12,
+              backgroundColor: pal().panel,
+              borderWidth: 1,
+              borderColor: pal().hairline,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <Text
+                style={{ fontSize: 14, fontWeight: "700", color: pal().ink }}
+              >
+                Certificate
+              </Text>
+              <View style={{ flex: 1 }} />
+              <FrameButton
+                glyph="×"
+                label="Close certificate"
+                onPress={() => certificateOpen.set(false)}
+              />
+            </View>
+            {activeTab() && certificates()[activeId()] ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {certificates()[activeId()].url}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: certificates()[activeId()].valid
+                      ? pal().accent
+                      : pal().ink,
+                  }}
+                >
+                  {certificates()[activeId()].valid ? "Trusted" : "Not trusted"}
+                </Text>
+                {certificates()[activeId()].chain.map((name) => (
+                  <Text style={{ fontSize: 12, color: pal().ink }}>{name}</Text>
+                ))}
+              </View>
+            ) : (
+              <Text style={{ fontSize: 12, color: pal().muted }}>
+                No certificate for this page yet.
+              </Text>
+            )}
+          </View>
+        </View>
+      ) : null}
+
       {!vertical() && !settingsOpen() && (
         <View
           testID="horizontal-tabs"
@@ -2446,6 +2545,12 @@ function App() {
                           [tab().id]: event,
                         }))
                       }
+                      onCertificate={(event) =>
+                        certificates.update((current) => ({
+                          ...current,
+                          [tab().id]: event,
+                        }))
+                      }
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);
@@ -2453,6 +2558,8 @@ function App() {
                           clearFailed(tab().id);
                           clearReader(tab().id);
                           clearPermissions(tab().id);
+                        } else {
+                          tabRefs.get(tab().id)?.command("certificate");
                         }
                         if (navigation.url !== previous)
                           applyZoom(navigation.url);

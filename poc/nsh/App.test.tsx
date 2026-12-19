@@ -139,6 +139,20 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.menu()?.length).toBe(2);
   await app.chooseMenuItem("A");
 
+  // The certificate panel shows the active tab's chain.
+  await app.nativeEvent("id:page-1", "certificate", {
+    url: "https://example.com/read",
+    valid: true,
+    chain: ["example.com", "Example Root CA"],
+  });
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "certificate");
+  await app.submit("id:palette-input");
+  expect(app.shows("id:certificate-panel")).toBe(true);
+  expect(app.texts()).toContain("Example Root CA");
+  await app.press("label:Close certificate");
+  expect(app.shows("id:certificate-panel")).toBe(false);
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("Reading");

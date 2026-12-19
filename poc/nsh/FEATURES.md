@@ -89,7 +89,8 @@ A settings surface with section navigation and search (Electron has
 - ◐ Ad blocking — curated WKContentRuleList + toggle; ☐ list management,
   per-site control, counts/diagnostics
 - ✅ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/⌘L/⌘+/⌘−/⌘0/…)
-- ☐ Certificate inspection UI
+- ✅ Certificate inspection UI (SecTrust chain → a panel via the palette
+  / View menu; trusted state + subject chain per tab)
 - ⊘ Chromium DNR / webRequest interception parity
 
 ## Tier 3 — Productivity & extras

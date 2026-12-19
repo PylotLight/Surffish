@@ -42,6 +42,12 @@ use objc2_web_kit::{
 };
 use serde::Serialize;
 use serde_json::json;
+use security_framework_sys::certificate::SecCertificateCopySubjectSummary;
+#[allow(deprecated)]
+use security_framework_sys::trust::{
+    SecTrustEvaluateWithError, SecTrustGetCertificateAtIndex, SecTrustGetCertificateCount,
+    SecTrustRef,
+};
 
 mod extensions;
 
@@ -1020,6 +1026,49 @@ impl NativeComponent for TabWebView {
                                 WKPermissionDecision::Deny
                             },));
                         }
+                    }
+                }
+                "certificate" => {
+                    // The typed serverTrust binding needs objc2-security
+                    // (not a dependency here), so send the message raw.
+                    let web_view = &*page.web_view;
+                    let trust: *mut AnyObject = msg_send![web_view, serverTrust];
+                    if !trust.is_null() {
+                        let trust_ref = trust as SecTrustRef;
+                        let count = SecTrustGetCertificateCount(trust_ref);
+                        let mut chain: Vec<String> = Vec::new();
+                        #[allow(deprecated)]
+                        for index in 0..count {
+                            let cert = SecTrustGetCertificateAtIndex(trust_ref, index);
+                            if cert.is_null() {
+                                continue;
+                            }
+                            let summary = SecCertificateCopySubjectSummary(cert);
+                            if summary.is_null() {
+                                continue;
+                            }
+                            let ns = &*(summary as *const NSString);
+                            let bytes: *const std::ffi::c_char = msg_send![ns, UTF8String];
+                            if !bytes.is_null() {
+                                chain.push(
+                                    std::ffi::CStr::from_ptr(bytes)
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                );
+                            }
+                        }
+                        let mut error = std::ptr::null_mut();
+                        let valid = SecTrustEvaluateWithError(trust_ref, &mut error);
+                        let url = page
+                            .web_view
+                            .URL()
+                            .and_then(|url| url.absoluteString())
+                            .map(|url| url.to_string())
+                            .unwrap_or_default();
+                        self.context.emit(
+                            "certificate",
+                            json!({ "url": url, "valid": valid, "chain": chain }),
+                        );
                     }
                 }
                 _ => {}
