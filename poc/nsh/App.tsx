@@ -668,37 +668,41 @@ function NewTabView(props: {
       </Text>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Text style={{ fontSize: 14, color: pal().ink }}>{weatherLabel()}</Text>
-        {WEATHER_CITIES.map((entry) => (
-          <View
-            role="button"
-            accessibilityLabel={`Weather city ${entry.name}`}
-            onPress={() => loadWeather(entry)}
-            hoverStyle={{ backgroundColor: pal().rowHover }}
-            style={{
-              paddingHorizontal: 8,
-              paddingVertical: 3,
-              borderRadius: 6,
-              backgroundColor:
-                city().id === entry.id ? pal().rowSelected : pal().field,
-            }}
-          >
-            <Text style={{ fontSize: 10, color: pal().muted }}>
-              {entry.name}
-            </Text>
-          </View>
-        ))}
+        <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
+          {(entry) => (
+            <View
+              role="button"
+              accessibilityLabel={`Weather city ${entry().name}`}
+              onPress={() => loadWeather(entry())}
+              hoverStyle={{ backgroundColor: pal().rowHover }}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+                borderRadius: 6,
+                backgroundColor:
+                  city().id === entry().id ? pal().rowSelected : pal().field,
+              }}
+            >
+              <Text style={{ fontSize: 10, color: pal().muted }}>
+                {entry().name}
+              </Text>
+            </View>
+          )}
+        </Each>
       </View>
       <View style={{ flexDirection: "row", gap: 16 }}>
-        {WORLD_CLOCK.map((zone) => (
-          <View style={{ alignItems: "center", gap: 2 }}>
-            <Text style={{ fontSize: 12, color: pal().ink }}>
-              {zoneTime(now(), zone.tz)}
-            </Text>
-            <Text style={{ fontSize: 10, color: pal().muted }}>
-              {zone.name}
-            </Text>
-          </View>
-        ))}
+        <Each of={WORLD_CLOCK} key={(zone) => zone.tz}>
+          {(zone) => (
+            <View style={{ alignItems: "center", gap: 2 }}>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {zoneTime(now(), zone().tz)}
+              </Text>
+              <Text style={{ fontSize: 10, color: pal().muted }}>
+                {zone().name}
+              </Text>
+            </View>
+          )}
+        </Each>
       </View>
       <Input
         testID="newtab-search"
@@ -876,26 +880,35 @@ function SettingsPanel(props: {
           {shows("search engine", "engine", "omnibox", "default") ? (
             <SettingRow label="Search engine">
               <View style={{ flexDirection: "row", gap: 6 }}>
-                {(Object.keys(SEARCH_URLS) as SearchEngineId[]).map((id) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Search engine ${id}`}
-                    onPress={() => {
-                      searchEngine.set(id);
-                      persist("surffish.search", id);
-                    }}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 6,
-                      backgroundColor:
-                        searchEngine() === id ? pal().rowSelected : pal().field,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
-                  </View>
-                ))}
+                <Each
+                  of={Object.keys(SEARCH_URLS) as SearchEngineId[]}
+                  key={(id) => id}
+                >
+                  {(id) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Search engine ${id()}`}
+                      onPress={() => {
+                        searchEngine.set(id());
+                        persist("surffish.search", id());
+                      }}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          searchEngine() === id()
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {id()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </SettingRow>
           ) : null}
@@ -938,26 +951,30 @@ function SettingsPanel(props: {
               hint="The frame's tint; pages keep their own."
             >
               <View style={{ flexDirection: "row", gap: 6 }}>
-                {(["dark", "light"] as Theme[]).map((id) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Theme ${id}`}
-                    onPress={() => {
-                      theme.set(id);
-                      persist("surffish.theme", id);
-                    }}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 6,
-                      backgroundColor:
-                        theme() === id ? pal().rowSelected : pal().field,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
-                  </View>
-                ))}
+                <Each of={["dark", "light"] as Theme[]} key={(id) => id}>
+                  {(id) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Theme ${id()}`}
+                      onPress={() => {
+                        theme.set(id());
+                        persist("surffish.theme", id());
+                      }}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          theme() === id() ? pal().rowSelected : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {id()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </SettingRow>
           ) : null}
@@ -1042,23 +1059,32 @@ function SettingsPanel(props: {
               hint="Older visits are dropped."
             >
               <View style={{ flexDirection: "row", gap: 6 }}>
-                {(Object.keys(RETENTIONS) as RetentionId[]).map((id) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Retention ${id}`}
-                    onPress={() => props.setRetention(id)}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 5,
-                      borderRadius: 6,
-                      backgroundColor:
-                        retention() === id ? pal().rowSelected : pal().field,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: pal().ink }}>{id}</Text>
-                  </View>
-                ))}
+                <Each
+                  of={Object.keys(RETENTIONS) as RetentionId[]}
+                  key={(id) => id}
+                >
+                  {(id) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Retention ${id()}`}
+                      onPress={() => props.setRetention(id())}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          retention() === id()
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {id()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </SettingRow>
           ) : null}
@@ -1390,6 +1416,10 @@ function App() {
     const list = suggestions();
     if (list.length === 0) return undefined;
     return list[Math.min(suggestionIndex(), list.length - 1)];
+  };
+  const selectedSuggestionKey = (): string => {
+    const chosen = highlightedSuggestion();
+    return chosen ? `${chosen.kind}:${chosen.url}` : "";
   };
   const openSuggestion = (suggestion: Suggestion) => {
     if (
@@ -1798,6 +1828,11 @@ function App() {
     return actions.filter((action) =>
       `${action.label} ${action.keywords}`.toLowerCase().includes(needle),
     );
+  };
+  const selectedActionLabel = (): string => {
+    const list = paletteMatches();
+    if (list.length === 0) return "";
+    return list[Math.min(paletteIndex(), list.length - 1)].label;
   };
   const recordDownload = (item: DownloadItem) => {
     downloads.update((current) => {
@@ -2342,24 +2377,27 @@ function App() {
         >
           <Scroll horizontal style={{ flex: 1, minWidth: 0 }}>
             <View style={{ flexDirection: "row", gap: 6 }}>
-              {bookmarks()
-                .slice()
-                .sort((a, b) => Number(b.pinned) - Number(a.pinned))
-                .map((entry) => (
+              <Each
+                of={bookmarks()
+                  .slice()
+                  .sort((a, b) => Number(b.pinned) - Number(a.pinned))}
+                key={(entry) => entry.url}
+              >
+                {(entry) => (
                   <View
                     role="button"
-                    accessibilityLabel={`Bookmark ${entry.title}`}
-                    onPress={() => navigateTo(entry.url)}
+                    accessibilityLabel={`Bookmark ${entry().title}`}
+                    onPress={() => navigateTo(entry().url)}
                     onContextMenu={(event) =>
                       void Menu.popup(
                         [
                           {
                             label: "Open",
-                            onSelect: () => navigateTo(entry.url),
+                            onSelect: () => navigateTo(entry().url),
                           },
                           {
                             label: "Remove",
-                            onSelect: () => removeBookmark(entry.url),
+                            onSelect: () => removeBookmark(entry().url),
                           },
                         ],
                         event.pagePosition,
@@ -2385,10 +2423,11 @@ function App() {
                         color: pal().ink,
                       }}
                     >
-                      {entry.title}
+                      {entry().title}
                     </Text>
                   </View>
-                ))}
+                )}
+              </Each>
               {bookmarks().length === 0 ? (
                 <Text style={{ fontSize: 11, color: pal().muted }}>
                   No bookmarks yet — use the star in the toolbar.
@@ -2416,44 +2455,50 @@ function App() {
             borderColor: pal().hairline,
           }}
         >
-          {suggestions().map((suggestion, index) => (
-            <View
-              role="button"
-              accessibilityLabel={`Suggestion ${suggestion.label}`}
-              onPress={() => openSuggestion(suggestion)}
-              hoverStyle={{ backgroundColor: pal().rowHover }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                paddingHorizontal: 8,
-                paddingVertical: 6,
-                borderRadius: 6,
-                backgroundColor:
-                  index === suggestionIndex()
-                    ? pal().rowSelected
-                    : "transparent",
-              }}
-            >
-              <Text style={{ fontSize: 12, color: pal().muted }}>
-                {SUGGESTION_GLYPHS[suggestion.kind]}
-              </Text>
-              <Text
+          <Each
+            of={suggestions()}
+            key={(suggestion) => `${suggestion.kind}:${suggestion.url}`}
+          >
+            {(suggestion) => (
+              <View
+                role="button"
+                accessibilityLabel={`Suggestion ${suggestion().label}`}
+                onPress={() => openSuggestion(suggestion())}
+                hoverStyle={{ backgroundColor: pal().rowHover }}
                 style={{
-                  flex: 1,
-                  minWidth: 0,
-                  numberOfLines: 1,
-                  fontSize: 12,
-                  color: pal().ink,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 8,
+                  paddingVertical: 6,
+                  borderRadius: 6,
+                  backgroundColor:
+                    `${suggestion().kind}:${suggestion().url}` ===
+                    selectedSuggestionKey()
+                      ? pal().rowSelected
+                      : "transparent",
                 }}
               >
-                {suggestion.label}
-              </Text>
-              <Text style={{ fontSize: 10, color: pal().muted }}>
-                {suggestion.kind}
-              </Text>
-            </View>
-          ))}
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {SUGGESTION_GLYPHS[suggestion().kind]}
+                </Text>
+                <Text
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    numberOfLines: 1,
+                    fontSize: 12,
+                    color: pal().ink,
+                  }}
+                >
+                  {suggestion().label}
+                </Text>
+                <Text style={{ fontSize: 10, color: pal().muted }}>
+                  {suggestion().kind}
+                </Text>
+              </View>
+            )}
+          </Each>
         </View>
       )}
 
@@ -2545,30 +2590,32 @@ function App() {
               }}
             />
             <Scroll style={{ maxHeight: 320 }}>
-              {paletteMatches().map((action, index) => (
-                <View
-                  role="button"
-                  accessibilityLabel={`Command ${action.label}`}
-                  onPress={() => {
-                    paletteOpen.set(false);
-                    action.run();
-                  }}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 7,
-                    borderRadius: 6,
-                    backgroundColor:
-                      index === paletteIndex()
-                        ? pal().rowSelected
-                        : "transparent",
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: pal().ink }}>
-                    {action.label}
-                  </Text>
-                </View>
-              ))}
+              <Each of={paletteMatches()} key={(action) => action.label}>
+                {(action) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Command ${action().label}`}
+                    onPress={() => {
+                      paletteOpen.set(false);
+                      action().run();
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 6,
+                      backgroundColor:
+                        action().label === selectedActionLabel()
+                          ? pal().rowSelected
+                          : "transparent",
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>
+                      {action().label}
+                    </Text>
+                  </View>
+                )}
+              </Each>
             </Scroll>
           </View>
         </View>
@@ -2726,9 +2773,16 @@ function App() {
                 >
                   {certificates()[activeId()].valid ? "Trusted" : "Not trusted"}
                 </Text>
-                {certificates()[activeId()].chain.map((name) => (
-                  <Text style={{ fontSize: 12, color: pal().ink }}>{name}</Text>
-                ))}
+                <Each
+                  of={certificates()[activeId()].chain}
+                  key={(name) => name}
+                >
+                  {(name) => (
+                    <Text style={{ fontSize: 12, color: pal().ink }}>
+                      {name()}
+                    </Text>
+                  )}
+                </Each>
               </View>
             ) : (
               <Text style={{ fontSize: 12, color: pal().muted }}>
@@ -2827,46 +2881,50 @@ function App() {
                   gap: 10,
                 }}
               >
-                {overviewMatches().map((tab) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Tab ${tab.title || tab.url || "New tab"}`}
-                    onPress={() => {
-                      overviewOpen.set(false);
-                      selectTab(tab.id);
-                    }}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      width: 200,
-                      padding: 10,
-                      gap: 6,
-                      borderRadius: 10,
-                      backgroundColor:
-                        tab.id === activeId() ? pal().rowSelected : pal().field,
-                      borderWidth: 1,
-                      borderColor: pal().hairline,
-                    }}
-                  >
-                    <Text
+                <Each of={overviewMatches()} key={(tab) => tab.id}>
+                  {(tab) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Tab ${tab().title || tab().url || "New tab"}`}
+                      onPress={() => {
+                        overviewOpen.set(false);
+                        selectTab(tab().id);
+                      }}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
                       style={{
-                        numberOfLines: 1,
-                        fontSize: 12,
-                        color: pal().ink,
+                        width: 200,
+                        padding: 10,
+                        gap: 6,
+                        borderRadius: 10,
+                        backgroundColor:
+                          tab().id === activeId()
+                            ? pal().rowSelected
+                            : pal().field,
+                        borderWidth: 1,
+                        borderColor: pal().hairline,
                       }}
                     >
-                      {tab.title || tab.url || "New tab"}
-                    </Text>
-                    <Text
-                      style={{
-                        numberOfLines: 1,
-                        fontSize: 10,
-                        color: pal().muted,
-                      }}
-                    >
-                      {`${tab.private ? "Private · " : ""}${tab.pinned ? "Pinned · " : ""}${tab.url}`}
-                    </Text>
-                  </View>
-                ))}
+                      <Text
+                        style={{
+                          numberOfLines: 1,
+                          fontSize: 12,
+                          color: pal().ink,
+                        }}
+                      >
+                        {tab().title || tab().url || "New tab"}
+                      </Text>
+                      <Text
+                        style={{
+                          numberOfLines: 1,
+                          fontSize: 10,
+                          color: pal().muted,
+                        }}
+                      >
+                        {`${tab().private ? "Private · " : ""}${tab().pinned ? "Pinned · " : ""}${tab().url}`}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </Scroll>
           </View>
@@ -3140,33 +3198,37 @@ function App() {
                 flexWrap: "wrap",
               }}
             >
-              {SHELF_SEGMENTS.map((segment) => (
-                <View
-                  role="button"
-                  accessibilityLabel={`Segment ${segment}`}
-                  onPress={() => shelfPanel.set(segment)}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
-                    borderRadius: 6,
-                    backgroundColor:
-                      shelfPanel() === segment
-                        ? pal().rowSelected
-                        : "transparent",
-                  }}
-                >
-                  <Text
+              <Each of={SHELF_SEGMENTS} key={(segment) => segment}>
+                {(segment) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Segment ${segment()}`}
+                    onPress={() => shelfPanel.set(segment())}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
                     style={{
-                      fontSize: 11,
-                      color:
-                        shelfPanel() === segment ? pal().accent : pal().muted,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor:
+                        shelfPanel() === segment()
+                          ? pal().rowSelected
+                          : "transparent",
                     }}
                   >
-                    {segment}
-                  </Text>
-                </View>
-              ))}
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        color:
+                          shelfPanel() === segment()
+                            ? pal().accent
+                            : pal().muted,
+                      }}
+                    >
+                      {segment()}
+                    </Text>
+                  </View>
+                )}
+              </Each>
               <View style={{ flex: 1 }} />
               <FrameButton
                 compact
