@@ -244,6 +244,12 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   expect(app.shows("id:newtab")).toBe(true);
   expect(app.texts()).toContain("Org");
 
+  // The bookmark bar (mod+shift+b) lists bookmarks as chips.
+  await app.keyboard.press("mod+shift+b");
+  expect(app.shows("id:bookmark-bar")).toBe(true);
+  await app.press("label:Bookmark Org");
+  expect(app.value("id:omnibox")).toBe("https://example.org/");
+
   // The command palette (mod+k) filters and runs a command.
   await app.keyboard.press("mod+k");
   expect(app.shows("id:command-palette")).toBe(true);

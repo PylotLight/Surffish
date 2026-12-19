@@ -200,6 +200,11 @@ const certificates = signal<
   Record<number, { url: string; valid: boolean; chain: string[] }>
 >({});
 const certificateOpen = signal(false);
+const bookmarkBar = signal(false);
+const setBookmarkBarEnabled = (enabled: boolean) => {
+  bookmarkBar.set(enabled);
+  persist("surffish.bookmarkbar", enabled);
+};
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -245,6 +250,7 @@ async function hydrate(): Promise<void> {
     readingRaw,
     zoomRaw,
     retentionRaw,
+    bookmarkBarRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -254,6 +260,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.reading"),
     Storage.getItem("surffish.zoom"),
     Storage.getItem("surffish.retention"),
+    Storage.getItem("surffish.bookmarkbar"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -266,6 +273,7 @@ async function hydrate(): Promise<void> {
   theme.set(parse(themeRaw, "dark"));
   searchEngine.set(parse(searchRaw, "duckduckgo"));
   retention.set(parse<RetentionId>(retentionRaw, "never"));
+  bookmarkBar.set(parse(bookmarkBarRaw, false));
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
@@ -723,7 +731,14 @@ function SettingsPanel(props: {
       />
       <Scroll style={{ flex: 1 }}>
         <View style={{ gap: 6, maxWidth: 640 }}>
-          {shows("search engine", "engine", "omnibox", "default") ? (
+          {shows(
+            "search engine",
+            "engine",
+            "omnibox",
+            "default",
+            "bookmark bar",
+            "bar",
+          ) ? (
             <Text
               style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
             >
@@ -754,6 +769,31 @@ function SettingsPanel(props: {
                   </View>
                 ))}
               </View>
+            </SettingRow>
+          ) : null}
+          {shows("bookmark bar", "bar", "favourites") ? (
+            <SettingRow
+              label="Bookmark bar"
+              hint="Chips for your bookmarks under the toolbar (mod+shift+b)."
+            >
+              <Switch
+                checked={bookmarkBar()}
+                onChange={(event) => setBookmarkBarEnabled(event.checked)}
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: bookmarkBar() ? pal().accent : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: bookmarkBar() ? 12 : 0 }],
+                }}
+              />
             </SettingRow>
           ) : null}
 
@@ -1261,6 +1301,9 @@ function App() {
   keymap.bind("mod+shift+p", () => togglePinTab(), { when: "always" });
   keymap.bind("mod+k", () => openPalette(), { when: "always" });
   keymap.bind("mod+shift+a", () => openOverview(), { when: "always" });
+  keymap.bind("mod+shift+b", () => setBookmarkBarEnabled(!bookmarkBar()), {
+    when: "always",
+  });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
@@ -1582,6 +1625,11 @@ function App() {
       run: () => openOverview(),
     },
     {
+      label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
+      keywords: "bookmark bar favourites",
+      run: () => setBookmarkBarEnabled(!bookmarkBar()),
+    },
+    {
       label: "Zoom in",
       keywords: "zoom bigger",
       run: () =>
@@ -1827,6 +1875,12 @@ function App() {
           label: "Tab Overview",
           shortcut: "mod+shift+a",
           onSelect: () => openOverview(),
+        },
+        {
+          label: "Show Bookmark Bar",
+          shortcut: "mod+shift+b",
+          checked: bookmarkBar(),
+          onSelect: () => setBookmarkBarEnabled(!bookmarkBar()),
         },
         { type: "separator" },
         {
@@ -2108,6 +2162,75 @@ function App() {
             backgroundColor: pal().accent,
           }}
         />
+      ) : null}
+
+      {bookmarkBar() ? (
+        <View
+          testID="bookmark-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 12,
+            paddingBottom: 6,
+          }}
+        >
+          <Scroll horizontal style={{ flex: 1, minWidth: 0 }}>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {bookmarks()
+                .slice()
+                .sort((a, b) => Number(b.pinned) - Number(a.pinned))
+                .map((entry) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Bookmark ${entry.title}`}
+                    onPress={() => navigateTo(entry.url)}
+                    onContextMenu={(event) =>
+                      void Menu.popup(
+                        [
+                          {
+                            label: "Open",
+                            onSelect: () => navigateTo(entry.url),
+                          },
+                          {
+                            label: "Remove",
+                            onSelect: () => removeBookmark(entry.url),
+                          },
+                        ],
+                        event.pagePosition,
+                      )
+                    }
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      maxWidth: 180,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, color: pal().accent }}>★</Text>
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 11,
+                        color: pal().ink,
+                      }}
+                    >
+                      {entry.title}
+                    </Text>
+                  </View>
+                ))}
+              {bookmarks().length === 0 ? (
+                <Text style={{ fontSize: 11, color: pal().muted }}>
+                  No bookmarks yet — use the star in the toolbar.
+                </Text>
+              ) : null}
+            </View>
+          </Scroll>
+        </View>
       ) : null}
 
       {addressFocused() && suggestions().length > 0 && (
