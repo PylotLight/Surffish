@@ -212,7 +212,11 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Close certificate");
   expect(app.shows("id:certificate-panel")).toBe(false);
 
-  // Dragging a tab row onto another reorders the strip.
+  // Dragging a tab row onto another reorders the strip. (Glance off first
+  // so the link request below becomes a real tab.)
+  await app.press("label:Settings");
+  await app.press("label:Glance setting");
+  await app.press("label:Close settings");
   await app.nativeEvent("id:page-1", "openTab", {
     url: "https://example.org/x",
     active: false,
@@ -392,6 +396,35 @@ test("the shelf and rail panels resize", async () => {
   await app.drag("id:rail-resize", { x: 50 });
   const railAfter = app.layout("id:rail-panel")?.width ?? 0;
   expect(railAfter).toBeGreaterThan(railBefore);
+});
+
+test("links open in the glance sheet", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // A new-window request opens the sheet over the page.
+  await app.nativeEvent("id:page-1", "openTab", {
+    url: "https://example.org/",
+    active: true,
+    request: 1,
+  });
+  expect(app.shows("id:glance")).toBe(true);
+  await app.wait(120);
+  expect(app.shows("id:glance-page")).toBe(true);
+  expect(app.shows("id:glance-page")).toBe(true);
+
+  // Esc closes it.
+  await app.keyboard.press("escape");
+  expect(app.shows("id:glance")).toBe(false);
+
+  // Opening again and promoting makes a real tab.
+  await app.nativeEvent("id:page-1", "openTab", {
+    url: "https://example.org/",
+    active: true,
+    request: 2,
+  });
+  await app.press("label:Open as tab");
+  expect(app.shows("id:glance")).toBe(false);
+  expect(app.shows("id:page-2")).toBe(true);
 });
 
 test("the star bookmarks the active tab and the theme toggles", async () => {

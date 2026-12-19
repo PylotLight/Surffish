@@ -149,7 +149,10 @@ A settings surface with section navigation and search (Electron has
 - ✅ Split view — a toolbar/menu/palette toggle shows the active tab
   beside a partner tab (right-click a tab → "Split with this tab"
   re-partners); the page area lays the two panes side by side
-- ☐ Glance (floating preview sheet)
+- ✅ Glance (floating preview sheet) — with the setting on (default), a
+  new-window link request opens in a floating sheet over the page
+  instead of a new tab: the backdrop or Esc closes it, its button
+  promotes the sheet's page to a real tab; Settings → General toggles it
 - ◐ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
   the overview shows an ARCHIVED section to restore it; mini windows ☐
 - ✅ Command palette (⌘K): filters every command and runs it

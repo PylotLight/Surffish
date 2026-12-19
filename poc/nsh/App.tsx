@@ -401,6 +401,19 @@ const disabledRules = signal<number[]>([]);
 // Whether Surffish opens the system's http/https links (native check).
 const defaultBrowserState = signal<boolean | null>(null);
 
+// Glance: new-window link requests open in a floating sheet over the
+// current tab instead of a real tab; one sheet at a time.
+const glanceEnabled = signal(true);
+const setGlanceEnabled = (enabled: boolean) => {
+  glanceEnabled.set(enabled);
+  persist("surffish.glance", enabled);
+};
+interface GlanceTarget {
+  url: string;
+  request: number;
+}
+const glanceTarget = signal<GlanceTarget | null>(null);
+
 type StartupId = "restore" | "newtab" | "homepage";
 const STARTUPS: { id: StartupId; label: string }[] = [
   { id: "restore", label: "Restore session" },
@@ -614,6 +627,7 @@ async function hydrate(): Promise<void> {
     adRulesRaw,
     shelfWidthRaw,
     railWidthRaw,
+    glanceRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -640,6 +654,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.adrules"),
     Storage.getItem("surffish.shelfwidth"),
     Storage.getItem("surffish.railwidth"),
+    Storage.getItem("surffish.glance"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -701,6 +716,7 @@ async function hydrate(): Promise<void> {
       RAIL_MAX_WIDTH,
     ),
   );
+  glanceEnabled.set(parse(glanceRaw, true));
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -1507,6 +1523,32 @@ function SettingsPanel(props: {
                   </Text>
                 </View>
               </View>
+            </SettingRow>
+          ) : null}
+          {shows("glance", "peek", "sheet", "shift click") ? (
+            <SettingRow
+              label="Glance"
+              hint="Links that ask for a new window open in a floating sheet over the page instead of a tab; Esc closes it, its button promotes the sheet to a real tab."
+            >
+              <Switch
+                checked={glanceEnabled()}
+                accessibilityLabel="Glance setting"
+                onChange={(event) => setGlanceEnabled(event.checked)}
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: glanceEnabled() ? pal().accent : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: glanceEnabled() ? 12 : 0 }],
+                }}
+              />
             </SettingRow>
           ) : null}
           {shows("translate", "translation", "language", "google") ? (
@@ -2890,6 +2932,20 @@ function App() {
     const url = translationUrl(tab.url);
     if (url) navigateTo(url);
   };
+  const promoteGlance = () => {
+    const target = glanceTarget();
+    if (!target) return;
+    glanceTarget.set(null);
+    addTab(target.url, false);
+  };
+  // Esc closes the Glance sheet while one is open.
+  effect(() => {
+    if (glanceTarget() === null) return;
+    const unbind = keymap.bind("escape", () => glanceTarget.set(null), {
+      when: "always",
+    });
+    return () => unbind();
+  });
   const toggleAdRule = (index: number) => {
     const next = disabledRules().includes(index)
       ? disabledRules().filter((entry) => entry !== index)
@@ -4733,6 +4789,7 @@ function App() {
             /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
             <View
               style={{
+                position: "relative",
                 flex: 1,
                 minWidth: 0,
                 overflow: "hidden",
@@ -4782,9 +4839,18 @@ function App() {
                         testID={`page-${tab().id}`}
                         initial={tab().initial}
                         active={tab().id === activeId()}
-                        onOpenTab={(event) =>
-                          addTab(event.url, false, event.request)
-                        }
+                        onOpenTab={(event) => {
+                          // With Glance on, a new-window request becomes a
+                          // floating sheet over the page instead of a tab.
+                          if (glanceEnabled() && glanceTarget() === null) {
+                            glanceTarget.set({
+                              url: event.url,
+                              request: event.request,
+                            });
+                            return;
+                          }
+                          addTab(event.url, false, event.request);
+                        }}
                         onFind={(result) => {
                           if (tab().id === activeId()) findResult.set(result);
                         }}
@@ -4905,6 +4971,86 @@ function App() {
                   )
                 }
               </Each>
+              {glanceTarget() !== null ? (
+                <View
+                  testID="glance"
+                  accessibilityLabel="Glance"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    backgroundColor: pal().frame,
+                    justifyContent: "center",
+                    padding: 24,
+                  }}
+                  onPress={() => glanceTarget.set(null)}
+                >
+                  <View
+                    testID="glance-card"
+                    style={{
+                      flex: 1,
+                      borderRadius: 12,
+                      overflow: "hidden",
+                      backgroundColor: pal().card,
+                      gap: 6,
+                      padding: 8,
+                    }}
+                    onPress={() => undefined}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          numberOfLines: 1,
+                          fontSize: 11,
+                          color: pal().muted,
+                        }}
+                      >
+                        {glanceTarget()?.url}
+                      </Text>
+                      <FrameButton
+                        glyph="⧉"
+                        label="Open as tab"
+                        onPress={promoteGlance}
+                      />
+                      <FrameButton
+                        glyph="×"
+                        label="Close glance"
+                        onPress={() => glanceTarget.set(null)}
+                      />
+                    </View>
+                    <View
+                      testID="glance-body"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        position: "relative",
+                        display: "flex",
+                      }}
+                    >
+                      <TabWeb
+                        style={{ flex: 1, width: "100%", height: "100%" }}
+                        testID="glance-page"
+                        initial={{
+                          url: glanceTarget()?.url ?? "",
+                          request: glanceTarget()?.request,
+                          private: false,
+                        }}
+                        active
+                      />
+                    </View>
+                  </View>
+                </View>
+              ) : null}
             </View>
           )}
 
