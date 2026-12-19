@@ -167,7 +167,9 @@ A settings surface with section navigation and search (Electron has
 - ☐ Bramble biometrics/native messaging bridge
 - ◐ Easter eggs; migration/import/export — the update system is in (the
   app's `nsh.json` names a GitHub source; Settings → About checks it and
-  offers the install)
+  offers the install) and the library migrates as one JSON file (Privacy
+  → Library exports bookmarks, folders, notes, the reading list and
+  history to ~/Downloads; importing one replaces the library)
 
 ## Explicit non-ports
 

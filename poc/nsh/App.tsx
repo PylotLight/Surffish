@@ -9,6 +9,7 @@ import {
   mount,
   nativeComponent,
   Notifications,
+  Picker,
   Scroll,
   signal,
   Storage,
@@ -84,6 +85,7 @@ const TabWeb = nativeComponent<
     };
     downloadProgress: { id: number; progress: number };
     defaultBrowser: { isDefault: boolean };
+    libraryExported: { path: string };
     failed: { url: string; message: string };
     audio: { playing: boolean };
     progress: { progress: number };
@@ -102,6 +104,7 @@ const TabWeb = nativeComponent<
     "download",
     "downloadProgress",
     "defaultBrowser",
+    "libraryExported",
     "failed",
     "audio",
     "progress",
@@ -401,6 +404,8 @@ const adRuleLabel = (rule: AdRule): string =>
 const disabledRules = signal<number[]>([]);
 // Whether Surffish opens the system's http/https links (native check).
 const defaultBrowserState = signal<boolean | null>(null);
+// Where the last library export landed (native writes the JSON file).
+const exportedLibrary = signal<string | null>(null);
 
 // Glance: new-window link requests open in a floating sheet over the
 // current tab instead of a real tab; one sheet at a time.
@@ -1360,6 +1365,8 @@ function SettingsPanel(props: {
   toggleAdRule: (index: number) => void;
   checkDefaultBrowser: () => void;
   makeDefaultBrowser: () => void;
+  exportLibrary: () => void;
+  importLibrary: () => void;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
@@ -2180,6 +2187,58 @@ function SettingsPanel(props: {
                       : "Allow"}
                   </Text>
                 </View>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("library", "export", "import", "migrate", "data") ? (
+            <SettingRow
+              label="Library"
+              hint="Export the bookmarks, folders, notes, reading list and history as one JSON file; importing one replaces the library."
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <View
+                  role="button"
+                  accessibilityLabel="Export library"
+                  onPress={props.exportLibrary}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    Export
+                  </Text>
+                </View>
+                <View
+                  role="button"
+                  accessibilityLabel="Import library"
+                  onPress={props.importLibrary}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    Import
+                  </Text>
+                </View>
+                {exportedLibrary() !== null ? (
+                  <Text style={{ fontSize: 11, color: pal().muted }}>
+                    Saved to {exportedLibrary() ?? ""}
+                  </Text>
+                ) : null}
               </View>
             </SettingRow>
           ) : null}
@@ -3047,6 +3106,47 @@ function App() {
     for (const tab of tabRefs.values()) tab.command("makeDefaultBrowser");
     // LaunchServices confirms a moment later; re-check after it settles.
     setTimeout(checkDefaultBrowser, 500);
+  };
+  const exportLibrary = () => {
+    for (const tab of tabRefs.values()) {
+      tab.command("exportLibrary", {
+        json: JSON.stringify({
+          version: 1,
+          bookmarks: bookmarks(),
+          bookmarkFolders: bookmarkFolders(),
+          notes: notes(),
+          reading: reading(),
+          history: history(),
+        }),
+      });
+    }
+  };
+  const importLibrary = () => {
+    void Picker.pickFiles({
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    })
+      .then(async (files) => {
+        const file = files[0]?.file;
+        if (!file) return;
+        const data = JSON.parse(await file.text()) as Partial<{
+          bookmarks: Bookmark[];
+          bookmarkFolders: string[];
+          notes: string;
+          reading: ReadingItem[];
+          history: HistoryEntry[];
+        }>;
+        bookmarks.set(data.bookmarks ?? []);
+        persist("surffish.bookmarks", data.bookmarks ?? []);
+        bookmarkFolders.set(data.bookmarkFolders ?? []);
+        persist("surffish.bookmarkfolders", data.bookmarkFolders ?? []);
+        notes.set(data.notes ?? "");
+        persist("surffish.notes", data.notes ?? "");
+        reading.set(data.reading ?? []);
+        persist("surffish.reading", data.reading ?? []);
+        history.set(data.history ?? []);
+        persist("surffish.history", data.history ?? []);
+      })
+      .catch(() => undefined);
   };
   const addCurrentToReading = () => {
     const tab = activeTab();
@@ -4872,6 +4972,8 @@ function App() {
               toggleAdRule={toggleAdRule}
               checkDefaultBrowser={checkDefaultBrowser}
               makeDefaultBrowser={makeDefaultBrowser}
+              exportLibrary={exportLibrary}
+              importLibrary={importLibrary}
             />
           ) : (
             /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
@@ -4948,6 +5050,9 @@ function App() {
                         }
                         onDefaultBrowser={(event) =>
                           defaultBrowserState.set(event.isDefault)
+                        }
+                        onLibraryExported={(event) =>
+                          exportedLibrary.set(event.path)
                         }
                         onFailed={(event) => failTab(tab().id, event.message)}
                         onAudio={(event) =>

@@ -442,6 +442,23 @@ test("the updates row checks for updates", async () => {
   expect(app.texts()).toContain("Up to date");
 });
 
+test("the library exports", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // The native side writes the JSON and reports where it landed (while
+  // the page is mounted).
+  await app.nativeEvent("id:page-1", "libraryExported", {
+    path: "/Users/x/Downloads/surffish-library.json",
+  });
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "library");
+  expect(app.texts()).toContain("Library");
+  await app.press("label:Export library");
+  expect(
+    app.texts().some((text) => text.includes("surffish-library.json")),
+  ).toBe(true);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

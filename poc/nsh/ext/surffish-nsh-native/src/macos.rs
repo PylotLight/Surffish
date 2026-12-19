@@ -1045,6 +1045,18 @@ impl NativeComponent for TabWebView {
                     self.context
                         .emit("defaultBrowser", json!({ "isDefault": is_default_browser() }));
                 }
+                "exportLibrary" => {
+                    // The frame's library as one JSON file in ~/Downloads.
+                    if let Some(payload) = args.get("json").and_then(JsonValue::as_str) {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                        let dir = format!("{home}/Downloads");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let path = format!("{dir}/surffish-library.json");
+                        let _ = std::fs::write(&path, payload);
+                        self.context
+                            .emit("libraryExported", json!({ "path": path }));
+                    }
+                }
                 "makeDefaultBrowser" => {
                     // macOS 14's workspace API: register this app for the
                     // web schemes; the system confirms via LaunchServices.
