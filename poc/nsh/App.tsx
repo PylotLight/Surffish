@@ -158,6 +158,7 @@ interface Bookmark {
   url: string;
   title: string;
   pinned: boolean;
+  folder?: string;
 }
 
 interface PinnedSite {
@@ -196,6 +197,7 @@ interface Suggestion {
 const theme = signal<Theme>("dark");
 const searchEngine = signal<SearchEngineId>("duckduckgo");
 const bookmarks = signal<Bookmark[]>([]);
+const bookmarkFolders = signal<string[]>([]);
 const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
@@ -293,6 +295,7 @@ async function hydrate(): Promise<void> {
     themeRaw,
     searchRaw,
     bookmarksRaw,
+    bookmarkFoldersRaw,
     historyRaw,
     notesRaw,
     readingRaw,
@@ -309,6 +312,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
     Storage.getItem("surffish.bookmarks"),
+    Storage.getItem("surffish.bookmarkfolders"),
     Storage.getItem("surffish.history"),
     Storage.getItem("surffish.notes"),
     Storage.getItem("surffish.reading"),
@@ -347,6 +351,7 @@ async function hydrate(): Promise<void> {
     CLOCK_FORMATS.some((entry) => entry.id === clockId) ? clockId : "24h",
   );
   bookmarks.set(parse(bookmarksRaw, []));
+  bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
   reading.set(parse<ReadingItem[]>(readingRaw, []));
@@ -1924,6 +1929,43 @@ function App() {
   const pinActiveSite = () => {
     const tab = activeTab();
     if (tab) togglePinnedSite(tab.url, tab.title || tab.url);
+  };
+
+  const newBookmarkFolder = () => {
+    bookmarkFolders.update((current) => {
+      let index = current.length + 1;
+      let name = `Folder ${index}`;
+      while (current.includes(name)) {
+        index += 1;
+        name = `Folder ${index}`;
+      }
+      const next = [...current, name];
+      persist("surffish.bookmarkfolders", next);
+      return next;
+    });
+  };
+  const moveBookmarkTo = (url: string, folder: string) => {
+    bookmarks.update((current) => {
+      const next = current.map((entry) =>
+        entry.url === url ? { ...entry, folder: folder || undefined } : entry,
+      );
+      persist("surffish.bookmarks", next);
+      return next;
+    });
+  };
+  // Root bookmarks first, then every folder (empty ones show as a header so
+  // they are visible right after being created), for the shelf view.
+  const bookmarksByFolder = (): { folder: string; entries: Bookmark[] }[] => {
+    const root = bookmarks().filter((entry) => !entry.folder);
+    const groups: { folder: string; entries: Bookmark[] }[] = [];
+    if (root.length > 0) groups.push({ folder: "", entries: root });
+    for (const folder of bookmarkFolders()) {
+      groups.push({
+        folder,
+        entries: bookmarks().filter((entry) => entry.folder === folder),
+      });
+    }
+    return groups;
   };
   const filteredHistory = (): HistoryEntry[] => {
     const query = historyQuery().toLowerCase();
@@ -3761,54 +3803,101 @@ function App() {
                 />
               ) : activeShelf() === "bookmarks" ? (
                 <View style={{ gap: 6 }}>
+                  <View
+                    style={{ flexDirection: "row", justifyContent: "flex-end" }}
+                  >
+                    <FrameButton
+                      compact
+                      glyph="+"
+                      testID="new-bookmark-folder"
+                      label="New bookmark folder"
+                      onPress={newBookmarkFolder}
+                    />
+                  </View>
                   {bookmarks().length === 0 ? (
                     <Text style={{ fontSize: 12, color: pal().muted }}>
                       No bookmarks yet — use the star in the toolbar.
                     </Text>
                   ) : null}
-                  <Each of={bookmarks()} key={(entry) => entry.url}>
-                    {(entry) => (
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        <View
-                          role="button"
-                          accessibilityLabel={`Open ${entry().title}`}
-                          onPress={() => navigateTo(entry().url)}
-                          hoverStyle={{ backgroundColor: pal().rowHover }}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            paddingVertical: 4,
-                          }}
-                        >
+                  <Each of={bookmarksByFolder()} key={(group) => group.folder}>
+                    {(group) => (
+                      <View style={{ gap: 2 }}>
+                        {group().folder ? (
                           <Text
                             style={{
-                              numberOfLines: 1,
-                              fontSize: 12,
-                              color: pal().ink,
+                              fontSize: 11,
+                              fontWeight: "700",
+                              color: pal().muted,
                             }}
                           >
-                            {entry().title}
+                            {group().folder}
                           </Text>
-                        </View>
-                        <FrameButton
-                          compact
-                          glyph={entry().pinned ? "★" : "☆"}
-                          label={`Pin ${entry().title}`}
-                          selected={entry().pinned}
-                          onPress={() => togglePin(entry().url)}
-                        />
-                        <FrameButton
-                          compact
-                          glyph="×"
-                          label={`Remove ${entry().title}`}
-                          onPress={() => removeBookmark(entry().url)}
-                        />
+                        ) : null}
+                        <Each of={group().entries} key={(entry) => entry.url}>
+                          {(entry) => (
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 6,
+                              }}
+                              onContextMenu={(event) =>
+                                void Menu.popup(
+                                  [
+                                    ...bookmarkFolders().map((folder) => ({
+                                      label: `Move to ${folder}`,
+                                      onSelect: () =>
+                                        moveBookmarkTo(entry().url, folder),
+                                    })),
+                                    {
+                                      label: "Move to top level",
+                                      onSelect: () =>
+                                        moveBookmarkTo(entry().url, ""),
+                                    },
+                                  ],
+                                  event.pagePosition,
+                                )
+                              }
+                            >
+                              <View
+                                role="button"
+                                accessibilityLabel={`Open ${entry().title}`}
+                                onPress={() => navigateTo(entry().url)}
+                                hoverStyle={{
+                                  backgroundColor: pal().rowHover,
+                                }}
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  paddingVertical: 4,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    numberOfLines: 1,
+                                    fontSize: 12,
+                                    color: pal().ink,
+                                  }}
+                                >
+                                  {entry().title}
+                                </Text>
+                              </View>
+                              <FrameButton
+                                compact
+                                glyph={entry().pinned ? "★" : "☆"}
+                                label={`Pin ${entry().title}`}
+                                selected={entry().pinned}
+                                onPress={() => togglePin(entry().url)}
+                              />
+                              <FrameButton
+                                compact
+                                glyph="×"
+                                label={`Remove ${entry().title}`}
+                                onPress={() => removeBookmark(entry().url)}
+                              />
+                            </View>
+                          )}
+                        </Each>
                       </View>
                     )}
                   </Each>

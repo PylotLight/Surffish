@@ -330,3 +330,32 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   // The theme button now shows the light glyph (◑) instead of dark (◐).
   expect(app.texts()).toContain("◑");
 });
+
+test("bookmark folders group the shelf's bookmarks", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  // Pin the tab so the strip shows an icon only — "Org" then appears solely
+  // in the shelf, keeping the ordering assertions unambiguous.
+  await app.keyboard.press("mod+shift+p");
+  await app.press("label:Bookmark this tab");
+
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment bookmarks");
+  await app.press("id:new-bookmark-folder");
+  const before = app.texts();
+  expect(before).toContain("Folder 1");
+  // The bookmark sits at top level, above the (empty) folder.
+  expect(before.indexOf("Org")).toBeLessThan(before.indexOf("Folder 1"));
+
+  await app.rightClick("label:Open Org");
+  await app.chooseMenuItem("Move to Folder 1");
+  const after = app.texts();
+  expect(after.indexOf("Folder 1")).toBeLessThan(after.indexOf("Org"));
+});
