@@ -39,6 +39,8 @@ interface Tab extends Navigation {
   page: "web" | "newtab";
   /** Pinned tabs cluster at the start of the strip as icon-only rows. */
   pinned: boolean;
+  /** Whether the tab's media is playing (audio indicator). */
+  audio: boolean;
 }
 
 const TabWeb = nativeComponent<
@@ -57,10 +59,11 @@ const TabWeb = nativeComponent<
       path: string;
     };
     failed: { url: string; message: string };
+    audio: { playing: boolean };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
-  events: ["navigation", "openTab", "find", "download", "failed"],
+  events: ["navigation", "openTab", "find", "download", "failed", "audio"],
 });
 
 const HOME = "https://example.com";
@@ -405,7 +408,13 @@ function TabRow(props: {
             color: props.selected ? pal().accent : pal().muted,
           }}
         >
-          {props.tab.loading ? "◌" : props.tab.private ? "○" : "◎"}
+          {props.tab.loading
+            ? "◌"
+            : props.tab.audio
+              ? "♪"
+              : props.tab.private
+                ? "○"
+                : "◎"}
         </Text>
         {props.tab.pinned ? null : (
           <Text
@@ -860,6 +869,7 @@ function App() {
     private: isPrivate,
     page,
     pinned,
+    audio: false,
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -1435,6 +1445,7 @@ function App() {
           private: entry.isPrivate,
           page: entry.page,
           pinned: entry.pinned ?? false,
+          audio: false,
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -1464,6 +1475,14 @@ function App() {
         tabs().findIndex((tab) => tab.id === activeId()),
       ),
     });
+  });
+  // Poll media playback state so the tab audio indicator tracks play/pause
+  // while pages stay loaded.
+  effect(() => {
+    const timer = setInterval(() => {
+      for (const tab of tabRefs.values()) tab.command("playbackState");
+    }, 3000);
+    return () => clearInterval(timer);
   });
 
   return (
@@ -1612,6 +1631,17 @@ function App() {
           onPress={() => settingsOpen.set(!settingsOpen())}
         />
       </View>
+
+      {activeTab()?.loading ? (
+        <View
+          testID="load-progress"
+          style={{
+            height: 2,
+            marginHorizontal: 8,
+            backgroundColor: pal().accent,
+          }}
+        />
+      ) : null}
 
       {addressFocused() && suggestions().length > 0 && (
         <View
@@ -1852,6 +1882,9 @@ function App() {
                       }}
                       onDownload={(item) => recordDownload(item)}
                       onFailed={(event) => failTab(tab().id, event.message)}
+                      onAudio={(event) =>
+                        updateTab(tab().id, { audio: event.playing })
+                      }
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);

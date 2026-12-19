@@ -35,10 +35,10 @@ use nsh_platform_macos::{
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKDownload, WKDownloadDelegate, WKFrameInfo,
-    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationDelegate,
-    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebExtension,
-    WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore,
+    WKMediaCaptureType, WKMediaPlaybackState, WKNavigation, WKNavigationAction,
+    WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKWebExtension, WKWebExtensionContext,
+    WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -842,6 +842,20 @@ impl NativeComponent for TabWebView {
                         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
                         let _ = NSWorkspace::sharedWorkspace().openURL(&url);
                     }
+                }
+                "playbackState" => {
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(WKMediaPlaybackState)> =
+                        block2::RcBlock::new(move |state: WKMediaPlaybackState| {
+                            context.emit(
+                                "audio",
+                                json!({ "playing": state == WKMediaPlaybackState::Playing }),
+                            );
+                        });
+                    // The web view outlives the call; WebKit keeps the
+                    // block until it answers.
+                    page.web_view
+                        .requestMediaPlaybackStateWithCompletionHandler(&*block);
                 }
                 _ => {}
             }

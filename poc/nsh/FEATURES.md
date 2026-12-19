@@ -62,18 +62,20 @@ A settings surface with section navigation and search (Electron has
   persisted in the session)
 - ✅ Duplicate tab; **reopen closed tab** (bounded stack)
 - ☐ Tab drag reorder (pinned/unpinned partitions); tab overview/search
-- ☐ Audio/mute indicator per tab
 - ◐ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
 - ☐ **Omnibox suggestions** across tabs/history/bookmarks + keyword
   search indicators + keyboard flow
 - ✅ Back / forward / reload / stop; loading state
-- ☐ Load **progress bar**; navigation **history menus** on back/forward
-- ☐ **Navigation recovery** page for failed loads / dead content processes
+- ◐ Load **progress bar** (indeterminate accent bar while loading);
+  navigation **history menus** on back/forward ☐
+- ✅ **Navigation recovery** page for failed loads
 - ✅ **Find in page** (match count, next/prev, Escape-to-close)
 - ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)
 - ✅ **New Tab page** (built-in: clock, date, quick links, search)
 - ✅ **Session restore** (tabs + page kind + privacy + active index)
 - ✅ Private browsing (non-persistent WKWebsiteDataStore per tab)
+- ✅ **Audio/mute indicator per tab** (♪ when media plays; polled via
+  WKWebView's media-playback-state API)
 - ◐ **Bookmarks** — add/remove/pin + shelf panel; bookmark bar, folders ☐
 - ◐ **History** — record visits + shelf panel with search/clear; per-host ☐
 - ✅ **Reading list** — add/read/remove + shelf panel

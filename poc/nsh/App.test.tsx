@@ -44,6 +44,26 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
   expect(app.shows("id:omnibox-suggestions")).toBe(false);
   expect(app.value(input)).toBe("https://example.com/redirect");
 
+  // A loading tab shows the progress bar; an audio event lights ♪ on it.
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/slow",
+    title: "",
+    loading: true,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  expect(app.shows("id:load-progress")).toBe(true);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/slow",
+    title: "Slow",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+  expect(app.shows("id:load-progress")).toBe(false);
+  await app.nativeEvent("id:page-1", "audio", { playing: true });
+  expect(app.texts()).toContain("♪");
+
   await app.keyboard.press("mod+f");
   expect(app.shows("id:find-bar")).toBe(true);
   await app.type("id:find-input", "example");
