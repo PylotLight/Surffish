@@ -20,6 +20,7 @@ import type { JSX } from "nsh/jsx-runtime";
 import { Input, Switch, Tooltip } from "nsh/base";
 import { Application, Menu, Window, type MenuItem } from "nsh/desktop";
 import { SshProxy, WebExtensions } from "surffish-nsh-native";
+import adblockRules from "./ext/surffish-nsh-native/adblock.json";
 
 interface Navigation {
   url: string;
@@ -996,7 +997,7 @@ function SettingsPanel(props: {
           {shows("ad", "ads", "ad block", "blocking", "rules") ? (
             <SettingRow
               label="Ad blocking"
-              hint="Curated WKContentRuleList; toggles every tab."
+              hint={`Curated WKContentRuleList (${adblockRules.length} rules); toggles every tab.`}
             >
               <Switch
                 checked={props.blocking()}
