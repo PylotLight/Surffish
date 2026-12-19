@@ -22,17 +22,21 @@ use nsh_platform_macos::{
     objc2::{
         DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
         rc::Retained,
-        runtime::{AnyObject, NSObject, ProtocolObject},
+        runtime::{AnyObject, Bool, NSObject, ProtocolObject},
     },
-    objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWorkspace},
+    objc2_app_kit::{
+        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSView, NSWorkspace,
+        NSTextField,
+    },
     objc2_foundation::{
         NSArray, NSData, NSError, NSObjectProtocol, NSProcessInfo, NSRect, NSString, NSURL,
         NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKDownload, WKDownloadDelegate, WKNavigation,
-    WKNavigationAction, WKNavigationDelegate, WKUserContentController, WKWebExtension,
+    WKContentRuleList, WKContentRuleListStore, WKDownload, WKDownloadDelegate, WKFrameInfo,
+    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationDelegate,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebExtension,
     WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
@@ -396,6 +400,7 @@ struct Page {
     web_view: Retained<WKWebView>,
     rules_controller: Option<Retained<WKUserContentController>>,
     _delegate: Retained<TabNavDelegate>,
+    _ui_delegate: Retained<TabUIDelegate>,
 }
 
 pub struct TabWebView {
@@ -466,6 +471,9 @@ impl TabWebView {
             web_view.setCustomUserAgent(Some(&*user_agent));
             let delegate = TabNavDelegate::new(mtm, self.context.clone());
             web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            let ui_delegate = TabUIDelegate::new(mtm);
+            // The web view outlives the call; WebKit keeps the delegate.
+            web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate)));
             let extension_tab = extensions::open_tab(&web_view, self.context.clone());
             if self.active {
                 extensions::activate_tab(&extension_tab);
@@ -479,6 +487,7 @@ impl TabWebView {
                 web_view,
                 rules_controller,
                 _delegate: delegate,
+                _ui_delegate: ui_delegate,
             });
         }
     }
@@ -643,6 +652,107 @@ fn unique_download_path(name: &str) -> String {
         }
     }
     base
+}
+
+define_class!(
+    /// Native panels for the web content's JS dialogs and media-capture
+    /// requests: alert/confirm/prompt become NSAlerts (prompt gets a text
+    /// field), camera/microphone requests are granted — the PoC has no
+    /// per-site permission UI yet.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TabUIIvars]
+    struct TabUIDelegate;
+
+    unsafe impl NSObjectProtocol for TabUIDelegate {}
+
+    unsafe impl WKUIDelegate for TabUIDelegate {
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        unsafe fn run_alert(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let mtm =
+                MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(message);
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
+            alert.runModal();
+            completion_handler.call(());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        unsafe fn run_confirm(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            let mtm =
+                MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(message);
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
+            alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            let confirmed = alert.runModal() == NSAlertFirstButtonReturn;
+            completion_handler.call((Bool::from(confirmed),));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        unsafe fn run_prompt(
+            &self,
+            _web_view: &WKWebView,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            _frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let mtm =
+                MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(prompt);
+            let field = NSTextField::new(mtm);
+            if let Some(default_text) = default_text {
+                field.setStringValue(default_text);
+            }
+            alert.setAccessoryView(Some(&field));
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
+            alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            if alert.runModal() == NSAlertFirstButtonReturn {
+                let value = field.stringValue();
+                completion_handler.call((Retained::into_raw(value) as *mut NSString,));
+            } else {
+                completion_handler.call((std::ptr::null_mut(),));
+            }
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        unsafe fn decide_media_capture(
+            &self,
+            _web_view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _media_type: WKMediaCaptureType,
+            decision_handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decision_handler.call((WKPermissionDecision::Grant,));
+        }
+    }
+);
+
+#[derive(Default)]
+struct TabUIIvars;
+
+impl TabUIDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TabUIIvars);
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
 }
 
 impl NativeComponent for TabWebView {
