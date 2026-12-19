@@ -380,6 +380,7 @@ function TabStrip(props: {
   orientation: "horizontal" | "vertical";
   onSelect: (id: number) => void;
   onClose: (id: number) => void;
+  onDropTab: (draggedId: number, targetId: number) => void;
 }) {
   const horizontal = () => props.orientation === "horizontal";
   // Pinned tabs cluster at the start; within each group the insertion
@@ -407,6 +408,7 @@ function TabStrip(props: {
               horizontal={horizontal()}
               onSelect={() => props.onSelect(tab().id)}
               onClose={() => props.onClose(tab().id)}
+              onDropTab={(draggedId) => props.onDropTab(draggedId, tab().id)}
             />
           )}
         </Each>
@@ -421,11 +423,16 @@ function TabRow(props: {
   horizontal: boolean;
   onSelect: () => void;
   onClose: () => void;
+  onDropTab: (draggedId: number) => void;
 }) {
   const title = () =>
     props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
   return (
     <View
+      dragValue={props.tab.id}
+      onDrop={(event) => {
+        if (typeof event.value === "number") props.onDropTab(event.value);
+      }}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -1294,6 +1301,18 @@ function App() {
   const togglePinTab = () => {
     const tab = activeTab();
     if (tab) updateTab(tab.id, { pinned: !tab.pinned });
+  };
+  const moveTab = (draggedId: number, targetId: number) => {
+    if (draggedId === targetId) return;
+    tabs.update((current) => {
+      const from = current.findIndex((tab) => tab.id === draggedId);
+      const to = current.findIndex((tab) => tab.id === targetId);
+      if (from < 0 || to < 0) return current;
+      const next = [...current];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
   };
   const closeTab = (id: number) => {
     const current = tabs();
@@ -2424,6 +2443,7 @@ function App() {
             orientation="horizontal"
             onSelect={selectTab}
             onClose={closeTab}
+            onDropTab={moveTab}
           />
           <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
         </View>
@@ -2465,6 +2485,7 @@ function App() {
               orientation="vertical"
               onSelect={selectTab}
               onClose={closeTab}
+              onDropTab={moveTab}
             />
           </View>
         )}

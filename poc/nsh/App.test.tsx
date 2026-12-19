@@ -153,9 +153,19 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Close certificate");
   expect(app.shows("id:certificate-panel")).toBe(false);
 
+  // Dragging a tab row onto another reorders the strip.
+  await app.nativeEvent("id:page-1", "openTab", {
+    url: "https://example.org/x",
+    active: false,
+    request: 1,
+  });
+  await app.drag("label:example.org/x", "label:Reading");
+  const order = app.texts();
+  expect(order.indexOf("example.org/x")).toBeLessThan(order.indexOf("Reading"));
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
-  expect(app.texts()).not.toContain("Reading");
+  expect(app.texts()).not.toContain("example.org/x");
 });
 
 test("settings open and the SSH proxy validates its port", async () => {

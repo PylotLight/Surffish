@@ -62,7 +62,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Pin tabs** (⌘⇧P / File menu; icon-only cluster at the strip start,
   persisted in the session)
 - ✅ Duplicate tab; **reopen closed tab** (bounded stack)
-- ☐ Tab drag reorder (pinned/unpinned partitions); tab overview/search
+- ✅ Tab **drag reorder** (dragValue/onDrop between tab rows; the pinned
+  cluster stays clustered — reordering happens within each group); tab
+  overview/search ☐
 - ◐ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
 - ☐ **Omnibox suggestions** across tabs/history/bookmarks + keyword
   search indicators + keyboard flow
