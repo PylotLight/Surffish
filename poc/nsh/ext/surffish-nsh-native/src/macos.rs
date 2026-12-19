@@ -26,7 +26,9 @@ use nsh_platform_macos::{
         DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
     },
     objc2_app_kit::NSView,
-    objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSRect},
+    objc2_foundation::{
+        NSError, NSProcessInfo, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSRect,
+    },
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationDelegate,
@@ -250,6 +252,15 @@ impl TabWebView {
                 NSRect::ZERO,
                 &configuration,
             );
+            // WKWebView's default UA carries no Safari tail, so sites like
+            // Google serve their legacy layouts to it. Send Safari's UA
+            // shape — the version follows the OS major, as Safari's does.
+            let os_version = NSProcessInfo::processInfo().operatingSystemVersion();
+            let user_agent = NSString::from_str(&format!(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{major}.0 Safari/605.1.15",
+                major = os_version.majorVersion,
+            ));
+            web_view.setCustomUserAgent(Some(&*user_agent));
             let delegate = TabNavDelegate::new(mtm, context);
             web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             Self { web_view, delegate }
