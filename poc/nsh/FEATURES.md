@@ -145,7 +145,10 @@ A settings surface with section navigation and search (Electron has
 - ☐ Cast (media receiver / per-tab volume)
 - ☐ Feeds + page watchers (change detection, notifications)
 - ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
-  marker in the strip, persisted in the session; Spaces ☐
+  marker in the strip, persisted in the session; Spaces are in (separate
+  tab sets: the palette's New space / Go to Space N, ⌘1…⌘9, the strips
+  showing the active space's tabs, spaces persisted); the switcher UI at
+  the sidebar's bottom ☐
 - ✅ Split view — a toolbar/menu/palette toggle shows the active tab
   beside a partner tab (right-click a tab → "Split with this tab"
   re-partners); the page area lays the two panes side by side

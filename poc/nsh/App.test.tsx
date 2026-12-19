@@ -486,6 +486,40 @@ test("idle tabs sleep and wake", async () => {
   expect(app.shows("id:page-1")).toBe(true);
 });
 
+test("spaces hold separate tab sets", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // A new space starts with its own tab.
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "new space");
+  await app.submit("id:palette-input");
+  expect(app.shows("label:Org")).toBe(false);
+  await app.keyboard.press("mod+l");
+  await app.type("id:omnibox", "example.net");
+  await app.submit("id:omnibox");
+  await app.nativeEvent("id:page-2", "navigation", {
+    url: "https://example.net/",
+    title: "Net",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  expect(app.shows("label:Net")).toBe(true);
+
+  // ⌘1 returns to the first space's tabs.
+  await app.keyboard.press("mod+1");
+  expect(app.shows("label:Org")).toBe(true);
+  expect(app.shows("label:Net")).toBe(false);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

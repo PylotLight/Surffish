@@ -60,6 +60,8 @@ interface Tab extends Navigation {
   sleeping: boolean;
   /** When the tab was last active (the memory saver's idle clock). */
   lastActiveAt: number;
+  /** The space this tab belongs to. */
+  spaceId: number;
 }
 
 // The tab-group palette: a colour per group, named for the context menu.
@@ -354,6 +356,17 @@ const RAIL_MIN_WIDTH = 140;
 const RAIL_MAX_WIDTH = 300;
 const shelfWidth = signal(SHELF_WIDTH);
 const railPanelWidth = signal(RAIL_PANEL_WIDTH);
+
+// Spaces: separate sets of tabs; the strips show the active space's tabs.
+interface Space {
+  id: number;
+  name: string;
+}
+let nextSpaceId = 2;
+const spaces = signal<Space[]>([{ id: 1, name: "Space 1" }]);
+const activeSpaceId = signal(1);
+const activeSpaceName = (): string =>
+  spaces().find((space) => space.id === activeSpaceId())?.name ?? "Space 1";
 let shelfResizeDrag: { x: number; width: number } | null = null;
 let railResizeDrag: { x: number; width: number } | null = null;
 const clampWidth = (value: number, min: number, max: number): number =>
@@ -675,6 +688,8 @@ async function hydrate(): Promise<void> {
     railWidthRaw,
     glanceRaw,
     sleepRaw,
+    spacesRaw,
+    spaceRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -703,6 +718,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.railwidth"),
     Storage.getItem("surffish.glance"),
     Storage.getItem("surffish.tabsleep"),
+    Storage.getItem("surffish.spaces"),
+    Storage.getItem("surffish.space"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -769,6 +786,17 @@ async function hydrate(): Promise<void> {
   sleepMinutes.set(
     SLEEP_OPTIONS.some((entry) => entry.minutes === sleepId) ? sleepId : 0,
   );
+  const loadedSpaces = parse<Space[]>(spacesRaw, []);
+  if (loadedSpaces.length > 0) {
+    spaces.set(loadedSpaces);
+    nextSpaceId = Math.max(...loadedSpaces.map((space) => space.id)) + 1;
+    const spaceId = parse<number>(spaceRaw, loadedSpaces[0].id);
+    activeSpaceId.set(
+      loadedSpaces.some((space) => space.id === spaceId)
+        ? spaceId
+        : loadedSpaces[0].id,
+    );
+  }
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -2558,6 +2586,7 @@ function App() {
     audio: false,
     sleeping: false,
     lastActiveAt: Date.now(),
+    spaceId: activeSpaceId(),
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -2748,6 +2777,12 @@ function App() {
   keymap.bind("mod+shift+p", () => togglePinTab(), { when: "always" });
   keymap.bind("mod+k", () => openPalette(), { when: "always" });
   keymap.bind("mod+shift+a", () => openOverview(), { when: "always" });
+  // ⌘1…⌘9 switch spaces (the ones that exist).
+  for (let index = 1; index <= 9; index++) {
+    keymap.bind(`mod+${index}`, () => switchSpace(index), {
+      when: "always",
+    });
+  }
   keymap.bind("mod+shift+b", () => setBookmarkBarEnabled(!bookmarkBar()), {
     when: "always",
   });
@@ -2771,8 +2806,8 @@ function App() {
     }
     const url = addressTarget(text);
     if (url) {
-      updateTab(activeId(), { url });
-      command("load", { url });
+      // openInTab also switches a New Tab page to a web tab.
+      openInTab(activeId(), url);
     }
     cancelAddress();
   };
@@ -2782,6 +2817,28 @@ function App() {
     // Waking a slept tab remounts its page; the active tab never sleeps.
     updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
     cancelAddress();
+  };
+  // The strips show the active space's tabs.
+  const visibleTabs = (): Tab[] =>
+    tabs().filter((tab) => tab.spaceId === activeSpaceId());
+  const switchSpace = (id: number) => {
+    if (!spaces().some((space) => space.id === id)) return;
+    activeSpaceId.set(id);
+    persist("surffish.space", id);
+    const own = tabs().filter((tab) => tab.spaceId === id);
+    if (own.length > 0) {
+      selectTab(own[own.length - 1].id);
+    } else {
+      // An empty space opens with a new tab.
+      addTabPage();
+    }
+  };
+  const newSpace = () => {
+    const space = { id: nextSpaceId, name: `Space ${nextSpaceId}` };
+    nextSpaceId += 1;
+    spaces.update((current) => [...current, space]);
+    persist("surffish.spaces", spaces());
+    switchSpace(space.id);
   };
   const addTab = (
     url = HOME,
@@ -2823,7 +2880,7 @@ function App() {
       splitWith.set(null);
       return;
     }
-    const list = tabs();
+    const list = visibleTabs();
     if (list.length < 2) return;
     const activeIndex = list.findIndex((tab) => tab.id === activeId());
     const partner = list[(activeIndex + 1) % list.length];
@@ -3125,7 +3182,11 @@ function App() {
     command("load", { url });
   };
   const openInTab = (id: number, url: string) => {
-    updateTab(id, { url, page: "web" });
+    // A tab whose page has not mounted yet (a New Tab page) takes the URL
+    // as its creation URL; a mounted one loads it as a command.
+    const tab = tabs().find((entry) => entry.id === id);
+    if (!tab) return;
+    updateTab(id, { url, page: "web", initial: { ...tab.initial, url } });
     tabRefs.get(id)?.command("load", { url });
   };
   const translatePage = () => {
@@ -3268,6 +3329,16 @@ function App() {
     run: () => void;
   }[] => [
     { label: "New tab", keywords: "new tab page", run: () => addTabPage() },
+    {
+      label: "New space",
+      keywords: "space spaces workspace tabs set",
+      run: () => newSpace(),
+    },
+    ...spaces().map((space) => ({
+      label: `Go to ${space.name}`,
+      keywords: "space switch workspace",
+      run: () => switchSpace(space.id),
+    })),
     {
       label: "New private tab",
       keywords: "private",
@@ -3719,7 +3790,12 @@ function App() {
 
   // Persisted-library hydration, the SSH quit hook and the menu bar.
   effect(() => {
-    void hydrate();
+    void hydrate().then(() => {
+      // The pre-hydration first tab belongs to the restored space.
+      tabs.update((current) =>
+        current.map((tab) => ({ ...tab, spaceId: activeSpaceId() })),
+      );
+    });
     Application.on("quit", () => SshProxy.stop());
   });
   effect(() => {
@@ -3774,6 +3850,7 @@ function App() {
           groupColor: entry.groupColor,
           sleeping: false,
           lastActiveAt: Date.now(),
+          spaceId: activeSpaceId(),
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -4718,7 +4795,7 @@ function App() {
           }}
         >
           <TabStrip
-            tabsOf={tabs}
+            tabsOf={visibleTabs}
             activeIdOf={activeId}
             orientation="horizontal"
             onSelect={selectTab}
@@ -4895,7 +4972,9 @@ function App() {
                     paddingLeft: 7,
                   }}
                 >
-                  <Text style={{ fontSize: 11, color: pal().muted }}>TABS</Text>
+                  <Text style={{ fontSize: 11, color: pal().muted }}>
+                    {`${activeSpaceName()} · TABS`}
+                  </Text>
                   <FrameButton
                     glyph="×"
                     label="Close panel"
@@ -4903,7 +4982,7 @@ function App() {
                   />
                 </View>
                 <TabStrip
-                  tabsOf={tabs}
+                  tabsOf={visibleTabs}
                   activeIdOf={activeId}
                   orientation="vertical"
                   onSelect={selectTab}
@@ -5065,7 +5144,9 @@ function App() {
             >
               <Each
                 of={tabs()}
-                key={(tab) => (tab.sleeping ? `slept-${tab.id}` : tab.id)}
+                key={(tab) =>
+                  `${tab.id}:${tab.page}:${tab.sleeping ? "slept" : "live"}`
+                }
               >
                 {(tab) =>
                   tab().sleeping ? (
