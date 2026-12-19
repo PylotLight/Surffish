@@ -26,20 +26,21 @@ use nsh_platform_macos::{
         sel,
     },
     objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSView, NSWorkspace,
+        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSImage, NSView, NSWorkspace,
         NSTextField,
     },
     objc2_foundation::{
-        NSArray, NSData, NSError, NSObjectProtocol, NSProcessInfo, NSRect, NSString, NSURL,
-        NSURLRequest, NSURLResponse,
+        NSArray, NSData, NSError, NSNumber, NSObjectProtocol, NSProcessInfo, NSRect, NSString,
+        NSURL, NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
     WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKDownload,
     WKDownloadDelegate, WKFrameInfo, WKMediaCaptureType, WKMediaPlaybackState, WKNavigation,
-    WKNavigationAction, WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
-    WKUserContentController, WKWebExtension, WKWebExtensionContext,
-    WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKNavigationAction, WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin,
+    WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKWebExtension,
+    WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -1135,6 +1136,75 @@ impl NativeComponent for TabWebView {
                         let _: () = msg_send![&**synthesizer, stopSpeaking];
                     }
                     self.context.emit("speech", json!({ "speaking": false }));
+                }
+                "screenshot" => {
+                    let context = self.context.clone();
+                    let mtm =
+                        MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+                    let config = WKSnapshotConfiguration::new(mtm);
+                    config.setAfterScreenUpdates(true);
+                    // 2× the view's width keeps the shot crisp.
+                    let width = page.web_view.bounds().size.width * 2.0;
+                    config.setSnapshotWidth(Some(&NSNumber::new_cgfloat(width)));
+                    let block: block2::RcBlock<dyn Fn(*mut NSImage, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |image: *mut NSImage, error: *mut NSError| {
+                                if image.is_null() {
+                                    let message = if error.is_null() {
+                                        "snapshot failed".to_owned()
+                                    } else {
+                                        (&*error).localizedDescription().to_string()
+                                    };
+                                    context.emit(
+                                        "screenshot",
+                                        json!({ "saved": false, "path": message }),
+                                    );
+                                    return;
+                                }
+                                // The first representation PNG-encoded (the
+                                // bitmap rep of a fresh web-view snapshot).
+                                let representations: *mut AnyObject =
+                                    msg_send![image, representations];
+                                let count: usize = msg_send![representations, count];
+                                if count == 0 {
+                                    context.emit(
+                                        "screenshot",
+                                        json!({
+                                            "saved": false,
+                                            "path": "snapshot had no representation",
+                                        }),
+                                    );
+                                    return;
+                                }
+                                let rep: *mut AnyObject =
+                                    msg_send![representations, objectAtIndex: 0];
+                                let png: Retained<NSData> =
+                                    msg_send![rep, PNGRepresentation];
+                                let len: usize = msg_send![&*png, length];
+                                let bytes: *const u8 = msg_send![&*png, bytes];
+                                let millis = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|duration| duration.as_millis())
+                                    .unwrap_or(0);
+                                let path = unique_download_path(&format!(
+                                    "surffish-shot-{millis}.png"
+                                ));
+                                if !bytes.is_null() {
+                                    let _ = std::fs::write(
+                                        &path,
+                                        std::slice::from_raw_parts(bytes, len),
+                                    );
+                                }
+                                context.emit(
+                                    "screenshot",
+                                    json!({ "saved": true, "path": path }),
+                                );
+                            },
+                        );
+                    page.web_view.takeSnapshotWithConfiguration_completionHandler(
+                        Some(&config),
+                        &*block,
+                    );
                 }
                 _ => {}
             }

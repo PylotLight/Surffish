@@ -122,6 +122,16 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.nativeEvent("id:page-1", "speech", { speaking: false });
   expect(app.shows("label:Read aloud")).toBe(true);
 
+  // A saved screenshot lands in the downloads list.
+  await app.nativeEvent("id:page-1", "screenshot", {
+    saved: true,
+    path: "/Users/x/Downloads/surffish-shot.png",
+  });
+  expect(app.shows("id:shelf-toggle")).toBe(true);
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment downloads");
+  expect(app.texts()).toContain("surffish-shot.png");
+
   // A camera/mic request shows the permission bar until answered.
   await app.nativeEvent("id:page-1", "permission", {
     id: 1,

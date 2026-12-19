@@ -69,6 +69,7 @@ const TabWeb = nativeComponent<
     history: { back: NavItem[]; forward: NavItem[] };
     certificate: { url: string; valid: boolean; chain: string[] };
     speech: { speaking: boolean };
+    screenshot: { saved: boolean; path: string };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -83,6 +84,7 @@ const TabWeb = nativeComponent<
     "history",
     "certificate",
     "speech",
+    "screenshot",
   ],
 });
 
@@ -1628,6 +1630,11 @@ function App() {
       run: () => command(speechTabs()[activeId()] ? "stopSpeak" : "speak"),
     },
     {
+      label: "Screenshot",
+      keywords: "screenshot capture snapshot shot",
+      run: () => command("screenshot"),
+    },
+    {
       label: "Tab overview",
       keywords: "overview tabs grid windows",
       run: () => openOverview(),
@@ -1890,6 +1897,10 @@ function App() {
             command(speechTabs()[activeId()] ? "stopSpeak" : "speak"),
         },
         {
+          label: "Screenshot",
+          onSelect: () => command("screenshot"),
+        },
+        {
           label: "Show Bookmark Bar",
           shortcut: "mod+shift+b",
           checked: bookmarkBar(),
@@ -2063,6 +2074,13 @@ function App() {
             onPress={() =>
               command(speechTabs()[activeId()] ? "stopSpeak" : "speak")
             }
+          />
+        ) : null}
+        {activeTab()?.page === "web" ? (
+          <FrameButton
+            glyph="📸"
+            label="Screenshot"
+            onPress={() => command("screenshot")}
           />
         ) : null}
         <View
@@ -2885,6 +2903,16 @@ function App() {
                           [tab().id]: event.speaking,
                         }))
                       }
+                      onScreenshot={(event) => {
+                        if (!event.saved) return;
+                        const name = event.path.split("/").pop() ?? event.path;
+                        recordDownload({
+                          id: Date.now(),
+                          name,
+                          state: "done",
+                          path: event.path,
+                        });
+                      }}
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);

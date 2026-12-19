@@ -109,7 +109,9 @@ A settings surface with section navigation and search (Electron has
   toolbar button reflects the speaking state; stop supported)
 - ☐ Translate (page translation flow)
 - ☐ PDF viewer/editor (annotation, forms, signature)
-- ☐ Screenshots (full-page/scroll capture, annotation)
+- ✅ Screenshots (toolbar button / palette / View menu: WKWebView
+  snapshot at 2× width → PNG in ~/Downloads, listed in the downloads
+  panel with reveal-in-Finder)
 - ☐ Cast (media receiver / per-tab volume)
 - ☐ Feeds + page watchers (change detection, notifications)
 - ☐ Spaces / tab groups (metadata + interaction model)
