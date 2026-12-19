@@ -33,14 +33,17 @@ interface Tab extends Navigation {
   id: number;
   // Creation URL and the optional acknowledgment of a WebKit tab request.
   // The prop never changes afterwards; later loads are native commands.
-  initial: { url: string; request?: number };
+  initial: { url: string; request?: number; private?: boolean };
   private: boolean;
   /** `newtab` tabs render the built-in page instead of a WKWebView. */
   page: "web" | "newtab";
 }
 
 const TabWeb = nativeComponent<
-  { initial: { url: string; request?: number }; active: boolean },
+  {
+    initial: { url: string; request?: number; private?: boolean };
+    active: boolean;
+  },
   {
     navigation: Navigation;
     openTab: { url: string; active: boolean; request: number };
@@ -793,7 +796,7 @@ function App() {
     page: Tab["page"] = "web",
   ): Tab => ({
     id: nextTabId++,
-    initial: { url, request },
+    initial: { url, request, private: isPrivate },
     url,
     title: "",
     loading: false,
@@ -1209,6 +1212,59 @@ function App() {
   });
   effect(() => {
     Menu.setApplicationMenu(menuItems());
+  });
+  // Session restore: rebuild the tab list from the last run's snapshot.
+  effect(() => {
+    void Storage.getItem("surffish.session").then((raw) => {
+      if (!raw) return;
+      try {
+        const session = JSON.parse(raw) as {
+          tabs: {
+            url: string;
+            page: Tab["page"];
+            isPrivate: boolean;
+            title: string;
+          }[];
+          activeIndex: number;
+        };
+        const restored = session.tabs.map((entry) => ({
+          id: nextTabId++,
+          initial: { url: entry.url, private: entry.isPrivate },
+          url: entry.url,
+          title: entry.title,
+          loading: false,
+          canGoBack: false,
+          canGoForward: false,
+          private: entry.isPrivate,
+          page: entry.page,
+        }));
+        if (restored.length > 0) {
+          tabs.set(restored);
+          const index = Math.min(
+            Math.max(session.activeIndex, 0),
+            restored.length - 1,
+          );
+          activeId.set(restored[index].id);
+        }
+      } catch {
+        // A malformed snapshot just leaves the default tab.
+      }
+    });
+  });
+  // Persist the session whenever tabs or the selection change.
+  effect(() => {
+    persist("surffish.session", {
+      tabs: tabs().map((tab) => ({
+        url: tab.url,
+        page: tab.page,
+        isPrivate: tab.private,
+        title: tab.title,
+      })),
+      activeIndex: Math.max(
+        0,
+        tabs().findIndex((tab) => tab.id === activeId()),
+      ),
+    });
   });
 
   return (

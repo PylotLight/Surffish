@@ -375,23 +375,30 @@ impl TabWebView {
         }
     }
 
-    fn create_page(&mut self, url: &str, request: Option<u64>) {
+    fn create_page(&mut self, url: &str, request: Option<u64>, private: bool) {
         let mtm = MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
         // SAFETY: every call below is on the main thread, and the objects
         // outlive the web view.
         unsafe {
             let controller = extensions::controller();
+            // Private tabs get a non-persistent store; normal tabs share the
+            // app's store (the one the SSH proxy routes).
+            let store = if private {
+                WKWebsiteDataStore::nonPersistentDataStore(mtm)
+            } else {
+                shared_data_store(mtm)
+            };
             let extension_configuration = NSURL::URLWithString(&NSString::from_str(url))
                 .and_then(|url| controller.extensionContextForURL(&url))
                 .and_then(|context| context.webViewConfiguration());
             let (configuration, rules_controller) =
                 if let Some(configuration) = extension_configuration {
-                    configuration.setWebsiteDataStore(&shared_data_store(mtm));
+                    configuration.setWebsiteDataStore(&store);
                     (configuration, None)
                 } else {
                     let configuration = WKWebViewConfiguration::new(mtm);
                     configuration.setWebExtensionController(Some(&controller));
-                    configuration.setWebsiteDataStore(&shared_data_store(mtm));
+                    configuration.setWebsiteDataStore(&store);
                     let rules_controller = configuration.userContentController();
                     attach_rules(&rules_controller);
                     (configuration, Some(rules_controller))
@@ -486,7 +493,11 @@ impl NativeComponent for TabWebView {
                     let request = value
                         .and_then(|value| value.get("request"))
                         .and_then(JsonValue::as_u64);
-                    self.create_page(url, request);
+                    let private = value
+                        .and_then(|value| value.get("private"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false);
+                    self.create_page(url, request, private);
                 }
             }
             "active" => {
