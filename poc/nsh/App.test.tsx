@@ -520,6 +520,31 @@ test("spaces hold separate tab sets", async () => {
   expect(app.shows("label:Net")).toBe(false);
 });
 
+test("a watched page notifies when it changes", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Watch the page from the palette.
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "watch this page");
+  await app.submit("id:palette-input");
+
+  // The first digest records silently; a later change notifies.
+  await app.nativeEvent("id:page-1", "pageDigest", { digest: "100|Org" });
+  await app.nativeEvent("id:page-1", "pageDigest", { digest: "150|Org" });
+
+  // The toggle now offers to stop watching.
+  await app.keyboard.press("mod+k");
+  expect(app.texts()).toContain("Stop watching this page");
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

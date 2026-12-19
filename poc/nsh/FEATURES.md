@@ -143,7 +143,10 @@ A settings surface with section navigation and search (Electron has
   snapshot at 2× width → PNG in ~/Downloads, listed in the downloads
   panel with reveal-in-Finder)
 - ☐ Cast (media receiver / per-tab volume)
-- ☐ Feeds + page watchers (change detection, notifications)
+- ◐ Feeds + page watchers — watchers are in (a palette action watches
+  the active page; a tiny native digest — text length + title — rides
+  the media tick, and a changed page raises a system notification; the
+  watched set persists); the feeds reader ☐
 - ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
   marker in the strip, persisted in the session; Spaces are in (separate
   tab sets: the palette's New space / Go to Space N, ⌘1…⌘9, the strips

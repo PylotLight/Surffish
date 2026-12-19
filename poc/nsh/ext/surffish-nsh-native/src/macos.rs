@@ -1045,6 +1045,29 @@ impl NativeComponent for TabWebView {
                     self.context
                         .emit("defaultBrowser", json!({ "isDefault": is_default_browser() }));
                 }
+                "pageDigest" => {
+                    // The watcher's tiny digest of the page: its text
+                    // length plus its title.
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |value: *mut AnyObject, _error: *mut NSError| {
+                                let digest = value
+                                    .as_ref()
+                                    .and_then(|value| value.downcast_ref::<NSString>())
+                                    .map(|digest| digest.to_string())
+                                    .unwrap_or_default();
+                                context.emit("pageDigest", json!({ "digest": digest }));
+                            },
+                        );
+                    let script = NSString::from_str(
+                        "(document.body ? String(document.body.innerText.length) : \"0\") + \"|\" + document.title",
+                    );
+                    // The web view outlives the call; WebKit keeps the
+                    // block until it answers.
+                    page.web_view
+                        .evaluateJavaScript_completionHandler(&*script, Some(&*block));
+                }
                 "exportLibrary" => {
                     // The frame's library as one JSON file in ~/Downloads.
                     if let Some(payload) = args.get("json").and_then(JsonValue::as_str) {

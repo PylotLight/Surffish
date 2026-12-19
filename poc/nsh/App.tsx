@@ -92,6 +92,7 @@ const TabWeb = nativeComponent<
     downloadProgress: { id: number; progress: number };
     defaultBrowser: { isDefault: boolean };
     libraryExported: { path: string };
+    pageDigest: { digest: string };
     failed: { url: string; message: string };
     audio: { playing: boolean };
     progress: { progress: number };
@@ -111,6 +112,7 @@ const TabWeb = nativeComponent<
     "downloadProgress",
     "defaultBrowser",
     "libraryExported",
+    "pageDigest",
     "failed",
     "audio",
     "progress",
@@ -424,6 +426,33 @@ const defaultBrowserState = signal<boolean | null>(null);
 // Where the last library export landed (native writes the JSON file).
 const exportedLibrary = signal<string | null>(null);
 
+// Page watchers: watched url → its last digest (null: not recorded yet).
+const watchers = signal<Record<string, string | null>>({});
+const isWatching = (url: string | undefined): boolean =>
+  url !== undefined && watchers()[url] !== undefined;
+const toggleWatch = (url: string) => {
+  watchers.update((current) => {
+    const next = { ...current };
+    if (next[url] !== undefined) delete next[url];
+    else next[url] = null;
+    persist("surffish.watchers", next);
+    return next;
+  });
+};
+const recordDigest = (url: string, digest: string) => {
+  const known = watchers()[url];
+  if (known === undefined) return;
+  if (known !== null && known !== digest) {
+    void Notifications.show({
+      id: `watcher:${url}`,
+      title: "Page changed",
+      body: url,
+    }).catch(() => undefined);
+  }
+  watchers.update((current) => ({ ...current, [url]: digest }));
+  persist("surffish.watchers", watchers());
+};
+
 // Glance: new-window link requests open in a floating sheet over the
 // current tab instead of a real tab; one sheet at a time.
 const glanceEnabled = signal(true);
@@ -690,6 +719,7 @@ async function hydrate(): Promise<void> {
     sleepRaw,
     spacesRaw,
     spaceRaw,
+    watchersRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -720,6 +750,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.tabsleep"),
     Storage.getItem("surffish.spaces"),
     Storage.getItem("surffish.space"),
+    Storage.getItem("surffish.watchers"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -797,6 +828,7 @@ async function hydrate(): Promise<void> {
         : loadedSpaces[0].id,
     );
   }
+  watchers.set(parse<Record<string, string | null>>(watchersRaw, {}));
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -3450,6 +3482,16 @@ function App() {
       run: () => translatePage(),
     },
     {
+      label: isWatching(activeTab()?.url)
+        ? "Stop watching this page"
+        : "Watch this page",
+      keywords: "watch page watcher changes notify",
+      run: () => {
+        const url = activeTab()?.url;
+        if (url) toggleWatch(url);
+      },
+    },
+    {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
       keywords: "bookmark bar favourites",
       run: () => setBookmarkBarEnabled(!bookmarkBar()),
@@ -3887,6 +3929,13 @@ function App() {
   effect(() => {
     const timer = setInterval(() => {
       for (const tab of tabRefs.values()) tab.command("playbackState");
+      // The watched pages' digests ride the same tick.
+      const watched = watchers();
+      for (const tab of tabs()) {
+        if (watched[tab.url] !== undefined) {
+          tabRefs.get(tab.id)?.command("pageDigest");
+        }
+      }
       const minutes = sleepMinutes();
       if (minutes > 0) {
         const cutoff = Date.now() - minutes * 60_000;
@@ -5230,6 +5279,9 @@ function App() {
                         }
                         onLibraryExported={(event) =>
                           exportedLibrary.set(event.path)
+                        }
+                        onPageDigest={(event) =>
+                          recordDigest(tab().url, event.digest)
                         }
                         onFailed={(event) => failTab(tab().id, event.message)}
                         onAudio={(event) =>
