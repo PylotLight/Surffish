@@ -1,6 +1,6 @@
 // Surffish NSH — the PoC's minimal frame: a tab strip, an omnibox and one
 // WKWebView per tab (the Rust `surffish.tab` component, with the shared
-// WKWebExtensionController and starter ad-block rules behind it).
+// WKWebExtensionController and ad-block rules behind it).
 import {
   mount,
   signal,
@@ -15,7 +15,7 @@ import { WebExtensions } from "surffish-nsh-native";
 
 /** One tab: a WKWebView with the app's extension controller + ad-block rules. */
 const TabWeb = nativeComponent<
-  { url: string },
+  { initial: { url: string; request?: number }; active: boolean },
   {
     navigation: {
       url: string;
@@ -24,13 +24,17 @@ const TabWeb = nativeComponent<
       canGoBack: boolean;
       canGoForward: boolean;
     };
+    openTab: { url: string; active: boolean; request: number };
   }
->("surffish.tab", { props: ["url"], events: ["navigation"] });
+>("surffish.tab", {
+  props: ["initial", "active"],
+  events: ["navigation", "openTab"],
+});
 
 interface Tab {
   id: number;
-  /** What the component loads: its creation URL (a prop, sent once). */
-  url: string;
+  /** Creation URL and optional acknowledgment for a WebKit tab request. */
+  initial: { url: string; request?: number };
   /** The page it is on now (navigation events). */
   liveUrl: string;
   title: string;
@@ -45,10 +49,10 @@ const BRAMBLE_PATH = "extensions/bramble";
 
 let nextTabId = 1;
 
-function newTab(url: string): Tab {
+function newTab(url: string, request?: number): Tab {
   return {
     id: nextTabId++,
-    url,
+    initial: { url, request },
     liveUrl: url,
     title: "",
     loading: false,
@@ -63,6 +67,8 @@ function App() {
   const activeId = signal(first.id);
   const omnibox = signal(HOME);
   const extensionStatus = signal("Bramble not loaded");
+  const brambleState = signal<"unloaded" | "loading" | "loaded">("unloaded");
+  const blocking = signal(true);
   const tabRefs = new Map<number, NativeComponentRef>();
 
   const activeTab = (): Tab | undefined =>
@@ -74,11 +80,13 @@ function App() {
 
   const navigate = (url: string) => command("load", { url });
 
-  const addTab = () => {
-    const tab = newTab(HOME);
+  const addTab = (url = HOME, active = true, request?: number) => {
+    const tab = newTab(url, request);
     tabs.update((current) => [...current, tab]);
-    activeId.set(tab.id);
-    omnibox.set(tab.url);
+    if (active) {
+      activeId.set(tab.id);
+      omnibox.set(url);
+    }
   };
 
   const closeTab = (id: number) => {
@@ -88,29 +96,39 @@ function App() {
       const tab = newTab(HOME);
       tabs.set([tab]);
       activeId.set(tab.id);
-      omnibox.set(tab.url);
+      omnibox.set(tab.liveUrl);
       return;
     }
     tabs.set(remaining);
     if (activeId() === id) {
       const next = remaining[remaining.length - 1];
       activeId.set(next.id);
-      omnibox.set(next.url);
+      omnibox.set(next.liveUrl);
     }
   };
 
   const loadBramble = async () => {
+    if (brambleState() === "loaded") {
+      command("bramble");
+      return;
+    }
+    if (brambleState() === "loading") return;
+    brambleState.set("loading");
     extensionStatus.set("Loading Bramble…");
     try {
       const result = JSON.parse(await WebExtensions.load(BRAMBLE_PATH)) as {
         name?: string;
         version?: string;
+        permissions?: string[];
+        hosts?: string[];
       };
       extensionStatus.set(
         `${result.name ?? "Bramble"} ${result.version ?? ""}`.trim() +
-          " loaded",
+          ` loaded · permissions: ${result.permissions?.join(", ") || "none"} · sites: ${result.hosts?.join(", ") || "none"}`,
       );
+      brambleState.set("loaded");
     } catch (error) {
+      brambleState.set("unloaded");
       extensionStatus.set(String(error));
     }
   };
@@ -168,6 +186,22 @@ function App() {
             style={{ color: "#e8e8ee", fontSize: 13, paddingVertical: 6 }}
           />
         </View>
+        <Text
+          onPress={loadBramble}
+          style={{ fontSize: 12, color: "#8ab4f8", paddingHorizontal: 6 }}
+        >
+          {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
+        </Text>
+        <Text
+          onPress={() => {
+            const enabled = !blocking();
+            command("setBlocking", { enabled });
+            blocking.set(enabled);
+          }}
+          style={{ fontSize: 12, color: "#8ab4f8", paddingHorizontal: 6 }}
+        >
+          {blocking() ? "Ad block: On" : "Ad block: Off"}
+        </Text>
       </View>
 
       {/* Tab strip + the extension proof. */}
@@ -215,21 +249,15 @@ function App() {
           )}
         </Each>
         <Text
-          onPress={addTab}
+          onPress={() => addTab()}
           style={{ fontSize: 15, color: "#d5d5df", paddingHorizontal: 6 }}
         >
           +
         </Text>
-        <Text
-          onPress={loadBramble}
-          style={{ fontSize: 12, color: "#8ab4f8", paddingHorizontal: 6 }}
-        >
-          Load Bramble
-        </Text>
-        <Text style={{ numberOfLines: 1, fontSize: 11, color: "#77777f" }}>
-          {extensionStatus()}
-        </Text>
       </View>
+      <Text style={{ fontSize: 11, color: "#a0a0aa", paddingHorizontal: 12 }}>
+        {extensionStatus()}
+      </Text>
 
       {/* Pages: every tab stays mounted; hidden ones keep their state
           (`display: none` keeps the view in the tree). */}
@@ -240,7 +268,11 @@ function App() {
               ref={(node) => {
                 tabRefs.set(tab().id, node);
               }}
-              url={tab().url}
+              initial={tab().initial}
+              active={tab().id === activeId()}
+              onOpenTab={(event) =>
+                addTab(event.url, event.active, event.request)
+              }
               onNavigation={(navigation) => {
                 tabs.update((current) =>
                   current.map((entry) =>
@@ -264,7 +296,7 @@ function App() {
 mount(() => (
   <Window
     id="main"
-    title="Surffish NSH"
+    title="Surffish NSH — Extensions"
     defaultSize={{ width: 1100, height: 760 }}
   >
     <App />

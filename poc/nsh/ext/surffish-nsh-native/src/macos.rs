@@ -11,38 +11,40 @@
 //! thread (NSH makes components there, and module functions reach it through
 //! `run_on_main_thread`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use nsh_core::prelude::*;
 use nsh_core::JsonValue;
+use nsh_core::prelude::*;
 use nsh_platform_macos::{
     ComponentContext, NativeComponent,
     objc2::{
-        Message, msg_send,
+        DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
         rc::Retained,
         runtime::{AnyObject, NSObject, ProtocolObject},
-        DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
     },
-    objc2_app_kit::NSView,
+    objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
     objc2_foundation::{
-        NSError, NSProcessInfo, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSRect,
+        NSError, NSObjectProtocol, NSProcessInfo, NSRect, NSString, NSURL, NSURLRequest,
     },
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationDelegate,
-    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebExtension,
-    WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebExtensionController,
+    WKUserContentController, WKWebExtension, WKWebExtensionContext,
+    WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration,
 };
 use serde::Serialize;
 use serde_json::json;
+
+mod extensions;
 
 /// An extension the app loaded; `WebExtensions.list` reports these.
 #[derive(Clone, Serialize)]
 struct ExtensionInfo {
     name: String,
     version: String,
+    permissions: Vec<String>,
+    hosts: Vec<String>,
 }
 
 static LOADED: Mutex<Vec<ExtensionInfo>> = Mutex::new(Vec::new());
@@ -50,53 +52,17 @@ static LOADED: Mutex<Vec<ExtensionInfo>> = Mutex::new(Vec::new());
 // WebKit's classes are main-thread only (not `Send`), and everything here
 // runs on the main thread, so the shared state is thread-local.
 thread_local! {
-    /// The app's one extension controller: every tab's web view
-    /// configuration points at it, so one load serves every tab. (One per
-    /// profile in the real product; the PoC has one profile.)
-    static CONTROLLER: RefCell<Option<Retained<WKWebExtensionController>>> =
-        const { RefCell::new(None) };
     /// The compiled ad-block rules, once they are.
     static RULES: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
-    /// Live controllers, so a list compiled after a tab exists still reaches
-    /// it. (A PoC leak: components have no destroy hook to drop entries.)
+    /// Live controllers, so toggles and async compilation reach all open tabs.
     static LIVE_CONTROLLERS: RefCell<Vec<Retained<WKUserContentController>>> =
         const { RefCell::new(Vec::new()) };
+    static BLOCKING_ENABLED: Cell<bool> = const { Cell::new(true) };
+    static RULES_COMPILING: Cell<bool> = const { Cell::new(false) };
 }
 
-fn shared_controller(mtm: MainThreadMarker) -> Retained<WKWebExtensionController> {
-    CONTROLLER.with(|controller| {
-        let mut slot = controller.borrow_mut();
-        slot.get_or_insert_with(|| unsafe { msg_send![WKWebExtensionController::alloc(mtm), init] })
-            .clone()
-    })
-}
-
-/// The starter ad block: WebKit content-rule JSON, compiled once and attached
-/// to every tab's user content controller. A placeholder for the real list
-/// pipeline — Electron runs the ten-list Ghostery engine; the PoC's question
-/// is the mechanism (layer 1 of the concept: `WKContentRuleList`).
-const AD_BLOCK_RULES_ID: &str = "surffish-adblock";
-const AD_BLOCK_RULES_JSON: &str = r#"[
-  { "trigger": { "url-filter": ".*doubleclick\\.net.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*googlesyndication\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*adservice\\.google\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*adnxs\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*criteo\\.net.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*amazon-adsystem\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*moatads\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*taboola\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*outbrain\\.com.*" }, "action": { "type": "block" } },
-  { "trigger": { "url-filter": ".*scorecardresearch\\.com.*" }, "action": { "type": "block" } },
-  {
-    "trigger": { "url-filter": ".*" },
-    "action": {
-      "type": "css-display-none",
-      "selector": ".ad, .ads, .ad-banner, .advertisement, [id^='google_ads_'], div[class*='sponsored'], iframe[src*='doubleclick']"
-    }
-  }
-]"#;
-
-static RULES_COMPILING: AtomicBool = AtomicBool::new(false);
+const AD_BLOCK_RULES_ID: &str = "surffish-adblock-v2";
+const AD_BLOCK_RULES_JSON: &str = include_str!("../adblock.json");
 
 /// Registers a tab's user content controller and gives it the rules, now or
 /// once compiled.
@@ -106,6 +72,9 @@ fn attach_rules(user_content_controller: &WKUserContentController) {
             .borrow_mut()
             .push(user_content_controller.retain());
     });
+    if !BLOCKING_ENABLED.get() {
+        return;
+    }
     let compiled = RULES.with(|rules| rules.borrow().clone());
     match compiled {
         Some(list) => unsafe { user_content_controller.addContentRuleList(&list) },
@@ -114,24 +83,28 @@ fn attach_rules(user_content_controller: &WKUserContentController) {
 }
 
 fn compile_rules() {
-    if RULES_COMPILING.swap(true, Ordering::SeqCst) {
+    if RULES_COMPILING.replace(true) {
         return;
     }
     let mtm = MainThreadMarker::new().expect("tabs are made on the main thread");
     let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
-        RULES_COMPILING.store(false, Ordering::SeqCst);
+        RULES_COMPILING.set(false);
         return;
     };
     let block: block2::RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> =
-        block2::RcBlock::new(|list: *mut WKContentRuleList, _error: *mut NSError| {
-            let Some(list) = (unsafe { list.as_ref() }) else { return };
+        block2::RcBlock::new(|list: *mut WKContentRuleList, error: *mut NSError| {
+            RULES_COMPILING.set(false);
+            let Some(list) = (unsafe { list.as_ref() }) else {
+                if let Some(error) = unsafe { error.as_ref() } {
+                    eprintln!("[adblock] {}", error.localizedDescription());
+                }
+                return;
+            };
             let list = list.retain();
             RULES.with(|rules| *rules.borrow_mut() = Some(list.clone()));
-            LIVE_CONTROLLERS.with(|controllers| {
-                for controller in controllers.borrow().iter() {
-                    unsafe { controller.addContentRuleList(&list) };
-                }
-            });
+            if BLOCKING_ENABLED.get() {
+                apply_rules(&list, true);
+            }
         });
     let identifier = NSString::from_str(AD_BLOCK_RULES_ID);
     let encoded = NSString::from_str(AD_BLOCK_RULES_JSON);
@@ -143,6 +116,32 @@ fn compile_rules() {
             Some(&encoded),
             Some(&*block),
         );
+    }
+}
+
+fn apply_rules(list: &WKContentRuleList, enabled: bool) {
+    LIVE_CONTROLLERS.with(|controllers| {
+        for controller in controllers.borrow().iter() {
+            unsafe {
+                if enabled {
+                    controller.addContentRuleList(list);
+                } else {
+                    controller.removeContentRuleList(list);
+                }
+            }
+        }
+    });
+}
+
+fn set_blocking(enabled: bool) {
+    if BLOCKING_ENABLED.replace(enabled) == enabled {
+        return;
+    }
+    let compiled = RULES.with(|rules| rules.borrow().clone());
+    if let Some(list) = compiled {
+        apply_rules(&list, enabled);
+    } else if enabled {
+        compile_rules();
     }
 }
 
@@ -186,12 +185,14 @@ define_class!(
     unsafe impl WKNavigationDelegate for TabNavDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
+            extensions::tab_navigated(web_view);
             self.ivars()
                 .emit("navigation", navigation_json(web_view, true, None));
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
+            extensions::tab_navigated(web_view);
             let context = self.ivars().clone();
             let title = unsafe { web_view.title() }.map(|title| title.to_string());
             context.emit(
@@ -227,31 +228,62 @@ define_class!(
 );
 
 /// One tab: a `WKWebView` with the shared extension controller and the
-/// starter ad-block rules. `surffish.tab` in TSX.
-pub struct TabWebView {
+/// ad-block rules. `surffish.tab` in TSX.
+struct Page {
+    extension_tab: Retained<extensions::BrowserTab>,
     web_view: Retained<WKWebView>,
-    /// WebKit holds the navigation delegate weakly; the component owns it.
-    /// Never read — keeping it alive is its whole job.
-    #[allow(dead_code)]
-    delegate: Retained<TabNavDelegate>,
+    rules_controller: Option<Retained<WKUserContentController>>,
+    _delegate: Retained<TabNavDelegate>,
+}
+
+pub struct TabWebView {
+    container: Retained<NSView>,
+    context: ComponentContext,
+    page: Option<Page>,
+    active: bool,
 }
 
 impl TabWebView {
     pub fn new(context: ComponentContext) -> Self {
         let mtm = MainThreadMarker::new().expect("surffish.tab is made on the main thread");
+        let container = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        Self {
+            container,
+            context,
+            page: None,
+            active: false,
+        }
+    }
+
+    fn create_page(&mut self, url: &str, request: Option<u64>) {
+        let mtm = MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
         // SAFETY: every call below is on the main thread, and the objects
         // outlive the web view.
         unsafe {
-            // The controller must be on the configuration before the web
-            // view exists — the concept's gotcha, and WebKit's.
-            let configuration = WKWebViewConfiguration::new(mtm);
-            configuration.setWebExtensionController(Some(&*shared_controller(mtm)));
-            attach_rules(&configuration.userContentController());
+            let controller = extensions::controller();
+            let extension_configuration = NSURL::URLWithString(&NSString::from_str(url))
+                .and_then(|url| controller.extensionContextForURL(&url))
+                .and_then(|context| context.webViewConfiguration());
+            let (configuration, rules_controller) =
+                if let Some(configuration) = extension_configuration {
+                    (configuration, None)
+                } else {
+                    let configuration = WKWebViewConfiguration::new(mtm);
+                    configuration.setWebExtensionController(Some(&controller));
+                    let rules_controller = configuration.userContentController();
+                    attach_rules(&rules_controller);
+                    (configuration, Some(rules_controller))
+                };
             let web_view = WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),
-                NSRect::ZERO,
+                self.container.bounds(),
                 &configuration,
             );
+            web_view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            self.container.addSubview(&web_view);
             // WKWebView's default UA carries no Safari tail, so sites like
             // Google serve their legacy layouts to it. Send Safari's UA
             // shape — the version follows the OS major, as Safari's does.
@@ -261,13 +293,26 @@ impl TabWebView {
                 major = os_version.majorVersion,
             ));
             web_view.setCustomUserAgent(Some(&*user_agent));
-            let delegate = TabNavDelegate::new(mtm, context);
+            let delegate = TabNavDelegate::new(mtm, self.context.clone());
             web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            Self { web_view, delegate }
+            let extension_tab = extensions::open_tab(&web_view, self.context.clone());
+            if self.active {
+                extensions::activate_tab(&extension_tab);
+            }
+            Self::load(&web_view, url);
+            if let Some(request) = request {
+                extensions::acknowledge_open(request, &extension_tab);
+            }
+            self.page = Some(Page {
+                extension_tab,
+                web_view,
+                rules_controller,
+                _delegate: delegate,
+            });
         }
     }
 
-    fn load(&self, url: &str) {
+    fn load(web_view: &WKWebView, url: &str) {
         let trimmed = url.trim();
         if trimmed.is_empty() {
             return;
@@ -283,7 +328,22 @@ impl TabWebView {
         unsafe {
             if let Some(ns_url) = NSURL::URLWithString(&*ns_url) {
                 let request = NSURLRequest::requestWithURL(&ns_url);
-                self.web_view.loadRequest(&request);
+                web_view.loadRequest(&request);
+            }
+        }
+    }
+}
+
+impl Drop for TabWebView {
+    fn drop(&mut self) {
+        if let Some(page) = &self.page {
+            extensions::close_tab(&page.extension_tab);
+            if let Some(controller) = &page.rules_controller {
+                LIVE_CONTROLLERS.with(|controllers| {
+                    controllers
+                        .borrow_mut()
+                        .retain(|entry| !std::ptr::eq(&**entry, &**controller))
+                });
             }
         }
     }
@@ -291,37 +351,62 @@ impl TabWebView {
 
 impl NativeComponent for TabWebView {
     fn view(&self) -> Retained<NSView> {
-        Retained::into_super(self.web_view.clone())
+        self.container.clone()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
-        if name == "url" {
-            if let Some(url) = value.and_then(|value| value.as_str()) {
-                self.load(url);
+        match name {
+            "initial" if self.page.is_none() => {
+                if let Some(url) = value
+                    .and_then(|value| value.get("url"))
+                    .and_then(JsonValue::as_str)
+                {
+                    let request = value
+                        .and_then(|value| value.get("request"))
+                        .and_then(JsonValue::as_u64);
+                    self.create_page(url, request);
+                }
             }
+            "active" => {
+                self.active = value.and_then(JsonValue::as_bool).unwrap_or(false);
+                if self.active
+                    && let Some(page) = &self.page
+                {
+                    extensions::activate_tab(&page.extension_tab);
+                }
+            }
+            _ => {}
         }
     }
 
     fn command(&mut self, name: &str, args: &JsonValue) {
+        let Some(page) = &self.page else { return };
         // SAFETY: the web view outlives the call.
         unsafe {
             match name {
                 "load" => {
                     if let Some(url) = args.get("url").and_then(|url| url.as_str()) {
-                        self.load(url);
+                        Self::load(&page.web_view, url);
                     }
                 }
                 "back" => {
-                    self.web_view.goBack();
+                    page.web_view.goBack();
                 }
                 "forward" => {
-                    self.web_view.goForward();
+                    page.web_view.goForward();
                 }
                 "reload" => {
-                    self.web_view.reload();
+                    page.web_view.reload();
                 }
                 "stop" => {
-                    self.web_view.stopLoading();
+                    page.web_view.stopLoading();
+                }
+                "bramble" => extensions::perform_bramble_action(&page.extension_tab),
+                "setBlocking" => {
+                    if let Some(enabled) = args.get("enabled").and_then(JsonValue::as_bool) {
+                        set_blocking(enabled);
+                        page.web_view.reload();
+                    }
                 }
                 _ => {}
             }
@@ -336,14 +421,14 @@ impl NativeComponent for TabWebView {
 pub async fn load_extension(path: String) -> Result<String, String> {
     let receiver = run_on_main_thread(move || {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let mtm = MainThreadMarker::new()
-            .expect("run_on_main_thread runs on the platform's main thread");
+        let mtm =
+            MainThreadMarker::new().expect("run_on_main_thread runs on the platform's main thread");
         let resolved = resolve_path(&path);
         let url = NSURL::fileURLWithPath(&NSString::from_str(&resolved));
         let block: block2::RcBlock<dyn Fn(*mut WKWebExtension, *mut NSError)> =
             block2::RcBlock::new(move |extension: *mut WKWebExtension, error: *mut NSError| {
                 let result = match unsafe { extension.as_ref() } {
-                    Some(extension) => load_context(extension, mtm),
+                    Some(extension) => load_context(extension),
                     None => Err(unsafe { error.as_ref() }
                         .map(|error| error.localizedDescription().to_string())
                         .unwrap_or_else(|| format!("could not load {resolved}"))),
@@ -366,13 +451,10 @@ pub async fn load_extension(path: String) -> Result<String, String> {
     result.map(|info| serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_owned()))
 }
 
-fn load_context(
-    extension: &WKWebExtension,
-    mtm: MainThreadMarker,
-) -> Result<ExtensionInfo, String> {
+fn load_context(extension: &WKWebExtension) -> Result<ExtensionInfo, String> {
     // SAFETY: the extension and context are alive for the calls.
     unsafe {
-        let controller = shared_controller(mtm);
+        let controller = extensions::controller();
         let context = WKWebExtensionContext::contextForExtension(extension);
         context.setInspectable(true);
         let name = extension
@@ -394,32 +476,51 @@ fn load_context(
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
         let identifier = if name.to_lowercase().contains("bramble") {
-            "bramble-extension-vault-stable".to_owned()
+            extensions::BRAMBLE_ID.to_owned()
         } else if slug.is_empty() {
             "surffish-extension".to_owned()
         } else {
             slug
         };
         context.setUniqueIdentifier(&*NSString::from_str(&identifier));
-        // WebKit asks before loading; grant what the extension declared, as
-        // the Electron app's PoC does. A permission prompt arrives with the
-        // controller delegate later.
+        // Bramble is staged explicitly for the PoC. Required grants are
+        // reported in the frame; optional requests go to the delegate.
+        let mut permissions = Vec::new();
+        let mut hosts = Vec::new();
         for permission in extension.requestedPermissions().iter() {
             context.setPermissionStatus_forPermission(
                 WKWebExtensionContextPermissionStatus::GrantedExplicitly,
                 &*permission,
             );
+            permissions.push(permission.to_string());
         }
         for pattern in extension.requestedPermissionMatchPatterns().iter() {
             context.setPermissionStatus_forMatchPattern(
                 WKWebExtensionContextPermissionStatus::GrantedExplicitly,
                 &*pattern,
             );
+            hosts.push(pattern.string().to_string());
         }
         controller
             .loadExtensionContext_error(&context)
             .map_err(|error| error.localizedDescription().to_string())?;
-        let info = ExtensionInfo { name, version };
+        let background: block2::RcBlock<dyn Fn(*mut NSError)> =
+            block2::RcBlock::new(|error: *mut NSError| {
+                if let Some(error) = error.as_ref() {
+                    eprintln!("[extensions] background: {}", error.localizedDescription());
+                }
+            });
+        if extension.hasBackgroundContent() {
+            context.loadBackgroundContentWithCompletionHandler(&background);
+        }
+        permissions.sort_unstable();
+        hosts.sort_unstable();
+        let info = ExtensionInfo {
+            name,
+            version,
+            permissions,
+            hosts,
+        };
         LOADED.lock().expect("loaded lock").push(info.clone());
         Ok(info)
     }
