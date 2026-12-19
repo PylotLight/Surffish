@@ -609,6 +609,8 @@ test("the rail footer reaches the archive, settings and quit", async () => {
   // Pin the panel open and reach its footer.
   await app.press("label:Use vertical tabs");
   await app.press("id:rail-pin");
+  // The rail sits flush with the window's left edge.
+  expect(app.layout("id:vertical-tabs")?.x ?? -1).toBe(0);
   expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
   await app.press("id:rail-archive-toggle");
   expect(app.shows("label:Hide archived tabs")).toBe(true);

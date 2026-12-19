@@ -19,7 +19,11 @@ clean pop-out motion.
 
 - ✅ Hidden title bar + native window controls on a draggable toolbar band
 - ✅ Vibrancy/backdrop material on the frame (`macos` backdrop, "sidebar")
-- ◐ **Slim seamless top band** — toolbar merges with the tab strip; no seams
+- ✅ **Slim seamless top band** — toolbar, tab strip, rail and shelf draw
+  no surfaces of their own over one shared frame ground (Electron's
+  "no seam in any state"); the load bar is a flush hairline, the rail
+  sits flush with the window's left edge, and the page stays a rounded
+  card inset from the band
 - ✅ **Left rail with pinned-site cluster** that expands into a tabs panel
   (rail icons → pinned-site cluster, tab list, New Tab, keep-open pin; the
   pin persists across launches)

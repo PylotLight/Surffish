@@ -3602,7 +3602,6 @@ function App() {
           testID="load-progress"
           style={{
             height: 2,
-            marginHorizontal: 8,
             backgroundColor: pal().hairline,
             overflow: "hidden",
           }}
@@ -4306,7 +4305,6 @@ function App() {
           minHeight: 0,
           flexDirection: "row",
           paddingBottom: 8,
-          paddingLeft: 8,
         }}
       >
         {vertical() && !settingsOpen() && (
@@ -4567,374 +4565,494 @@ function App() {
           </View>
         )}
 
-        {settingsOpen() ? (
-          <SettingsPanel
-            onClose={() => settingsOpen.set(false)}
-            reloadTabs={reloadTabs}
-            extensionStatus={extensionStatus}
-            brambleState={brambleState}
-            loadBramble={loadBramble}
-            blocking={blocking}
-            setBlocking={setBlockingEnabled}
-            clearHistory={clearHistory}
-            setRetention={setRetention}
-            translatePage={translatePage}
-            toggleAdRule={toggleAdRule}
-          />
-        ) : (
-          /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
-          <View
-            style={{
-              flex: 1,
-              minWidth: 0,
-              overflow: "hidden",
-              borderRadius: 10,
-              backgroundColor: pal().card,
-              flexDirection: splitActive() ? "row" : "column",
-            }}
-          >
-            <Each of={tabs()} key={(tab) => tab.id}>
-              {(tab) =>
-                tab().page === "newtab" ? (
-                  <View
-                    style={{
-                      flex: 1,
-                      display:
-                        tab().id === activeId() || tab().id === splitWith()
-                          ? "flex"
-                          : "none",
-                    }}
-                  >
-                    <NewTabView
-                      bookmarks={bookmarks()}
-                      recent={history()}
-                      onOpen={(url) => openInTab(tab().id, url)}
-                      onSearch={(text) => {
-                        const url = addressTarget(text);
-                        if (url) openInTab(tab().id, url);
-                      }}
-                    />
-                  </View>
-                ) : (
-                  <View
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      position: "relative",
-                      display:
-                        tab().id === activeId() || tab().id === splitWith()
-                          ? "flex"
-                          : "none",
-                    }}
-                  >
-                    <TabWeb
-                      ref={(node) => {
-                        tabRefs.set(tab().id, node);
-                      }}
-                      testID={`page-${tab().id}`}
-                      initial={tab().initial}
-                      active={tab().id === activeId()}
-                      onOpenTab={(event) =>
-                        addTab(event.url, false, event.request)
-                      }
-                      onFind={(result) => {
-                        if (tab().id === activeId()) findResult.set(result);
-                      }}
-                      onDownload={(item) => recordDownload(item)}
-                      onDownloadProgress={(event) =>
-                        recordDownloadProgress(event.id, event.progress)
-                      }
-                      onFailed={(event) => failTab(tab().id, event.message)}
-                      onAudio={(event) =>
-                        updateTab(tab().id, { audio: event.playing })
-                      }
-                      onProgress={(event) =>
-                        updateTab(tab().id, { progress: event.progress })
-                      }
-                      onPermission={(event) => queuePermission(tab().id, event)}
-                      onHistory={(event) =>
-                        backForward.update((current) => ({
-                          ...current,
-                          [tab().id]: event,
-                        }))
-                      }
-                      onCertificate={(event) =>
-                        certificates.update((current) => ({
-                          ...current,
-                          [tab().id]: event,
-                        }))
-                      }
-                      onSpeech={(event) =>
-                        speechTabs.update((current) => ({
-                          ...current,
-                          [tab().id]: event.speaking,
-                        }))
-                      }
-                      onScreenshot={(event) => {
-                        if (!event.saved) return;
-                        const name = event.path.split("/").pop() ?? event.path;
-                        recordDownload({
-                          id: Date.now(),
-                          name,
-                          state: "done",
-                          path: event.path,
-                        });
-                      }}
-                      onNavigation={(navigation) => {
-                        const previous = tab().url;
-                        updateTab(tab().id, navigation);
-                        if (navigation.loading) {
-                          clearFailed(tab().id);
-                          clearReader(tab().id);
-                          clearPermissions(tab().id);
-                        } else {
-                          tabRefs.get(tab().id)?.command("certificate");
-                        }
-                        if (navigation.url !== previous) {
-                          applyZoom(navigation.url);
-                          applySiteBlocking(tab().id, navigation.url);
-                        }
-                        if (tab().id === activeId())
-                          recordHistory(navigation.url, navigation.title);
-                      }}
-                      style={{ flex: 1 }}
-                    />
-                    {failedLoads()[tab().id] ? (
-                      <View
-                        testID={`recovery-${tab().id}`}
-                        style={{
-                          position: "absolute",
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          gap: 10,
-                          padding: 24,
-                          backgroundColor: pal().card,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 16,
-                            fontWeight: "700",
-                            color: pal().ink,
-                          }}
-                        >
-                          Couldn't open this page
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            color: pal().muted,
-                            textAlign: "center",
-                          }}
-                        >
-                          {failedLoads()[tab().id]}
-                        </Text>
-                        <View style={{ flexDirection: "row", gap: 8 }}>
-                          <FrameButton
-                            glyph="⟳"
-                            label="Retry"
-                            onPress={() => retryTab(tab().id)}
-                          />
-                          <FrameButton
-                            glyph="⌂"
-                            label="Go home"
-                            onPress={() => retryTab(tab().id, HOME)}
-                          />
-                        </View>
-                      </View>
-                    ) : null}
-                  </View>
-                )
-              }
-            </Each>
-          </View>
-        )}
-
-        {/* The right shelf: extensions / notes / library. Pops out on hover. */}
+        {/* The rail sits flush with the window's left edge (Electron's
+            `left: 0`); the content column keeps the card's gap whenever
+            the rail is away. */}
         <View
-          testID="shelf-panel"
-          accessibilityElementsHidden={!shelfOpen()}
-          disabled={!shelfOpen()}
-          onMouseLeave={leaveShelf}
           style={{
-            width: shelfOpen() ? SHELF_WIDTH + 8 : 0,
-            overflow: "hidden",
-            pointerEvents: shelfOpen() ? "auto" : "none",
-            transitionProperty: "width",
-            transitionDuration: 180,
-            transitionTimingFunction: "ease-out",
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            paddingLeft: vertical() && !settingsOpen() ? 0 : 8,
           }}
         >
+          {settingsOpen() ? (
+            <SettingsPanel
+              onClose={() => settingsOpen.set(false)}
+              reloadTabs={reloadTabs}
+              extensionStatus={extensionStatus}
+              brambleState={brambleState}
+              loadBramble={loadBramble}
+              blocking={blocking}
+              setBlocking={setBlockingEnabled}
+              clearHistory={clearHistory}
+              setRetention={setRetention}
+              translatePage={translatePage}
+              toggleAdRule={toggleAdRule}
+            />
+          ) : (
+            /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: "hidden",
+                borderRadius: 10,
+                backgroundColor: pal().card,
+                flexDirection: splitActive() ? "row" : "column",
+              }}
+            >
+              <Each of={tabs()} key={(tab) => tab.id}>
+                {(tab) =>
+                  tab().page === "newtab" ? (
+                    <View
+                      style={{
+                        flex: 1,
+                        display:
+                          tab().id === activeId() || tab().id === splitWith()
+                            ? "flex"
+                            : "none",
+                      }}
+                    >
+                      <NewTabView
+                        bookmarks={bookmarks()}
+                        recent={history()}
+                        onOpen={(url) => openInTab(tab().id, url)}
+                        onSearch={(text) => {
+                          const url = addressTarget(text);
+                          if (url) openInTab(tab().id, url);
+                        }}
+                      />
+                    </View>
+                  ) : (
+                    <View
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        position: "relative",
+                        display:
+                          tab().id === activeId() || tab().id === splitWith()
+                            ? "flex"
+                            : "none",
+                      }}
+                    >
+                      <TabWeb
+                        ref={(node) => {
+                          tabRefs.set(tab().id, node);
+                        }}
+                        testID={`page-${tab().id}`}
+                        initial={tab().initial}
+                        active={tab().id === activeId()}
+                        onOpenTab={(event) =>
+                          addTab(event.url, false, event.request)
+                        }
+                        onFind={(result) => {
+                          if (tab().id === activeId()) findResult.set(result);
+                        }}
+                        onDownload={(item) => recordDownload(item)}
+                        onDownloadProgress={(event) =>
+                          recordDownloadProgress(event.id, event.progress)
+                        }
+                        onFailed={(event) => failTab(tab().id, event.message)}
+                        onAudio={(event) =>
+                          updateTab(tab().id, { audio: event.playing })
+                        }
+                        onProgress={(event) =>
+                          updateTab(tab().id, { progress: event.progress })
+                        }
+                        onPermission={(event) =>
+                          queuePermission(tab().id, event)
+                        }
+                        onHistory={(event) =>
+                          backForward.update((current) => ({
+                            ...current,
+                            [tab().id]: event,
+                          }))
+                        }
+                        onCertificate={(event) =>
+                          certificates.update((current) => ({
+                            ...current,
+                            [tab().id]: event,
+                          }))
+                        }
+                        onSpeech={(event) =>
+                          speechTabs.update((current) => ({
+                            ...current,
+                            [tab().id]: event.speaking,
+                          }))
+                        }
+                        onScreenshot={(event) => {
+                          if (!event.saved) return;
+                          const name =
+                            event.path.split("/").pop() ?? event.path;
+                          recordDownload({
+                            id: Date.now(),
+                            name,
+                            state: "done",
+                            path: event.path,
+                          });
+                        }}
+                        onNavigation={(navigation) => {
+                          const previous = tab().url;
+                          updateTab(tab().id, navigation);
+                          if (navigation.loading) {
+                            clearFailed(tab().id);
+                            clearReader(tab().id);
+                            clearPermissions(tab().id);
+                          } else {
+                            tabRefs.get(tab().id)?.command("certificate");
+                          }
+                          if (navigation.url !== previous) {
+                            applyZoom(navigation.url);
+                            applySiteBlocking(tab().id, navigation.url);
+                          }
+                          if (tab().id === activeId())
+                            recordHistory(navigation.url, navigation.title);
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                      {failedLoads()[tab().id] ? (
+                        <View
+                          testID={`recovery-${tab().id}`}
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 10,
+                            padding: 24,
+                            backgroundColor: pal().card,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 16,
+                              fontWeight: "700",
+                              color: pal().ink,
+                            }}
+                          >
+                            Couldn't open this page
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              color: pal().muted,
+                              textAlign: "center",
+                            }}
+                          >
+                            {failedLoads()[tab().id]}
+                          </Text>
+                          <View style={{ flexDirection: "row", gap: 8 }}>
+                            <FrameButton
+                              glyph="⟳"
+                              label="Retry"
+                              onPress={() => retryTab(tab().id)}
+                            />
+                            <FrameButton
+                              glyph="⌂"
+                              label="Go home"
+                              onPress={() => retryTab(tab().id, HOME)}
+                            />
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  )
+                }
+              </Each>
+            </View>
+          )}
+
+          {/* The right shelf: extensions / notes / library. Pops out on hover. */}
           <View
-            onMouseEnter={enterShelf}
+            testID="shelf-panel"
+            accessibilityElementsHidden={!shelfOpen()}
+            disabled={!shelfOpen()}
+            onMouseLeave={leaveShelf}
             style={{
-              flex: 1,
-              width: SHELF_WIDTH,
-              marginLeft: 8,
-              padding: 10,
-              gap: 10,
-              borderRadius: 10,
-              backgroundColor: pal().panel,
+              width: shelfOpen() ? SHELF_WIDTH + 8 : 0,
+              overflow: "hidden",
+              pointerEvents: shelfOpen() ? "auto" : "none",
+              transitionProperty: "width",
+              transitionDuration: 180,
+              transitionTimingFunction: "ease-out",
             }}
           >
             <View
+              onMouseEnter={enterShelf}
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                flexWrap: "wrap",
+                flex: 1,
+                width: SHELF_WIDTH,
+                marginLeft: 8,
+                padding: 10,
+                gap: 10,
+                borderRadius: 10,
+                backgroundColor: pal().panel,
               }}
             >
-              <Each of={SHELF_SEGMENTS} key={(segment) => segment}>
-                {(segment) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Segment ${segment()}`}
-                    onPress={() => shelfPanel.set(segment())}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                      borderRadius: 6,
-                      backgroundColor:
-                        shelfPanel() === segment()
-                          ? pal().rowSelected
-                          : "transparent",
-                    }}
-                  >
-                    <Text
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Each of={SHELF_SEGMENTS} key={(segment) => segment}>
+                  {(segment) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Segment ${segment()}`}
+                      onPress={() => shelfPanel.set(segment())}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
                       style={{
-                        fontSize: 11,
-                        color:
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        backgroundColor:
                           shelfPanel() === segment()
-                            ? pal().accent
-                            : pal().muted,
+                            ? pal().rowSelected
+                            : "transparent",
                       }}
                     >
-                      {segment()}
-                    </Text>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          color:
+                            shelfPanel() === segment()
+                              ? pal().accent
+                              : pal().muted,
+                        }}
+                      >
+                        {segment()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+                <View style={{ flex: 1 }} />
+                <FrameButton
+                  compact
+                  glyph="×"
+                  label="Close shelf"
+                  onPress={() => {
+                    shelfOpenSig.set(false);
+                    shelfHoverSig.set(false);
+                  }}
+                />
+              </View>
+              <Scroll style={{ flex: 1 }}>
+                {activeShelf() === "ai" ? (
+                  <View style={{ gap: 8 }}>
+                    <View style={{ gap: 4 }}>
+                      {aiMessages().length === 0 ? (
+                        <Text style={{ fontSize: 12, color: pal().muted }}>
+                          Ask the local AI — it answers through an
+                          OpenAI-compatible server you point Settings at.
+                        </Text>
+                      ) : null}
+                      <Each of={aiMessages()} key={(message) => message.id}>
+                        {(message) => (
+                          <View
+                            style={{
+                              paddingVertical: 5,
+                              paddingHorizontal: 8,
+                              borderRadius: 8,
+                              alignSelf:
+                                message().role === "user"
+                                  ? "flex-end"
+                                  : "flex-start",
+                              maxWidth: "92%",
+                              backgroundColor:
+                                message().role === "user"
+                                  ? pal().rowSelected
+                                  : pal().field,
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, color: pal().ink }}>
+                              {message().text}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      <Input
+                        testID="ai-input"
+                        value={aiDraft()}
+                        placeholder="Ask the local AI…"
+                        accessibilityLabel="AI prompt"
+                        autoCorrect={false}
+                        onChange={(event) => aiDraft.set(event.value)}
+                        onSubmit={() => sendAiMessage()}
+                        style={{
+                          flex: 1,
+                          borderRadius: 8,
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          backgroundColor: pal().field,
+                          color: pal().ink,
+                          fontSize: 12,
+                        }}
+                      />
+                      <FrameButton
+                        glyph="↑"
+                        label="Send AI message"
+                        onPress={sendAiMessage}
+                      />
+                    </View>
                   </View>
-                )}
-              </Each>
-              <View style={{ flex: 1 }} />
-              <FrameButton
-                compact
-                glyph="×"
-                label="Close shelf"
-                onPress={() => {
-                  shelfOpenSig.set(false);
-                  shelfHoverSig.set(false);
-                }}
-              />
-            </View>
-            <Scroll style={{ flex: 1 }}>
-              {activeShelf() === "ai" ? (
-                <View style={{ gap: 8 }}>
-                  <View style={{ gap: 4 }}>
-                    {aiMessages().length === 0 ? (
+                ) : activeShelf() === "notes" ? (
+                  <Input
+                    testID="notes-input"
+                    multiline
+                    submitBehavior="newline"
+                    value={notes()}
+                    placeholder="Notes for this browser…"
+                    onChange={(event) => {
+                      notes.set(event.value);
+                      persist("surffish.notes", event.value);
+                    }}
+                    style={{
+                      flex: 1,
+                      minHeight: 160,
+                      borderRadius: 8,
+                      padding: 8,
+                      backgroundColor: pal().field,
+                      color: pal().ink,
+                      fontSize: 12,
+                    }}
+                  />
+                ) : activeShelf() === "bookmarks" ? (
+                  <View style={{ gap: 6 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "flex-end",
+                      }}
+                    >
+                      <FrameButton
+                        compact
+                        glyph="+"
+                        testID="new-bookmark-folder"
+                        label="New bookmark folder"
+                        onPress={newBookmarkFolder}
+                      />
+                    </View>
+                    {bookmarks().length === 0 ? (
                       <Text style={{ fontSize: 12, color: pal().muted }}>
-                        Ask the local AI — it answers through an
-                        OpenAI-compatible server you point Settings at.
+                        No bookmarks yet — use the star in the toolbar.
                       </Text>
                     ) : null}
-                    <Each of={aiMessages()} key={(message) => message.id}>
-                      {(message) => (
-                        <View
-                          style={{
-                            paddingVertical: 5,
-                            paddingHorizontal: 8,
-                            borderRadius: 8,
-                            alignSelf:
-                              message().role === "user"
-                                ? "flex-end"
-                                : "flex-start",
-                            maxWidth: "92%",
-                            backgroundColor:
-                              message().role === "user"
-                                ? pal().rowSelected
-                                : pal().field,
-                          }}
-                        >
-                          <Text style={{ fontSize: 12, color: pal().ink }}>
-                            {message().text}
-                          </Text>
+                    <Each
+                      of={bookmarksByFolder()}
+                      key={(group) => group.folder}
+                    >
+                      {(group) => (
+                        <View style={{ gap: 2 }}>
+                          {group().folder ? (
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: "700",
+                                color: pal().muted,
+                              }}
+                            >
+                              {group().folder}
+                            </Text>
+                          ) : null}
+                          <Each of={group().entries} key={(entry) => entry.url}>
+                            {(entry) => (
+                              <View
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 6,
+                                }}
+                                onContextMenu={(event) =>
+                                  void Menu.popup(
+                                    [
+                                      ...bookmarkFolders().map((folder) => ({
+                                        label: `Move to ${folder}`,
+                                        onSelect: () =>
+                                          moveBookmarkTo(entry().url, folder),
+                                      })),
+                                      {
+                                        label: "Move to top level",
+                                        onSelect: () =>
+                                          moveBookmarkTo(entry().url, ""),
+                                      },
+                                    ],
+                                    event.pagePosition,
+                                  )
+                                }
+                              >
+                                <View
+                                  role="button"
+                                  accessibilityLabel={`Open ${entry().title}`}
+                                  onPress={() => navigateTo(entry().url)}
+                                  hoverStyle={{
+                                    backgroundColor: pal().rowHover,
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    paddingVertical: 4,
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      numberOfLines: 1,
+                                      fontSize: 12,
+                                      color: pal().ink,
+                                    }}
+                                  >
+                                    {entry().title}
+                                  </Text>
+                                </View>
+                                <FrameButton
+                                  compact
+                                  glyph={entry().pinned ? "★" : "☆"}
+                                  label={`Pin ${entry().title}`}
+                                  selected={entry().pinned}
+                                  onPress={() => togglePin(entry().url)}
+                                />
+                                <FrameButton
+                                  compact
+                                  glyph="×"
+                                  label={`Remove ${entry().title}`}
+                                  onPress={() => removeBookmark(entry().url)}
+                                />
+                              </View>
+                            )}
+                          </Each>
                         </View>
                       )}
                     </Each>
                   </View>
-                  <View style={{ flexDirection: "row", gap: 6 }}>
+                ) : activeShelf() === "history" ? (
+                  <View style={{ gap: 6 }}>
                     <Input
-                      testID="ai-input"
-                      value={aiDraft()}
-                      placeholder="Ask the local AI…"
-                      accessibilityLabel="AI prompt"
+                      testID="history-search"
+                      value={historyQuery()}
+                      placeholder="Search history"
+                      accessibilityLabel="Search history"
                       autoCorrect={false}
-                      onChange={(event) => aiDraft.set(event.value)}
-                      onSubmit={() => sendAiMessage()}
+                      onChange={(event) => historyQuery.set(event.value)}
                       style={{
-                        flex: 1,
                         borderRadius: 8,
                         paddingHorizontal: 8,
-                        paddingVertical: 6,
+                        paddingVertical: 5,
                         backgroundColor: pal().field,
                         color: pal().ink,
                         fontSize: 12,
                       }}
                     />
-                    <FrameButton
-                      glyph="↑"
-                      label="Send AI message"
-                      onPress={sendAiMessage}
-                    />
-                  </View>
-                </View>
-              ) : activeShelf() === "notes" ? (
-                <Input
-                  testID="notes-input"
-                  multiline
-                  submitBehavior="newline"
-                  value={notes()}
-                  placeholder="Notes for this browser…"
-                  onChange={(event) => {
-                    notes.set(event.value);
-                    persist("surffish.notes", event.value);
-                  }}
-                  style={{
-                    flex: 1,
-                    minHeight: 160,
-                    borderRadius: 8,
-                    padding: 8,
-                    backgroundColor: pal().field,
-                    color: pal().ink,
-                    fontSize: 12,
-                  }}
-                />
-              ) : activeShelf() === "bookmarks" ? (
-                <View style={{ gap: 6 }}>
-                  <View
-                    style={{ flexDirection: "row", justifyContent: "flex-end" }}
-                  >
-                    <FrameButton
-                      compact
-                      glyph="+"
-                      testID="new-bookmark-folder"
-                      label="New bookmark folder"
-                      onPress={newBookmarkFolder}
-                    />
-                  </View>
-                  {bookmarks().length === 0 ? (
-                    <Text style={{ fontSize: 12, color: pal().muted }}>
-                      No bookmarks yet — use the star in the toolbar.
-                    </Text>
-                  ) : null}
-                  <Each of={bookmarksByFolder()} key={(group) => group.folder}>
-                    {(group) => (
-                      <View style={{ gap: 2 }}>
-                        {group().folder ? (
+                    <Each of={historyByHost()} key={(group) => group.host}>
+                      {(group) => (
+                        <View style={{ gap: 2 }}>
                           <Text
                             style={{
                               fontSize: 11,
@@ -4942,47 +5060,19 @@ function App() {
                               color: pal().muted,
                             }}
                           >
-                            {group().folder}
+                            {group().host}
                           </Text>
-                        ) : null}
-                        <Each of={group().entries} key={(entry) => entry.url}>
-                          {(entry) => (
-                            <View
-                              style={{
-                                flexDirection: "row",
-                                alignItems: "center",
-                                gap: 6,
-                              }}
-                              onContextMenu={(event) =>
-                                void Menu.popup(
-                                  [
-                                    ...bookmarkFolders().map((folder) => ({
-                                      label: `Move to ${folder}`,
-                                      onSelect: () =>
-                                        moveBookmarkTo(entry().url, folder),
-                                    })),
-                                    {
-                                      label: "Move to top level",
-                                      onSelect: () =>
-                                        moveBookmarkTo(entry().url, ""),
-                                    },
-                                  ],
-                                  event.pagePosition,
-                                )
-                              }
-                            >
+                          <Each
+                            of={group().entries}
+                            key={(entry) => `${entry.at}${entry.url}`}
+                          >
+                            {(entry) => (
                               <View
                                 role="button"
                                 accessibilityLabel={`Open ${entry().title}`}
                                 onPress={() => navigateTo(entry().url)}
-                                hoverStyle={{
-                                  backgroundColor: pal().rowHover,
-                                }}
-                                style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  paddingVertical: 4,
-                                }}
+                                hoverStyle={{ backgroundColor: pal().rowHover }}
+                                style={{ paddingVertical: 4 }}
                               >
                                 <Text
                                   style={{
@@ -4991,288 +5081,219 @@ function App() {
                                     color: pal().ink,
                                   }}
                                 >
-                                  {entry().title}
+                                  {entry().title || entry().url}
                                 </Text>
                               </View>
-                              <FrameButton
-                                compact
-                                glyph={entry().pinned ? "★" : "☆"}
-                                label={`Pin ${entry().title}`}
-                                selected={entry().pinned}
-                                onPress={() => togglePin(entry().url)}
-                              />
-                              <FrameButton
-                                compact
-                                glyph="×"
-                                label={`Remove ${entry().title}`}
-                                onPress={() => removeBookmark(entry().url)}
-                              />
-                            </View>
-                          )}
-                        </Each>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              ) : activeShelf() === "history" ? (
-                <View style={{ gap: 6 }}>
-                  <Input
-                    testID="history-search"
-                    value={historyQuery()}
-                    placeholder="Search history"
-                    accessibilityLabel="Search history"
-                    autoCorrect={false}
-                    onChange={(event) => historyQuery.set(event.value)}
-                    style={{
-                      borderRadius: 8,
-                      paddingHorizontal: 8,
-                      paddingVertical: 5,
-                      backgroundColor: pal().field,
-                      color: pal().ink,
-                      fontSize: 12,
-                    }}
-                  />
-                  <Each of={historyByHost()} key={(group) => group.host}>
-                    {(group) => (
-                      <View style={{ gap: 2 }}>
-                        <Text
+                            )}
+                          </Each>
+                        </View>
+                      )}
+                    </Each>
+                    <FrameButton
+                      glyph="⌫"
+                      label="Clear history"
+                      onPress={clearHistory}
+                    />
+                  </View>
+                ) : activeShelf() === "downloads" ? (
+                  <View style={{ gap: 6 }} testID="downloads-list">
+                    {downloads().length === 0 ? (
+                      <Text style={{ fontSize: 12, color: pal().muted }}>
+                        No downloads yet.
+                      </Text>
+                    ) : null}
+                    <Each of={downloads()} key={(item) => item.id}>
+                      {(item) => (
+                        <View
                           style={{
-                            fontSize: 11,
-                            fontWeight: "700",
-                            color: pal().muted,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 6,
                           }}
                         >
-                          {group().host}
-                        </Text>
-                        <Each
-                          of={group().entries}
-                          key={(entry) => `${entry.at}${entry.url}`}
-                        >
-                          {(entry) => (
-                            <View
-                              role="button"
-                              accessibilityLabel={`Open ${entry().title}`}
-                              onPress={() => navigateTo(entry().url)}
-                              hoverStyle={{ backgroundColor: pal().rowHover }}
-                              style={{ paddingVertical: 4 }}
+                          <View
+                            style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+                          >
+                            <Text
+                              style={{
+                                numberOfLines: 1,
+                                fontSize: 12,
+                                color:
+                                  item().state === "failed"
+                                    ? pal().muted
+                                    : pal().ink,
+                              }}
                             >
-                              <Text
-                                style={{
-                                  numberOfLines: 1,
-                                  fontSize: 12,
-                                  color: pal().ink,
-                                }}
-                              >
-                                {entry().title || entry().url}
-                              </Text>
-                            </View>
-                          )}
-                        </Each>
-                      </View>
-                    )}
-                  </Each>
-                  <FrameButton
-                    glyph="⌫"
-                    label="Clear history"
-                    onPress={clearHistory}
-                  />
-                </View>
-              ) : activeShelf() === "downloads" ? (
-                <View style={{ gap: 6 }} testID="downloads-list">
-                  {downloads().length === 0 ? (
-                    <Text style={{ fontSize: 12, color: pal().muted }}>
-                      No downloads yet.
-                    </Text>
-                  ) : null}
-                  <Each of={downloads()} key={(item) => item.id}>
-                    {(item) => (
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        <View
-                          style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
-                        >
-                          <Text
-                            style={{
-                              numberOfLines: 1,
-                              fontSize: 12,
-                              color:
-                                item().state === "failed"
-                                  ? pal().muted
-                                  : pal().ink,
-                            }}
-                          >
-                            {item().name}
-                          </Text>
-                          <Text
-                            style={{
-                              fontSize: 10,
-                              color: pal().muted,
-                            }}
-                          >
-                            {item().state === "downloading"
-                              ? item().progress === undefined
-                                ? "downloading…"
-                                : `downloading… ${Math.round((item().progress ?? 0) * 100)}%`
-                              : item().state === "done"
-                                ? item().path
-                                : item().path === "cancelled"
-                                  ? "cancelled"
-                                  : `failed — ${item().path}`}
-                          </Text>
+                              {item().name}
+                            </Text>
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                color: pal().muted,
+                              }}
+                            >
+                              {item().state === "downloading"
+                                ? item().progress === undefined
+                                  ? "downloading…"
+                                  : `downloading… ${Math.round((item().progress ?? 0) * 100)}%`
+                                : item().state === "done"
+                                  ? item().path
+                                  : item().path === "cancelled"
+                                    ? "cancelled"
+                                    : `failed — ${item().path}`}
+                            </Text>
+                          </View>
+                          {item().state === "downloading" ? (
+                            <FrameButton
+                              compact
+                              glyph="×"
+                              testID={`cancel-download-${item().id}`}
+                              label={`Cancel ${item().name}`}
+                              onPress={() => cancelDownload(item())}
+                            />
+                          ) : null}
+                          {item().state === "done" ? (
+                            <FrameButton
+                              compact
+                              glyph="↩"
+                              label={`Reveal ${item().name}`}
+                              onPress={() => revealDownload(item())}
+                            />
+                          ) : null}
                         </View>
-                        {item().state === "downloading" ? (
+                      )}
+                    </Each>
+                  </View>
+                ) : activeShelf() === "reading" ? (
+                  <View style={{ gap: 6 }}>
+                    <View
+                      role="button"
+                      accessibilityLabel="Add current page to reading list"
+                      onPress={addCurrentToReading}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        alignSelf: "flex-start",
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                        backgroundColor: pal().rowSelected,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().accent }}>
+                        + Add current
+                      </Text>
+                    </View>
+                    <Each of={reading()} key={(entry) => entry.url}>
+                      {(entry) => (
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <View
+                            role="button"
+                            accessibilityLabel={`Open ${entry().title}`}
+                            onPress={() => navigateTo(entry().url)}
+                            hoverStyle={{ backgroundColor: pal().rowHover }}
+                            style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+                          >
+                            <Text
+                              style={{
+                                numberOfLines: 1,
+                                fontSize: 12,
+                                color: entry().read ? pal().muted : pal().ink,
+                              }}
+                            >
+                              {entry().title}
+                            </Text>
+                          </View>
+                          <FrameButton
+                            compact
+                            glyph={entry().read ? "●" : "○"}
+                            label={`Mark ${entry().read ? "unread" : "read"}`}
+                            onPress={() => toggleReadingRead(entry().url)}
+                          />
                           <FrameButton
                             compact
                             glyph="×"
-                            testID={`cancel-download-${item().id}`}
-                            label={`Cancel ${item().name}`}
-                            onPress={() => cancelDownload(item())}
+                            label={`Remove ${entry().title}`}
+                            onPress={() => removeReading(entry().url)}
                           />
-                        ) : null}
-                        {item().state === "done" ? (
-                          <FrameButton
-                            compact
-                            glyph="↩"
-                            label={`Reveal ${item().name}`}
-                            onPress={() => revealDownload(item())}
-                          />
-                        ) : null}
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              ) : activeShelf() === "reading" ? (
-                <View style={{ gap: 6 }}>
-                  <View
-                    role="button"
-                    accessibilityLabel="Add current page to reading list"
-                    onPress={addCurrentToReading}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      alignSelf: "flex-start",
-                      paddingHorizontal: 8,
-                      paddingVertical: 6,
-                      borderRadius: 6,
-                      backgroundColor: pal().rowSelected,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: pal().accent }}>
-                      + Add current
-                    </Text>
-                  </View>
-                  <Each of={reading()} key={(entry) => entry.url}>
-                    {(entry) => (
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        <View
-                          role="button"
-                          accessibilityLabel={`Open ${entry().title}`}
-                          onPress={() => navigateTo(entry().url)}
-                          hoverStyle={{ backgroundColor: pal().rowHover }}
-                          style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
-                        >
-                          <Text
-                            style={{
-                              numberOfLines: 1,
-                              fontSize: 12,
-                              color: entry().read ? pal().muted : pal().ink,
-                            }}
-                          >
-                            {entry().title}
-                          </Text>
                         </View>
-                        <FrameButton
-                          compact
-                          glyph={entry().read ? "●" : "○"}
-                          label={`Mark ${entry().read ? "unread" : "read"}`}
-                          onPress={() => toggleReadingRead(entry().url)}
-                        />
-                        <FrameButton
-                          compact
-                          glyph="×"
-                          label={`Remove ${entry().title}`}
-                          onPress={() => removeReading(entry().url)}
-                        />
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              ) : (
-                <View
-                  style={{
-                    gap: 8,
-                    padding: 10,
-                    borderRadius: 8,
-                    backgroundColor: pal().field,
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      fontWeight: "600",
-                      color: pal().ink,
-                    }}
-                  >
-                    Bramble
-                  </Text>
-                  <Text
-                    accessibilityLiveRegion="polite"
-                    style={{ fontSize: 12, color: pal().muted }}
-                  >
-                    {extensionStatus()}
-                  </Text>
-                  <View
-                    role="button"
-                    accessibilityLabel={
-                      brambleState() === "loaded" ? "Bramble" : "Load Bramble"
-                    }
-                    onPress={loadBramble}
-                    disabled={brambleState() === "loading"}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
-                    style={{
-                      alignSelf: "flex-start",
-                      paddingHorizontal: 8,
-                      paddingVertical: 6,
-                      borderRadius: 6,
-                      backgroundColor: pal().rowSelected,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: pal().accent }}>
-                      {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
-                    </Text>
+                      )}
+                    </Each>
                   </View>
+                ) : (
                   <View
-                    role="button"
-                    accessibilityLabel={
-                      blocking() ? "Ad block: On" : "Ad block: Off"
-                    }
-                    onPress={() => setBlockingEnabled(!blocking())}
-                    hoverStyle={{ backgroundColor: pal().rowHover }}
                     style={{
-                      alignSelf: "flex-start",
-                      paddingHorizontal: 8,
-                      paddingVertical: 6,
-                      borderRadius: 6,
-                      backgroundColor: pal().rowSelected,
+                      gap: 8,
+                      padding: 10,
+                      borderRadius: 8,
+                      backgroundColor: pal().field,
                     }}
                   >
-                    <Text style={{ fontSize: 12, color: pal().accent }}>
-                      {blocking() ? "Ad block: On" : "Ad block: Off"}
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: "600",
+                        color: pal().ink,
+                      }}
+                    >
+                      Bramble
                     </Text>
+                    <Text
+                      accessibilityLiveRegion="polite"
+                      style={{ fontSize: 12, color: pal().muted }}
+                    >
+                      {extensionStatus()}
+                    </Text>
+                    <View
+                      role="button"
+                      accessibilityLabel={
+                        brambleState() === "loaded" ? "Bramble" : "Load Bramble"
+                      }
+                      onPress={loadBramble}
+                      disabled={brambleState() === "loading"}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        alignSelf: "flex-start",
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                        backgroundColor: pal().rowSelected,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().accent }}>
+                        {brambleState() === "loaded"
+                          ? "Bramble"
+                          : "Load Bramble"}
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      accessibilityLabel={
+                        blocking() ? "Ad block: On" : "Ad block: Off"
+                      }
+                      onPress={() => setBlockingEnabled(!blocking())}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        alignSelf: "flex-start",
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                        backgroundColor: pal().rowSelected,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().accent }}>
+                        {blocking() ? "Ad block: On" : "Ad block: Off"}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-              )}
-            </Scroll>
+                )}
+              </Scroll>
+            </View>
           </View>
         </View>
       </View>
