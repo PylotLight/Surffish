@@ -83,6 +83,14 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     canGoBack: true,
     canGoForward: false,
   });
+
+  // Per-site ad control: the shield toggles blocking for this site's origin.
+  expect(app.shows("label:Site ads blocked")).toBe(true);
+  await app.press("id:site-ad-shield");
+  expect(app.shows("label:Site ads allowed")).toBe(true);
+  await app.press("id:site-ad-shield");
+  expect(app.shows("label:Site ads blocked")).toBe(true);
+
   await app.press("label:New tab");
   expect(app.shows("id:newtab")).toBe(true);
   expect(app.value(input)).toBe("");

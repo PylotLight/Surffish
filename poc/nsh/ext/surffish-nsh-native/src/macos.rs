@@ -956,6 +956,21 @@ impl NativeComponent for TabWebView {
                         page.web_view.reload();
                     }
                 }
+                "setSiteBlocking" => {
+                    if let Some(enabled) = args.get("enabled").and_then(JsonValue::as_bool) {
+                        let compiled = RULES.with(|rules| rules.borrow().clone());
+                        if let Some(list) = compiled {
+                            if let Some(controller) = page.rules_controller.as_ref() {
+                                if enabled {
+                                    controller.addContentRuleList(&list);
+                                } else {
+                                    controller.removeContentRuleList(&list);
+                                }
+                            }
+                        }
+                        page.web_view.reload();
+                    }
+                }
                 "find" => {
                     if let Some(query) = args.get("query").and_then(JsonValue::as_str) {
                         let web_view = page.web_view.clone();

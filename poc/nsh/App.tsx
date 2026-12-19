@@ -223,6 +223,8 @@ const setRailPinned = (enabled: boolean) => {
   persist("surffish.rail", enabled);
 };
 const pinnedSites = signal<PinnedSite[]>([]);
+// Per-origin ad-block exceptions: origin -> blocking off for that site.
+const adExceptions = signal<Record<string, boolean>>({});
 
 type StartupId = "restore" | "newtab" | "homepage";
 const STARTUPS: { id: StartupId; label: string }[] = [
@@ -299,6 +301,7 @@ async function hydrate(): Promise<void> {
     bookmarkBarRaw,
     railRaw,
     pinnedSitesRaw,
+    adExceptionsRaw,
     homepageRaw,
     startupRaw,
     clockFormatRaw,
@@ -314,6 +317,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.bookmarkbar"),
     Storage.getItem("surffish.rail"),
     Storage.getItem("surffish.pinnedsites"),
+    Storage.getItem("surffish.adexceptions"),
     Storage.getItem("surffish.homepage"),
     Storage.getItem("surffish.startup"),
     Storage.getItem("surffish.clockformat"),
@@ -332,6 +336,7 @@ async function hydrate(): Promise<void> {
   bookmarkBar.set(parse(bookmarkBarRaw, false));
   railPinned.set(parse(railRaw, false));
   pinnedSites.set(parse(pinnedSitesRaw, []));
+  adExceptions.set(parse(adExceptionsRaw, {}));
   homepage.set(homepageRaw && homepageRaw.trim() ? homepageRaw : HOME);
   const startupId = parse<StartupId>(startupRaw, "restore");
   startup.set(
@@ -1233,7 +1238,7 @@ function SettingsPanel(props: {
           {shows("ad", "ads", "ad block", "blocking", "rules") ? (
             <SettingRow
               label="Ad blocking"
-              hint={`Curated WKContentRuleList (${adblockRules.length} rules); toggles every tab.`}
+              hint={`Curated WKContentRuleList (${adblockRules.length} rules); the toolbar shield toggles it per site.`}
             >
               <Switch
                 checked={props.blocking()}
@@ -1845,9 +1850,28 @@ function App() {
     setRailPinned(false);
   };
 
+  const siteAdBlocked = (url: string): boolean =>
+    blocking() && !adExceptions()[originOf(url)];
+  const applySiteBlocking = (tabId: number, url: string) => {
+    tabRefs.get(tabId)?.command("setSiteBlocking", {
+      enabled: siteAdBlocked(url),
+    });
+  };
+  const toggleSiteAdBlocking = () => {
+    const url = activeTab()?.url ?? "";
+    const origin = originOf(url);
+    if (!origin) return;
+    adExceptions.update((current) => {
+      const next = { ...current, [origin]: !current[origin] };
+      persist("surffish.adexceptions", next);
+      return next;
+    });
+    applySiteBlocking(activeId(), url);
+  };
   const setBlockingEnabled = (enabled: boolean) => {
     command("setBlocking", { enabled });
     blocking.set(enabled);
+    for (const tab of tabs()) applySiteBlocking(tab.id, tab.url);
   };
 
   const bookmarked = (): boolean => {
@@ -2631,9 +2655,14 @@ function App() {
         />
         <FrameButton
           glyph="🛡"
-          label={blocking() ? "Ad block: On" : "Ad block: Off"}
-          selected={blocking()}
-          onPress={() => setBlockingEnabled(!blocking())}
+          testID="site-ad-shield"
+          label={
+            siteAdBlocked(activeTab()?.url ?? "")
+              ? "Site ads blocked"
+              : "Site ads allowed"
+          }
+          selected={siteAdBlocked(activeTab()?.url ?? "")}
+          onPress={toggleSiteAdBlocking}
         />
         <FrameButton
           glyph={theme() === "dark" ? "◐" : "◑"}
@@ -3567,8 +3596,10 @@ function App() {
                         } else {
                           tabRefs.get(tab().id)?.command("certificate");
                         }
-                        if (navigation.url !== previous)
+                        if (navigation.url !== previous) {
                           applyZoom(navigation.url);
+                          applySiteBlocking(tab().id, navigation.url);
+                        }
                         if (tab().id === activeId())
                           recordHistory(navigation.url, navigation.title);
                       }}
