@@ -89,6 +89,10 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.shows("id:recovery-1")).toBe(true);
   await app.press("label:Retry");
   expect(app.shows("id:recovery-1")).toBe(false);
+
+  // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
+  await app.keyboard.press("mod+shift+p");
+  expect(app.texts()).not.toContain("Reading");
 });
 
 test("settings open and the SSH proxy validates its port", async () => {
@@ -139,6 +143,11 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   });
   await app.press("label:Bookmark this tab");
   await app.press("label:Remove bookmark");
+  // Bookmarking again shows the page as a New Tab quick link.
+  await app.press("label:Bookmark this tab");
+  await app.press("label:New tab");
+  expect(app.shows("id:newtab")).toBe(true);
+  expect(app.texts()).toContain("Org");
   await app.press("label:Switch to light");
   await app.press("label:Switch to dark");
   expect(app.shows("id:omnibox")).toBe(true);

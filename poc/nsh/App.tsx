@@ -37,6 +37,8 @@ interface Tab extends Navigation {
   private: boolean;
   /** `newtab` tabs render the built-in page instead of a WKWebView. */
   page: "web" | "newtab";
+  /** Pinned tabs cluster at the start of the strip as icon-only rows. */
+  pinned: boolean;
 }
 
 const TabWeb = nativeComponent<
@@ -317,24 +319,35 @@ function FrameButton(props: {
 }
 
 function TabStrip(props: {
-  tabs: Tab[];
-  activeId: number;
+  tabsOf: () => Tab[];
+  activeIdOf: () => number;
   orientation: "horizontal" | "vertical";
   onSelect: (id: number) => void;
   onClose: (id: number) => void;
 }) {
   const horizontal = () => props.orientation === "horizontal";
+  // Pinned tabs cluster at the start; within each group the insertion
+  // order is kept. Called inside the JSX so each read becomes a binding.
+  const ordered = (): Tab[] =>
+    props
+      .tabsOf()
+      .map((tab, index) => ({ tab, index }))
+      .sort(
+        (a, b) =>
+          Number(b.tab.pinned) - Number(a.tab.pinned) || a.index - b.index,
+      )
+      .map((entry) => entry.tab);
   return (
     <Scroll horizontal={horizontal()} style={{ flex: 1, minWidth: 0 }}>
       <View
         role="tablist"
         style={{ flexDirection: horizontal() ? "row" : "column", gap: 4 }}
       >
-        <Each of={props.tabs} key={(tab) => tab.id}>
+        <Each of={ordered()} key={(tab) => tab.id}>
           {(tab) => (
             <TabRow
               tab={tab()}
-              selected={tab().id === props.activeId}
+              selected={tab().id === props.activeIdOf()}
               horizontal={horizontal()}
               onSelect={() => props.onSelect(tab().id)}
               onClose={() => props.onClose(tab().id)}
@@ -360,7 +373,7 @@ function TabRow(props: {
       style={{
         flexDirection: "row",
         alignItems: "center",
-        width: props.horizontal ? 178 : undefined,
+        width: props.horizontal ? (props.tab.pinned ? 46 : 178) : undefined,
         paddingRight: 4,
         minHeight: 32,
         backgroundColor: props.selected ? pal().rowSelected : "transparent",
@@ -394,24 +407,28 @@ function TabRow(props: {
         >
           {props.tab.loading ? "◌" : props.tab.private ? "○" : "◎"}
         </Text>
-        <Text
-          style={{
-            flex: 1,
-            minWidth: 0,
-            numberOfLines: 1,
-            fontSize: 12,
-            color: props.selected ? pal().ink : pal().muted,
-          }}
-        >
-          {title()}
-        </Text>
+        {props.tab.pinned ? null : (
+          <Text
+            style={{
+              flex: 1,
+              minWidth: 0,
+              numberOfLines: 1,
+              fontSize: 12,
+              color: props.selected ? pal().ink : pal().muted,
+            }}
+          >
+            {title()}
+          </Text>
+        )}
       </View>
-      <FrameButton
-        compact
-        glyph="×"
-        label={`Close ${title()}`}
-        onPress={props.onClose}
-      />
+      {props.tab.pinned && props.horizontal ? null : (
+        <FrameButton
+          compact
+          glyph="×"
+          label={`Close ${title()}`}
+          onPress={props.onClose}
+        />
+      )}
     </View>
   );
 }
@@ -445,15 +462,18 @@ function NewTabView(props: {
     const timer = setInterval(() => now.set(new Date()), 30_000);
     return () => clearInterval(timer);
   });
-  const links = [
-    ...props.bookmarks
-      .slice()
-      .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
-    ...props.recent.filter(
-      (entry) =>
-        !props.bookmarks.some((bookmark) => bookmark.url === entry.url),
-    ),
-  ].slice(0, 8);
+  // Pinned bookmarks first, then recent history. Called inside the JSX so
+  // the read becomes a binding (a snapshot here would go stale).
+  const links = (): (Bookmark | HistoryEntry)[] =>
+    [
+      ...props.bookmarks
+        .slice()
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+      ...props.recent.filter(
+        (entry) =>
+          !props.bookmarks.some((bookmark) => bookmark.url === entry.url),
+      ),
+    ].slice(0, 8);
 
   return (
     <View
@@ -501,7 +521,7 @@ function NewTabView(props: {
           maxWidth: 560,
         }}
       >
-        <Each of={links} key={(link) => link.url}>
+        <Each of={links()} key={(link) => link.url}>
           {(link) => (
             <View
               role="button"
@@ -828,6 +848,7 @@ function App() {
     request?: number,
     isPrivate = false,
     page: Tab["page"] = "web",
+    pinned = false,
   ): Tab => ({
     id: nextTabId++,
     initial: { url, request, private: isPrivate },
@@ -838,6 +859,7 @@ function App() {
     canGoForward: false,
     private: isPrivate,
     page,
+    pinned,
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -1015,6 +1037,7 @@ function App() {
     { when: "always" },
   );
   keymap.bind("mod+0", () => setZoom(1), { when: "always" });
+  keymap.bind("mod+shift+p", () => togglePinTab(), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
@@ -1039,8 +1062,13 @@ function App() {
     activeId.set(id);
     cancelAddress();
   };
-  const addTab = (url = HOME, isPrivate = false, request?: number) => {
-    const tab = newTab(url, request, isPrivate);
+  const addTab = (
+    url = HOME,
+    isPrivate = false,
+    request?: number,
+    pinned = false,
+  ) => {
+    const tab = newTab(url, request, isPrivate, "web", pinned);
     tabs.update((current) => [...current, tab]);
     selectTab(tab.id);
   };
@@ -1048,6 +1076,10 @@ function App() {
     const tab = newTab("", undefined, false, "newtab");
     tabs.update((current) => [...current, tab]);
     selectTab(tab.id);
+  };
+  const togglePinTab = () => {
+    const tab = activeTab();
+    if (tab) updateTab(tab.id, { pinned: !tab.pinned });
   };
   const closeTab = (id: number) => {
     const current = tabs();
@@ -1070,11 +1102,16 @@ function App() {
     if (stack.length === 0) return;
     const [restored, ...rest] = stack;
     closedTabs.set(rest);
-    addTab(restored.url, restored.private, restored.initial.request);
+    addTab(
+      restored.url,
+      restored.private,
+      restored.initial.request,
+      restored.pinned,
+    );
   };
   const duplicateTab = () => {
     const tab = activeTab();
-    if (tab) addTab(tab.url, tab.private, tab.initial.request);
+    if (tab) addTab(tab.url, tab.private, tab.initial.request, tab.pinned);
   };
 
   const toggleShelfOpen = () => shelfOpenSig.set(!shelfOpenSig());
@@ -1291,6 +1328,11 @@ function App() {
           shortcut: "mod+shift+j",
           onSelect: duplicateTab,
         },
+        {
+          label: activeTab()?.pinned ? "Unpin Tab" : "Pin Tab",
+          shortcut: "mod+shift+p",
+          onSelect: togglePinTab,
+        },
       ],
     },
     {
@@ -1377,6 +1419,7 @@ function App() {
             url: string;
             page: Tab["page"];
             isPrivate: boolean;
+            pinned: boolean;
             title: string;
           }[];
           activeIndex: number;
@@ -1391,6 +1434,7 @@ function App() {
           canGoForward: false,
           private: entry.isPrivate,
           page: entry.page,
+          pinned: entry.pinned ?? false,
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -1412,6 +1456,7 @@ function App() {
         url: tab.url,
         page: tab.page,
         isPrivate: tab.private,
+        pinned: tab.pinned,
         title: tab.title,
       })),
       activeIndex: Math.max(
@@ -1693,8 +1738,8 @@ function App() {
           }}
         >
           <TabStrip
-            tabs={tabs()}
-            activeId={activeId()}
+            tabsOf={tabs}
+            activeIdOf={activeId}
             orientation="horizontal"
             onSelect={selectTab}
             onClose={closeTab}
@@ -1734,8 +1779,8 @@ function App() {
               />
             </View>
             <TabStrip
-              tabs={tabs()}
-              activeId={activeId()}
+              tabsOf={tabs}
+              activeIdOf={activeId}
               orientation="vertical"
               onSelect={selectTab}
               onClose={closeTab}

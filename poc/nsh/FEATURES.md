@@ -58,7 +58,8 @@ A settings surface with section navigation and search (Electron has
 ## Tier 2 — Core browsing
 
 - ✅ Create / select / close tabs; hidden tabs stay alive
-- ☐ **Pin tabs** + pinned cluster in the rail
+- ✅ **Pin tabs** (⌘⇧P / File menu; icon-only cluster at the strip start,
+  persisted in the session)
 - ✅ Duplicate tab; **reopen closed tab** (bounded stack)
 - ☐ Tab drag reorder (pinned/unpinned partitions); tab overview/search
 - ☐ Audio/mute indicator per tab
