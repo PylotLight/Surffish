@@ -165,7 +165,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
   the shelf's AI chat; settings persist
 - ☐ Bramble biometrics/native messaging bridge
-- ☐ Easter eggs; update system; migration/import/export
+- ◐ Easter eggs; migration/import/export — the update system is in (the
+  app's `nsh.json` names a GitHub source; Settings → About checks it and
+  offers the install)
 
 ## Explicit non-ports
 

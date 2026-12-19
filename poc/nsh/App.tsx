@@ -22,6 +22,7 @@ import {
 import type { JSX } from "nsh/jsx-runtime";
 import { Input, Switch, Tooltip } from "nsh/base";
 import { Application, Menu, Window, type MenuItem } from "nsh/desktop";
+import { checkForUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
 import { SshProxy, WebExtensions } from "surffish-nsh-native";
 import adblockRules from "./ext/surffish-nsh-native/adblock.json";
 
@@ -587,6 +588,28 @@ const requestNotifications = () => {
       }
     })
     .catch(() => notificationPermission.set("unavailable"));
+};
+
+// The update check (nsh/updater): nsh.json's github source. A development
+// run has no source to update from, so it resolves to null — "up to date".
+interface UpdateInfo {
+  checking: boolean;
+  update: AppUpdate | null;
+  error: string;
+}
+const updateInfo = signal<UpdateInfo>({
+  checking: false,
+  update: null,
+  error: "",
+});
+const checkUpdates = () => {
+  if (updateInfo().checking) return;
+  updateInfo.set({ checking: true, update: null, error: "" });
+  checkForUpdate()
+    .then((update) => updateInfo.set({ checking: false, update, error: "" }))
+    .catch((error) =>
+      updateInfo.set({ checking: false, update: null, error: String(error) }),
+    );
 };
 
 function pruneHistory(entries: HistoryEntry[]): HistoryEntry[] {
@@ -2330,6 +2353,66 @@ function SettingsPanel(props: {
               Surffish NSH — a WebKit shell PoC on NSH. macOS only.
             </Text>
           ) : null}
+          {shows("update", "updates", "version", "check") ? (
+            <SettingRow
+              label="Updates"
+              hint="Checks the app's GitHub releases for a newer build."
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {updateInfo().checking
+                    ? "Checking…"
+                    : updateInfo().error
+                      ? updateInfo().error
+                      : updateInfo().update
+                        ? `${updateInfo().update?.version ?? ""} available`
+                        : "Up to date"}
+                </Text>
+                <View
+                  role="button"
+                  accessibilityLabel="Check for updates"
+                  onPress={checkUpdates}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    Check for updates
+                  </Text>
+                </View>
+                {updateInfo().update?.canInstall ? (
+                  <View
+                    role="button"
+                    accessibilityLabel="Install update"
+                    onPress={() => {
+                      void installAndRestart().catch(() => undefined);
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      Install
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </SettingRow>
+          ) : null}
         </View>
       </Scroll>
     </View>
@@ -3567,6 +3650,11 @@ function App() {
       for (const tab of tabRefs.values()) tab.command("playbackState");
     }, 3000);
     return () => clearInterval(timer);
+  });
+  // One update check at launch (Electron waits 30 s; the PoC checks now).
+  // The microtask keeps the write out of the effect's own run.
+  effect(() => {
+    queueMicrotask(checkUpdates);
   });
 
   return (

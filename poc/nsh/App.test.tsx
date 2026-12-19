@@ -427,6 +427,21 @@ test("links open in the glance sheet", async () => {
   expect(app.shows("id:page-2")).toBe(true);
 });
 
+test("the updates row checks for updates", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "updates");
+  expect(app.texts()).toContain("Updates");
+  await app.press("label:Check for updates");
+  // The check resolves: a development run has no update source, so the
+  // row reports up to date.
+  await app.waitUntil(() => !app.texts().includes("Checking…"), {
+    timeout: 6000,
+  });
+  expect(app.texts()).toContain("Up to date");
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 
