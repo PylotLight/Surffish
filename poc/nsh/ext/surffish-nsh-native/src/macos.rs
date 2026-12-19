@@ -12,6 +12,7 @@
 //! `run_on_main_thread`).
 
 use std::cell::RefCell;
+use std::ffi::{CString, c_char};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,20 +21,21 @@ use nsh_core::JsonValue;
 use nsh_platform_macos::{
     ComponentContext, NativeComponent,
     objc2::{
-        Message, msg_send,
+        Message, msg_send, sel,
         rc::Retained,
         runtime::{AnyObject, NSObject, ProtocolObject},
         DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
     },
     objc2_app_kit::NSView,
     objc2_foundation::{
-        NSError, NSProcessInfo, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSRect,
+        NSArray, NSError, NSProcessInfo, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSRect,
     },
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationDelegate,
     WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebExtension,
     WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebExtensionController,
+    WKWebsiteDataStore,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -55,12 +57,57 @@ thread_local! {
     /// profile in the real product; the PoC has one profile.)
     static CONTROLLER: RefCell<Option<Retained<WKWebExtensionController>>> =
         const { RefCell::new(None) };
+    static DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
+        const { RefCell::new(None) };
     /// The compiled ad-block rules, once they are.
     static RULES: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
     /// Live controllers, so a list compiled after a tab exists still reaches
     /// it. (A PoC leak: components have no destroy hook to drop entries.)
     static LIVE_CONTROLLERS: RefCell<Vec<Retained<WKUserContentController>>> =
         const { RefCell::new(Vec::new()) };
+}
+
+fn shared_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    DATA_STORE.with(|store| {
+        store.borrow_mut()
+            .get_or_insert_with(|| unsafe { WKWebsiteDataStore::defaultDataStore(mtm) })
+            .clone()
+    })
+}
+
+// Network.framework's nw_*_t types are Objective-C objects on macOS.
+// Both create functions return an owning reference.
+#[link(name = "Network", kind = "framework")]
+unsafe extern "C" {
+    fn nw_endpoint_create_host(host: *const c_char, port: *const c_char) -> *mut AnyObject;
+    fn nw_proxy_config_create_socksv5(endpoint: &AnyObject) -> *mut AnyObject;
+    fn nw_proxy_config_set_failover_allowed(config: &AnyObject, allowed: bool);
+}
+
+/// Changes the shared store in place, so existing and newly created tabs agree.
+pub fn apply_proxy(port: Option<u16>) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("WebKit proxy changes require the main thread")?;
+    let store = shared_data_store(mtm);
+    if !store.respondsToSelector(sel!(setProxyConfigurations:)) {
+        return Err("WebKit SOCKS configuration requires macOS 14 or later".to_owned());
+    }
+    // SAFETY: the receiver supports WebKit's NSArray<nw_proxy_config_t>
+    // setter. The array retains the Network objects and WebKit copies it.
+    unsafe {
+        let configs = if let Some(port) = port {
+            let port = CString::new(port.to_string()).expect("a numeric port has no NUL");
+            let endpoint = Retained::from_raw(nw_endpoint_create_host(c"127.0.0.1".as_ptr(), port.as_ptr()))
+                .ok_or("Could not create the WebKit proxy endpoint")?;
+            let config = Retained::from_raw(nw_proxy_config_create_socksv5(&endpoint))
+                .ok_or("Could not create the WebKit SOCKS5 configuration")?;
+            nw_proxy_config_set_failover_allowed(&config, false);
+            NSArray::from_retained_slice(&[config])
+        } else {
+            NSArray::<AnyObject>::new()
+        };
+        let _: () = msg_send![&*store, setProxyConfigurations: &*configs];
+    }
+    Ok(())
 }
 
 fn shared_controller(mtm: MainThreadMarker) -> Retained<WKWebExtensionController> {
@@ -246,6 +293,7 @@ impl TabWebView {
             // view exists — the concept's gotcha, and WebKit's.
             let configuration = WKWebViewConfiguration::new(mtm);
             configuration.setWebExtensionController(Some(&*shared_controller(mtm)));
+            configuration.setWebsiteDataStore(&shared_data_store(mtm));
             attach_rules(&configuration.userContentController());
             let web_view = WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),

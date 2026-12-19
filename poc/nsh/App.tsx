@@ -2,6 +2,7 @@
 // WKWebView per tab (the Rust `surffish.tab` component, with the shared
 // WKWebExtensionController and starter ad-block rules behind it).
 import {
+  effect,
   mount,
   signal,
   Text,
@@ -9,9 +10,9 @@ import {
   nativeComponent,
   type NativeComponentRef,
 } from "nsh";
-import { Input } from "nsh/base";
-import { Window } from "nsh/desktop";
-import { WebExtensions } from "surffish-nsh-native";
+import { Button, Input, Switch } from "nsh/base";
+import { Application, Window } from "nsh/desktop";
+import { SshProxy, WebExtensions } from "surffish-nsh-native";
 
 /** One tab: a WKWebView with the app's extension controller + ad-block rules. */
 const TabWeb = nativeComponent<
@@ -55,6 +56,129 @@ function newTab(url: string): Tab {
     canGoBack: false,
     canGoForward: false,
   };
+}
+
+const proxyInputStyle = {
+  backgroundColor: "#17171f",
+  borderRadius: 6,
+  color: "#e8e8ee",
+  fontSize: 13,
+  paddingHorizontal: 8,
+  paddingVertical: 5,
+};
+
+function ProxyPanel(props: { onConnected: () => void }) {
+  const target = signal(SshProxy.defaultTarget());
+  const port = signal("1080");
+  const lan = signal(false);
+  const status = signal(SshProxy.status());
+  const inputError = signal("");
+  const active = () => !["stopped", "failed"].includes(status().phase);
+
+  effect(() =>
+    SshProxy.onStatus((next) => {
+      status.set(next);
+      if (next.phase === "connected") props.onConnected();
+    }),
+  );
+  effect(() => Application.on("quit", () => SshProxy.stop()));
+
+  const start = () => {
+    inputError.set("");
+    try {
+      SshProxy.start(target(), port(), lan());
+      status.set(SshProxy.status());
+    } catch (error) {
+      inputError.set(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  return (
+    <View
+      style={{
+        backgroundColor: "#23232e",
+        gap: 5,
+        paddingVertical: 6,
+        paddingHorizontal: 12,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Text style={{ color: "#d5d5df", fontSize: 12 }}>SSH proxy</Text>
+        <Input
+          value={target()}
+          onChange={(event) => target.set(event.value)}
+          readonly={active()}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="SSH target"
+          placeholder="SSH alias or user@host"
+          style={{ ...proxyInputStyle, width: 185 }}
+        />
+        <Input
+          value={port()}
+          onChange={(event) => port.set(event.value)}
+          readonly={active()}
+          accessibilityLabel="SOCKS port"
+          placeholder="Port"
+          style={{ ...proxyInputStyle, width: 52 }}
+        />
+        <Switch
+          checked={lan()}
+          disabled={active()}
+          onChange={(event) => lan.set(event.checked)}
+          trackStyle={{
+            width: 24,
+            height: 14,
+            borderRadius: 7,
+            backgroundColor: lan() ? "#386db1" : "#45455a",
+          }}
+          thumbStyle={{
+            width: 10,
+            height: 10,
+            margin: 2,
+            borderRadius: 5,
+            backgroundColor: "#e8e8ee",
+            transform: [{ translateX: lan() ? 10 : 0 }],
+          }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+        >
+          <Text style={{ color: "#d5d5df", fontSize: 12 }}>Share on LAN</Text>
+        </Switch>
+        <Button
+          accessibilityLabel={active() ? "Stop SSH proxy" : "Start SSH proxy"}
+          onPress={active() ? () => SshProxy.stop() : start}
+          disabled={status().phase === "stopping"}
+          style={{
+            backgroundColor: "#33334a",
+            borderRadius: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+          }}
+        >
+          <Text style={{ color: "#e8e8ee", fontSize: 12 }}>
+            {active() ? "Stop" : "Start"}
+          </Text>
+        </Button>
+        {lan() && (
+          <Text style={{ color: "#e0b369", fontSize: 11 }}>
+            LAN clients can connect without authentication
+          </Text>
+        )}
+      </View>
+      <Text
+        style={{
+          fontSize: 11,
+          color:
+            inputError() || status().phase === "failed" ? "#ffaaa0" : "#bbbbc8",
+        }}
+      >
+        {inputError() ||
+          [status().message || "SSH proxy stopped", status().endpoint]
+            .filter(Boolean)
+            .join(" · ")}
+      </Text>
+    </View>
+  );
 }
 
 function App() {
@@ -165,10 +289,17 @@ function App() {
             onChange={(event) => omnibox.set(event.value)}
             onSubmit={(event) => navigate(event.text)}
             placeholder="Address"
+            accessibilityLabel="Address"
             style={{ color: "#e8e8ee", fontSize: 13, paddingVertical: 6 }}
           />
         </View>
       </View>
+
+      <ProxyPanel
+        onConnected={() => {
+          for (const tab of tabRefs.values()) tab.command("reload");
+        }}
+      />
 
       {/* Tab strip + the extension proof. */}
       <View
@@ -264,7 +395,7 @@ function App() {
 mount(() => (
   <Window
     id="main"
-    title="Surffish NSH"
+    title="Surffish NSH — SSH Proxy"
     defaultSize={{ width: 1100, height: 760 }}
   >
     <App />
