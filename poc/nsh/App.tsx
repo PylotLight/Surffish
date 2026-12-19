@@ -179,6 +179,9 @@ const findResult = signal<{ count: number; index: number }>({
   count: 0,
   index: -1,
 });
+const paletteOpen = signal(false);
+const paletteQuery = signal("");
+const paletteIndex = signal(0);
 const zoomByOrigin = signal<Record<string, number>>({});
 
 type RetentionId = "never" | "30d" | "90d" | "1y";
@@ -1055,6 +1058,7 @@ function App() {
   let shelfHideTimer: ReturnType<typeof setTimeout> | undefined;
   let unbindEscape: (() => void) | undefined;
   let unbindSuggestionKeys: (() => void) | undefined;
+  let unbindPaletteKeys: (() => void) | undefined;
 
   const activeShelf = (): ShelfPanel => shelfPanel();
   const shelfOpen = (): boolean => shelfOpenSig() || shelfHoverSig();
@@ -1215,9 +1219,11 @@ function App() {
   );
   keymap.bind("mod+0", () => setZoom(1), { when: "always" });
   keymap.bind("mod+shift+p", () => togglePinTab(), { when: "always" });
+  keymap.bind("mod+k", () => openPalette(), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
+    unbindPaletteKeys?.();
     if (shelfHideTimer) clearTimeout(shelfHideTimer);
   });
 
@@ -1414,6 +1420,117 @@ function App() {
       return next;
     });
   };
+
+  // ---- command palette ------------------------------------------------------
+
+  const openPalette = () => {
+    paletteQuery.set("");
+    paletteIndex.set(0);
+    paletteOpen.set(true);
+  };
+  const paletteActions = (): {
+    label: string;
+    keywords: string;
+    run: () => void;
+  }[] => [
+    { label: "New tab", keywords: "new tab page", run: () => addTabPage() },
+    {
+      label: "New private tab",
+      keywords: "private",
+      run: () => addTab(HOME, true),
+    },
+    { label: "Close tab", keywords: "close", run: () => closeTab(activeId()) },
+    {
+      label: "Reopen closed tab",
+      keywords: "reopen undo",
+      run: () => reopenClosedTab(),
+    },
+    {
+      label: "Duplicate tab",
+      keywords: "duplicate",
+      run: () => duplicateTab(),
+    },
+    {
+      label: activeTab()?.pinned ? "Unpin tab" : "Pin tab",
+      keywords: "pin",
+      run: () => togglePinTab(),
+    },
+    {
+      label: bookmarked() ? "Remove bookmark" : "Bookmark this tab",
+      keywords: "bookmark star",
+      run: () => toggleBookmark(),
+    },
+    {
+      label: "Reload",
+      keywords: "reload refresh",
+      run: () => command("reload"),
+    },
+    {
+      label: "Go home",
+      keywords: "home",
+      run: () => retryTab(activeId(), HOME),
+    },
+    {
+      label: theme() === "dark" ? "Switch to light" : "Switch to dark",
+      keywords: "theme dark light",
+      run: () => {
+        const next = theme() === "dark" ? "light" : "dark";
+        theme.set(next);
+        persist("surffish.theme", next);
+      },
+    },
+    {
+      label: "Toggle shelf",
+      keywords: "shelf library extensions notes bookmarks history downloads",
+      run: () => toggleShelfOpen(),
+    },
+    {
+      label: vertical() ? "Use horizontal tabs" : "Use vertical tabs",
+      keywords: "vertical tabs layout",
+      run: () => vertical.set(!vertical()),
+    },
+    {
+      label: blocking() ? "Ad block: off" : "Ad block: on",
+      keywords: "ad blocking",
+      run: () => setBlockingEnabled(!blocking()),
+    },
+    {
+      label: "Find in page",
+      keywords: "find search",
+      run: () => findOpen.set(true),
+    },
+    {
+      label: "Zoom in",
+      keywords: "zoom bigger",
+      run: () =>
+        setZoom((zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) * 1.25),
+    },
+    {
+      label: "Zoom out",
+      keywords: "zoom smaller",
+      run: () =>
+        setZoom((zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) / 1.25),
+    },
+    { label: "Actual size", keywords: "zoom reset", run: () => setZoom(1) },
+    {
+      label: "Settings",
+      keywords: "settings preferences",
+      run: () => settingsOpen.set(true),
+    },
+    {
+      label: "Clear history",
+      keywords: "clear history privacy",
+      run: () => clearHistory(),
+    },
+  ];
+  const paletteMatches = () => {
+    const actions = paletteActions();
+    const needle = paletteQuery().trim().toLowerCase();
+    if (!needle) return actions;
+    return actions.filter((action) =>
+      `${action.label} ${action.keywords}`.toLowerCase().includes(needle),
+    );
+  };
   const recordDownload = (item: DownloadItem) => {
     downloads.update((current) => {
       const existing = current.find((entry) => entry.id === item.id);
@@ -1546,6 +1663,12 @@ function App() {
     {
       label: "View",
       submenu: [
+        {
+          label: "Command Palette…",
+          shortcut: "mod+k",
+          onSelect: () => openPalette(),
+        },
+        { type: "separator" },
         {
           label: "Find…",
           shortcut: "mod+f",
@@ -1876,6 +1999,123 @@ function App() {
           ))}
         </View>
       )}
+
+      {paletteOpen() ? (
+        <View
+          testID="command-palette"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 40,
+          }}
+        >
+          <View
+            accessibilityLabel="Close command palette"
+            onPress={() => paletteOpen.set(false)}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: pal().frame,
+              opacity: 0.6,
+            }}
+          />
+          <View
+            style={{
+              marginTop: 90,
+              marginHorizontal: 140,
+              padding: 10,
+              gap: 8,
+              borderRadius: 12,
+              backgroundColor: pal().panel,
+              borderWidth: 1,
+              borderColor: pal().hairline,
+            }}
+          >
+            <Input
+              testID="palette-input"
+              autoFocus
+              value={paletteQuery()}
+              placeholder="Type a command…"
+              accessibilityLabel="Command palette"
+              autoCorrect={false}
+              submitBehavior="submit"
+              onFocus={() => {
+                unbindPaletteKeys?.();
+                unbindPaletteKeys = keymap.bind(
+                  {
+                    ArrowDown: () => {
+                      const list = paletteMatches();
+                      if (list.length > 0)
+                        paletteIndex.set(
+                          Math.min(paletteIndex() + 1, list.length - 1),
+                        );
+                    },
+                    ArrowUp: () =>
+                      paletteIndex.set(Math.max(0, paletteIndex() - 1)),
+                    escape: () => paletteOpen.set(false),
+                  },
+                  { when: "always", forFocus: true },
+                );
+              }}
+              onBlur={() => {
+                unbindPaletteKeys?.();
+                unbindPaletteKeys = undefined;
+              }}
+              onChange={(event) => {
+                paletteQuery.set(event.value);
+                paletteIndex.set(0);
+              }}
+              onSubmit={() => {
+                const list = paletteMatches();
+                if (list.length === 0) return;
+                const chosen = list[Math.min(paletteIndex(), list.length - 1)];
+                paletteOpen.set(false);
+                chosen.run();
+              }}
+              style={{
+                height: 32,
+                borderRadius: 8,
+                paddingHorizontal: 10,
+                backgroundColor: pal().field,
+                color: pal().ink,
+                fontSize: 13,
+              }}
+            />
+            <Scroll style={{ maxHeight: 320 }}>
+              {paletteMatches().map((action, index) => (
+                <View
+                  role="button"
+                  accessibilityLabel={`Command ${action.label}`}
+                  onPress={() => {
+                    paletteOpen.set(false);
+                    action.run();
+                  }}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 6,
+                    backgroundColor:
+                      index === paletteIndex()
+                        ? pal().rowSelected
+                        : "transparent",
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().ink }}>
+                    {action.label}
+                  </Text>
+                </View>
+              ))}
+            </Scroll>
+          </View>
+        </View>
+      ) : null}
 
       {findOpen() && (
         <View

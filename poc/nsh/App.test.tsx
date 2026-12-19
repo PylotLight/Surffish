@@ -181,7 +181,14 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   await app.press("label:New tab");
   expect(app.shows("id:newtab")).toBe(true);
   expect(app.texts()).toContain("Org");
-  await app.press("label:Switch to light");
-  await app.press("label:Switch to dark");
-  expect(app.shows("id:omnibox")).toBe(true);
+
+  // The command palette (mod+k) filters and runs a command.
+  await app.keyboard.press("mod+k");
+  expect(app.shows("id:command-palette")).toBe(true);
+  await app.type("id:palette-input", "theme");
+  expect(app.texts()).toContain("Switch to light");
+  await app.submit("id:palette-input");
+  expect(app.shows("id:command-palette")).toBe(false);
+  // The theme button now shows the light glyph (◑) instead of dark (◐).
+  expect(app.texts()).toContain("◑");
 });
