@@ -138,13 +138,16 @@ A settings surface with section navigation and search (Electron has
   (auto-source, persisted target language) sent through the current tab;
   a Settings → General row picks the language and translates, and the
   command palette offers it too
-- ☐ PDF viewer/editor (annotation, forms, signature)
+- ◐ PDF — WebKit's built-in viewer renders PDFs in the tab (a `.pdf`
+  link opens there); the bundled pdf.js editor's annotation, forms and
+  signature layers are a Chromium-side mechanism (⊘)
 - ✅ Screenshots (toolbar button / palette / View menu: WKWebView
   snapshot at 2× width → PNG in ~/Downloads, listed in the downloads
   panel with reveal-in-Finder)
 - ◐ Cast (media receiver / per-tab volume) — the per-tab mute is in:
   the palette's Mute this tab action mutes the active page's video and
-  audio elements; a navigation resets it. The device picker ☐
+  audio elements; a navigation resets it. The Chromecast discovery and
+  load-to-device protocol are a Chromium/DIAL mechanism (⊘)
 - ✅ Feeds + page watchers — watchers are in (a palette action watches
   the active page; a tiny native digest — text length + title — rides
   the media tick, and a changed page raises a system notification; the
@@ -171,8 +174,12 @@ A settings surface with section navigation and search (Electron has
   close; the window's close hands the tab back to the strip, the overview
   selects a popped-out tab by bringing it back
 - ✅ Command palette (⌘K): filters every command and runs it
-- ☐ Network tools / inspector / overrides / mocks — ⊘ native alternative
-- ☐ Task manager / per-tab CPU+memory — ⊘ native alternative
+- ⊘ Network tools / inspector / overrides / mocks — WebKit's inspector
+  isn't exposed to the frame; the native alternative is the SSH proxy +
+  the watcher's change notifications
+- ⊘ Task manager / per-tab CPU+memory — WebKit has no per-webview
+  process metrics; the native alternative is the memory saver's tab
+  sleep (idle tabs unload)
 - ✅ Memory saver / tab sleep — Settings → General's "Sleep tabs"
   unloads idle tabs' pages after 5/15/30/60 minutes (off by default); a
   slept tab shows a placeholder and wakes — reloading — when selected
