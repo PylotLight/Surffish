@@ -158,7 +158,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ Command palette (⌘K): filters every command and runs it
 - ☐ Network tools / inspector / overrides / mocks — ⊘ native alternative
 - ☐ Task manager / per-tab CPU+memory — ⊘ native alternative
-- ☐ Memory saver / tab sleep / preconnect / prerender / wake snapshots
+- ✅ Memory saver / tab sleep — Settings → General's "Sleep tabs"
+  unloads idle tabs' pages after 5/15/30/60 minutes (off by default); a
+  slept tab shows a placeholder and wakes — reloading — when selected
 - ✅ Weather + world clock on New Tab (Open-Meteo current conditions for
   a persisted preset city with city chips; a London/New York/Tokyo clock
   row via `Intl`; both degrade gracefully offline)

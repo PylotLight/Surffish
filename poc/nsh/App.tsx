@@ -56,6 +56,10 @@ interface Tab extends Navigation {
   audio: boolean;
   /** Tab-group colour; tabs sharing a colour form one group. */
   groupColor?: string;
+  /** Memory saver: an idle tab has unloaded its page. */
+  sleeping: boolean;
+  /** When the tab was last active (the memory saver's idle clock). */
+  lastActiveAt: number;
 }
 
 // The tab-group palette: a colour per group, named for the context menu.
@@ -420,6 +424,20 @@ interface GlanceTarget {
 }
 const glanceTarget = signal<GlanceTarget | null>(null);
 
+// Memory saver: idle tabs unload their page after this many minutes (0: off).
+const SLEEP_OPTIONS: { minutes: number; label: string }[] = [
+  { minutes: 0, label: "Off" },
+  { minutes: 5, label: "5 minutes" },
+  { minutes: 15, label: "15 minutes" },
+  { minutes: 30, label: "30 minutes" },
+  { minutes: 60, label: "1 hour" },
+];
+const sleepMinutes = signal(0);
+const setSleepMinutes = (minutes: number) => {
+  sleepMinutes.set(minutes);
+  persist("surffish.tabsleep", minutes);
+};
+
 type StartupId = "restore" | "newtab" | "homepage";
 const STARTUPS: { id: StartupId; label: string }[] = [
   { id: "restore", label: "Restore session" },
@@ -656,6 +674,7 @@ async function hydrate(): Promise<void> {
     shelfWidthRaw,
     railWidthRaw,
     glanceRaw,
+    sleepRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -683,6 +702,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.shelfwidth"),
     Storage.getItem("surffish.railwidth"),
     Storage.getItem("surffish.glance"),
+    Storage.getItem("surffish.tabsleep"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -745,6 +765,10 @@ async function hydrate(): Promise<void> {
     ),
   );
   glanceEnabled.set(parse(glanceRaw, true));
+  const sleepId = parse<number>(sleepRaw, 0);
+  sleepMinutes.set(
+    SLEEP_OPTIONS.some((entry) => entry.minutes === sleepId) ? sleepId : 0,
+  );
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -1579,6 +1603,38 @@ function SettingsPanel(props: {
                   transform: [{ translateX: glanceEnabled() ? 12 : 0 }],
                 }}
               />
+            </SettingRow>
+          ) : null}
+          {shows("sleep", "memory", "idle", "tabs sleep") ? (
+            <SettingRow
+              label="Sleep tabs"
+              hint="Idle tabs unload their page to save memory; selecting one wakes it and it reloads."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={SLEEP_OPTIONS} key={(entry) => entry.minutes}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Sleep tabs ${entry().label}`}
+                      onPress={() => setSleepMinutes(entry().minutes)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          sleepMinutes() === entry().minutes
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
             </SettingRow>
           ) : null}
           {shows("translate", "translation", "language", "google") ? (
@@ -2500,6 +2556,8 @@ function App() {
     page,
     pinned,
     audio: false,
+    sleeping: false,
+    lastActiveAt: Date.now(),
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -2721,6 +2779,8 @@ function App() {
 
   const selectTab = (id: number) => {
     activeId.set(id);
+    // Waking a slept tab remounts its page; the active tab never sleeps.
+    updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
     cancelAddress();
   };
   const addTab = (
@@ -3712,6 +3772,8 @@ function App() {
           pinned: entry.pinned ?? false,
           audio: false,
           groupColor: entry.groupColor,
+          sleeping: false,
+          lastActiveAt: Date.now(),
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -3744,10 +3806,23 @@ function App() {
     });
   });
   // Poll media playback state so the tab audio indicator tracks play/pause
-  // while pages stay loaded.
+  // while pages stay loaded — and sweep idle tabs for the memory saver.
   effect(() => {
     const timer = setInterval(() => {
       for (const tab of tabRefs.values()) tab.command("playbackState");
+      const minutes = sleepMinutes();
+      if (minutes > 0) {
+        const cutoff = Date.now() - minutes * 60_000;
+        for (const tab of tabs()) {
+          if (
+            tab.id !== activeId() &&
+            !tab.sleeping &&
+            tab.lastActiveAt < cutoff
+          ) {
+            updateTab(tab.id, { sleeping: true });
+          }
+        }
+      }
     }, 3000);
     return () => clearInterval(timer);
   });
@@ -4988,9 +5063,30 @@ function App() {
                 flexDirection: splitActive() ? "row" : "column",
               }}
             >
-              <Each of={tabs()} key={(tab) => tab.id}>
+              <Each
+                of={tabs()}
+                key={(tab) => (tab.sleeping ? `slept-${tab.id}` : tab.id)}
+              >
                 {(tab) =>
-                  tab().page === "newtab" ? (
+                  tab().sleeping ? (
+                    <View
+                      testID={`slept-${tab().id}`}
+                      style={{
+                        flex: 1,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        display:
+                          tab().id === activeId() || tab().id === splitWith()
+                            ? "flex"
+                            : "none",
+                        backgroundColor: pal().card,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().muted }}>
+                        Tab slept — select it to wake
+                      </Text>
+                    </View>
+                  ) : tab().page === "newtab" ? (
                     <View
                       style={{
                         flex: 1,

@@ -459,6 +459,33 @@ test("the library exports", async () => {
   ).toBe(true);
 });
 
+test("idle tabs sleep and wake", async () => {
+  const app = await open("./App.tsx", { ...desktop, clock: {} });
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.press("label:New tab");
+  // Split shows both panes, so the slept tab's placeholder is on screen.
+  await app.press("id:split-toggle");
+
+  await app.press("label:Settings");
+  await app.press("label:Sleep tabs 5 minutes");
+  await app.press("label:Close settings");
+
+  // Six idle minutes: the idle tab's page unloads for its placeholder.
+  await app.clock?.runFor(6 * 60_000);
+  expect(app.texts()).toContain("Tab slept — select it to wake");
+
+  // Selecting the slept tab wakes it: its page remounts.
+  await app.press("label:Org");
+  expect(app.shows("id:page-1")).toBe(true);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 
