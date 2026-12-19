@@ -9,9 +9,10 @@ product.
 
 ## What it is
 
-- **Frame (TSX, `App.tsx`):** a window with a toolbar (back/forward/reload +
-  omnibox), a tab strip (add/close/switch — hidden tabs stay mounted, so
-  they keep their state) and one `surffish.tab` page per tab.
+- **Frame (TSX, `App.tsx`):** a continuous, tinted AppKit surface with a
+  hidden title bar, native window controls, a draggable toolbar, horizontal
+  or vertical tab strips, and a popout sidebar. One `surffish.tab` page per
+  tab stays mounted as the frame changes layout.
 - **`surffish.tab` (Rust, `ext/surffish-nsh-native`):** a `WKWebView`
   native component, made with the app's shared `WKWebExtensionController`
   on its configuration and a starter `WKContentRuleList` ad block on its
@@ -30,20 +31,38 @@ cd poc/nsh
 nsh run            # an AppKit window on this machine
 ```
 
-In the app: browse, then press **Load Bramble** — the status line reports
-the extension WebKit loaded.
+The frame variant uses its own app ID so it can run beside the other NSH PoCs.
+
+In the app:
+
+- Click the address field or press **⌘L** to select its contents. **Return**
+  loads a URL or searches DuckDuckGo; **Escape** discards the edit, restores
+  the current page URL and leaves the field.
+- The button to the right of the address field switches between horizontal
+  tabs across the top and vertical tabs on the left. Both strips support
+  adding, switching and closing tabs.
+- Use the right-hand rail to open **Open tabs** or **Extensions** next to the
+  page. The open-tabs list acts on the same tabs as the main strip. **Load
+  Bramble** in Extensions reports the actual result from WebKit.
 
 ## What this answers
 
-1. **Can an NSH shell host the browser frame?** Yes — toolbar, tab strip,
-   omnibox and per-tab web views are ordinary NSH elements; hidden tabs
-   (`display: none`) keep their web views alive.
+1. **Can an NSH shell host the browser frame?** The chrome, keyboard
+   shortcuts and animated sidebar layout are TSX, using NSH's AppKit
+   backdrop and layout APIs. The tab strips are flex/scroll views so toggling
+   orientation or opening a panel doesn't rearrange any native web views.
+   Hidden tabs (`display: none`) keep their web views alive.
 2. **Can Rust nshm drive WebKit's browser APIs?** Yes — `objc2-web-kit`
    gives `WKWebView`, `WKWebExtension*` and `WKContentRuleListStore`; the
    component is registered from the app's own `ext/` crate via
    `#[native_components(macos)]`, which the generated dev host calls.
 3. **Do Web Extensions load?** Bramble's Firefox build loads from a
    directory into a `WKWebExtensionController` shared by every tab.
+
+Verified on macOS with NSH 0.10.1: ⌘L replaced the selected address,
+Escape restored it, and Return loaded DuckDuckGo results in WebKit.
+Vertical tabs and the Open tabs panel showed the live page titles, and
+the Extensions panel reported Bramble 1.47.0 loaded.
 
 ## Known gaps (the PoC's edges)
 
@@ -53,8 +72,13 @@ the extension WebKit loaded.
 - No extension UI yet: no controller delegate, so Bramble's action popup,
   permission prompts and native messaging don't open; a successful load is
   the proof here.
-- No search engine: the omnibox loads addresses (bare words become
-  `https://` hosts).
+- Address detection is intentionally simple: explicit HTTP(S), file URLs
+  and `about:blank` are passed to WebKit; dotted hosts and `localhost`
+  default to HTTPS. There are no suggestions, history search, or external
+  protocol handlers.
+- No tab drag-reordering or previews, bookmarks panel or persistence, or
+  saved frame layout. The sidebar resizes the page beside it; it doesn't
+  blur or overlay remote page pixels.
 - One profile, persistent web data; no session persistence, settings or
   history.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets

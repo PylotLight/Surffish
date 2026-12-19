@@ -1,105 +1,296 @@
-// Surffish NSH — the PoC's minimal frame: a tab strip, an omnibox and one
-// WKWebView per tab (the Rust `surffish.tab` component, with the shared
-// WKWebExtensionController and starter ad-block rules behind it).
 import {
+  cleanup,
+  keymap,
   mount,
+  nativeComponent,
+  Scroll,
   signal,
   Text,
   View,
-  nativeComponent,
+  type InputRef,
   type NativeComponentRef,
+  type ViewRef,
 } from "nsh";
-import { Input } from "nsh/base";
+import { Input, Tooltip } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { WebExtensions } from "surffish-nsh-native";
 
-/** One tab: a WKWebView with the app's extension controller + ad-block rules. */
-const TabWeb = nativeComponent<
-  { url: string },
-  {
-    navigation: {
-      url: string;
-      title: string;
-      loading: boolean;
-      canGoBack: boolean;
-      canGoForward: boolean;
-    };
-  }
->("surffish.tab", { props: ["url"], events: ["navigation"] });
-
-interface Tab {
-  id: number;
-  /** What the component loads: its creation URL (a prop, sent once). */
+interface Navigation {
   url: string;
-  /** The page it is on now (navigation events). */
-  liveUrl: string;
   title: string;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
 }
 
+interface Tab extends Navigation {
+  id: number;
+  // The initial prop never changes; subsequent loads are native commands.
+  initialUrl: string;
+}
+
+const TabWeb = nativeComponent<{ url: string }, { navigation: Navigation }>(
+  "surffish.tab",
+  { props: ["url"], events: ["navigation"] },
+);
+
 const HOME = "https://example.com";
-/** The PoC runs from the app's directory; get-bramble.sh stages Bramble there. */
 const BRAMBLE_PATH = "extensions/bramble";
+const PANEL_WIDTH = 226;
+const INK = "#ecf3fa";
+const MUTED = "#a4b5c8";
+const ACCENT = "#a1e3da";
+const ROW_HOVER = "#e1f0ff1c";
+const ROW_SELECTED = "#7ee8d62a";
 
-let nextTabId = 1;
+type Panel = "tabs" | "extensions";
 
-function newTab(url: string): Tab {
-  return {
+function addressTarget(text: string): string | null {
+  const value = text.trim();
+  if (!value) return null;
+  if (value.toLowerCase() === "about:blank") return "about:blank";
+  if (/^(?:https?|file):\/\//i.test(value)) return value;
+  // A dotted host (or a local dev host) can include a port, path or query.
+  if (
+    !/\s/.test(value) &&
+    /^(?:[\p{L}\d-]+(?:\.[\p{L}\d-]+)+|localhost)(?=[:/?#]|$)/iu.test(value)
+  ) {
+    return `https://${value}`;
+  }
+  // The tab only accepts WebKit page URLs; don't send other schemes to search.
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/\s/.test(value)) return null;
+  return `https://duckduckgo.com/?q=${encodeURIComponent(value)}`;
+}
+
+function FrameTooltip(props: { label: string }) {
+  return (
+    <Tooltip
+      style={{
+        maxWidth: 320,
+        paddingHorizontal: 8,
+        paddingVertical: 5,
+        borderRadius: 6,
+        backgroundColor: "#1d3045",
+      }}
+    >
+      <Text style={{ numberOfLines: 1, fontSize: 11, color: INK }}>
+        {props.label}
+      </Text>
+    </Tooltip>
+  );
+}
+
+function FrameButton(props: {
+  label: string;
+  glyph: string;
+  onPress: () => void;
+  selected?: boolean;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <View
+      role="button"
+      tooltip={<FrameTooltip label={props.label} />}
+      accessibilityLabel={props.label}
+      accessibilityState={{ selected: props.selected }}
+      onPress={props.onPress}
+      disabled={props.disabled}
+      hoverStyle={{ backgroundColor: ROW_HOVER }}
+      focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+      style={{
+        width: props.compact ? 24 : 32,
+        height: props.compact ? 24 : 32,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 8,
+        backgroundColor: props.selected ? ROW_SELECTED : "transparent",
+      }}
+    >
+      <Text
+        style={{
+          fontSize: props.compact ? 13 : 17,
+          color: props.disabled ? "#64768b" : props.selected ? ACCENT : INK,
+        }}
+      >
+        {props.glyph}
+      </Text>
+    </View>
+  );
+}
+
+function TabStrip(props: {
+  tabs: Tab[];
+  activeId: number;
+  orientation: "horizontal" | "vertical";
+  onSelect: (id: number) => void;
+  onClose: (id: number) => void;
+}) {
+  const horizontal = () => props.orientation === "horizontal";
+  return (
+    <Scroll horizontal={horizontal()} style={{ flex: 1, minWidth: 0 }}>
+      <View
+        role="tablist"
+        style={{ flexDirection: horizontal() ? "row" : "column", gap: 4 }}
+      >
+        <Each of={props.tabs} key={(tab) => tab.id}>
+          {(tab) => {
+            const selected = () => tab().id === props.activeId;
+            const title = () =>
+              tab().title || tab().url.replace(/^https?:\/\//, "");
+            return (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  width: horizontal() ? 178 : undefined,
+                  paddingRight: 4,
+                  minHeight: 32,
+                  backgroundColor: selected() ? ROW_SELECTED : "transparent",
+                  borderRadius: 8,
+                }}
+              >
+                <View
+                  role="tab"
+                  accessibilityLabel={title()}
+                  accessibilityState={{ selected: selected() }}
+                  tooltip={<FrameTooltip label={tab().url} />}
+                  onPress={() => props.onSelect(tab().id)}
+                  hoverStyle={{ backgroundColor: ROW_HOVER }}
+                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    height: 32,
+                    paddingHorizontal: 9,
+                    borderRadius: 8,
+                  }}
+                >
+                  <Text
+                    style={{ fontSize: 12, color: selected() ? ACCENT : MUTED }}
+                  >
+                    {tab().loading ? "◌" : "◎"}
+                  </Text>
+                  <Text
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      fontSize: 12,
+                      color: selected() ? INK : MUTED,
+                    }}
+                  >
+                    {title()}
+                  </Text>
+                </View>
+                <FrameButton
+                  compact
+                  glyph="×"
+                  label={`Close ${title()}`}
+                  onPress={() => props.onClose(tab().id)}
+                />
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </Scroll>
+  );
+}
+
+function App() {
+  let nextTabId = 1;
+  const newTab = (): Tab => ({
     id: nextTabId++,
-    url,
-    liveUrl: url,
+    initialUrl: HOME,
+    url: HOME,
     title: "",
     loading: false,
     canGoBack: false,
     canGoForward: false,
-  };
-}
-
-function App() {
-  const first = newTab(HOME);
+  });
+  const first = newTab();
   const tabs = signal<Tab[]>([first]);
   const activeId = signal(first.id);
-  const omnibox = signal(HOME);
+  const draft = signal<string | null>(null);
+  const addressFocused = signal(false);
+  const vertical = signal(false);
+  const panel = signal<Panel>("tabs");
+  const sidebarOpen = signal(false);
   const extensionStatus = signal("Bramble not loaded");
+  const extensionBusy = signal(false);
+  const extensionLoaded = signal(false);
   const tabRefs = new Map<number, NativeComponentRef>();
+  let addressRef: InputRef | undefined;
+  let panelRef: ViewRef | undefined;
+  let unbindEscape: (() => void) | undefined;
 
-  const activeTab = (): Tab | undefined =>
-    tabs().find((tab) => tab.id === activeId());
-
-  const command = (name: string, args?: Record<string, unknown>) => {
+  const activeTab = () => tabs().find((tab) => tab.id === activeId());
+  const address = () => draft() ?? activeTab()?.url ?? "";
+  const command = (name: string, args?: Record<string, unknown>) =>
     tabRefs.get(activeId())?.command(name, args);
+  const updateTab = (id: number, changes: Partial<Navigation>) => {
+    tabs.update((current) =>
+      current.map((tab) => (tab.id === id ? { ...tab, ...changes } : tab)),
+    );
   };
 
-  const navigate = (url: string) => command("load", { url });
-
-  const addTab = () => {
-    const tab = newTab(HOME);
-    tabs.update((current) => [...current, tab]);
-    activeId.set(tab.id);
-    omnibox.set(tab.url);
+  const cancelAddress = () => {
+    draft.set(null);
+    addressRef?.blur();
   };
+  keymap.bind(
+    "mod+l",
+    () => {
+      addressRef?.focus();
+      addressRef?.setSelection(0, address().length);
+    },
+    { when: "always" },
+  );
+  cleanup(() => unbindEscape?.());
 
-  const closeTab = (id: number) => {
-    const remaining = tabs().filter((tab) => tab.id !== id);
-    tabRefs.delete(id);
-    if (remaining.length === 0) {
-      const tab = newTab(HOME);
-      tabs.set([tab]);
-      activeId.set(tab.id);
-      omnibox.set(tab.url);
-      return;
+  const submitAddress = (text: string) => {
+    const url = addressTarget(text);
+    if (url) {
+      updateTab(activeId(), { url });
+      command("load", { url });
     }
+    cancelAddress();
+  };
+
+  const selectTab = (id: number) => {
+    activeId.set(id);
+    cancelAddress();
+  };
+  const addTab = () => {
+    const tab = newTab();
+    tabs.update((current) => [...current, tab]);
+    selectTab(tab.id);
+  };
+  const closeTab = (id: number) => {
+    const current = tabs();
+    const index = current.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    const remaining = current.filter((tab) => tab.id !== id);
+    if (remaining.length === 0) remaining.push(newTab());
+    tabRefs.delete(id);
     tabs.set(remaining);
     if (activeId() === id) {
-      const next = remaining[remaining.length - 1];
-      activeId.set(next.id);
-      omnibox.set(next.url);
+      selectTab(remaining[Math.min(index, remaining.length - 1)].id);
     }
+  };
+  const togglePanel = (next: Panel) => {
+    const open = !sidebarOpen() || panel() !== next;
+    panelRef?.animateLayout({ duration: 200, type: "easeInEaseOut" });
+    panel.set(next);
+    sidebarOpen.set(open);
   };
 
   const loadBramble = async () => {
+    extensionBusy.set(true);
     extensionStatus.set("Loading Bramble…");
     try {
       const result = JSON.parse(await WebExtensions.load(BRAMBLE_PATH)) as {
@@ -110,152 +301,298 @@ function App() {
         `${result.name ?? "Bramble"} ${result.version ?? ""}`.trim() +
           " loaded",
       );
+      extensionLoaded.set(true);
     } catch (error) {
       extensionStatus.set(String(error));
+    } finally {
+      extensionBusy.set(false);
     }
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#17171f" }}>
-      {/* Toolbar: navigation + the omnibox. */}
+    <View
+      macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}
+      style={{ flex: 1, backgroundColor: "#101c2bd8" }}
+    >
       <View
+        desktop={{ windowDrag: true }}
         style={{
+          height: 54,
           flexDirection: "row",
           alignItems: "center",
-          gap: 10,
-          paddingVertical: 8,
-          paddingHorizontal: 12,
-          backgroundColor: "#23232e",
+          paddingLeft: 88,
+          paddingRight: 8,
+          gap: 4,
         }}
       >
-        <Text
+        <FrameButton
+          glyph="‹"
+          label="Back"
+          disabled={!activeTab()?.canGoBack}
           onPress={() => command("back")}
-          style={{
-            fontSize: 17,
-            color: activeTab()?.canGoBack ? "#e8e8ee" : "#55555f",
-          }}
-        >
-          ‹
-        </Text>
-        <Text
+        />
+        <FrameButton
+          glyph="›"
+          label="Forward"
+          disabled={!activeTab()?.canGoForward}
           onPress={() => command("forward")}
-          style={{
-            fontSize: 17,
-            color: activeTab()?.canGoForward ? "#e8e8ee" : "#55555f",
-          }}
-        >
-          ›
-        </Text>
-        <Text
-          onPress={() => command("reload")}
-          style={{ fontSize: 15, color: "#e8e8ee" }}
-        >
-          ⟳
-        </Text>
+        />
+        <FrameButton
+          glyph={activeTab()?.loading ? "×" : "⟳"}
+          label={activeTab()?.loading ? "Stop loading" : "Reload"}
+          onPress={() => command(activeTab()?.loading ? "stop" : "reload")}
+        />
         <View
           style={{
             flex: 1,
-            backgroundColor: "#17171f",
-            borderRadius: 8,
+            minWidth: 0,
+            height: 34,
+            marginHorizontal: 12,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: addressFocused() ? "#7ee8d68a" : "#e1f0ff21",
+            backgroundColor: "#0b152b69",
             paddingHorizontal: 10,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
           }}
         >
+          <Text style={{ fontSize: 17, color: MUTED }}>⌕</Text>
           <Input
-            value={omnibox()}
-            onChange={(event) => omnibox.set(event.value)}
-            onSubmit={(event) => navigate(event.text)}
-            placeholder="Address"
-            style={{ color: "#e8e8ee", fontSize: 13, paddingVertical: 6 }}
+            ref={(node) => {
+              addressRef = node;
+            }}
+            testID="omnibox"
+            accessibilityLabel="Search or enter an address"
+            value={address()}
+            placeholder="Search or enter an address"
+            selectTextOnFocus
+            autoCorrect={false}
+            submitBehavior="submit"
+            onFocus={() => {
+              addressFocused.set(true);
+              unbindEscape?.();
+              unbindEscape = keymap.bind("escape", cancelAddress, {
+                when: "always",
+                forFocus: true,
+              });
+            }}
+            onBlur={() => {
+              addressFocused.set(false);
+              draft.set(null);
+              unbindEscape?.();
+              unbindEscape = undefined;
+            }}
+            onChange={(event) => draft.set(event.value)}
+            onSubmit={(event) => submitAddress(event.text)}
+            style={{ flex: 1, minWidth: 0, color: INK, fontSize: 13 }}
           />
+          <Text style={{ fontSize: 11, color: MUTED }}>⌘L</Text>
         </View>
+        <FrameButton
+          glyph={vertical() ? "▤" : "◫"}
+          label={vertical() ? "Use horizontal tabs" : "Use vertical tabs"}
+          selected={vertical()}
+          onPress={() => vertical.set(!vertical())}
+        />
       </View>
 
-      {/* Tab strip + the extension proof. */}
+      {!vertical() && (
+        <View
+          testID="horizontal-tabs"
+          desktop={{ windowDrag: true }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 9,
+            paddingBottom: 8,
+          }}
+        >
+          <TabStrip
+            tabs={tabs()}
+            activeId={activeId()}
+            orientation="horizontal"
+            onSelect={selectTab}
+            onClose={closeTab}
+          />
+          <FrameButton glyph="+" label="New tab" onPress={addTab} />
+        </View>
+      )}
+
       <View
         style={{
+          flex: 1,
+          minHeight: 0,
           flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          paddingVertical: 6,
-          paddingHorizontal: 10,
-          backgroundColor: "#1d1d26",
+          paddingBottom: 8,
+          paddingLeft: 8,
         }}
       >
-        <Each of={tabs()} key={(tab) => tab.id}>
-          {(tab) => (
+        {vertical() && (
+          <View
+            testID="vertical-tabs"
+            style={{ width: 186, gap: 4, paddingRight: 8 }}
+          >
             <View
-              onPress={() => {
-                activeId.set(tab().id);
-                omnibox.set(tab().liveUrl);
-              }}
               style={{
+                height: 32,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 6,
-                maxWidth: 180,
-                paddingVertical: 4,
-                paddingHorizontal: 10,
-                borderRadius: 6,
-                backgroundColor:
-                  tab().id === activeId() ? "#33334a" : "transparent",
+                justifyContent: "space-between",
+                paddingLeft: 7,
               }}
             >
-              <Text
-                style={{ numberOfLines: 1, fontSize: 12, color: "#d5d5df" }}
-              >
-                {tab().title || tab().liveUrl}
-              </Text>
-              <Text
-                onPress={() => closeTab(tab().id)}
-                style={{ fontSize: 11, color: "#8a8a96" }}
-              >
-                ✕
-              </Text>
+              <Text style={{ fontSize: 11, color: MUTED }}>TABS</Text>
+              <FrameButton glyph="+" label="New tab" onPress={addTab} />
             </View>
-          )}
-        </Each>
-        <Text
-          onPress={addTab}
-          style={{ fontSize: 15, color: "#d5d5df", paddingHorizontal: 6 }}
-        >
-          +
-        </Text>
-        <Text
-          onPress={loadBramble}
-          style={{ fontSize: 12, color: "#8ab4f8", paddingHorizontal: 6 }}
-        >
-          Load Bramble
-        </Text>
-        <Text style={{ numberOfLines: 1, fontSize: 11, color: "#77777f" }}>
-          {extensionStatus()}
-        </Text>
-      </View>
-
-      {/* Pages: every tab stays mounted; hidden ones keep their state
-          (`display: none` keeps the view in the tree). */}
-      <View style={{ flex: 1 }}>
-        <Each of={tabs()} key={(tab) => tab.id}>
-          {(tab) => (
-            <TabWeb
-              ref={(node) => {
-                tabRefs.set(tab().id, node);
-              }}
-              url={tab().url}
-              onNavigation={(navigation) => {
-                tabs.update((current) =>
-                  current.map((entry) =>
-                    entry.id === tab().id ? { ...entry, ...navigation } : entry,
-                  ),
-                );
-                if (tab().id === activeId()) omnibox.set(navigation.url);
-              }}
-              style={{
-                flex: 1,
-                display: tab().id === activeId() ? "flex" : "none",
-              }}
+            <TabStrip
+              tabs={tabs()}
+              activeId={activeId()}
+              orientation="vertical"
+              onSelect={selectTab}
+              onClose={closeTab}
             />
-          )}
-        </Each>
+          </View>
+        )}
+
+        {/* Chrome layout changes never move this subtree or re-create the WKWebViews. */}
+        <View
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            borderRadius: 10,
+            backgroundColor: "#fff",
+          }}
+        >
+          <Each of={tabs()} key={(tab) => tab.id}>
+            {(tab) => (
+              <TabWeb
+                ref={(node) => {
+                  tabRefs.set(tab().id, node);
+                }}
+                testID={`page-${tab().id}`}
+                url={tab().initialUrl}
+                onNavigation={(navigation) => updateTab(tab().id, navigation)}
+                style={{
+                  flex: 1,
+                  display: tab().id === activeId() ? "flex" : "none",
+                }}
+              />
+            )}
+          </Each>
+        </View>
+
+        <View
+          ref={(node) => {
+            panelRef = node;
+          }}
+          testID="sidebar-panel"
+          accessibilityElementsHidden={!sidebarOpen()}
+          disabled={!sidebarOpen()}
+          style={{
+            width: sidebarOpen() ? PANEL_WIDTH + 8 : 0,
+            overflow: "hidden",
+            pointerEvents: sidebarOpen() ? "auto" : "none",
+          }}
+        >
+          <View
+            style={{
+              flex: 1,
+              width: PANEL_WIDTH,
+              marginLeft: 8,
+              padding: 10,
+              gap: 10,
+              borderRadius: 10,
+              backgroundColor: "#c0dcff10",
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: "600", color: INK }}>
+                {panel() === "tabs" ? "Open tabs" : "Extensions"}
+              </Text>
+              <FrameButton
+                compact
+                glyph="×"
+                label="Close sidebar"
+                onPress={() => togglePanel(panel())}
+              />
+            </View>
+            {panel() === "tabs" ? (
+              <TabStrip
+                tabs={tabs()}
+                activeId={activeId()}
+                orientation="vertical"
+                onSelect={selectTab}
+                onClose={closeTab}
+              />
+            ) : (
+              <View
+                style={{
+                  gap: 8,
+                  padding: 10,
+                  borderRadius: 8,
+                  backgroundColor: "#0b152b69",
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: "600", color: INK }}>
+                  Bramble
+                </Text>
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={{ fontSize: 12, color: MUTED }}
+                >
+                  {extensionStatus()}
+                </Text>
+                {!extensionLoaded() && (
+                  <View
+                    role="button"
+                    accessibilityLabel="Load Bramble"
+                    onPress={loadBramble}
+                    disabled={extensionBusy()}
+                    hoverStyle={{ backgroundColor: ROW_HOVER }}
+                    focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                    style={{
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: ROW_SELECTED,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: ACCENT }}>
+                      Load Bramble
+                    </Text>
+                  </View>
+                )}
+              </View>
+            )}
+          </View>
+        </View>
+        <View
+          style={{ width: 48, paddingTop: 1, alignItems: "center", gap: 5 }}
+        >
+          <FrameButton
+            glyph="☰"
+            label="Toggle open tabs sidebar"
+            selected={sidebarOpen() && panel() === "tabs"}
+            onPress={() => togglePanel("tabs")}
+          />
+          <FrameButton
+            glyph="◇"
+            label="Toggle extensions sidebar"
+            selected={sidebarOpen() && panel() === "extensions"}
+            onPress={() => togglePanel("extensions")}
+          />
+        </View>
       </View>
     </View>
   );
@@ -264,8 +601,11 @@ function App() {
 mount(() => (
   <Window
     id="main"
-    title="Surffish NSH"
+    title="Surffish NSH Frame"
+    titleBar={{ style: "hidden", height: 54, controls: "system" }}
+    backdrop="sidebar"
     defaultSize={{ width: 1100, height: 760 }}
+    minSize={{ width: 710, height: 420 }}
   >
     <App />
   </Window>

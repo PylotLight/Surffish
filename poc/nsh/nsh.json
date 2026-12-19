@@ -1,6 +1,6 @@
 {
-  "name": "Surffish NSH",
-  "id": "com.pylotlight.surffish-nsh",
+  "name": "Surffish NSH Frame",
+  "id": "com.pylotlight.surffish-nsh-frame",
   "version": "1.0.0",
   "build": 1,
   "dependencies": {
