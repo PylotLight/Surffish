@@ -126,7 +126,9 @@ A settings surface with section navigation and search (Electron has
 - ☐ Feeds + page watchers (change detection, notifications)
 - ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
   marker in the strip, persisted in the session; Spaces ☐
-- ☐ Split view (two panes per tab)
+- ✅ Split view — a toolbar/menu/palette toggle shows the active tab
+  beside a partner tab (right-click a tab → "Split with this tab"
+  re-partners); the page area lays the two panes side by side
 - ☐ Glance (floating preview sheet)
 - ◐ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
   the overview shows an ARCHIVED section to restore it; mini windows ☐

@@ -477,3 +477,14 @@ test("tabs can be archived and restored", async () => {
   expect(app.shows("id:tab-overview")).toBe(false);
   expect(app.value("id:omnibox")).toBe("https://example.org/");
 });
+
+test("split view toggles two panes", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // A second tab gives the split a partner.
+  await app.press("label:New tab");
+  await app.press("id:split-toggle");
+  expect(app.shows("label:Close split view")).toBe(true);
+  await app.press("id:split-toggle");
+  expect(app.shows("label:Open split view")).toBe(true);
+});

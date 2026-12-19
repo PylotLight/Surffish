@@ -509,6 +509,7 @@ function TabStrip(props: {
   onClose: (id: number) => void;
   onDropTab: (draggedId: number, targetId: number) => void;
   onGroupColor: (tabId: number, color: string | null) => void;
+  onSplitWith: (tabId: number) => void;
 }) {
   const horizontal = () => props.orientation === "horizontal";
   // Pinned tabs cluster at the start; within each group the insertion
@@ -530,6 +531,7 @@ function TabStrip(props: {
               onClose={() => props.onClose(tab().id)}
               onDropTab={(draggedId) => props.onDropTab(draggedId, tab().id)}
               onGroupColor={(color) => props.onGroupColor(tab().id, color)}
+              onSplitWith={() => props.onSplitWith(tab().id)}
             />
           )}
         </Each>
@@ -546,6 +548,7 @@ function TabRow(props: {
   onClose: () => void;
   onDropTab: (draggedId: number) => void;
   onGroupColor: (color: string | null) => void;
+  onSplitWith: () => void;
 }) {
   const title = () =>
     props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
@@ -568,6 +571,10 @@ function TabRow(props: {
             {
               label: "No group",
               onSelect: () => props.onGroupColor(null),
+            },
+            {
+              label: "Split with this tab",
+              onSelect: () => props.onSplitWith(),
             },
           ],
           event.pagePosition,
@@ -1588,6 +1595,8 @@ function App() {
   const draft = signal<string | null>(null);
   const addressFocused = signal(false);
   const vertical = signal(false);
+  // Split view: the partner tab shown beside the active one (null = off).
+  const splitWith = signal<number | null>(null);
   const shelfOpenSig = signal(false);
   const shelfHoverSig = signal(false);
   const shelfPanel = signal<ShelfPanel>("extensions");
@@ -1835,6 +1844,22 @@ function App() {
   };
   const setTabGroupColor = (tabId: number, color: string | null) => {
     updateTab(tabId, { groupColor: color ?? undefined });
+  };
+  const splitActive = (): boolean => splitWith() !== null;
+  const toggleSplitView = () => {
+    if (splitWith() !== null) {
+      splitWith.set(null);
+      return;
+    }
+    const list = tabs();
+    if (list.length < 2) return;
+    const activeIndex = list.findIndex((tab) => tab.id === activeId());
+    const partner = list[(activeIndex + 1) % list.length];
+    splitWith.set(partner ? partner.id : null);
+  };
+  const splitWithTab = (id: number) => {
+    if (id === activeId()) return;
+    splitWith.set(id);
   };
   const openOverview = () => {
     overviewQuery.set("");
@@ -2273,6 +2298,11 @@ function App() {
       run: () => openOverview(),
     },
     {
+      label: splitActive() ? "Close split view" : "Open split view",
+      keywords: "split view panes side by side",
+      run: () => toggleSplitView(),
+    },
+    {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
       keywords: "bookmark bar favourites",
       run: () => setBookmarkBarEnabled(!bookmarkBar()),
@@ -2545,6 +2575,11 @@ function App() {
           label: "Tab Overview",
           shortcut: "mod+shift+a",
           onSelect: () => openOverview(),
+        },
+        {
+          label: "Split View",
+          checked: splitActive(),
+          onSelect: () => toggleSplitView(),
         },
         {
           label: "Read Aloud",
@@ -2873,6 +2908,13 @@ function App() {
           label={vertical() ? "Use horizontal tabs" : "Use vertical tabs"}
           selected={vertical()}
           onPress={() => vertical.set(!vertical())}
+        />
+        <FrameButton
+          glyph="⇋"
+          testID="split-toggle"
+          label={splitActive() ? "Close split view" : "Open split view"}
+          selected={splitActive()}
+          onPress={toggleSplitView}
         />
         <FrameButton
           glyph="⚙"
@@ -3535,6 +3577,7 @@ function App() {
             onClose={closeTab}
             onDropTab={moveTab}
             onGroupColor={setTabGroupColor}
+            onSplitWith={splitWithTab}
           />
           <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
         </View>
@@ -3719,6 +3762,7 @@ function App() {
                   onClose={closeTab}
                   onDropTab={moveTab}
                   onGroupColor={setTabGroupColor}
+                  onSplitWith={splitWithTab}
                 />
               </View>
             </View>
@@ -3746,6 +3790,7 @@ function App() {
               overflow: "hidden",
               borderRadius: 10,
               backgroundColor: pal().card,
+              flexDirection: splitActive() ? "row" : "column",
             }}
           >
             <Each of={tabs()} key={(tab) => tab.id}>
@@ -3754,7 +3799,10 @@ function App() {
                   <View
                     style={{
                       flex: 1,
-                      display: tab().id === activeId() ? "flex" : "none",
+                      display:
+                        tab().id === activeId() || tab().id === splitWith()
+                          ? "flex"
+                          : "none",
                     }}
                   >
                     <NewTabView
@@ -3773,7 +3821,10 @@ function App() {
                       flex: 1,
                       minWidth: 0,
                       position: "relative",
-                      display: tab().id === activeId() ? "flex" : "none",
+                      display:
+                        tab().id === activeId() || tab().id === splitWith()
+                          ? "flex"
+                          : "none",
                     }}
                   >
                     <TabWeb
