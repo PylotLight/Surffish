@@ -145,11 +145,19 @@ fn attach_rules(user_content_controller: &WKUserContentController) {
     let compiled = RULES.with(|rules| rules.borrow().clone());
     match compiled {
         Some(list) => unsafe { user_content_controller.addContentRuleList(&list) },
-        None => compile_rules(),
+        None => {
+            let json = ACTIVE_RULES_JSON.with(|json| json.borrow().clone());
+            compile_rules_with(&json);
+        }
     }
 }
 
 fn compile_rules() {
+    let json = ACTIVE_RULES_JSON.with(|json| json.borrow().clone());
+    compile_rules_with(&json);
+}
+
+fn compile_rules_with(encoded_rules: &str) {
     if RULES_COMPILING.replace(true) {
         return;
     }
@@ -174,7 +182,7 @@ fn compile_rules() {
             }
         });
     let identifier = NSString::from_str(AD_BLOCK_RULES_ID);
-    let encoded = NSString::from_str(AD_BLOCK_RULES_JSON);
+    let encoded = NSString::from_str(encoded_rules);
     // SAFETY: the store and both strings outlive the call; WebKit keeps the
     // block until it answers.
     unsafe {
@@ -637,6 +645,10 @@ thread_local! {
     /// the `WKDownload` WebKit handed us.
     static ACTIVE_DOWNLOADS: RefCell<HashMap<u64, Retained<WKDownload>>> =
         RefCell::new(HashMap::new());
+    /// The rules JSON new tabs compile from: the curated default until a
+    /// frame `setRules` command swaps in a managed subset.
+    static ACTIVE_RULES_JSON: RefCell<String> =
+        RefCell::new(AD_BLOCK_RULES_JSON.to_string());
 }
 
 struct DownloadIvars {
@@ -996,6 +1008,20 @@ impl NativeComponent for TabWebView {
                         if let Some(download) = download {
                             download.cancel(None);
                         }
+                    }
+                }
+                "setRules" => {
+                    // A managed rule subset: swap it in, drop the old list
+                    // from every live controller and recompile.
+                    if let Some(rules) = args.get("rules").and_then(JsonValue::as_str) {
+                        ACTIVE_RULES_JSON.with(|json| {
+                            *json.borrow_mut() = rules.to_string();
+                        });
+                        let old = RULES.with(|rules| rules.borrow_mut().take());
+                        if let Some(list) = old {
+                            apply_rules(&list, false);
+                        }
+                        compile_rules_with(rules);
                     }
                 }
                 "find" => {

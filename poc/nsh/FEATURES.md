@@ -109,9 +109,11 @@ A settings surface with section navigation and search (Electron has
   a frame Allow/Deny bar per tab); notifications via the app's system
   permission (Settings → Privacy row, test notification); location
   rides WKWebView's own system prompt (no UI-delegate hook)
-- ◐ Ad blocking — curated WKContentRuleList, a global toggle and per-site
-  control (the toolbar shield toggles the current origin, persisted and
-  re-applied on navigation); ☐ list management and counts/diagnostics
+- ✅ Ad blocking — curated WKContentRuleList, a global toggle and
+  per-site control (the toolbar shield toggles the current origin,
+  persisted and re-applied on navigation); list management (a Settings
+  row toggles individual rules, recompiling the list) and diagnostics
+  (active-rule and exception counts)
 - ✅ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/⌘L/⌘+/⌘−/⌘0/…)
 - ✅ Certificate inspection UI (SecTrust chain → a panel via the palette
   / View menu; trusted state + subject chain per tab)

@@ -339,6 +339,21 @@ const pinnedSites = signal<PinnedSite[]>([]);
 // Per-origin ad-block exceptions: origin -> blocking off for that site.
 const adExceptions = signal<Record<string, boolean>>({});
 
+// The curated rule list's managed subset: indices switched off in Settings
+// drop out of the compiled WKContentRuleList.
+interface AdRule {
+  trigger: {
+    "url-filter"?: string;
+    "load-type"?: string[];
+    selector?: string;
+  };
+  action: { type: string; selector?: string };
+}
+const AD_RULES: AdRule[] = adblockRules;
+const adRuleLabel = (rule: AdRule): string =>
+  rule.trigger.selector ?? rule.trigger["url-filter"] ?? "rule";
+const disabledRules = signal<number[]>([]);
+
 type StartupId = "restore" | "newtab" | "homepage";
 const STARTUPS: { id: StartupId; label: string }[] = [
   { id: "restore", label: "Restore session" },
@@ -549,6 +564,7 @@ async function hydrate(): Promise<void> {
     clockScaleRaw,
     newTabThemeRaw,
     uiFontRaw,
+    adRulesRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -572,6 +588,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.clockscale"),
     Storage.getItem("surffish.newtabtheme"),
     Storage.getItem("surffish.uifont"),
+    Storage.getItem("surffish.adrules"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -613,6 +630,12 @@ async function hydrate(): Promise<void> {
   );
   const fontId = parse<UiFontId>(uiFontRaw, "system");
   uiFont.set(UI_FONTS.some((entry) => entry.id === fontId) ? fontId : "system");
+  disabledRules.set(
+    parse<number[]>(adRulesRaw, []).filter(
+      (index) =>
+        Number.isInteger(index) && index >= 0 && index < AD_RULES.length,
+    ),
+  );
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -1230,12 +1253,14 @@ function SettingsPanel(props: {
   clearHistory: () => void;
   setRetention: (id: RetentionId) => void;
   translatePage: () => void;
+  toggleAdRule: (index: number) => void;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
   const lan = signal(false);
   const status = signal(SshProxy.status());
   const inputError = signal("");
+  const adRulesOpen = signal(false);
   const active = () => !["stopped", "failed"].includes(status().phase);
   const query = signal("");
   const q = () => query().trim().toLowerCase();
@@ -1729,7 +1754,7 @@ function SettingsPanel(props: {
           {shows("ad", "ads", "ad block", "blocking", "rules") ? (
             <SettingRow
               label="Ad blocking"
-              hint={`Curated WKContentRuleList (${adblockRules.length} rules); the toolbar shield toggles it per site.`}
+              hint={`Curated WKContentRuleList (${adblockRules.length} rules); the toolbar shield toggles it per site (${Object.keys(adExceptions()).length} exceptions).`}
             >
               <Switch
                 checked={props.blocking()}
@@ -1751,6 +1776,76 @@ function SettingsPanel(props: {
                   transform: [{ translateX: props.blocking() ? 12 : 0 }],
                 }}
               />
+            </SettingRow>
+          ) : null}
+          {shows("rules", "list", "filter", "manage") ? (
+            <SettingRow
+              label="Ad rules"
+              hint={`${AD_RULES.length - disabledRules().length} of ${AD_RULES.length} rules active; toggling recompiles the WKContentRuleList.`}
+            >
+              <View style={{ gap: 6 }}>
+                <View
+                  role="button"
+                  accessibilityLabel={
+                    adRulesOpen() ? "Hide ad rules" : "Manage ad rules"
+                  }
+                  onPress={() => adRulesOpen.set(!adRulesOpen())}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    alignSelf: "flex-start",
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    {adRulesOpen() ? "Hide rules" : "Manage rules"}
+                  </Text>
+                </View>
+                {adRulesOpen() ? (
+                  <View style={{ gap: 2 }}>
+                    <Each of={AD_RULES} key="index">
+                      {(rule, index) => (
+                        <View
+                          role="button"
+                          accessibilityLabel={`Rule ${index() + 1}`}
+                          onPress={() => props.toggleAdRule(index())}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 6,
+                            paddingVertical: 3,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: disabledRules().includes(index())
+                                ? pal().muted
+                                : pal().accent,
+                            }}
+                          >
+                            {disabledRules().includes(index()) ? "○" : "●"}
+                          </Text>
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 10,
+                              color: disabledRules().includes(index())
+                                ? pal().muted
+                                : pal().ink,
+                            }}
+                          >
+                            {adRuleLabel(rule())}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                ) : null}
+              </View>
             </SettingRow>
           ) : null}
           {shows("local ai", "ai", "model", "chat", "llm") ? (
@@ -2689,6 +2784,17 @@ function App() {
     if (!tab) return;
     const url = translationUrl(tab.url);
     if (url) navigateTo(url);
+  };
+  const toggleAdRule = (index: number) => {
+    const next = disabledRules().includes(index)
+      ? disabledRules().filter((entry) => entry !== index)
+      : [...disabledRules(), index];
+    disabledRules.set(next);
+    persist("surffish.adrules", next);
+    const rules = AD_RULES.filter((_, position) => !next.includes(position));
+    for (const tab of tabRefs.values()) {
+      tab.command("setRules", { rules: JSON.stringify(rules) });
+    }
   };
   const addCurrentToReading = () => {
     const tab = activeTab();
@@ -4473,6 +4579,7 @@ function App() {
             clearHistory={clearHistory}
             setRetention={setRetention}
             translatePage={translatePage}
+            toggleAdRule={toggleAdRule}
           />
         ) : (
           /* Chrome layout changes never move this subtree or re-create the WKWebViews. */

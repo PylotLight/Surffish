@@ -345,6 +345,22 @@ test("the new tab clock scales with the clock size", async () => {
   expect(small).toBeLessThan(normal);
 });
 
+test("ad rules can be managed", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "rules");
+  expect(app.texts()).toContain("Ad rules");
+  expect(
+    app.texts().some((text) => text.startsWith("21 of 21 rules active")),
+  ).toBe(true);
+  await app.press("label:Manage ad rules");
+  await app.press("label:Rule 1");
+  expect(
+    app.texts().some((text) => text.startsWith("20 of 21 rules active")),
+  ).toBe(true);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 
