@@ -408,3 +408,27 @@ test("history groups by host in the shelf", async () => {
     texts.indexOf("example.org"),
   );
 });
+
+test("tabs can be grouped by colour", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Right-clicking the tab offers the group palette.
+  await app.rightClick("label:Org");
+  const labels = app.menu()?.map((entry) => entry.label) ?? [];
+  expect(labels).toContain("Group: Blue");
+  expect(labels).toContain("No group");
+  await app.chooseMenuItem("Group: Blue");
+
+  // Re-opening shows the chosen colour checked.
+  await app.rightClick("label:Org");
+  const chosen = app.menu()?.find((entry) => entry.label === "Group: Blue ✓");
+  expect(chosen).toBeTruthy();
+});

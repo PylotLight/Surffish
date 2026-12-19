@@ -48,7 +48,19 @@ interface Tab extends Navigation {
   pinned: boolean;
   /** Whether the tab's media is playing (audio indicator). */
   audio: boolean;
+  /** Tab-group colour; tabs sharing a colour form one group. */
+  groupColor?: string;
 }
+
+// The tab-group palette: a colour per group, named for the context menu.
+const TAB_GROUP_COLORS: { color: string; name: string }[] = [
+  { color: "#3b82f6", name: "Blue" },
+  { color: "#ef4444", name: "Red" },
+  { color: "#22c55e", name: "Green" },
+  { color: "#eab308", name: "Yellow" },
+  { color: "#ec4899", name: "Pink" },
+  { color: "#8b5cf6", name: "Purple" },
+];
 
 const TabWeb = nativeComponent<
   {
@@ -480,6 +492,7 @@ function TabStrip(props: {
   onSelect: (id: number) => void;
   onClose: (id: number) => void;
   onDropTab: (draggedId: number, targetId: number) => void;
+  onGroupColor: (tabId: number, color: string | null) => void;
 }) {
   const horizontal = () => props.orientation === "horizontal";
   // Pinned tabs cluster at the start; within each group the insertion
@@ -500,6 +513,7 @@ function TabStrip(props: {
               onSelect={() => props.onSelect(tab().id)}
               onClose={() => props.onClose(tab().id)}
               onDropTab={(draggedId) => props.onDropTab(draggedId, tab().id)}
+              onGroupColor={(color) => props.onGroupColor(tab().id, color)}
             />
           )}
         </Each>
@@ -515,6 +529,7 @@ function TabRow(props: {
   onSelect: () => void;
   onClose: () => void;
   onDropTab: (draggedId: number) => void;
+  onGroupColor: (color: string | null) => void;
 }) {
   const title = () =>
     props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
@@ -524,6 +539,24 @@ function TabRow(props: {
       onDrop={(event) => {
         if (typeof event.value === "number") props.onDropTab(event.value);
       }}
+      onContextMenu={(event) =>
+        void Menu.popup(
+          [
+            ...TAB_GROUP_COLORS.map((entry) => ({
+              label:
+                entry.color === props.tab.groupColor
+                  ? `Group: ${entry.name} ✓`
+                  : `Group: ${entry.name}`,
+              onSelect: () => props.onGroupColor(entry.color),
+            })),
+            {
+              label: "No group",
+              onSelect: () => props.onGroupColor(null),
+            },
+          ],
+          event.pagePosition,
+        )
+      }
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -553,6 +586,16 @@ function TabRow(props: {
           borderRadius: 8,
         }}
       >
+        {props.tab.groupColor ? (
+          <View
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: props.tab.groupColor,
+            }}
+          />
+        ) : null}
         <Text
           style={{
             fontSize: 12,
@@ -1771,6 +1814,9 @@ function App() {
       return next;
     });
   };
+  const setTabGroupColor = (tabId: number, color: string | null) => {
+    updateTab(tabId, { groupColor: color ?? undefined });
+  };
   const openOverview = () => {
     overviewQuery.set("");
     overviewOpen.set(true);
@@ -2523,6 +2569,7 @@ function App() {
             isPrivate: boolean;
             pinned: boolean;
             title: string;
+            groupColor?: string;
           }[];
           activeIndex: number;
         };
@@ -2538,6 +2585,7 @@ function App() {
           page: entry.page,
           pinned: entry.pinned ?? false,
           audio: false,
+          groupColor: entry.groupColor,
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -2561,6 +2609,7 @@ function App() {
         isPrivate: tab.private,
         pinned: tab.pinned,
         title: tab.title,
+        groupColor: tab.groupColor,
       })),
       activeIndex: Math.max(
         0,
@@ -3370,6 +3419,7 @@ function App() {
             onSelect={selectTab}
             onClose={closeTab}
             onDropTab={moveTab}
+            onGroupColor={setTabGroupColor}
           />
           <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
         </View>
@@ -3553,6 +3603,7 @@ function App() {
                   onSelect={selectTab}
                   onClose={closeTab}
                   onDropTab={moveTab}
+                  onGroupColor={setTabGroupColor}
                 />
               </View>
             </View>

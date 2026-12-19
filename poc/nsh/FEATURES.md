@@ -123,7 +123,8 @@ A settings surface with section navigation and search (Electron has
   panel with reveal-in-Finder)
 - ☐ Cast (media receiver / per-tab volume)
 - ☐ Feeds + page watchers (change detection, notifications)
-- ☐ Spaces / tab groups (metadata + interaction model)
+- ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
+  marker in the strip, persisted in the session; Spaces ☐
 - ☐ Split view (two panes per tab)
 - ☐ Glance (floating preview sheet)
 - ☐ Mini windows; tab archive
