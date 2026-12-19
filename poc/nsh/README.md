@@ -1,11 +1,15 @@
 # Surffish NSH — a WebKit shell PoC
 
-A fresh PoC (branch `poc/nsh-app`, off `main`) of the framework-replacement
-concept: an [NSH](https://nsh.dev) shell (TSX on QuickJS, rendering AppKit
-views) driving WebKit's browser APIs from Rust — `WKWebView` tabs,
-`WKWebExtensionController`, `WKContentRuleList`. The earlier native Swift
-PoC (`poc/native-webkit-app`) is parked; Electron on `main` stays the
-product.
+A PoC (branch `poc/nsh-app`) of the framework-replacement concept: an
+[NSH](https://nsh.dev) shell (TSX on QuickJS, rendering AppKit views)
+driving WebKit's browser APIs from Rust — `WKWebView` tabs,
+`WKWebExtensionController`, `WKContentRuleList`, and a managed SSH SOCKS5
+proxy. The earlier native Swift PoC (`poc/native-webkit-app`) is parked;
+Electron on `main` stays the product.
+
+This branch merges three parallel workstreams built off the same base: the
+browser **frame**, the **SSH/SOCKS proxy** port, and **extension support**
+(Bramble + ad blocking).
 
 ## What it is
 
@@ -15,13 +19,15 @@ product.
   tab stays mounted as the frame changes layout.
 - **`surffish.tab` (Rust, `ext/surffish-nsh-native`):** a `WKWebView`
   native component, made with the app's shared `WKWebExtensionController`
-  on its configuration and a starter `WKContentRuleList` ad block on its
-  user content controller. Navigation events (url/title/loading/
-  canGoBack/canGoForward) flow to the frame; commands
-  `load`/`back`/`forward`/`reload`/`stop` drive it.
+  and a shared `WKWebsiteDataStore` (the SSH proxy's route) on its
+  configuration, plus a compiled `WKContentRuleList` ad block on its user
+  content controller. Navigation events (url/title/loading/canGoBack/
+  canGoForward) and `tabs.create` requests flow to the frame; commands
+  `load`/`back`/`forward`/`reload`/`stop`/`bramble`/`setBlocking` drive it.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
-  directory into the shared controller, granting its declared permissions —
-  Bramble included.
+  directory into the shared controller. The frame reports the permissions
+  and host patterns granted at load; AppKit prompts answer optional
+  permission, URL and match-pattern requests.
 - **`SshProxy` (Rust module):** starts and stops a system OpenSSH SOCKS5
   forward and sends status events to the frame. All tabs use the same
   `WKWebsiteDataStore`; the proxy applies to existing tabs and newly opened
@@ -33,9 +39,9 @@ product.
 cd poc/nsh
 ./get-bramble.sh   # stages Bramble's Firefox build into extensions/bramble
 nsh run            # an AppKit window on this machine
+# optionally prefill the SSH alias:
+SURFFISH_SSH_TARGET=nas nsh run
 ```
-
-The frame variant uses its own app ID so it can run beside the other NSH PoCs.
 
 In the app:
 
@@ -46,8 +52,7 @@ In the app:
   tabs across the top and vertical tabs on the left. Both strips support
   adding, switching and closing tabs.
 - Use the right-hand rail to open **Open tabs** or **Extensions** next to the
-  page. The open-tabs list acts on the same tabs as the main strip. **Load
-  Bramble** in Extensions reports the actual result from WebKit.
+  page. The open-tabs list acts on the same tabs as the main strip.
 
 ### SSH SOCKS5 proxy
 
@@ -74,63 +79,121 @@ while the proxy is configured; the browser uses its normal route when
 stopped, connecting, or retrying. There is no system-wide proxy or kill
 switch.
 
+### Bramble and ad blocking
+
+Press **Load Bramble** in the Extensions panel, then **Bramble** to perform
+the extension's action for the active tab. The Rust delegate presents
+WebKit's native popover and closes it when the active tab changes. The
+delegate also forwards `tabs.create` and options-page requests to the TSX
+frame and returns the native tab after it mounts. Extension pages use the
+requesting context's WebKit configuration, including its storage. That
+configuration must be chosen before `WKWebView` creation, so the NSH native
+component mounts an empty AppKit container first and creates the web view
+when it gets its initial URL.
+
+**Ad block: On/Off** attaches or removes the curated native content rules
+across regular tabs and reloads the current page. The list blocks known
+third-party ad/tracking hosts and hides common ad slots. It uses
+`WKContentRuleList` directly so network blocking and cosmetic filtering both
+run inside WebKit; it does not require loading another extension. To try
+both states, serve the fixture from `poc/nsh`:
+
+```sh
+python3 -m http.server 8371 --bind 127.0.0.1 --directory fixtures
+```
+
+Open `http://localhost:8371/extension-check.html`. The ad slot should appear
+only with blocking off. The page also reports whether an ad-host request
+completed; compare both states on the same connection, because an offline
+request fails with or without the blocker. The login form does not submit.
+
 ## What this answers
 
 1. **Can an NSH shell host the browser frame?** The chrome, keyboard
    shortcuts and animated sidebar layout are TSX, using NSH's AppKit
-   backdrop and layout APIs. The tab strips are flex/scroll views so toggling
-   orientation or opening a panel doesn't rearrange any native web views.
-   Hidden tabs (`display: none`) keep their web views alive.
+   backdrop and layout APIs. The tab strips are flex/scroll views so
+   toggling orientation or opening a panel doesn't rearrange any native web
+   views. Hidden tabs (`display: none`) keep their web views alive.
 2. **Can Rust nshm drive WebKit's browser APIs?** Yes — `objc2-web-kit`
-   gives `WKWebView`, `WKWebExtension*` and `WKContentRuleListStore`; the
-   component is registered from the app's own `ext/` crate via
-   `#[native_components(macos)]`, which the generated dev host calls.
-3. **Do Web Extensions load?** Bramble's Firefox build loads from a
-   directory into a `WKWebExtensionController` shared by every tab.
+   gives `WKWebView`, `WKWebExtension*`, `WKContentRuleListStore` and
+   `WKWebsiteDataStore`; the component is registered from the app's own
+   `ext/` crate via `#[native_components(macos)]`, which the generated dev
+   host calls.
+3. **Can an extension drive the frame?** Bramble's Firefox build loads into
+   a shared controller. The delegate exposes one window and its mounted
+   tabs, reports tab navigation and activation, and maps popup requests and
+   new tabs to the app interface.
 4. **Can WebKit and other local apps share the SSH tunnel?** On macOS 27.3,
    WebKit and `curl` using the same loopback SOCKS port reported the same
    NAS exit IP, distinct from the direct connection. The app reconnected
-   after the SSH child was terminated, and Stop closed the port. LAN
-   sharing was not tested from another device.
+   after the SSH child was terminated, and Stop closed the port. LAN sharing
+   was not tested from another device.
 
-Verified on macOS with NSH 0.10.1: ⌘L replaced the selected address,
-Escape restored it, and Return loaded DuckDuckGo results in WebKit.
-Vertical tabs and the Open tabs panel showed the live page titles, and
-the Extensions panel reported Bramble 1.47.0 loaded.
+## Live results on macOS 27.3
+
+- ⌘L replaced the selected address, Escape restored it, and Return loaded
+  DuckDuckGo results in WebKit. Vertical tabs and the Open tabs panel showed
+  the live page titles.
+- Bramble 1.47.0's Firefox build opened its native toolbar popover. The
+  status line reported `alarms`, `clipboardWrite`, `storage`,
+  `unlimitedStorage` and `<all_urls>`; WebKit did not report `identity` or
+  `idle` as requested permissions, though the manifest lists both.
+- **Create your vault** opened Bramble's options page in a frame tab. A
+  disposable vault and login were created, locked and unlocked. Clicking
+  Bramble's in-page field icon filled both the username and password on the
+  fixture through Bramble's own content script. Switching frame tabs with
+  the toolbar popup open dismissed it.
+- The desktop-link flow showed an AppKit prompt for `nativeMessaging`; the
+  request was denied during the check. The URL and match-pattern prompt
+  callbacks were not exercised live.
+- With ad blocking on, the fixture's ad slot disappeared and its request to
+  `pagead2.googlesyndication.com` failed. Turning it off restored the slot
+  and the request completed.
+- WebKit and `curl` through the SSH tunnel reported the same NAS exit IP;
+  the app reconnected after the SSH child was killed.
 
 ## Known gaps (the PoC's edges)
 
-- Ad blocking is the mechanism, not coverage: an 11-rule starter list
-  (Electron runs the ten-list Ghostery engine). The real pipeline — uBO
-  lists converted to stacked content rule lists — is next.
-- No extension UI yet: no controller delegate, so Bramble's action popup,
-  permission prompts and native messaging don't open; a successful load is
-  the proof here.
-- Address detection is intentionally simple: explicit HTTP(S), file URLs
-  and `about:blank` are passed to WebKit; dotted hosts and `localhost`
-  default to HTTPS. There are no suggestions, history search, or external
-  protocol handlers.
+- Ad blocking uses a curated subset. There is no filter subscription or
+  EasyList/uBO conversion, per-site control, or persisted toggle.
+- The delegate only models one window. New tabs append to the strip and
+  honor the URL and active flag; requested indices, pinning, muting, and new
+  windows are not implemented.
+- Native messaging callbacks return an unsupported-host error. Bramble's
+  desktop link needs a host bridge for `app.bramble.desktop` (including
+  persistent message ports); Electron implements this separately. The NSH
+  PoC also has no Touch ID/Keychain bridge or Chrome password-manager
+  privacy setting integration. Vault storage worked within the running app;
+  persistence across app relaunches was not checked, and the extension still
+  has to be loaded manually.
+- Address detection is intentionally simple: explicit HTTP(S), file URLs and
+  `about:blank` are passed to WebKit; dotted hosts and `localhost` default
+  to HTTPS. There are no suggestions, history search, or external protocol
+  handlers.
 - No tab drag-reordering or previews, bookmarks panel or persistence, or
   saved frame layout. The sidebar resizes the page beside it; it doesn't
   blur or overlay remote page pixels.
+- One active SSH target at a time. There are no password or host-trust
+  prompts, SSH settings persistence, or Local Network permission preflight.
+  A forced host exit can leave OpenSSH running.
 - One profile, persistent web data; no session persistence, settings or
   history.
-- One active SSH target at a time. There are no password or host-trust prompts,
-  SSH settings persistence, or Local Network permission preflight. A forced
-  host exit can leave OpenSSH running.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 
 ## Layout
 
 ```text
-App.tsx              the frame: toolbar, tab strip, omnibox, pages
+App.tsx              the frame: toolbar, tab strip, omnibox, sidebar, pages
 App.test.tsx         headless check (`nsh test`)
 get-bramble.sh       stages Bramble into extensions/bramble
+fixtures/            local ad-block and login form check
 ext/surffish-nsh-native/
   src/lib.rs         the nshm: module and component registry
   src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings
+  src/macos/extensions.rs  extension controller delegate and window/tab adapters
   src/ssh_proxy.rs   the SshProxy module and status API
   src/ssh_proxy/macos.rs   OpenSSH process supervision on macOS
+  adblock.json       curated WebKit content rules
 extensions/          staged extensions (gitignored)
 ```

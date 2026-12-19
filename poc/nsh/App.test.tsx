@@ -55,7 +55,7 @@ test("vertical tabs and the sidebar share tabs without replacing the pages", asy
   await app.press("label:Reading");
   expect(app.value(input)).toBe("https://example.com/read");
   expect(app.nativeProps("id:page-1")).toMatchObject({
-    props: { url: "https://example.com" },
+    props: { initial: { url: "https://example.com" } },
   });
 
   await app.press("label:Toggle open tabs sidebar");

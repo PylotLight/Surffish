@@ -5,7 +5,7 @@
 //!
 //! - `surffish.tab`: a native component, one `WKWebView` per tab, made with
 //!   the shared `WKWebExtensionController` on its configuration and the
-//!   starter `WKContentRuleList` ad block on its user content controller.
+//!   `WKContentRuleList` ad block on its user content controller.
 //! - `WebExtensions`: loads and lists WebKit Web Extensions (Bramble & co)
 //!   from a directory.
 //! - `SshProxy`: manages OpenSSH and routes the tabs through its SOCKS listener.
@@ -35,12 +35,12 @@ impl WebExtensions {
     /// `manifest.json`, resolved against the working directory when it is
     /// relative — into the app's shared controller, granting the
     /// permissions it declared. Resolves with a JSON result:
-    /// `{"name": …, "version": …}`.
+    /// `{"name": …, "version": …, "permissions": […], "hosts": […]}`.
     pub async fn load(path: String) -> Result<String, String> {
         macos::load_extension(path).await
     }
 
-    /// The loaded extensions as JSON: `[{"name": …, "version": …}]`.
+    /// The loaded extensions as a JSON array of load results.
     pub fn list() -> String {
         macos::list_extensions()
     }

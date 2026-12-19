@@ -26,14 +26,21 @@ interface Navigation {
 
 interface Tab extends Navigation {
   id: number;
-  // The initial prop never changes; subsequent loads are native commands.
-  initialUrl: string;
+  // Creation URL and the optional acknowledgment of a WebKit tab request.
+  // The prop never changes afterwards; later loads are native commands.
+  initial: { url: string; request?: number };
 }
 
-const TabWeb = nativeComponent<{ url: string }, { navigation: Navigation }>(
-  "surffish.tab",
-  { props: ["url"], events: ["navigation"] },
-);
+const TabWeb = nativeComponent<
+  { initial: { url: string; request?: number }; active: boolean },
+  {
+    navigation: Navigation;
+    openTab: { url: string; active: boolean; request: number };
+  }
+>("surffish.tab", {
+  props: ["initial", "active"],
+  events: ["navigation", "openTab"],
+});
 
 const HOME = "https://example.com";
 const BRAMBLE_PATH = "extensions/bramble";
@@ -320,10 +327,10 @@ function ProxyPanel(props: { onConnected: () => void }) {
 
 function App() {
   let nextTabId = 1;
-  const newTab = (): Tab => ({
+  const newTab = (url = HOME, request?: number): Tab => ({
     id: nextTabId++,
-    initialUrl: HOME,
-    url: HOME,
+    initial: { url, request },
+    url,
     title: "",
     loading: false,
     canGoBack: false,
@@ -338,8 +345,8 @@ function App() {
   const panel = signal<Panel>("tabs");
   const sidebarOpen = signal(false);
   const extensionStatus = signal("Bramble not loaded");
-  const extensionBusy = signal(false);
-  const extensionLoaded = signal(false);
+  const brambleState = signal<"unloaded" | "loading" | "loaded">("unloaded");
+  const blocking = signal(true);
   const tabRefs = new Map<number, NativeComponentRef>();
   let addressRef: InputRef | undefined;
   let panelRef: ViewRef | undefined;
@@ -382,10 +389,10 @@ function App() {
     activeId.set(id);
     cancelAddress();
   };
-  const addTab = () => {
-    const tab = newTab();
+  const addTab = (url = HOME, active = true, request?: number) => {
+    const tab = newTab(url, request);
     tabs.update((current) => [...current, tab]);
-    selectTab(tab.id);
+    if (active) selectTab(tab.id);
   };
   const closeTab = (id: number) => {
     const current = tabs();
@@ -407,22 +414,28 @@ function App() {
   };
 
   const loadBramble = async () => {
-    extensionBusy.set(true);
+    if (brambleState() === "loaded") {
+      command("bramble");
+      return;
+    }
+    if (brambleState() === "loading") return;
+    brambleState.set("loading");
     extensionStatus.set("Loading Bramble…");
     try {
       const result = JSON.parse(await WebExtensions.load(BRAMBLE_PATH)) as {
         name?: string;
         version?: string;
+        permissions?: string[];
+        hosts?: string[];
       };
       extensionStatus.set(
         `${result.name ?? "Bramble"} ${result.version ?? ""}`.trim() +
-          " loaded",
+          ` loaded · permissions: ${result.permissions?.join(", ") || "none"} · sites: ${result.hosts?.join(", ") || "none"}`,
       );
-      extensionLoaded.set(true);
+      brambleState.set("loaded");
     } catch (error) {
+      brambleState.set("unloaded");
       extensionStatus.set(String(error));
-    } finally {
-      extensionBusy.set(false);
     }
   };
 
@@ -540,7 +553,7 @@ function App() {
             onSelect={selectTab}
             onClose={closeTab}
           />
-          <FrameButton glyph="+" label="New tab" onPress={addTab} />
+          <FrameButton glyph="+" label="New tab" onPress={() => addTab()} />
         </View>
       )}
 
@@ -568,7 +581,7 @@ function App() {
               }}
             >
               <Text style={{ fontSize: 11, color: MUTED }}>TABS</Text>
-              <FrameButton glyph="+" label="New tab" onPress={addTab} />
+              <FrameButton glyph="+" label="New tab" onPress={() => addTab()} />
             </View>
             <TabStrip
               tabs={tabs()}
@@ -597,7 +610,11 @@ function App() {
                   tabRefs.set(tab().id, node);
                 }}
                 testID={`page-${tab().id}`}
-                url={tab().initialUrl}
+                initial={tab().initial}
+                active={tab().id === activeId()}
+                onOpenTab={(event) =>
+                  addTab(event.url, event.active, event.request)
+                }
                 onNavigation={(navigation) => updateTab(tab().id, navigation)}
                 style={{
                   flex: 1,
@@ -675,27 +692,51 @@ function App() {
                 >
                   {extensionStatus()}
                 </Text>
-                {!extensionLoaded() && (
-                  <View
-                    role="button"
-                    accessibilityLabel="Load Bramble"
-                    onPress={loadBramble}
-                    disabled={extensionBusy()}
-                    hoverStyle={{ backgroundColor: ROW_HOVER }}
-                    focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
-                    style={{
-                      alignSelf: "flex-start",
-                      paddingHorizontal: 8,
-                      paddingVertical: 6,
-                      borderRadius: 6,
-                      backgroundColor: ROW_SELECTED,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, color: ACCENT }}>
-                      Load Bramble
-                    </Text>
-                  </View>
-                )}
+                <View
+                  role="button"
+                  accessibilityLabel={
+                    brambleState() === "loaded" ? "Bramble" : "Load Bramble"
+                  }
+                  onPress={loadBramble}
+                  disabled={brambleState() === "loading"}
+                  hoverStyle={{ backgroundColor: ROW_HOVER }}
+                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                  style={{
+                    alignSelf: "flex-start",
+                    paddingHorizontal: 8,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    backgroundColor: ROW_SELECTED,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: ACCENT }}>
+                    {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
+                  </Text>
+                </View>
+                <View
+                  role="button"
+                  accessibilityLabel={
+                    blocking() ? "Ad block: On" : "Ad block: Off"
+                  }
+                  onPress={() => {
+                    const enabled = !blocking();
+                    command("setBlocking", { enabled });
+                    blocking.set(enabled);
+                  }}
+                  hoverStyle={{ backgroundColor: ROW_HOVER }}
+                  focusVisibleStyle={{ backgroundColor: ROW_HOVER }}
+                  style={{
+                    alignSelf: "flex-start",
+                    paddingHorizontal: 8,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    backgroundColor: ROW_SELECTED,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: ACCENT }}>
+                    {blocking() ? "Ad block: On" : "Ad block: Off"}
+                  </Text>
+                </View>
               </View>
             )}
           </View>
