@@ -150,6 +150,14 @@ interface DownloadItem {
   path: string;
 }
 
+interface Suggestion {
+  kind: "url" | "search" | "tab" | "bookmark" | "history";
+  label: string;
+  detail: string;
+  url: string;
+  tabId?: number;
+}
+
 const theme = signal<Theme>("dark");
 const searchEngine = signal<SearchEngineId>("duckduckgo");
 const bookmarks = signal<Bookmark[]>([]);
@@ -230,6 +238,14 @@ function addressTarget(text: string): string | null {
   if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/\s/.test(value)) return null;
   return SEARCH_URLS[searchEngine()](value);
 }
+
+const SUGGESTION_GLYPHS: Record<Suggestion["kind"], string> = {
+  url: "↗",
+  search: "⌕",
+  tab: "◎",
+  bookmark: "★",
+  history: "⏱",
+};
 
 function FrameTooltip(props: { label: string }) {
   return (
@@ -839,6 +855,7 @@ function App() {
   let addressRef: InputRef | undefined;
   let shelfHideTimer: ReturnType<typeof setTimeout> | undefined;
   let unbindEscape: (() => void) | undefined;
+  let unbindSuggestionKeys: (() => void) | undefined;
 
   const activeShelf = (): ShelfPanel => shelfPanel();
   const shelfOpen = (): boolean => shelfOpenSig() || shelfHoverSig();
@@ -894,6 +911,86 @@ function App() {
     draft.set(null);
     addressRef?.blur();
   };
+
+  // ---- omnibox suggestions -------------------------------------------------
+
+  const suggestionIndex = signal(0);
+  const suggestions = (): Suggestion[] => {
+    if (!addressFocused()) return [];
+    const query = (draft() ?? "").trim();
+    if (!query) return [];
+    const q = query.toLowerCase();
+    const out: Suggestion[] = [];
+    const direct = addressTarget(query);
+    if (direct && (direct === query || direct === `https://${query}`)) {
+      out.push({
+        kind: "url",
+        label: direct,
+        detail: "Open address",
+        url: direct,
+      });
+    }
+    out.push({
+      kind: "search",
+      label: `Search ${searchEngine()} for "${query}"`,
+      detail: searchEngine(),
+      url: SEARCH_URLS[searchEngine()](query),
+    });
+    const matches = (url: string, title: string) =>
+      url.toLowerCase().includes(q) || title.toLowerCase().includes(q);
+    const seen = new Set<string>();
+    for (const tab of tabs()) {
+      if (tab.page !== "web" || !tab.url || !matches(tab.url, tab.title))
+        continue;
+      seen.add(tab.url);
+      out.push({
+        kind: "tab",
+        label: tab.title || tab.url,
+        detail: tab.url,
+        url: tab.url,
+        tabId: tab.id,
+      });
+    }
+    for (const entry of bookmarks()) {
+      if (seen.has(entry.url) || !matches(entry.url, entry.title)) continue;
+      seen.add(entry.url);
+      out.push({
+        kind: "bookmark",
+        label: entry.title,
+        detail: entry.url,
+        url: entry.url,
+      });
+    }
+    for (const entry of history()) {
+      if (seen.has(entry.url) || !matches(entry.url, entry.title)) continue;
+      seen.add(entry.url);
+      out.push({
+        kind: "history",
+        label: entry.title || entry.url,
+        detail: entry.url,
+        url: entry.url,
+      });
+    }
+    return out.slice(0, 8);
+  };
+  const highlightedSuggestion = (): Suggestion | undefined => {
+    const list = suggestions();
+    if (list.length === 0) return undefined;
+    return list[Math.min(suggestionIndex(), list.length - 1)];
+  };
+  const openSuggestion = (suggestion: Suggestion) => {
+    if (
+      suggestion.kind === "tab" &&
+      suggestion.tabId !== undefined &&
+      suggestion.tabId !== activeId()
+    ) {
+      selectTab(suggestion.tabId);
+    } else {
+      updateTab(activeId(), { url: suggestion.url, page: "web" });
+      command("load", { url: suggestion.url });
+    }
+    cancelAddress();
+  };
   keymap.bind(
     "mod+l",
     () => {
@@ -918,10 +1015,16 @@ function App() {
   keymap.bind("mod+0", () => setZoom(1), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
+    unbindSuggestionKeys?.();
     if (shelfHideTimer) clearTimeout(shelfHideTimer);
   });
 
   const submitAddress = (text: string) => {
+    const chosen = highlightedSuggestion();
+    if (chosen) {
+      openSuggestion(chosen);
+      return;
+    }
     const url = addressTarget(text);
     if (url) {
       updateTab(activeId(), { url });
@@ -1362,19 +1465,40 @@ function App() {
             submitBehavior="submit"
             onFocus={() => {
               addressFocused.set(true);
+              suggestionIndex.set(0);
               unbindEscape?.();
               unbindEscape = keymap.bind("escape", cancelAddress, {
                 when: "always",
                 forFocus: true,
               });
+              unbindSuggestionKeys?.();
+              unbindSuggestionKeys = keymap.bind(
+                {
+                  ArrowDown: () => {
+                    const list = suggestions();
+                    if (list.length > 0)
+                      suggestionIndex.set(
+                        Math.min(suggestionIndex() + 1, list.length - 1),
+                      );
+                  },
+                  ArrowUp: () =>
+                    suggestionIndex.set(Math.max(0, suggestionIndex() - 1)),
+                },
+                { when: "always", forFocus: true },
+              );
             }}
             onBlur={() => {
               addressFocused.set(false);
               draft.set(null);
               unbindEscape?.();
               unbindEscape = undefined;
+              unbindSuggestionKeys?.();
+              unbindSuggestionKeys = undefined;
             }}
-            onChange={(event) => draft.set(event.value)}
+            onChange={(event) => {
+              draft.set(event.value);
+              suggestionIndex.set(0);
+            }}
             onSubmit={(event) => submitAddress(event.text)}
             style={{ flex: 1, minWidth: 0, color: pal().ink, fontSize: 13 }}
           />
@@ -1423,6 +1547,64 @@ function App() {
           onPress={() => settingsOpen.set(!settingsOpen())}
         />
       </View>
+
+      {addressFocused() && suggestions().length > 0 && (
+        <View
+          testID="omnibox-suggestions"
+          style={{
+            position: "absolute",
+            top: 52,
+            left: 88,
+            right: 8,
+            zIndex: 30,
+            padding: 6,
+            gap: 2,
+            borderRadius: 10,
+            backgroundColor: pal().panel,
+            borderWidth: 1,
+            borderColor: pal().hairline,
+          }}
+        >
+          {suggestions().map((suggestion, index) => (
+            <View
+              role="button"
+              accessibilityLabel={`Suggestion ${suggestion.label}`}
+              onPress={() => openSuggestion(suggestion)}
+              hoverStyle={{ backgroundColor: pal().rowHover }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingHorizontal: 8,
+                paddingVertical: 6,
+                borderRadius: 6,
+                backgroundColor:
+                  index === suggestionIndex()
+                    ? pal().rowSelected
+                    : "transparent",
+              }}
+            >
+              <Text style={{ fontSize: 12, color: pal().muted }}>
+                {SUGGESTION_GLYPHS[suggestion.kind]}
+              </Text>
+              <Text
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  numberOfLines: 1,
+                  fontSize: 12,
+                  color: pal().ink,
+                }}
+              >
+                {suggestion.label}
+              </Text>
+              <Text style={{ fontSize: 10, color: pal().muted }}>
+                {suggestion.kind}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
 
       {findOpen() && (
         <View

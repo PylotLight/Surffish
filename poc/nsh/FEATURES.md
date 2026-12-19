@@ -24,15 +24,16 @@ clean pop-out motion.
   (Electron: rail icons → panel with pinned cluster, tab list, New Tab,
   ARCHIVED section, settings/power at the bottom)
 - ✅ Vertical tabs strip (toggle) / horizontal tabs strip
-- ☐ **Right shelf = extensions / AI / notes** (NOT a second tab bar — the
-  tabs live on the left; the shelf holds extension actions, notes and AI)
-- ☐ **Hover pop-out animation** for the shelf and rail (grace period on exit)
-- ☐ Toolbar right actions: bookmark star, ad-block shield, theme switch,
-  extensions puzzle (opens shelf), profile/avatar
-- ☐ **Menu bar** (File / Edit / Tab / Bookmarks / History / View / Window)
+- ◐ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
+  by one toggle (segments: extensions/notes/bookmarks/history/downloads/
+  reading); the AI panel is still missing
+- ✅ **Hover pop-out** for the shelf (grace period on exit)
+- ✅ Toolbar right actions: bookmark star, ad-block shield, theme switch,
+  shelf toggle, vertical-tabs toggle, settings gear (profile/avatar missing)
+- ✅ **Menu bar** (File / Edit / Tab / Bookmarks / History / View / Window)
   via NSH's `Menu` module, wired to commands + shortcuts
-- ◐ Popout sidebar panel with animateLayout (exists; re-targeted to shelf)
-- ☐ Sidebar/rail width persistence; keep-open pin
+- ✅ Popout shelf panel with hover grace + pinned toggle
+- ◐ Shelf/rail width persistence; keep-open pin (pin exists, width fixed)
 - ⊘ Electron's DOM/FLIP compositor morph + backdrop pixel blur
 
 ## Tier 1 — Settings & preferences
@@ -40,25 +41,25 @@ clean pop-out motion.
 A settings surface with section navigation and search (Electron has
 `SettingsSearch` over every control).
 
-- ☐ **Settings shell** — window/panel with sections + search
-- ☐ **General** — search engine (brave/duckduckgo/google/bing), new-tab
-  page, homepage, startup behaviour, default browser
-- ☐ **Appearance** — app theme (dark/light/system), new-tab theme, clock
-  12/24h + date + size, UI font (system/maple-mono)
+- ◐ **Settings shell** — page-area view with section headers (General /
+  Appearance / Extensions / Connection / About); no section nav or search
+- ◐ **General** — search engine picker; new-tab page, homepage, startup
+  behaviour, default browser missing
+- ◐ **Appearance** — app theme (dark/light); new-tab theme, clock 12/24h +
+  date + size, UI font missing
 - ☐ **Privacy** — clear website data (scoped), history retention
   (never/30d/90d/1y), private-browsing defaults
-- ☐ **Extensions** — loaded-extension list, ad-block toggle + rule count,
-  Bramble quick-unlock
-- ☐ **Connection** — SSH/SOCKS target, port, LAN share, status, test
-- ☐ **About** — version, update badge
-- ✅ Proxy/SSH settings panel (in-frame; to be folded into Settings)
-- ✅ Ad-block toggle (in-frame; to be folded into Settings)
+- ✅ **Extensions** — loaded-extension status, Bramble load, ad-block toggle
+- ✅ **Connection** — SSH/SOCKS target, port, LAN share, status, start/stop
+- ✅ **About** — version info
+- ✅ Proxy/SSH settings panel (folded into Settings→Connection)
+- ✅ Ad-block toggle (folded into Settings→Extensions)
 
 ## Tier 2 — Core browsing
 
 - ✅ Create / select / close tabs; hidden tabs stay alive
 - ☐ **Pin tabs** + pinned cluster in the rail
-- ☐ Duplicate tab; **reopen closed tab** (bounded stack)
+- ✅ Duplicate tab; **reopen closed tab** (bounded stack)
 - ☐ Tab drag reorder (pinned/unpinned partitions); tab overview/search
 - ☐ Audio/mute indicator per tab
 - ◐ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
@@ -67,19 +68,20 @@ A settings surface with section navigation and search (Electron has
 - ✅ Back / forward / reload / stop; loading state
 - ☐ Load **progress bar**; navigation **history menus** on back/forward
 - ☐ **Navigation recovery** page for failed loads / dead content processes
-- ☐ **Find in page** (match count, next/prev, Escape)
-- ☐ **Page zoom** per origin (+ toolbar control, ⌘+/⌘−/0, reset-all)
-- ☐ **New Tab page** (built-in: clock, date, quick links, search; themes)
-- ☐ **Session restore** (persist tabs + active selection; lazy restore)
-- ◐ Private browsing (non-persistent store exists per-tab? → to wire)
-- ☐ **Bookmarks** — add/remove, pin, panel, bookmark bar, folders
-- ☐ **History** — record visits, panel with search/filters/clear, per-host
-- ☐ **Reading list** — add/remove, unread/read, panel
-- ☐ **Downloads** — manager, progress, cancel, open/reveal, panel, settings
+- ✅ **Find in page** (match count, next/prev, Escape-to-close)
+- ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)
+- ✅ **New Tab page** (built-in: clock, date, quick links, search)
+- ✅ **Session restore** (tabs + page kind + privacy + active index)
+- ✅ Private browsing (non-persistent WKWebsiteDataStore per tab)
+- ◐ **Bookmarks** — add/remove/pin + shelf panel; bookmark bar, folders ☐
+- ◐ **History** — record visits + shelf panel with search/clear; per-host ☐
+- ✅ **Reading list** — add/read/remove + shelf panel
+- ◐ **Downloads** — WebKit download delegate, shelf panel, reveal in
+  Finder; progress %/cancel in the panel ☐
 - ☐ **Site permissions** — camera/mic/location/notifications prompts
 - ◐ Ad blocking — curated WKContentRuleList + toggle; ☐ list management,
   per-site control, counts/diagnostics
-- ☐ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/…)
+- ✅ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/⌘L/⌘+/⌘−/⌘0/…)
 - ☐ Certificate inspection UI
 - ⊘ Chromium DNR / webRequest interception parity
 

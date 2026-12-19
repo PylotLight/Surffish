@@ -34,6 +34,16 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
     expect(app.value(input)).toBe(url);
   }
 
+  // Suggestions: the open tab matches "example"; ArrowDown moves the
+  // highlight onto it and submit opens that suggestion.
+  await app.clear(input);
+  await app.type(input, "example");
+  expect(app.shows("id:omnibox-suggestions")).toBe(true);
+  await app.keyboard.press("ArrowDown");
+  await app.submit(input);
+  expect(app.shows("id:omnibox-suggestions")).toBe(false);
+  expect(app.value(input)).toBe("https://example.com/redirect");
+
   await app.keyboard.press("mod+f");
   expect(app.shows("id:find-bar")).toBe(true);
   await app.type("id:find-input", "example");
