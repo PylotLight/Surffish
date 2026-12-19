@@ -329,6 +329,29 @@ define_class!(
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
         }
 
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            error: &NSError,
+        ) {
+            // SAFETY: the web view is alive for the call.
+            unsafe {
+                self.ivars().emit(
+                    "failed",
+                    json!({
+                        "url": web_view
+                            .URL()
+                            .and_then(|url| url.absoluteString())
+                            .map(|url| url.to_string())
+                            .unwrap_or_default(),
+                        "message": error.localizedDescription().to_string(),
+                    }),
+                );
+            }
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
             extensions::tab_navigated(web_view);

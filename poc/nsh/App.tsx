@@ -54,10 +54,11 @@ const TabWeb = nativeComponent<
       state: "downloading" | "done" | "failed";
       path: string;
     };
+    failed: { url: string; message: string };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
-  events: ["navigation", "openTab", "find", "download"],
+  events: ["navigation", "openTab", "find", "download", "failed"],
 });
 
 const HOME = "https://example.com";
@@ -164,6 +165,7 @@ const bookmarks = signal<Bookmark[]>([]);
 const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
+const failedLoads = signal<Record<number, string>>({});
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1204,6 +1206,24 @@ function App() {
     if (!item.path) return;
     command("openPath", { path: item.path });
   };
+  const failTab = (id: number, message: string) => {
+    failedLoads.update((current) => ({ ...current, [id]: message }));
+  };
+  const clearFailed = (id: number) => {
+    failedLoads.update((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+  const retryTab = (id: number, url?: string) => {
+    const tab = tabs().find((entry) => entry.id === id);
+    const target = url ?? tab?.url ?? HOME;
+    clearFailed(id);
+    updateTab(id, { url: target, page: "web" });
+    tabRefs.get(id)?.command("load", { url: target });
+  };
 
   const loadBramble = async () => {
     if (brambleState() === "loaded") {
@@ -1764,33 +1784,89 @@ function App() {
                     />
                   </View>
                 ) : (
-                  <TabWeb
-                    ref={(node) => {
-                      tabRefs.set(tab().id, node);
-                    }}
-                    testID={`page-${tab().id}`}
-                    initial={tab().initial}
-                    active={tab().id === activeId()}
-                    onOpenTab={(event) =>
-                      addTab(event.url, false, event.request)
-                    }
-                    onFind={(result) => {
-                      if (tab().id === activeId()) findResult.set(result);
-                    }}
-                    onDownload={(item) => recordDownload(item)}
-                    onNavigation={(navigation) => {
-                      const previous = tab().url;
-                      updateTab(tab().id, navigation);
-                      if (navigation.url !== previous)
-                        applyZoom(navigation.url);
-                      if (tab().id === activeId())
-                        recordHistory(navigation.url, navigation.title);
-                    }}
+                  <View
                     style={{
                       flex: 1,
+                      minWidth: 0,
+                      position: "relative",
                       display: tab().id === activeId() ? "flex" : "none",
                     }}
-                  />
+                  >
+                    <TabWeb
+                      ref={(node) => {
+                        tabRefs.set(tab().id, node);
+                      }}
+                      testID={`page-${tab().id}`}
+                      initial={tab().initial}
+                      active={tab().id === activeId()}
+                      onOpenTab={(event) =>
+                        addTab(event.url, false, event.request)
+                      }
+                      onFind={(result) => {
+                        if (tab().id === activeId()) findResult.set(result);
+                      }}
+                      onDownload={(item) => recordDownload(item)}
+                      onFailed={(event) => failTab(tab().id, event.message)}
+                      onNavigation={(navigation) => {
+                        const previous = tab().url;
+                        updateTab(tab().id, navigation);
+                        if (navigation.loading) clearFailed(tab().id);
+                        if (navigation.url !== previous)
+                          applyZoom(navigation.url);
+                        if (tab().id === activeId())
+                          recordHistory(navigation.url, navigation.title);
+                      }}
+                      style={{ flex: 1 }}
+                    />
+                    {failedLoads()[tab().id] ? (
+                      <View
+                        testID={`recovery-${tab().id}`}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: 10,
+                          padding: 24,
+                          backgroundColor: pal().card,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 16,
+                            fontWeight: "700",
+                            color: pal().ink,
+                          }}
+                        >
+                          Couldn't open this page
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            color: pal().muted,
+                            textAlign: "center",
+                          }}
+                        >
+                          {failedLoads()[tab().id]}
+                        </Text>
+                        <View style={{ flexDirection: "row", gap: 8 }}>
+                          <FrameButton
+                            glyph="⟳"
+                            label="Retry"
+                            onPress={() => retryTab(tab().id)}
+                          />
+                          <FrameButton
+                            glyph="⌂"
+                            label="Go home"
+                            onPress={() => retryTab(tab().id, HOME)}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
                 )
               }
             </Each>

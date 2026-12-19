@@ -80,6 +80,15 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.shows("id:horizontal-tabs")).toBe(true);
   expect(app.shows("id:page-1")).toBe(true);
   expect(app.shows("id:page-2")).toBe(false);
+
+  // A failed load shows the recovery page; Retry clears it and reloads.
+  await app.nativeEvent("id:page-1", "failed", {
+    url: "https://example.com/read",
+    message: "The network connection was lost.",
+  });
+  expect(app.shows("id:recovery-1")).toBe(true);
+  await app.press("label:Retry");
+  expect(app.shows("id:recovery-1")).toBe(false);
 });
 
 test("settings open and the SSH proxy validates its port", async () => {
