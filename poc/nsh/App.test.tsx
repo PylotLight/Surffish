@@ -359,3 +359,41 @@ test("bookmark folders group the shelf's bookmarks", async () => {
   const after = app.texts();
   expect(after.indexOf("Folder 1")).toBeLessThan(after.indexOf("Org"));
 });
+
+test("history groups by host in the shelf", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // Visit two pages on example.org, then one on example.com.
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/a",
+    title: "A",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/b",
+    title: "B",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/c",
+    title: "C",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment history");
+  const texts = app.texts();
+  // Both hosts render as group headers (a flat list would show only titles).
+  expect(texts).toContain("example.com");
+  expect(texts).toContain("example.org");
+  // The most recent host comes first.
+  expect(texts.indexOf("example.com")).toBeLessThan(
+    texts.indexOf("example.org"),
+  );
+});

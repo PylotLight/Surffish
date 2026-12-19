@@ -92,7 +92,8 @@ A settings surface with section navigation and search (Electron has
   (⌘⇧B / Settings→General; chips open on press, right-click opens a
   popup) + shelf folders (create a folder, move bookmarks in/out via the
   row's context menu); bookmark bar folders ☐
-- ◐ **History** — record visits + shelf panel with search/clear; per-host ☐
+- ✅ **History** — record visits + shelf panel with search/clear and a
+  per-host grouping (hosts ordered by their most recent visit)
 - ✅ **Reading list** — add/read/remove + shelf panel
 - ◐ **Downloads** — WebKit download delegate, shelf panel, reveal in
   Finder; progress %/cancel in the panel ☐

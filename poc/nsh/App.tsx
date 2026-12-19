@@ -1978,6 +1978,31 @@ function App() {
     );
   };
 
+  const hostOf = (url: string): string => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  };
+  // History grouped by host, hosts ordered by their most recent visit —
+  // the shelf's "per-host" view.
+  const historyByHost = (): { host: string; entries: HistoryEntry[] }[] => {
+    const order: string[] = [];
+    const map = new Map<string, HistoryEntry[]>();
+    for (const entry of filteredHistory()) {
+      const host = hostOf(entry.url);
+      const bucket = map.get(host);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        map.set(host, [entry]);
+        order.push(host);
+      }
+    }
+    return order.map((host) => ({ host, entries: map.get(host) ?? [] }));
+  };
+
   const navigateTo = (url: string) => {
     const tab = activeTab();
     if (!tab) return;
@@ -3920,27 +3945,42 @@ function App() {
                       fontSize: 12,
                     }}
                   />
-                  <Each
-                    of={filteredHistory()}
-                    key={(entry) => `${entry.at}${entry.url}`}
-                  >
-                    {(entry) => (
-                      <View
-                        role="button"
-                        accessibilityLabel={`Open ${entry().title}`}
-                        onPress={() => navigateTo(entry().url)}
-                        hoverStyle={{ backgroundColor: pal().rowHover }}
-                        style={{ paddingVertical: 4 }}
-                      >
+                  <Each of={historyByHost()} key={(group) => group.host}>
+                    {(group) => (
+                      <View style={{ gap: 2 }}>
                         <Text
                           style={{
-                            numberOfLines: 1,
-                            fontSize: 12,
-                            color: pal().ink,
+                            fontSize: 11,
+                            fontWeight: "700",
+                            color: pal().muted,
                           }}
                         >
-                          {entry().title || entry().url}
+                          {group().host}
                         </Text>
+                        <Each
+                          of={group().entries}
+                          key={(entry) => `${entry.at}${entry.url}`}
+                        >
+                          {(entry) => (
+                            <View
+                              role="button"
+                              accessibilityLabel={`Open ${entry().title}`}
+                              onPress={() => navigateTo(entry().url)}
+                              hoverStyle={{ backgroundColor: pal().rowHover }}
+                              style={{ paddingVertical: 4 }}
+                            >
+                              <Text
+                                style={{
+                                  numberOfLines: 1,
+                                  fontSize: 12,
+                                  color: pal().ink,
+                                }}
+                              >
+                                {entry().title || entry().url}
+                              </Text>
+                            </View>
+                          )}
+                        </Each>
                       </View>
                     )}
                   </Each>
