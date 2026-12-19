@@ -142,7 +142,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ Screenshots (toolbar button / palette / View menu: WKWebView
   snapshot at 2× width → PNG in ~/Downloads, listed in the downloads
   panel with reveal-in-Finder)
-- ☐ Cast (media receiver / per-tab volume)
+- ◐ Cast (media receiver / per-tab volume) — the per-tab mute is in:
+  the palette's Mute this tab action mutes the active page's video and
+  audio elements; a navigation resets it. The device picker ☐
 - ◐ Feeds + page watchers — watchers are in (a palette action watches
   the active page; a tiny native digest — text length + title — rides
   the media tick, and a changed page raises a system notification; the

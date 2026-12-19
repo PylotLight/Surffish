@@ -545,6 +545,16 @@ test("a watched page notifies when it changes", async () => {
   expect(app.texts()).toContain("Stop watching this page");
 });
 
+test("a tab mutes its media", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "mute this tab");
+  await app.submit("id:palette-input");
+  await app.keyboard.press("mod+k");
+  expect(app.texts()).toContain("Unmute this tab");
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

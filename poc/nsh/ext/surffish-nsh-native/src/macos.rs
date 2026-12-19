@@ -1045,6 +1045,17 @@ impl NativeComponent for TabWebView {
                     self.context
                         .emit("defaultBrowser", json!({ "isDefault": is_default_browser() }));
                 }
+                "setMuted" => {
+                    // The Cast half: mute the tab's media elements.
+                    if let Some(muted) = args.get("muted").and_then(JsonValue::as_bool) {
+                        let flag = if muted { "true" } else { "false" };
+                        let script = NSString::from_str(&format!(
+                            "document.querySelectorAll(\"video, audio\").forEach((el) => {{ el.muted = {flag}; }});"
+                        ));
+                        page.web_view
+                            .evaluateJavaScript_completionHandler(&script, None);
+                    }
+                }
                 "pageDigest" => {
                     // The watcher's tiny digest of the page: its text
                     // length plus its title.

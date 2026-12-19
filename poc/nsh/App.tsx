@@ -428,6 +428,10 @@ const exportedLibrary = signal<string | null>(null);
 
 // Page watchers: watched url → its last digest (null: not recorded yet).
 const watchers = signal<Record<string, string | null>>({});
+
+// Per-tab mute (the Cast half): the recorded state of the active page's
+// media; a navigation resets it (the new page's media starts unmuted).
+const mutedTabs = signal<Record<number, boolean>>({});
 const isWatching = (url: string | undefined): boolean =>
   url !== undefined && watchers()[url] !== undefined;
 const toggleWatch = (url: string) => {
@@ -3227,6 +3231,12 @@ function App() {
     const url = translationUrl(tab.url);
     if (url) navigateTo(url);
   };
+  const toggleMute = () => {
+    const id = activeId();
+    const next = !mutedTabs()[id];
+    mutedTabs.update((current) => ({ ...current, [id]: next }));
+    tabRefs.get(id)?.command("setMuted", { muted: next });
+  };
   const promoteGlance = () => {
     const target = glanceTarget();
     if (!target) return;
@@ -3490,6 +3500,11 @@ function App() {
         const url = activeTab()?.url;
         if (url) toggleWatch(url);
       },
+    },
+    {
+      label: mutedTabs()[activeId()] ? "Unmute this tab" : "Mute this tab",
+      keywords: "mute unmute volume sound media cast",
+      run: () => toggleMute(),
     },
     {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
@@ -5367,6 +5382,10 @@ function App() {
                             clearFailed(tab().id);
                             clearReader(tab().id);
                             clearPermissions(tab().id);
+                            mutedTabs.update((current) => ({
+                              ...current,
+                              [tab().id]: false,
+                            }));
                           } else {
                             tabRefs.get(tab().id)?.command("certificate");
                           }
