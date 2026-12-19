@@ -22,7 +22,13 @@ import {
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Input, Switch, Tooltip } from "nsh/base";
-import { Application, Menu, Window, type MenuItem } from "nsh/desktop";
+import {
+  Application,
+  Menu,
+  Window,
+  type MenuItem,
+  type WindowRef,
+} from "nsh/desktop";
 import { checkForUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
 import { SshProxy, WebExtensions } from "surffish-nsh-native";
 import adblockRules from "./ext/surffish-nsh-native/adblock.json";
@@ -62,6 +68,8 @@ interface Tab extends Navigation {
   lastActiveAt: number;
   /** The space this tab belongs to. */
   spaceId: number;
+  /** Popped out to a mini window: hidden from the strip until it returns. */
+  mini: boolean;
 }
 
 // The tab-group palette: a colour per group, named for the context menu.
@@ -975,6 +983,7 @@ function TabStrip(props: {
   onDropTab: (draggedId: number, targetId: number) => void;
   onGroupColor: (tabId: number, color: string | null) => void;
   onSplitWith: (tabId: number) => void;
+  onPopOut: (tabId: number) => void;
 }) {
   const horizontal = () => props.orientation === "horizontal";
   // Pinned tabs cluster at the start; within each group the insertion
@@ -997,6 +1006,7 @@ function TabStrip(props: {
               onDropTab={(draggedId) => props.onDropTab(draggedId, tab().id)}
               onGroupColor={(color) => props.onGroupColor(tab().id, color)}
               onSplitWith={() => props.onSplitWith(tab().id)}
+              onPopOut={() => props.onPopOut(tab().id)}
             />
           )}
         </Each>
@@ -1014,6 +1024,7 @@ function TabRow(props: {
   onDropTab: (draggedId: number) => void;
   onGroupColor: (color: string | null) => void;
   onSplitWith: () => void;
+  onPopOut: () => void;
 }) {
   const title = () =>
     props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
@@ -1040,6 +1051,10 @@ function TabRow(props: {
             {
               label: "Split with this tab",
               onSelect: () => props.onSplitWith(),
+            },
+            {
+              label: "Pop Out to Mini Window",
+              onSelect: () => props.onPopOut(),
             },
           ],
           event.pagePosition,
@@ -2623,6 +2638,7 @@ function App() {
     sleeping: false,
     lastActiveAt: Date.now(),
     spaceId: activeSpaceId(),
+    mini: false,
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -2854,9 +2870,9 @@ function App() {
     updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
     cancelAddress();
   };
-  // The strips show the active space's tabs.
+  // The strips show the active space's tabs (minus popped-out ones).
   const visibleTabs = (): Tab[] =>
-    tabs().filter((tab) => tab.spaceId === activeSpaceId());
+    tabs().filter((tab) => tab.spaceId === activeSpaceId() && !tab.mini);
   const switchSpace = (id: number) => {
     if (!spaces().some((space) => space.id === id)) return;
     activeSpaceId.set(id);
@@ -2875,6 +2891,141 @@ function App() {
     spaces.update((current) => [...current, space]);
     persist("surffish.spaces", spaces());
     switchSpace(space.id);
+  };
+  // Mini windows: a tab pops out of the strip into a small window of its
+  // own. It keeps its place in the tab list, flagged `mini`, until the
+  // window closes and hands it back. The page area mounts every tab but
+  // the popped-out ones (the mini window mounts its own).
+  const pageTabs = (): Tab[] => tabs().filter((tab) => !tab.mini);
+  const miniWindowRefs = new Map<number, WindowRef>();
+  const miniWindowBody = (id: number): JSX.Element => {
+    const tab = () => tabs().find((entry) => entry.id === id);
+    return (
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "column",
+          backgroundColor: pal().frame,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            backgroundColor: pal().card,
+          }}
+        >
+          <Text
+            style={{
+              flex: 1,
+              numberOfLines: 1,
+              fontSize: 12,
+              color: pal().ink,
+            }}
+          >
+            {tab()?.title || tab()?.url || "Mini window"}
+          </Text>
+          <FrameButton
+            compact
+            glyph="⏎"
+            testID="mini-return"
+            label="Return to browser"
+            onPress={() => miniWindowRefs.get(id)?.close()}
+          />
+          <FrameButton
+            compact
+            glyph="×"
+            testID="mini-close"
+            label="Close this tab"
+            onPress={() => {
+              closeTab(id);
+              miniWindowRefs.get(id)?.close();
+            }}
+          />
+        </View>
+        {tab()?.page === "newtab" ? (
+          <View style={{ flex: 1, position: "relative" }}>
+            <NewTabView
+              bookmarks={bookmarks()}
+              recent={history()}
+              onOpen={(url) => openInTab(id, url)}
+              onSearch={(text) => {
+                const url = addressTarget(text);
+                if (url) openInTab(id, url);
+              }}
+            />
+          </View>
+        ) : (
+          <View style={{ flex: 1, position: "relative" }}>
+            <TabWeb
+              testID={`mini-page-${id}`}
+              initial={tab()?.initial ?? { url: "" }}
+              active={true}
+              style={{ flex: 1, width: "100%", height: "100%" }}
+              onNavigation={(navigation) => updateTab(id, navigation)}
+              onOpenTab={(event) => addTab(event.url, false, event.request)}
+              onDownload={(item) => recordDownload(item)}
+              onDownloadProgress={(event) =>
+                recordDownloadProgress(event.id, event.progress)
+              }
+              onFailed={(event) => failTab(id, event.message)}
+              onAudio={(event) => updateTab(id, { audio: event.playing })}
+              onProgress={(event) =>
+                updateTab(id, { progress: event.progress })
+              }
+              onPermission={(event) => queuePermission(id, event)}
+              onHistory={(event) =>
+                backForward.update((current) => ({
+                  ...current,
+                  [id]: event,
+                }))
+              }
+              onPageDigest={(event) =>
+                recordDigest(tab()?.url ?? "", event.digest)
+              }
+            />
+          </View>
+        )}
+      </View>
+    );
+  };
+  const openMiniWindow = (id: number) => {
+    const windowId = `mini-${id}`;
+    const existing = Window.get(windowId);
+    if (existing) {
+      existing.focus();
+      return;
+    }
+    const win = Window.open(() => miniWindowBody(id), {
+      id: windowId,
+      title: tabs().find((entry) => entry.id === id)?.title || "Mini window",
+      defaultSize: { width: 460, height: 620 },
+      defaultPosition: "center",
+      restoreBounds: true,
+    });
+    miniWindowRefs.set(id, win);
+    win.on("close", () => {
+      miniWindowRefs.delete(id);
+      // The tab whose window closed returns to the strip.
+      if (tabs().some((entry) => entry.id === id && entry.mini)) {
+        updateTab(id, { mini: false, sleeping: false });
+        selectTab(id);
+      }
+    });
+  };
+  const popOutTab = (id: number) => {
+    const tab = tabs().find((entry) => entry.id === id);
+    if (!tab || tab.mini) return;
+    updateTab(id, { mini: true, sleeping: false });
+    if (splitWith() === id) splitWith.set(null);
+    if (activeId() === id) {
+      const rest = visibleTabs();
+      if (rest.length > 0) selectTab(rest[rest.length - 1].id);
+    }
+    openMiniWindow(id);
   };
   const addTab = (
     url = HOME,
@@ -3507,6 +3658,11 @@ function App() {
       run: () => toggleMute(),
     },
     {
+      label: "Pop Out to Mini Window",
+      keywords: "mini window pop out detach floating",
+      run: () => popOutTab(activeId()),
+    },
+    {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
       keywords: "bookmark bar favourites",
       run: () => setBookmarkBarEnabled(!bookmarkBar()),
@@ -3795,6 +3951,10 @@ function App() {
           onSelect: () => toggleSplitView(),
         },
         {
+          label: "Pop Out to Mini Window",
+          onSelect: () => popOutTab(activeId()),
+        },
+        {
           label: "Read Aloud",
           onSelect: () =>
             command(speechTabs()[activeId()] ? "stopSpeak" : "speak"),
@@ -3841,7 +4001,17 @@ function App() {
     },
     {
       label: "Window",
-      submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }],
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        { role: "close" },
+        ...tabs()
+          .filter((tab) => tab.mini)
+          .map((tab) => ({
+            label: `Mini Window: ${tab.title || tab.url || "Untitled"}`,
+            onSelect: () => miniWindowRefs.get(tab.id)?.focus(),
+          })),
+      ],
     },
   ];
 
@@ -3908,6 +4078,7 @@ function App() {
           sleeping: false,
           lastActiveAt: Date.now(),
           spaceId: activeSpaceId(),
+          mini: false,
         }));
         if (restored.length > 0) {
           tabs.set(restored);
@@ -4766,7 +4937,9 @@ function App() {
                       accessibilityLabel={`Tab ${tab().title || tab().url || "New tab"}`}
                       onPress={() => {
                         overviewOpen.set(false);
-                        selectTab(tab().id);
+                        // A popped-out tab comes back from its window.
+                        if (tab().mini) miniWindowRefs.get(tab().id)?.close();
+                        else selectTab(tab().id);
                       }}
                       hoverStyle={{ backgroundColor: pal().rowHover }}
                       style={{
@@ -4867,6 +5040,7 @@ function App() {
             onDropTab={moveTab}
             onGroupColor={setTabGroupColor}
             onSplitWith={splitWithTab}
+            onPopOut={popOutTab}
           />
           <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
         </View>
@@ -5054,6 +5228,7 @@ function App() {
                   onDropTab={moveTab}
                   onGroupColor={setTabGroupColor}
                   onSplitWith={splitWithTab}
+                  onPopOut={popOutTab}
                 />
                 {railArchiveOpen() ? (
                   <Scroll style={{ height: 150 }}>
@@ -5245,7 +5420,7 @@ function App() {
               }}
             >
               <Each
-                of={tabs()}
+                of={pageTabs()}
                 key={(tab) =>
                   `${tab.id}:${tab.page}:${tab.sleeping ? "slept" : "live"}`
                 }

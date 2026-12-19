@@ -161,8 +161,12 @@ A settings surface with section navigation and search (Electron has
   new-window link request opens in a floating sheet over the page
   instead of a new tab: the backdrop or Esc closes it, its button
   promotes the sheet's page to a real tab; Settings → General toggles it
-- ◐ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
-  the overview shows an ARCHIVED section to restore it; mini windows ☐
+- ✅ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
+  the overview shows an ARCHIVED section to restore it
+- ✅ Mini windows — a tab pops out (tab right-click, View menu or the
+  palette) into its own small window: its page, a Return to browser and a
+  close; the window's close hands the tab back to the strip, the overview
+  selects a popped-out tab by bringing it back
 - ✅ Command palette (⌘K): filters every command and runs it
 - ☐ Network tools / inspector / overrides / mocks — ⊘ native alternative
 - ☐ Task manager / per-tab CPU+memory — ⊘ native alternative

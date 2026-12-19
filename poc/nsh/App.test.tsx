@@ -841,3 +841,30 @@ test("the shelf's AI echoes a prompt", async () => {
   expect(texts).toContain("hello");
   expect(texts.some((text) => text.includes('You said "hello"'))).toBe(true);
 });
+
+test("a tab pops out to a mini window and returns", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Pop the tab out from the palette.
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "pop out");
+  await app.submit("id:palette-input");
+  // The strip loses it; a mini window of its own shows it.
+  expect(app.shows("label:Org")).toBe(false);
+  expect(app.windowIds()).toContain("mini-1");
+  expect(app.shows("id:mini-return")).toBe(true);
+  expect(app.texts()).toContain("Org");
+
+  // Returning hands it back to the strip.
+  await app.press("id:mini-return");
+  expect(app.shows("label:Org")).toBe(true);
+  expect(app.windowIds()).not.toContain("mini-1");
+});
