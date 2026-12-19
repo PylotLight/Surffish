@@ -807,6 +807,14 @@ test("the rail footer reaches the archive, settings and quit", async () => {
   await app.press("label:Restore Org");
   expect(app.shows("label:Org")).toBe(true);
 
+  // The footer's space switcher lists the spaces.
+  await app.press("id:rail-space");
+  const spaceLabels = app.menu()?.map((entry) => entry.label) ?? [];
+  expect(spaceLabels).toContain("Space 1 ✓");
+  expect(spaceLabels).toContain("New space");
+  await app.chooseMenuItem("New space");
+  expect(app.shows("label:Org")).toBe(false);
+
   // Settings replaces the page area; the rail steps aside.
   await app.press("id:rail-settings");
   expect(app.shows("id:settings")).toBe(true);

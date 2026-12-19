@@ -147,11 +147,11 @@ A settings surface with section navigation and search (Electron has
   the active page; a tiny native digest — text length + title — rides
   the media tick, and a changed page raises a system notification; the
   watched set persists); the feeds reader ☐
-- ◐ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
+- ✅ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
   marker in the strip, persisted in the session; Spaces are in (separate
   tab sets: the palette's New space / Go to Space N, ⌘1…⌘9, the strips
-  showing the active space's tabs, spaces persisted); the switcher UI at
-  the sidebar's bottom ☐
+  showing the active space's tabs, a space switcher in the rail panel's
+  footer, spaces persisted)
 - ✅ Split view — a toolbar/menu/palette toggle shows the active tab
   beside a partner tab (right-click a tab → "Split with this tab"
   re-partners); the page area lays the two panes side by side

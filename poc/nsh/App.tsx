@@ -5090,6 +5090,44 @@ function App() {
                 ) : null}
                 <View style={{ height: 1, backgroundColor: pal().hairline }} />
                 <View style={{ flexDirection: "row", gap: 4 }}>
+                  <View
+                    role="button"
+                    testID="rail-space"
+                    accessibilityLabel={`Space ${activeSpaceName()}`}
+                    onPress={() =>
+                      void Menu.popup([
+                        ...spaces().map((space) => ({
+                          label:
+                            space.id === activeSpaceId()
+                              ? `${space.name} ✓`
+                              : space.name,
+                          onSelect: () => switchSpace(space.id),
+                        })),
+                        { label: "New space", onSelect: () => newSpace() },
+                      ])
+                    }
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 6,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, color: pal().accent }}>◫</Text>
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 11,
+                        color: pal().ink,
+                      }}
+                    >
+                      {activeSpaceName()}
+                    </Text>
+                  </View>
                   <FrameButton
                     compact
                     glyph="🗃"
