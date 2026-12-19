@@ -44,9 +44,9 @@ clean pop-out motion.
 A settings surface with section navigation and search (Electron has
 `SettingsSearch` over every control).
 
-- ◐ **Settings shell** — page-area view with section headers (General /
-  Appearance / Privacy / Extensions / Connection / About) + a search box
-  that filters every row; no section nav
+- ✅ **Settings shell** — page-area view with section headers (General /
+  Appearance / Privacy / Extensions / Connection / About), a search box
+  that filters every row, and section-nav chips that reveal each section
 - ◐ **General** — search engine picker; new-tab page, homepage, startup
   behaviour, default browser missing
 - ◐ **Appearance** — app theme (dark/light); new-tab theme, clock 12/24h +
@@ -70,9 +70,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Tab overview** (⌘⇧A / palette / View menu: a grid of every tab —
   title, URL, private/pinned marks — with a search box that jumps to the
   first match)
-- ◐ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
-- ☐ **Omnibox suggestions** across tabs/history/bookmarks + keyword
-  search indicators + keyboard flow
+- ✅ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
+- ✅ **Omnibox suggestions** across tabs/history/bookmarks/search with a
+  kind glyph and keyboard flow (arrows pick, Return opens)
 - ✅ Back / forward / reload / stop; loading state
 - ◐ Load **progress bar** (indeterminate accent bar while loading)
 - ✅ Navigation **history menus** on back/forward (right-click a nav
@@ -121,7 +121,7 @@ A settings surface with section navigation and search (Electron has
 - ☐ Split view (two panes per tab)
 - ☐ Glance (floating preview sheet)
 - ☐ Mini windows; tab archive
-- ☐ Command palette (⌘K)
+- ✅ Command palette (⌘K): filters every command and runs it
 - ☐ Network tools / inspector / overrides / mocks — ⊘ native alternative
 - ☐ Task manager / per-tab CPU+memory — ⊘ native alternative
 - ☐ Memory saver / tab sleep / preconnect / prerender / wake snapshots

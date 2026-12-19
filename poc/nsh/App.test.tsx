@@ -240,6 +240,14 @@ test("settings open and the SSH proxy validates its port", async () => {
   expect(app.texts()).toContain("History retention");
   await app.press("label:Retention 30d");
   await app.press("label:Clear history now");
+
+  // Section nav: a chip reveals its section (About, at the bottom, scrolls
+  // up to the top of the pane).
+  const beforeY = app.layout("id:section-about")?.y ?? 0;
+  await app.press("label:Section About");
+  await app.wait(350);
+  const afterY = app.layout("id:section-about")?.y ?? 0;
+  expect(afterY).toBeLessThan(beforeY);
 });
 
 test("the star bookmarks the active tab and the theme toggles", async () => {

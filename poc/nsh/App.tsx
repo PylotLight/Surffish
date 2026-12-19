@@ -15,6 +15,7 @@ import {
   View,
   type InputRef,
   type NativeComponentRef,
+  type ViewRef,
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Input, Switch, Tooltip } from "nsh/base";
@@ -808,6 +809,16 @@ function SettingRow(props: {
   );
 }
 
+// The settings sections in display order; the nav chips reveal each one.
+const SETTINGS_SECTIONS: { id: string; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "appearance", label: "Appearance" },
+  { id: "extensions", label: "Extensions" },
+  { id: "privacy", label: "Privacy" },
+  { id: "connection", label: "Connection" },
+  { id: "about", label: "About" },
+];
+
 function SettingsPanel(props: {
   onClose: () => void;
   reloadTabs: () => void;
@@ -837,6 +848,11 @@ function SettingsPanel(props: {
         needle.includes(keyword.toLowerCase()),
     );
   };
+
+  // Section navigation: each header holds a ref; a nav chip reveals it,
+  // scrolling the settings pane to that section.
+  const sectionRefs: Record<string, ViewRef | undefined> = {};
+  const jumpToSection = (id: string) => sectionRefs[id]?.reveal();
 
   effect(() =>
     SshProxy.onStatus((next) => {
@@ -882,6 +898,28 @@ function SettingsPanel(props: {
           fontSize: 12,
         }}
       />
+      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+        <Each of={SETTINGS_SECTIONS} key={(section) => section.id}>
+          {(section) => (
+            <View
+              role="button"
+              accessibilityLabel={`Section ${section().label}`}
+              onPress={() => jumpToSection(section().id)}
+              hoverStyle={{ backgroundColor: pal().rowHover }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                backgroundColor: pal().field,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {section().label}
+              </Text>
+            </View>
+          )}
+        </Each>
+      </View>
       <Scroll style={{ flex: 1 }}>
         <View style={{ gap: 6, maxWidth: 640 }}>
           {shows(
@@ -892,11 +930,18 @@ function SettingsPanel(props: {
             "bookmark bar",
             "bar",
           ) ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.general = node;
+              }}
+              testID="section-general"
             >
-              GENERAL
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                GENERAL
+              </Text>
+            </View>
           ) : null}
           {shows("search engine", "engine", "omnibox", "default") ? (
             <SettingRow label="Search engine">
@@ -960,11 +1005,18 @@ function SettingsPanel(props: {
           ) : null}
 
           {shows("theme", "dark", "light", "tint", "appearance") ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.appearance = node;
+              }}
+              testID="section-appearance"
             >
-              APPEARANCE
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                APPEARANCE
+              </Text>
+            </View>
           ) : null}
           {shows("theme", "dark", "light", "tint", "appearance") ? (
             <SettingRow
@@ -1001,11 +1053,18 @@ function SettingsPanel(props: {
           ) : null}
 
           {shows("bramble", "extension", "ads", "ad block", "blocking") ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.extensions = node;
+              }}
+              testID="section-extensions"
             >
-              EXTENSIONS
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                EXTENSIONS
+              </Text>
+            </View>
           ) : null}
           {shows("bramble", "extension") ? (
             <SettingRow label="Bramble" hint={props.extensionStatus()}>
@@ -1068,11 +1127,18 @@ function SettingsPanel(props: {
             "cookies",
             "clear",
           ) ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.privacy = node;
+              }}
+              testID="section-privacy"
             >
-              PRIVACY
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                PRIVACY
+              </Text>
+            </View>
           ) : null}
           {shows("history", "retention", "never", "30d", "90d", "1y") ? (
             <SettingRow
@@ -1142,11 +1208,18 @@ function SettingsPanel(props: {
             "network",
             "port",
           ) ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.connection = node;
+              }}
+              testID="section-connection"
             >
-              CONNECTION
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                CONNECTION
+              </Text>
+            </View>
           ) : null}
           {shows(
             "ssh",
@@ -1254,11 +1327,18 @@ function SettingsPanel(props: {
           ) : null}
 
           {shows("about", "version", "poc") ? (
-            <Text
-              style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+            <View
+              ref={(node) => {
+                sectionRefs.about = node;
+              }}
+              testID="section-about"
             >
-              ABOUT
-            </Text>
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                ABOUT
+              </Text>
+            </View>
           ) : null}
           {shows("about", "version", "poc") ? (
             <Text style={{ fontSize: 12, color: pal().muted }}>
