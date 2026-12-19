@@ -34,9 +34,9 @@ use nsh_platform_macos::{
     },
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKDownload, WKDownloadDelegate, WKFrameInfo,
-    WKMediaCaptureType, WKMediaPlaybackState, WKNavigation, WKNavigationAction,
-    WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
+    WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKDownload,
+    WKDownloadDelegate, WKFrameInfo, WKMediaCaptureType, WKMediaPlaybackState, WKNavigation,
+    WKNavigationAction, WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate,
     WKUserContentController, WKWebExtension, WKWebExtensionContext,
     WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
@@ -221,6 +221,34 @@ fn navigation_json(web_view: &WKWebView, loading: bool, title: Option<&str>) -> 
     }
 }
 
+/// The back/forward lists for the navigation-history menus.
+fn history_json(web_view: &WKWebView) -> JsonValue {
+    // SAFETY: the web view is alive for the call.
+    unsafe {
+        let list = |items: &NSArray<WKBackForwardListItem>| -> Vec<JsonValue> {
+            let count = items.count();
+            (0..count)
+                .map(|index| {
+                    let item = items.objectAtIndex(index);
+                    json!({
+                        "url": item
+                            .URL()
+                            .absoluteString()
+                            .map(|url| url.to_string())
+                            .unwrap_or_default(),
+                        "title": item.title().map(|title| title.to_string()).unwrap_or_default(),
+                    })
+                })
+                .collect()
+        };
+        let back_forward = web_view.backForwardList();
+        json!({
+            "back": list(&back_forward.backList()),
+            "forward": list(&back_forward.forwardList()),
+        })
+    }
+}
+
 /// Reads a JavaScript string result out of an evaluate completion handler.
 fn js_string(result: *mut AnyObject) -> String {
     if result.is_null() {
@@ -357,6 +385,7 @@ define_class!(
             extensions::tab_navigated(web_view);
             self.ivars()
                 .emit("navigation", navigation_json(web_view, true, None));
+            self.ivars().emit("history", history_json(web_view));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -955,6 +984,23 @@ impl NativeComponent for TabWebView {
                         // The web view outlives the call.
                         page.web_view
                             .evaluateJavaScript_completionHandler(&js, None);
+                    }
+                }
+                "goBackForward" => {
+                    if let (Some(which), Some(index)) = (
+                        args.get("list").and_then(JsonValue::as_str),
+                        args.get("index").and_then(JsonValue::as_u64),
+                    ) {
+                        let back_forward = page.web_view.backForwardList();
+                        let items = if which == "back" {
+                            back_forward.backList()
+                        } else {
+                            back_forward.forwardList()
+                        };
+                        if index < items.count() as u64 {
+                            let item = items.objectAtIndex(index as usize);
+                            page.web_view.goToBackForwardListItem(&item);
+                        }
                     }
                 }
                 "permissionDecision" => {

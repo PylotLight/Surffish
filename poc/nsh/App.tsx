@@ -29,6 +29,11 @@ interface Navigation {
   canGoForward: boolean;
 }
 
+interface NavItem {
+  url: string;
+  title: string;
+}
+
 interface Tab extends Navigation {
   id: number;
   // Creation URL and the optional acknowledgment of a WebKit tab request.
@@ -61,6 +66,7 @@ const TabWeb = nativeComponent<
     failed: { url: string; message: string };
     audio: { playing: boolean };
     permission: { id: number; host: string; kind: string };
+    history: { back: NavItem[]; forward: NavItem[] };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -72,6 +78,7 @@ const TabWeb = nativeComponent<
     "failed",
     "audio",
     "permission",
+    "history",
   ],
 });
 
@@ -183,6 +190,9 @@ const failedLoads = signal<Record<number, string>>({});
 const readerTabs = signal<Record<number, boolean>>({});
 const permissionPrompts = signal<
   Record<number, { id: number; host: string; kind: string }[]>
+>({});
+const backForward = signal<
+  Record<number, { back: NavItem[]; forward: NavItem[] }>
 >({});
 const notes = signal("");
 const settingsOpen = signal(false);
@@ -317,6 +327,7 @@ function FrameButton(props: {
   testID?: string;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
+  onContextMenu?: (event: { pagePosition: { x: number; y: number } }) => void;
 }) {
   return (
     <View
@@ -328,6 +339,7 @@ function FrameButton(props: {
       onPress={props.onPress}
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}
+      onContextMenu={props.onContextMenu}
       disabled={props.disabled}
       hoverStyle={{ backgroundColor: pal().rowHover }}
       focusVisibleStyle={{ backgroundColor: pal().rowHover }}
@@ -1628,6 +1640,21 @@ function App() {
       [tab.id]: queue.slice(1),
     }));
   };
+  const openHistoryMenu = (
+    which: "back" | "forward",
+    event: { pagePosition: { x: number; y: number } },
+  ) => {
+    const state = backForward()[activeId()];
+    const items = state?.[which] ?? [];
+    if (items.length === 0) return;
+    void Menu.popup(
+      items.map((item, index) => ({
+        label: item.title || item.url,
+        onSelect: () => command("goBackForward", { list: which, index }),
+      })),
+      event.pagePosition,
+    );
+  };
 
   const loadBramble = async () => {
     if (brambleState() === "loaded") {
@@ -1874,12 +1901,14 @@ function App() {
           label="Back"
           disabled={!activeTab()?.canGoBack}
           onPress={() => command("back")}
+          onContextMenu={(event) => openHistoryMenu("back", event)}
         />
         <FrameButton
           glyph="›"
           label="Forward"
           disabled={!activeTab()?.canGoForward}
           onPress={() => command("forward")}
+          onContextMenu={(event) => openHistoryMenu("forward", event)}
         />
         <FrameButton
           glyph={activeTab()?.loading ? "×" : "⟳"}
@@ -2411,6 +2440,12 @@ function App() {
                         updateTab(tab().id, { audio: event.playing })
                       }
                       onPermission={(event) => queuePermission(tab().id, event)}
+                      onHistory={(event) =>
+                        backForward.update((current) => ({
+                          ...current,
+                          [tab().id]: event,
+                        }))
+                      }
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);

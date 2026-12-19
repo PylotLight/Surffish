@@ -67,8 +67,10 @@ A settings surface with section navigation and search (Electron has
 - ☐ **Omnibox suggestions** across tabs/history/bookmarks + keyword
   search indicators + keyboard flow
 - ✅ Back / forward / reload / stop; loading state
-- ◐ Load **progress bar** (indeterminate accent bar while loading);
-  navigation **history menus** on back/forward ☐
+- ◐ Load **progress bar** (indeterminate accent bar while loading)
+- ✅ Navigation **history menus** on back/forward (right-click a nav
+  button: the WebKit back/forward list becomes a popup menu; choosing an
+  item jumps to it)
 - ✅ **Navigation recovery** page for failed loads
 - ✅ **Find in page** (match count, next/prev, Escape-to-close)
 - ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)

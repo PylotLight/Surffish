@@ -127,6 +127,18 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Allow");
   expect(app.shows("id:permission-bar")).toBe(false);
 
+  // Right-clicking Back opens the navigation-history menu.
+  await app.nativeEvent("id:page-1", "history", {
+    back: [
+      { url: "https://example.com/a", title: "A" },
+      { url: "https://example.com", title: "" },
+    ],
+    forward: [{ url: "https://example.com/b", title: "B" }],
+  });
+  await app.rightClick("label:Back");
+  expect(app.menu()?.length).toBe(2);
+  await app.chooseMenuItem("A");
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("Reading");
