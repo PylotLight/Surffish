@@ -33,7 +33,7 @@ clean pop-out motion.
 - ✅ Vertical tabs strip (toggle) / horizontal tabs strip
 - ✅ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
   by one toggle (segments: extensions/ai/notes/bookmarks/history/downloads/
-  reading); the AI panel chats through an OpenAI-compatible local server
+  reading/feeds); the AI panel chats through an OpenAI-compatible local server
   (echo stub by default)
 - ✅ **Hover pop-out** for the shelf (grace period on exit)
 - ✅ Toolbar right actions: bookmark star, ad-block shield, theme switch,
@@ -145,10 +145,13 @@ A settings surface with section navigation and search (Electron has
 - ◐ Cast (media receiver / per-tab volume) — the per-tab mute is in:
   the palette's Mute this tab action mutes the active page's video and
   audio elements; a navigation resets it. The device picker ☐
-- ◐ Feeds + page watchers — watchers are in (a palette action watches
+- ✅ Feeds + page watchers — watchers are in (a palette action watches
   the active page; a tiny native digest — text length + title — rides
   the media tick, and a changed page raises a system notification; the
-  watched set persists); the feeds reader ☐
+  watched set persists); the feeds reader is in too: the shelf's feeds
+  segment adds RSS/Atom URLs (fetched with the app's `fetch`, a tiny
+  parser pulls titles, links and dates), lists their items with
+  read state, opens an item in a tab, and the feed list persists
 - ✅ Tab groups — colour-tagged tabs via a tab right-click menu, a colour
   marker in the strip, persisted in the session; Spaces are in (separate
   tab sets: the palette's New space / Go to Space N, ⌘1…⌘9, the strips

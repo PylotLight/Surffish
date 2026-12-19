@@ -146,7 +146,8 @@ type ShelfPanel =
   | "bookmarks"
   | "history"
   | "downloads"
-  | "reading";
+  | "reading"
+  | "feeds";
 const SHELF_SEGMENTS: ShelfPanel[] = [
   "extensions",
   "ai",
@@ -155,6 +156,7 @@ const SHELF_SEGMENTS: ShelfPanel[] = [
   "history",
   "downloads",
   "reading",
+  "feeds",
 ];
 type Theme = "dark" | "light";
 type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave";
@@ -465,6 +467,136 @@ const recordDigest = (url: string, digest: string) => {
   persist("surffish.watchers", watchers());
 };
 
+// Feeds: an RSS/Atom reader in the shelf's feeds segment. The feed list
+// (url + title) persists; items fetch on add and on demand, and opening
+// one marks its link read.
+interface FeedItem {
+  title: string;
+  link: string;
+  summary: string;
+  date: string;
+}
+interface FeedEntry {
+  url: string;
+  title: string;
+  items: FeedItem[];
+  loading?: boolean;
+  error?: string;
+}
+const feeds = signal<FeedEntry[]>([]);
+const readLinks = signal<Record<string, number>>({});
+const feedDraft = signal("");
+
+const decodeFeedEntities = (text: string): string =>
+  text
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+
+const feedTagText = (block: string, tag: string): string => {
+  const match = block.match(
+    new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "i"),
+  );
+  return match ? decodeFeedEntities(match[1].trim()) : "";
+};
+
+/** A tiny RSS/Atom reader: channel/entry titles, item links and dates. */
+const parseFeed = (xml: string): { title: string; items: FeedItem[] } => {
+  const blocks = [
+    ...(xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/gi) ?? []),
+    ...(xml.match(/<entry(?:\s[^>]*)?>[\s\S]*?<\/entry>/gi) ?? []),
+  ];
+  const items: FeedItem[] = [];
+  for (const block of blocks.slice(0, 25)) {
+    const title = feedTagText(block, "title");
+    // RSS carries the link as text; Atom as an href attribute.
+    let link = feedTagText(block, "link");
+    if (!link) {
+      const href = block.match(/<link[^>]*?href="([^"]*)"/i);
+      link = href ? decodeFeedEntities(href[1]) : "";
+    }
+    const summary =
+      feedTagText(block, "description") || feedTagText(block, "summary");
+    const date =
+      feedTagText(block, "pubDate") ||
+      feedTagText(block, "updated") ||
+      feedTagText(block, "date");
+    if (title || link) {
+      items.push({ title: title || link, link, summary, date });
+    }
+  }
+  const channel = xml.match(/<channel(?:\s[^>]*)?>[\s\S]*?<\/channel>/i);
+  return { title: feedTagText(channel?.[0] ?? xml, "title"), items };
+};
+
+const persistFeeds = (): void =>
+  persist(
+    "surffish.feeds",
+    feeds().map((feed) => ({ url: feed.url, title: feed.title })),
+  );
+
+const refreshFeed = (url: string): void => {
+  feeds.update((current) =>
+    current.map((feed) =>
+      feed.url === url ? { ...feed, loading: true, error: undefined } : feed,
+    ),
+  );
+  void fetch(url)
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.text();
+    })
+    .then((xml) => {
+      const parsed = parseFeed(xml);
+      feeds.update((current) =>
+        current.map((feed) =>
+          feed.url === url
+            ? {
+                ...feed,
+                title: feed.title || parsed.title,
+                items: parsed.items,
+                loading: false,
+              }
+            : feed,
+        ),
+      );
+      persistFeeds();
+    })
+    .catch((error: unknown) => {
+      feeds.update((current) =>
+        current.map((feed) =>
+          feed.url === url
+            ? {
+                ...feed,
+                loading: false,
+                error: error instanceof Error ? error.message : "Fetch failed",
+              }
+            : feed,
+        ),
+      );
+    });
+};
+
+const addFeed = (url: string): void => {
+  const trimmed = url.trim();
+  if (!trimmed || feeds().some((feed) => feed.url === trimmed)) return;
+  feeds.update((current) => [
+    ...current,
+    { url: trimmed, title: "", items: [] },
+  ]);
+  feedDraft.set("");
+  persistFeeds();
+  refreshFeed(trimmed);
+};
+
+const removeFeed = (url: string): void => {
+  feeds.update((current) => current.filter((feed) => feed.url !== url));
+  persistFeeds();
+};
+
 // Glance: new-window link requests open in a floating sheet over the
 // current tab instead of a real tab; one sheet at a time.
 const glanceEnabled = signal(true);
@@ -732,6 +864,8 @@ async function hydrate(): Promise<void> {
     spacesRaw,
     spaceRaw,
     watchersRaw,
+    feedsRaw,
+    feedReadRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -763,6 +897,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.spaces"),
     Storage.getItem("surffish.space"),
     Storage.getItem("surffish.watchers"),
+    Storage.getItem("surffish.feeds"),
+    Storage.getItem("surffish.feedread"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -841,6 +977,16 @@ async function hydrate(): Promise<void> {
     );
   }
   watchers.set(parse<Record<string, string | null>>(watchersRaw, {}));
+  const loadedFeeds = parse<{ url: string; title: string }[]>(feedsRaw, []);
+  feeds.set(
+    loadedFeeds.map((feed) => ({
+      url: feed.url,
+      title: feed.title,
+      items: [],
+    })),
+  );
+  readLinks.set(parse<Record<string, number>>(feedReadRaw, {}));
+  for (const feed of loadedFeeds) refreshFeed(feed.url);
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -3368,6 +3514,14 @@ function App() {
     updateTab(tab.id, { url, page: "web" });
     command("load", { url });
   };
+  // Opening a feed item marks its link read and opens it in a new tab.
+  const openFeedItem = (item: FeedItem) => {
+    if (!readLinks()[item.link]) {
+      readLinks.update((current) => ({ ...current, [item.link]: 1 }));
+      persist("surffish.feedread", readLinks());
+    }
+    if (item.link) addTab(item.link, false);
+  };
   const openInTab = (id: number, url: string) => {
     // A tab whose page has not mounted yet (a New Tab page) takes the URL
     // as its creation URL; a mounted one loads it as a command.
@@ -3661,6 +3815,14 @@ function App() {
       label: "Pop Out to Mini Window",
       keywords: "mini window pop out detach floating",
       run: () => popOutTab(activeId()),
+    },
+    {
+      label: "Open Feeds",
+      keywords: "feeds rss atom reader shelf",
+      run: () => {
+        shelfPanel.set("feeds");
+        shelfOpenSig.set(true);
+      },
     },
     {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
@@ -6164,6 +6326,107 @@ function App() {
                             label={`Remove ${entry().title}`}
                             onPress={() => removeReading(entry().url)}
                           />
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                ) : activeShelf() === "feeds" ? (
+                  <View style={{ gap: 10 }}>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      <Input
+                        testID="feed-input"
+                        value={feedDraft()}
+                        placeholder="Feed URL…"
+                        accessibilityLabel="Feed URL"
+                        autoCorrect={false}
+                        onChange={(event) => feedDraft.set(event.value)}
+                        onSubmit={() => addFeed(feedDraft())}
+                        style={{
+                          flex: 1,
+                          borderRadius: 8,
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          backgroundColor: pal().field,
+                          color: pal().ink,
+                          fontSize: 12,
+                        }}
+                      />
+                      <FrameButton
+                        compact
+                        glyph="＋"
+                        testID="feed-add"
+                        label="Add feed"
+                        onPress={() => addFeed(feedDraft())}
+                      />
+                    </View>
+                    <Each of={feeds()} key={(feed) => feed.url}>
+                      {(feed) => (
+                        <View style={{ gap: 4 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 6,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                flex: 1,
+                                numberOfLines: 1,
+                                fontSize: 12,
+                                color: pal().ink,
+                              }}
+                            >
+                              {feed().title || feed().url}
+                            </Text>
+                            <FrameButton
+                              compact
+                              glyph="⟳"
+                              label={`Refresh ${feed().title || feed().url}`}
+                              onPress={() => refreshFeed(feed().url)}
+                            />
+                            <FrameButton
+                              compact
+                              glyph="×"
+                              label={`Remove ${feed().title || feed().url}`}
+                              onPress={() => removeFeed(feed().url)}
+                            />
+                          </View>
+                          {feed().loading ? (
+                            <Text style={{ fontSize: 11, color: pal().muted }}>
+                              Fetching…
+                            </Text>
+                          ) : null}
+                          {feed().error ? (
+                            <Text style={{ fontSize: 11, color: pal().muted }}>
+                              {feed().error}
+                            </Text>
+                          ) : null}
+                          <Each of={feed().items} key={(item) => item.link}>
+                            {(item) => (
+                              <View
+                                role="button"
+                                accessibilityLabel={item().title}
+                                onPress={() => openFeedItem(item())}
+                                hoverStyle={{
+                                  backgroundColor: pal().rowHover,
+                                }}
+                                style={{ paddingVertical: 3 }}
+                              >
+                                <Text
+                                  style={{
+                                    numberOfLines: 1,
+                                    fontSize: 12,
+                                    color: readLinks()[item().link]
+                                      ? pal().muted
+                                      : pal().ink,
+                                  }}
+                                >
+                                  {item().title}
+                                </Text>
+                              </View>
+                            )}
+                          </Each>
                         </View>
                       )}
                     </Each>

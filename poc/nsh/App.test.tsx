@@ -868,3 +868,25 @@ test("a tab pops out to a mini window and returns", async () => {
   expect(app.shows("label:Org")).toBe(true);
   expect(app.windowIds()).not.toContain("mini-1");
 });
+
+test("the feeds panel fetches and opens a feed", async () => {
+  const app = await open("./App.tsx", {
+    ...desktop,
+    network: {
+      "GET https://example.org/feed.xml": {
+        body: `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Feed</title><item><title>First post</title><link>https://example.org/first</link><description>About the first post</description></item></channel></rss>`,
+      },
+    },
+  });
+
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment feeds");
+  await app.type("id:feed-input", "https://example.org/feed.xml");
+  await app.press("id:feed-add");
+  await app.waitUntil(() => app.texts().includes("First post"));
+  expect(app.texts()).toContain("Example Feed");
+
+  // Opening the item opens its link in a new tab.
+  await app.press("label:First post");
+  expect(app.shows("id:page-2")).toBe(true);
+});
