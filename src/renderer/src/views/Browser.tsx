@@ -279,6 +279,10 @@ import {
   visibleWatcherSections,
 } from "../../../shared/page-watchers-feature";
 import { useUnreadFeedCount } from "./settings/useFeeds";
+import {
+  cursorOverSidebar,
+  SIDEBAR_CURSOR_SLACK_PX,
+} from "../../../shared/sidebar-reveal-lock";
 import "./Browser.css";
 import "./bookmarks/bookmarks.css";
 import "./toolbar-popovers.css";
@@ -1536,12 +1540,16 @@ export default function Browser({
 
   function pointerIsOverSidebar(clientX: number, clientY: number): boolean {
     const rect = sidebarRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
-    return (
-      clientX >= rect.left &&
-      clientX < rect.right &&
-      clientY >= rect.top &&
-      clientY < rect.bottom
+    if (!rect) return false;
+    // Same slack main's cursor poll uses (shared/sidebar-reveal-lock.ts): the
+    // floating card stands a --sidebar-float-gap inset off the window edges,
+    // so a pointer parked all the way at x=0 (or in the top/bottom gap) is
+    // outside the card's own rect. Without the slack its mouseleave hides the
+    // panel, the rail slides back under the stationary pointer, and the
+    // reveal fires again — a rapid open/close flash.
+    return cursorOverSidebar(
+      { x: clientX, y: clientY },
+      { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
     );
   }
 
@@ -2816,7 +2824,21 @@ export default function Browser({
       style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
       aria-label="Surffish browser"
       onMouseMove={(event) => {
-        if (!sidebarVisible && event.clientX <= 18) revealSidebar();
+        // Edge reveal only on the content surface and only beside/below the
+        // sidebar's own top line. On the toolbar surface this handler also
+        // fired for the toolbar strip, where main's cursor poll counts the
+        // pointer as outside the sidebar (the view starts below it) — reveal
+        // and poll then fought over a pointer parked at the top-left corner.
+        if (surface !== "content" || sidebarVisible || event.clientX > 18)
+          return;
+        const rect = sidebarRef.current?.getBoundingClientRect();
+        if (
+          rect &&
+          rect.height > 0 &&
+          event.clientY < rect.top - SIDEBAR_CURSOR_SLACK_PX
+        )
+          return;
+        revealSidebar();
       }}
       onMouseLeave={
         surface === "sidebar" ? handleSidebarPointerLeave : undefined
