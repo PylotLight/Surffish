@@ -23,8 +23,9 @@ clean pop-out motion.
 - ✅ **Left rail with pinned-site cluster** that expands into a tabs panel
   (rail icons → pinned-site cluster, tab list, New Tab, keep-open pin; the
   pin persists across launches)
-- ◐ Rail footer: an ARCHIVED section and settings/power buttons at the
-  bottom (Electron has them; the PoC rail ends at New Tab + pin)
+- ✅ Rail footer: the panel's footer carries an ARCHIVED section (the
+  persisted archive list, restore on press) plus settings and quit
+  buttons; the collapsed rail keeps its pin, as in Electron
 - ✅ Vertical tabs strip (toggle) / horizontal tabs strip
 - ✅ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
   by one toggle (segments: extensions/ai/notes/bookmarks/history/downloads/

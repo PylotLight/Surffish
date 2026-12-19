@@ -489,6 +489,37 @@ test("split view toggles two panes", async () => {
   expect(app.shows("label:Open split view")).toBe(true);
 });
 
+test("the rail footer reaches the archive, settings and quit", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Pin the panel open and reach its footer.
+  await app.press("label:Use vertical tabs");
+  await app.press("id:rail-pin");
+  expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
+  await app.press("id:rail-archive-toggle");
+  expect(app.shows("label:Hide archived tabs")).toBe(true);
+  expect(app.texts()).toContain("No archived tabs");
+  expect(app.shows("label:Quit Surffish")).toBe(true);
+
+  // Archiving the active tab lists it in the rail; restoring brings it back.
+  await app.keyboard.press("mod+shift+e");
+  expect(app.shows("label:Org")).toBe(false);
+  await app.press("label:Restore Org");
+  expect(app.shows("label:Org")).toBe(true);
+
+  // Settings replaces the page area; the rail steps aside.
+  await app.press("id:rail-settings");
+  expect(app.shows("id:settings")).toBe(true);
+});
+
 test("the shelf's AI echoes a prompt", async () => {
   const app = await open("./App.tsx", desktop);
 

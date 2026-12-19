@@ -2105,7 +2105,17 @@ function App() {
     if (entry.page === "newtab") {
       addTabPage();
     } else {
-      addTab(entry.url, entry.private, undefined, entry.pinned);
+      const tab = newTab(
+        entry.url,
+        undefined,
+        entry.private,
+        "web",
+        entry.pinned,
+      );
+      tabs.update((current) => [...current, tab]);
+      selectTab(tab.id);
+      // Keep the archived title until the page's own navigation reports one.
+      updateTab(tab.id, { title: entry.title });
     }
   };
   const duplicateTab = () => {
@@ -2132,6 +2142,7 @@ function App() {
   // The vertical-tabs rail: an always-visible icon column whose panel
   // pops out on hover (with a grace period) or stays with its pin.
   const railHover = signal(false);
+  const railArchiveOpen = signal(false);
   const railOpen = (): boolean => railHover() || railPinned();
   const enterRail = () => {
     if (railHideTimer) {
@@ -3937,6 +3948,87 @@ function App() {
                   onGroupColor={setTabGroupColor}
                   onSplitWith={splitWithTab}
                 />
+                {railArchiveOpen() ? (
+                  <Scroll style={{ height: 150 }}>
+                    <View style={{ gap: 2, paddingBottom: 4 }}>
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          color: pal().muted,
+                          marginBottom: 2,
+                        }}
+                      >
+                        ARCHIVED
+                      </Text>
+                      <Each of={archivedTabs()} key={(entry) => entry.url}>
+                        {(entry) => (
+                          <View
+                            role="button"
+                            accessibilityLabel={`Restore ${entry().title || entry().url}`}
+                            onPress={() => {
+                              railArchiveOpen.set(false);
+                              restoreArchived(entry().url);
+                            }}
+                            hoverStyle={{ backgroundColor: pal().rowHover }}
+                            style={{
+                              paddingVertical: 4,
+                              paddingHorizontal: 4,
+                              borderRadius: 6,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                numberOfLines: 1,
+                                fontSize: 12,
+                                color: pal().ink,
+                              }}
+                            >
+                              {entry().title || entry().url}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                      {archivedTabs().length === 0 ? (
+                        <Text style={{ fontSize: 11, color: pal().muted }}>
+                          No archived tabs
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Scroll>
+                ) : null}
+                <View style={{ height: 1, backgroundColor: pal().hairline }} />
+                <View style={{ flexDirection: "row", gap: 4 }}>
+                  <FrameButton
+                    compact
+                    glyph="🗃"
+                    testID="rail-archive-toggle"
+                    label={
+                      railArchiveOpen()
+                        ? "Hide archived tabs"
+                        : "Show archived tabs"
+                    }
+                    selected={railArchiveOpen()}
+                    onPress={() => railArchiveOpen.set(!railArchiveOpen())}
+                  />
+                  <View style={{ flex: 1 }} />
+                  <FrameButton
+                    compact
+                    glyph="⚙"
+                    testID="rail-settings"
+                    label="Settings"
+                    onPress={() => {
+                      collapseRail();
+                      settingsOpen.set(true);
+                    }}
+                  />
+                  <FrameButton
+                    compact
+                    glyph="⏻"
+                    testID="rail-quit"
+                    label="Quit Surffish"
+                    onPress={() => Menu.perform("quit")}
+                  />
+                </View>
               </View>
             </View>
           </View>
