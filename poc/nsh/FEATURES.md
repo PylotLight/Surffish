@@ -91,7 +91,9 @@ A settings surface with section navigation and search (Electron has
 
 ## Tier 3 — Productivity & extras
 
-- ☐ Reader mode (article extraction + controls)
+- ✅ Reader mode (article extraction via injected JS: the richest
+  article/main becomes a centered serif column on paper; toolbar button,
+  palette action and View menu entry; resets on navigation)
 - ☐ Read Aloud (voice catalog, playback queue) — NSH `Audio`
 - ☐ Translate (page translation flow)
 - ☐ PDF viewer/editor (annotation, forms, signature)

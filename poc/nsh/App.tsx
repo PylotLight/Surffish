@@ -171,6 +171,7 @@ const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
 const failedLoads = signal<Record<number, string>>({});
+const readerTabs = signal<Record<number, boolean>>({});
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1500,6 +1501,13 @@ function App() {
       run: () => findOpen.set(true),
     },
     {
+      label: readerTabs()[activeId()]
+        ? "Turn off reader mode"
+        : "Turn on reader mode",
+      keywords: "reader article",
+      run: () => toggleReader(),
+    },
+    {
       label: "Zoom in",
       keywords: "zoom bigger",
       run: () =>
@@ -1563,6 +1571,21 @@ function App() {
     clearFailed(id);
     updateTab(id, { url: target, page: "web" });
     tabRefs.get(id)?.command("load", { url: target });
+  };
+  const toggleReader = () => {
+    const tab = activeTab();
+    if (!tab || tab.page !== "web") return;
+    const on = !(readerTabs()[tab.id] ?? false);
+    readerTabs.update((current) => ({ ...current, [tab.id]: on }));
+    command("reader", { on });
+  };
+  const clearReader = (id: number) => {
+    readerTabs.update((current) => {
+      if (!current[id]) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   };
 
   const loadBramble = async () => {
@@ -1673,6 +1696,10 @@ function App() {
           label: "Find…",
           shortcut: "mod+f",
           onSelect: () => findOpen.set(true),
+        },
+        {
+          label: "Reader Mode",
+          onSelect: () => toggleReader(),
         },
         { type: "separator" },
         {
@@ -1818,6 +1845,18 @@ function App() {
           label={activeTab()?.loading ? "Stop loading" : "Reload"}
           onPress={() => command(activeTab()?.loading ? "stop" : "reload")}
         />
+        {activeTab()?.page === "web" ? (
+          <FrameButton
+            glyph="📖"
+            label={
+              readerTabs()[activeId()]
+                ? "Turn off reader mode"
+                : "Turn on reader mode"
+            }
+            selected={!!readerTabs()[activeId()]}
+            onPress={toggleReader}
+          />
+        ) : null}
         <View
           style={{
             flex: 1,
@@ -2306,7 +2345,10 @@ function App() {
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);
-                        if (navigation.loading) clearFailed(tab().id);
+                        if (navigation.loading) {
+                          clearFailed(tab().id);
+                          clearReader(tab().id);
+                        }
                         if (navigation.url !== previous)
                           applyZoom(navigation.url);
                         if (tab().id === activeId())

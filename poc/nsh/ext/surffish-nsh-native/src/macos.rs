@@ -287,6 +287,51 @@ const STEP_JS: &str = r##"(function(){
   return JSON.stringify({ count: len, index: next });
 })()"##;
 
+/// Reader mode: mark the body child that holds the article (the
+/// `<article>`/`main`/`role=main` with the most text), hide its siblings
+/// and lay the rest out as a centered serif column on paper.
+const READER_JS: &str = r##"(function(on){
+  var root = document.documentElement;
+  var style = document.getElementById("surf-reader-style");
+  if (!on) {
+    root.classList.remove("surf-reader-on");
+    if (style) style.remove();
+    return "off";
+  }
+  root.classList.add("surf-reader-on");
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "surf-reader-style";
+    document.head.appendChild(style);
+  }
+  style.textContent =
+    "html.surf-reader-on, html.surf-reader-on body { background: #fdfcf8; }" +
+    "html.surf-reader-on body > *:not(.surf-reader-main) { display: none; }" +
+    "html.surf-reader-on .surf-reader-main { max-width: 680px; margin: 0 auto; padding: 48px 20px; font-family: Georgia, 'Times New Roman', serif; font-size: 18px; line-height: 1.75; color: #1f2328; }" +
+    "html.surf-reader-on .surf-reader-main * { max-width: 100%; height: auto; }";
+  var previous = root.querySelector(".surf-reader-main");
+  if (previous) previous.classList.remove("surf-reader-main");
+  var text = function(el) { return el.innerText || el.textContent || ""; };
+  var best = null; var bestScore = 0;
+  var candidates = Array.prototype.slice.call(document.querySelectorAll("article, [role=main], main"));
+  for (var i = 0; i < candidates.length; i++) {
+    if (text(candidates[i]).length > bestScore) { bestScore = text(candidates[i]).length; best = candidates[i]; }
+  }
+  if (!best) {
+    var kids = Array.prototype.slice.call(document.body.children);
+    for (var j = 0; j < kids.length; j++) {
+      if (text(kids[j]).length > bestScore) { bestScore = text(kids[j]).length; best = kids[j]; }
+    }
+  }
+  if (best) {
+    var target = best;
+    while (target.parentElement && target.parentElement !== document.body) target = target.parentElement;
+    target.classList.add("surf-reader-main");
+  }
+  window.scrollTo(0, 0);
+  return "on";
+})("%ON%")"##;
+
 impl TabNavDelegate {
     fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(context);
@@ -856,6 +901,18 @@ impl NativeComponent for TabWebView {
                     // block until it answers.
                     page.web_view
                         .requestMediaPlaybackStateWithCompletionHandler(&*block);
+                }
+                "reader" => {
+                    if let Some(on) = args.get("on").and_then(JsonValue::as_bool) {
+                        let script = READER_JS.replace(
+                            "%ON%",
+                            if on { "true" } else { "false" },
+                        );
+                        let js = NSString::from_str(&script);
+                        // The web view outlives the call.
+                        page.web_view
+                            .evaluateJavaScript_completionHandler(&js, None);
+                    }
                 }
                 _ => {}
             }

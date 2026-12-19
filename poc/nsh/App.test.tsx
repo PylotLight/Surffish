@@ -110,6 +110,12 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Retry");
   expect(app.shows("id:recovery-1")).toBe(false);
 
+  // Reader mode toggles per tab.
+  await app.press("label:Turn on reader mode");
+  expect(app.shows("label:Turn off reader mode")).toBe(true);
+  await app.press("label:Turn off reader mode");
+  expect(app.shows("label:Turn on reader mode")).toBe(true);
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("Reading");
