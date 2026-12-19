@@ -29,6 +29,8 @@ interface Navigation {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** WebKit's estimated load progress, 0..1. */
+  progress?: number;
 }
 
 interface NavItem {
@@ -79,6 +81,7 @@ const TabWeb = nativeComponent<
     };
     failed: { url: string; message: string };
     audio: { playing: boolean };
+    progress: { progress: number };
     permission: { id: number; host: string; kind: string };
     history: { back: NavItem[]; forward: NavItem[] };
     certificate: { url: string; valid: boolean; chain: string[] };
@@ -94,6 +97,7 @@ const TabWeb = nativeComponent<
     "download",
     "failed",
     "audio",
+    "progress",
     "permission",
     "history",
     "certificate",
@@ -2822,9 +2826,21 @@ function App() {
           style={{
             height: 2,
             marginHorizontal: 8,
-            backgroundColor: pal().accent,
+            backgroundColor: pal().hairline,
+            overflow: "hidden",
           }}
-        />
+        >
+          <View
+            testID="load-progress-fill"
+            style={{
+              height: 2,
+              width: `${Math.round(
+                Math.max(0.05, Math.min(1, activeTab()?.progress ?? 0.1)) * 100,
+              )}%`,
+              backgroundColor: pal().accent,
+            }}
+          />
+        </View>
       ) : null}
 
       {bookmarkBar() ? (
@@ -3678,6 +3694,9 @@ function App() {
                       onFailed={(event) => failTab(tab().id, event.message)}
                       onAudio={(event) =>
                         updateTab(tab().id, { audio: event.playing })
+                      }
+                      onProgress={(event) =>
+                        updateTab(tab().id, { progress: event.progress })
                       }
                       onPermission={(event) => queuePermission(tab().id, event)}
                       onHistory={(event) =>

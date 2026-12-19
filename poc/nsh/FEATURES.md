@@ -76,7 +76,8 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Omnibox suggestions** across tabs/history/bookmarks/search with a
   kind glyph and keyboard flow (arrows pick, Return opens)
 - ✅ Back / forward / reload / stop; loading state
-- ◐ Load **progress bar** (indeterminate accent bar while loading)
+- ✅ Load **progress bar** — a determinate accent fill driven by WebKit's
+  estimatedProgress, refreshed on navigation events and the media poll
 - ✅ Navigation **history menus** on back/forward (right-click a nav
   button: the WebKit back/forward list becomes a popup menu; choosing an
   item jumps to it)

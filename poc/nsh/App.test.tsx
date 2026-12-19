@@ -53,6 +53,26 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
     canGoForward: false,
   });
   expect(app.shows("id:load-progress")).toBe(true);
+  // The bar is determinate: a higher load progress widens the fill.
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/slow",
+    title: "",
+    loading: true,
+    canGoBack: false,
+    canGoForward: false,
+    progress: 0.25,
+  });
+  const narrow = app.layout("id:load-progress-fill")?.width ?? 0;
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/slow",
+    title: "",
+    loading: true,
+    canGoBack: false,
+    canGoForward: false,
+    progress: 0.75,
+  });
+  const wide = app.layout("id:load-progress-fill")?.width ?? 0;
+  expect(wide).toBeGreaterThan(narrow);
   await app.nativeEvent("id:page-1", "navigation", {
     url: "https://example.com/slow",
     title: "Slow",

@@ -226,6 +226,7 @@ fn navigation_json(web_view: &WKWebView, loading: bool, title: Option<&str>) -> 
             "loading": loading,
             "canGoBack": web_view.canGoBack(),
             "canGoForward": web_view.canGoForward(),
+            "progress": web_view.estimatedProgress(),
         })
     }
 }
@@ -1035,6 +1036,11 @@ impl NativeComponent for TabWebView {
                     // block until it answers.
                     page.web_view
                         .requestMediaPlaybackStateWithCompletionHandler(&*block);
+                    // Report the load progress too, so the frame's bar keeps
+                    // tracking while a page loads between navigation events.
+                    let progress = page.web_view.estimatedProgress();
+                    self.context
+                        .emit("progress", json!({ "progress": progress }));
                 }
                 "reader" => {
                     if let Some(on) = args.get("on").and_then(JsonValue::as_bool) {
