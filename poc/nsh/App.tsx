@@ -35,6 +35,8 @@ interface Tab extends Navigation {
   // The prop never changes afterwards; later loads are native commands.
   initial: { url: string; request?: number };
   private: boolean;
+  /** `newtab` tabs render the built-in page instead of a WKWebView. */
+  page: "web" | "newtab";
 }
 
 const TabWeb = nativeComponent<
@@ -379,6 +381,122 @@ function TabRow(props: {
 
 // ---- settings -------------------------------------------------------------
 
+function formatClock(date: Date): string {
+  const hours = date.getHours().toString().padStart(2, "0");
+  const minutes = date.getMinutes().toString().padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+function formatDate(date: Date): string {
+  return date.toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+/// The built-in New Tab page: a clock, a search box and quick links
+/// (pinned bookmarks first, then recent history). Rendered by NSH, not WebKit.
+function NewTabView(props: {
+  bookmarks: Bookmark[];
+  recent: HistoryEntry[];
+  onOpen: (url: string) => void;
+  onSearch: (text: string) => void;
+}) {
+  const now = signal(new Date());
+  effect(() => {
+    const timer = setInterval(() => now.set(new Date()), 30_000);
+    return () => clearInterval(timer);
+  });
+  const links = [
+    ...props.bookmarks
+      .slice()
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+    ...props.recent.filter(
+      (entry) =>
+        !props.bookmarks.some((bookmark) => bookmark.url === entry.url),
+    ),
+  ].slice(0, 8);
+
+  return (
+    <View
+      testID="newtab"
+      style={{
+        flex: 1,
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 16,
+        padding: 24,
+        backgroundColor: pal().card,
+      }}
+    >
+      <Text style={{ fontSize: 46, fontWeight: "700", color: pal().ink }}>
+        {formatClock(now())}
+      </Text>
+      <Text style={{ fontSize: 13, color: pal().muted }}>
+        {formatDate(now())}
+      </Text>
+      <Input
+        testID="newtab-search"
+        value=""
+        placeholder="Search or enter an address"
+        accessibilityLabel="Search or enter an address"
+        autoCorrect={false}
+        submitBehavior="submit"
+        onSubmit={(event) => props.onSearch(event.text)}
+        style={{
+          width: 420,
+          maxWidth: "80%",
+          height: 36,
+          borderRadius: 10,
+          paddingHorizontal: 12,
+          backgroundColor: pal().field,
+          color: pal().ink,
+          fontSize: 13,
+        }}
+      />
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 10,
+          justifyContent: "center",
+          maxWidth: 560,
+        }}
+      >
+        <Each of={links} key={(link) => link.url}>
+          {(link) => (
+            <View
+              role="button"
+              accessibilityLabel={`Open ${link().title}`}
+              onPress={() => props.onOpen(link().url)}
+              hoverStyle={{ backgroundColor: pal().rowHover }}
+              style={{
+                width: 96,
+                alignItems: "center",
+                gap: 6,
+                padding: 8,
+                borderRadius: 10,
+              }}
+            >
+              <Text style={{ fontSize: 20, color: pal().accent }}>◎</Text>
+              <Text
+                style={{
+                  numberOfLines: 1,
+                  fontSize: 11,
+                  color: pal().muted,
+                }}
+              >
+                {link().title}
+              </Text>
+            </View>
+          )}
+        </Each>
+      </View>
+    </View>
+  );
+}
+
 function SettingRow(props: {
   label: string;
   hint?: string;
@@ -668,7 +786,12 @@ function SettingsPanel(props: {
 
 function App() {
   let nextTabId = 1;
-  const newTab = (url = HOME, request?: number, isPrivate = false): Tab => ({
+  const newTab = (
+    url = HOME,
+    request?: number,
+    isPrivate = false,
+    page: Tab["page"] = "web",
+  ): Tab => ({
     id: nextTabId++,
     initial: { url, request },
     url,
@@ -677,6 +800,7 @@ function App() {
     canGoBack: false,
     canGoForward: false,
     private: isPrivate,
+    page,
   });
   const first = newTab();
   const tabs = signal<Tab[]>([first]);
@@ -704,7 +828,7 @@ function App() {
   const address = () => draft() ?? activeTab()?.url ?? "";
   const command = (name: string, args?: Record<string, unknown>) =>
     tabRefs.get(activeId())?.command(name, args);
-  const updateTab = (id: number, changes: Partial<Navigation>) => {
+  const updateTab = (id: number, changes: Partial<Tab>) => {
     tabs.update((current) =>
       current.map((tab) => (tab.id === id ? { ...tab, ...changes } : tab)),
     );
@@ -793,6 +917,11 @@ function App() {
   };
   const addTab = (url = HOME, isPrivate = false, request?: number) => {
     const tab = newTab(url, request, isPrivate);
+    tabs.update((current) => [...current, tab]);
+    selectTab(tab.id);
+  };
+  const addTabPage = () => {
+    const tab = newTab("", undefined, false, "newtab");
     tabs.update((current) => [...current, tab]);
     selectTab(tab.id);
   };
@@ -894,8 +1023,12 @@ function App() {
   const navigateTo = (url: string) => {
     const tab = activeTab();
     if (!tab) return;
-    updateTab(tab.id, { url });
+    updateTab(tab.id, { url, page: "web" });
     command("load", { url });
+  };
+  const openInTab = (id: number, url: string) => {
+    updateTab(id, { url, page: "web" });
+    tabRefs.get(id)?.command("load", { url });
   };
   const addCurrentToReading = () => {
     const tab = activeTab();
@@ -979,7 +1112,7 @@ function App() {
     {
       label: "File",
       submenu: [
-        { label: "New Tab", shortcut: "mod+t", onSelect: () => addTab() },
+        { label: "New Tab", shortcut: "mod+t", onSelect: () => addTabPage() },
         {
           label: "New Private Tab",
           shortcut: "mod+shift+n",
@@ -1277,7 +1410,7 @@ function App() {
             onSelect={selectTab}
             onClose={closeTab}
           />
-          <FrameButton glyph="+" label="New tab" onPress={() => addTab()} />
+          <FrameButton glyph="+" label="New tab" onPress={() => addTabPage()} />
         </View>
       )}
 
@@ -1305,7 +1438,11 @@ function App() {
               }}
             >
               <Text style={{ fontSize: 11, color: pal().muted }}>TABS</Text>
-              <FrameButton glyph="+" label="New tab" onPress={() => addTab()} />
+              <FrameButton
+                glyph="+"
+                label="New tab"
+                onPress={() => addTabPage()}
+              />
             </View>
             <TabStrip
               tabs={tabs()}
@@ -1339,31 +1476,53 @@ function App() {
             }}
           >
             <Each of={tabs()} key={(tab) => tab.id}>
-              {(tab) => (
-                <TabWeb
-                  ref={(node) => {
-                    tabRefs.set(tab().id, node);
-                  }}
-                  testID={`page-${tab().id}`}
-                  initial={tab().initial}
-                  active={tab().id === activeId()}
-                  onOpenTab={(event) => addTab(event.url, false, event.request)}
-                  onFind={(result) => {
-                    if (tab().id === activeId()) findResult.set(result);
-                  }}
-                  onNavigation={(navigation) => {
-                    const previous = tab().url;
-                    updateTab(tab().id, navigation);
-                    if (navigation.url !== previous) applyZoom(navigation.url);
-                    if (tab().id === activeId())
-                      recordHistory(navigation.url, navigation.title);
-                  }}
-                  style={{
-                    flex: 1,
-                    display: tab().id === activeId() ? "flex" : "none",
-                  }}
-                />
-              )}
+              {(tab) =>
+                tab().page === "newtab" ? (
+                  <View
+                    style={{
+                      flex: 1,
+                      display: tab().id === activeId() ? "flex" : "none",
+                    }}
+                  >
+                    <NewTabView
+                      bookmarks={bookmarks()}
+                      recent={history()}
+                      onOpen={(url) => openInTab(tab().id, url)}
+                      onSearch={(text) => {
+                        const url = addressTarget(text);
+                        if (url) openInTab(tab().id, url);
+                      }}
+                    />
+                  </View>
+                ) : (
+                  <TabWeb
+                    ref={(node) => {
+                      tabRefs.set(tab().id, node);
+                    }}
+                    testID={`page-${tab().id}`}
+                    initial={tab().initial}
+                    active={tab().id === activeId()}
+                    onOpenTab={(event) =>
+                      addTab(event.url, false, event.request)
+                    }
+                    onFind={(result) => {
+                      if (tab().id === activeId()) findResult.set(result);
+                    }}
+                    onNavigation={(navigation) => {
+                      const previous = tab().url;
+                      updateTab(tab().id, navigation);
+                      if (navigation.url !== previous)
+                        applyZoom(navigation.url);
+                      if (tab().id === activeId())
+                        recordHistory(navigation.url, navigation.title);
+                    }}
+                    style={{
+                      flex: 1,
+                      display: tab().id === activeId() ? "flex" : "none",
+                    }}
+                  />
+                )
+              }
             </Each>
           </View>
         )}

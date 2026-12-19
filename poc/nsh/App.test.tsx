@@ -54,7 +54,8 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     canGoForward: false,
   });
   await app.press("label:New tab");
-  expect(app.value(input)).toBe("https://example.com");
+  expect(app.shows("id:newtab")).toBe(true);
+  expect(app.value(input)).toBe("");
 
   await app.press("label:Use vertical tabs");
   expect(app.shows("id:vertical-tabs")).toBe(true);
