@@ -12,6 +12,7 @@
 //! `run_on_main_thread`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::sync::{Arc, Mutex};
 
@@ -423,6 +424,9 @@ define_class!(
             let delegate = DownloadDelegate::new(mtm, id, self.ivars().clone());
             // SAFETY: the download outlives the call; WebKit keeps the delegate.
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+            ACTIVE_DOWNLOADS.with(|active| {
+                active.borrow_mut().insert(id, download.retain());
+            });
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -628,6 +632,10 @@ impl Drop for TabWebView {
 
 thread_local! {
     static NEXT_DOWNLOAD_ID: Cell<u64> = const { Cell::new(1) };
+    /// Live downloads by id, so a frame `cancelDownload` command can reach
+    /// the `WKDownload` WebKit handed us.
+    static ACTIVE_DOWNLOADS: RefCell<HashMap<u64, Retained<WKDownload>>> =
+        RefCell::new(HashMap::new());
 }
 
 struct DownloadIvars {
@@ -677,6 +685,10 @@ define_class!(
 
         #[unsafe(method(downloadDidFinish:))]
         unsafe fn did_finish_download(&self, _download: &WKDownload) {
+            let id = self.ivars().id;
+            ACTIVE_DOWNLOADS.with(|active| {
+                active.borrow_mut().remove(&id);
+            });
             let path = self.ivars().path.borrow().clone();
             self.ivars().context.emit(
                 "download",
@@ -696,6 +708,10 @@ define_class!(
             error: &NSError,
             _resume_data: Option<&NSData>,
         ) {
+            let id = self.ivars().id;
+            ACTIVE_DOWNLOADS.with(|active| {
+                active.borrow_mut().remove(&id);
+            });
             self.ivars().context.emit(
                 "download",
                 json!({
@@ -969,6 +985,16 @@ impl NativeComponent for TabWebView {
                             }
                         }
                         page.web_view.reload();
+                    }
+                }
+                "cancelDownload" => {
+                    if let Some(id) = args.get("id").and_then(JsonValue::as_i64) {
+                        let download = ACTIVE_DOWNLOADS.with(|active| {
+                            active.borrow().get(&(id as u64)).cloned()
+                        });
+                        if let Some(download) = download {
+                            download.cancel(None);
+                        }
                     }
                 }
                 "find" => {

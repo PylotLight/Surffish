@@ -294,6 +294,17 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
     path: "/Users/x/Downloads/surffish.dmg",
   });
   expect(app.texts()).toContain("surffish.dmg");
+
+  // A downloading item can be cancelled.
+  await app.nativeEvent("id:page-1", "download", {
+    id: 2,
+    name: "big.iso",
+    state: "downloading",
+    path: "",
+  });
+  expect(app.texts()).toContain("downloading…");
+  await app.press("id:cancel-download-2");
+  expect(app.texts()).toContain("cancelled");
   await app.press("label:Close shelf");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBe(0);
 

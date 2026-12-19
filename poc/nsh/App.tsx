@@ -2222,6 +2222,10 @@ function App() {
     if (!item.path) return;
     command("openPath", { path: item.path });
   };
+  const cancelDownload = (item: DownloadItem) => {
+    command("cancelDownload", { id: item.id });
+    recordDownload({ ...item, state: "failed", path: "cancelled" });
+  };
   const failTab = (id: number, message: string) => {
     failedLoads.update((current) => ({ ...current, [id]: message }));
   };
@@ -4031,9 +4035,20 @@ function App() {
                               ? "downloading…"
                               : item().state === "done"
                                 ? item().path
-                                : `failed — ${item().path}`}
+                                : item().path === "cancelled"
+                                  ? "cancelled"
+                                  : `failed — ${item().path}`}
                           </Text>
                         </View>
+                        {item().state === "downloading" ? (
+                          <FrameButton
+                            compact
+                            glyph="×"
+                            testID={`cancel-download-${item().id}`}
+                            label={`Cancel ${item().name}`}
+                            onPress={() => cancelDownload(item())}
+                          />
+                        ) : null}
                         {item().state === "done" ? (
                           <FrameButton
                             compact

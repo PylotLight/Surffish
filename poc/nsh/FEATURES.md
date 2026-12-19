@@ -96,7 +96,8 @@ A settings surface with section navigation and search (Electron has
   per-host grouping (hosts ordered by their most recent visit)
 - ✅ **Reading list** — add/read/remove + shelf panel
 - ◐ **Downloads** — WebKit download delegate, shelf panel, reveal in
-  Finder; progress %/cancel in the panel ☐
+  Finder, and cancel for in-flight downloads (id-keyed WKDownload
+  registry); progress % ☐
 - ◐ **Site permissions** — camera/mic prompts (a held WebKit decision +
   a frame Allow/Deny bar per tab); location and notifications ☐
 - ◐ Ad blocking — curated WKContentRuleList, a global toggle and per-site
