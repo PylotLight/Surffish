@@ -56,7 +56,14 @@ const SHELF_GRACE_MS = 320;
 const HISTORY_LIMIT = 500;
 const REOPEN_LIMIT = 20;
 
-type ShelfPanel = "extensions" | "notes";
+type ShelfPanel = "extensions" | "notes" | "bookmarks" | "history" | "reading";
+const SHELF_SEGMENTS: ShelfPanel[] = [
+  "extensions",
+  "notes",
+  "bookmarks",
+  "history",
+  "reading",
+];
 type Theme = "dark" | "light";
 type SearchEngineId = "duckduckgo" | "google" | "bing" | "brave";
 
@@ -116,10 +123,18 @@ interface HistoryEntry {
   at: number;
 }
 
+interface ReadingItem {
+  url: string;
+  title: string;
+  read: boolean;
+  at: number;
+}
+
 const theme = signal<Theme>("dark");
 const searchEngine = signal<SearchEngineId>("duckduckgo");
 const bookmarks = signal<Bookmark[]>([]);
 const history = signal<HistoryEntry[]>([]);
+const reading = signal<ReadingItem[]>([]);
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -135,15 +150,23 @@ function persist(key: string, value: unknown): void {
 }
 
 async function hydrate(): Promise<void> {
-  const [themeRaw, searchRaw, bookmarksRaw, historyRaw, notesRaw, zoomRaw] =
-    await Promise.all([
-      Storage.getItem("surffish.theme"),
-      Storage.getItem("surffish.search"),
-      Storage.getItem("surffish.bookmarks"),
-      Storage.getItem("surffish.history"),
-      Storage.getItem("surffish.notes"),
-      Storage.getItem("surffish.zoom"),
-    ]);
+  const [
+    themeRaw,
+    searchRaw,
+    bookmarksRaw,
+    historyRaw,
+    notesRaw,
+    readingRaw,
+    zoomRaw,
+  ] = await Promise.all([
+    Storage.getItem("surffish.theme"),
+    Storage.getItem("surffish.search"),
+    Storage.getItem("surffish.bookmarks"),
+    Storage.getItem("surffish.history"),
+    Storage.getItem("surffish.notes"),
+    Storage.getItem("surffish.reading"),
+    Storage.getItem("surffish.zoom"),
+  ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
     try {
@@ -157,6 +180,7 @@ async function hydrate(): Promise<void> {
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(parse(historyRaw, []));
   notes.set(parse(notesRaw, ""));
+  reading.set(parse<ReadingItem[]>(readingRaw, []));
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
 }
 
@@ -660,8 +684,10 @@ function App() {
   const draft = signal<string | null>(null);
   const addressFocused = signal(false);
   const vertical = signal(false);
-  const pinnedShelf = signal<ShelfPanel | null>(null);
-  const hoverShelf = signal<ShelfPanel | null>(null);
+  const shelfOpenSig = signal(false);
+  const shelfHoverSig = signal(false);
+  const shelfPanel = signal<ShelfPanel>("extensions");
+  const historyQuery = signal("");
   const extensionStatus = signal("Bramble not loaded");
   const brambleState = signal<"unloaded" | "loading" | "loaded">("unloaded");
   const blocking = signal(true);
@@ -671,8 +697,8 @@ function App() {
   let shelfHideTimer: ReturnType<typeof setTimeout> | undefined;
   let unbindEscape: (() => void) | undefined;
 
-  const activeShelf = (): ShelfPanel | null => hoverShelf() ?? pinnedShelf();
-  const shelfOpen = (): boolean => activeShelf() !== null;
+  const activeShelf = (): ShelfPanel => shelfPanel();
+  const shelfOpen = (): boolean => shelfOpenSig() || shelfHoverSig();
 
   const activeTab = () => tabs().find((tab) => tab.id === activeId());
   const address = () => draft() ?? activeTab()?.url ?? "";
@@ -798,18 +824,18 @@ function App() {
     if (tab) addTab(tab.url, tab.private, tab.initial.request);
   };
 
-  const toggleShelf = (panel: ShelfPanel) => {
-    pinnedShelf.set(panel === pinnedShelf() ? null : panel);
-    hoverShelf.set(null);
-  };
-  const hoverShelfPanel = (panel: ShelfPanel) => {
-    if (shelfHideTimer) clearTimeout(shelfHideTimer);
-    hoverShelf.set(panel);
+  const toggleShelfOpen = () => shelfOpenSig.set(!shelfOpenSig());
+  const enterShelf = () => {
+    if (shelfHideTimer) {
+      clearTimeout(shelfHideTimer);
+      shelfHideTimer = undefined;
+    }
+    shelfHoverSig.set(true);
   };
   const leaveShelf = () => {
     if (shelfHideTimer) clearTimeout(shelfHideTimer);
     shelfHideTimer = setTimeout(() => {
-      hoverShelf.set(null);
+      shelfHoverSig.set(false);
       shelfHideTimer = undefined;
     }, SHELF_GRACE_MS);
   };
@@ -836,6 +862,77 @@ function App() {
       persist("surffish.bookmarks", next);
       return next;
     });
+  };
+
+  const togglePin = (url: string) => {
+    bookmarks.update((current) => {
+      const next = current.map((entry) =>
+        entry.url === url ? { ...entry, pinned: !entry.pinned } : entry,
+      );
+      persist("surffish.bookmarks", next);
+      return next;
+    });
+  };
+  const removeBookmark = (url: string) => {
+    bookmarks.update((current) => {
+      const next = current.filter((entry) => entry.url !== url);
+      persist("surffish.bookmarks", next);
+      return next;
+    });
+  };
+  const filteredHistory = (): HistoryEntry[] => {
+    const query = historyQuery().toLowerCase();
+    const list = history();
+    if (!query) return list;
+    return list.filter(
+      (entry) =>
+        entry.url.toLowerCase().includes(query) ||
+        entry.title.toLowerCase().includes(query),
+    );
+  };
+
+  const navigateTo = (url: string) => {
+    const tab = activeTab();
+    if (!tab) return;
+    updateTab(tab.id, { url });
+    command("load", { url });
+  };
+  const addCurrentToReading = () => {
+    const tab = activeTab();
+    if (!tab || !/^https?:/.test(tab.url)) return;
+    reading.update((current) => {
+      const next = [
+        {
+          url: tab.url,
+          title: tab.title || tab.url,
+          read: false,
+          at: Date.now(),
+        },
+        ...current.filter((entry) => entry.url !== tab.url),
+      ].slice(0, 200);
+      persist("surffish.reading", next);
+      return next;
+    });
+  };
+  const toggleReadingRead = (url: string) => {
+    reading.update((current) => {
+      const next = current.map((entry) =>
+        entry.url === url ? { ...entry, read: !entry.read } : entry,
+      );
+      persist("surffish.reading", next);
+      return next;
+    });
+  };
+  const removeReading = (url: string) => {
+    reading.update((current) => {
+      const next = current.filter((entry) => entry.url !== url);
+      persist("surffish.reading", next);
+      return next;
+    });
+  };
+  const clearHistory = () => {
+    history.set([]);
+    persist("surffish.history", []);
   };
 
   const loadBramble = async () => {
@@ -1085,20 +1182,12 @@ function App() {
           }}
         />
         <FrameButton
-          glyph="◇"
-          testID="shelf-ext"
-          label="Toggle extensions shelf"
-          selected={pinnedShelf() === "extensions"}
-          onPress={() => toggleShelf("extensions")}
-          onMouseEnter={() => hoverShelfPanel("extensions")}
-          onMouseLeave={leaveShelf}
-        />
-        <FrameButton
-          glyph="✎"
-          label="Toggle notes shelf"
-          selected={pinnedShelf() === "notes"}
-          onPress={() => toggleShelf("notes")}
-          onMouseEnter={() => hoverShelfPanel("notes")}
+          glyph="❏"
+          testID="shelf-toggle"
+          label="Toggle shelf"
+          selected={shelfOpenSig()}
+          onPress={toggleShelfOpen}
+          onMouseEnter={enterShelf}
           onMouseLeave={leaveShelf}
         />
         <FrameButton
@@ -1279,7 +1368,7 @@ function App() {
           </View>
         )}
 
-        {/* The right shelf: extensions / notes. Pops out on hover, pins on click. */}
+        {/* The right shelf: extensions / notes / library. Pops out on hover. */}
         <View
           testID="shelf-panel"
           accessibilityElementsHidden={!shelfOpen()}
@@ -1292,12 +1381,7 @@ function App() {
           }}
         >
           <View
-            onMouseEnter={() => {
-              if (shelfHideTimer) {
-                clearTimeout(shelfHideTimer);
-                shelfHideTimer = undefined;
-              }
-            }}
+            onMouseEnter={enterShelf}
             style={{
               flex: 1,
               width: SHELF_WIDTH,
@@ -1311,107 +1395,300 @@ function App() {
             <View
               style={{
                 flexDirection: "row",
-                justifyContent: "space-between",
                 alignItems: "center",
+                gap: 4,
+                flexWrap: "wrap",
               }}
             >
-              <Text
-                style={{ fontSize: 14, fontWeight: "600", color: pal().ink }}
-              >
-                {activeShelf() === "notes" ? "Notes" : "Extensions"}
-              </Text>
+              {SHELF_SEGMENTS.map((segment) => (
+                <View
+                  role="button"
+                  accessibilityLabel={`Segment ${segment}`}
+                  onPress={() => shelfPanel.set(segment)}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    backgroundColor:
+                      shelfPanel() === segment
+                        ? pal().rowSelected
+                        : "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color:
+                        shelfPanel() === segment ? pal().accent : pal().muted,
+                    }}
+                  >
+                    {segment}
+                  </Text>
+                </View>
+              ))}
+              <View style={{ flex: 1 }} />
               <FrameButton
                 compact
                 glyph="×"
                 label="Close shelf"
                 onPress={() => {
-                  pinnedShelf.set(null);
-                  hoverShelf.set(null);
+                  shelfOpenSig.set(false);
+                  shelfHoverSig.set(false);
                 }}
               />
             </View>
-            {activeShelf() === "notes" ? (
-              <Input
-                testID="notes-input"
-                multiline
-                submitBehavior="newline"
-                value={notes()}
-                placeholder="Notes for this browser…"
-                onChange={(event) => {
-                  notes.set(event.value);
-                  persist("surffish.notes", event.value);
-                }}
-                style={{
-                  flex: 1,
-                  minHeight: 160,
-                  borderRadius: 8,
-                  padding: 8,
-                  backgroundColor: pal().field,
-                  color: pal().ink,
-                  fontSize: 12,
-                }}
-              />
-            ) : (
-              <View
-                style={{
-                  gap: 8,
-                  padding: 10,
-                  borderRadius: 8,
-                  backgroundColor: pal().field,
-                }}
-              >
-                <Text
-                  style={{ fontSize: 13, fontWeight: "600", color: pal().ink }}
-                >
-                  Bramble
-                </Text>
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={{ fontSize: 12, color: pal().muted }}
-                >
-                  {extensionStatus()}
-                </Text>
-                <View
-                  role="button"
-                  accessibilityLabel={
-                    brambleState() === "loaded" ? "Bramble" : "Load Bramble"
-                  }
-                  onPress={loadBramble}
-                  disabled={brambleState() === "loading"}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
+            <Scroll style={{ flex: 1 }}>
+              {activeShelf() === "notes" ? (
+                <Input
+                  testID="notes-input"
+                  multiline
+                  submitBehavior="newline"
+                  value={notes()}
+                  placeholder="Notes for this browser…"
+                  onChange={(event) => {
+                    notes.set(event.value);
+                    persist("surffish.notes", event.value);
+                  }}
                   style={{
-                    alignSelf: "flex-start",
-                    paddingHorizontal: 8,
-                    paddingVertical: 6,
-                    borderRadius: 6,
-                    backgroundColor: pal().rowSelected,
+                    flex: 1,
+                    minHeight: 160,
+                    borderRadius: 8,
+                    padding: 8,
+                    backgroundColor: pal().field,
+                    color: pal().ink,
+                    fontSize: 12,
+                  }}
+                />
+              ) : activeShelf() === "bookmarks" ? (
+                <View style={{ gap: 6 }}>
+                  {bookmarks().length === 0 ? (
+                    <Text style={{ fontSize: 12, color: pal().muted }}>
+                      No bookmarks yet — use the star in the toolbar.
+                    </Text>
+                  ) : null}
+                  <Each of={bookmarks()} key={(entry) => entry.url}>
+                    {(entry) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <View
+                          role="button"
+                          accessibilityLabel={`Open ${entry().title}`}
+                          onPress={() => navigateTo(entry().url)}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              numberOfLines: 1,
+                              fontSize: 12,
+                              color: pal().ink,
+                            }}
+                          >
+                            {entry().title}
+                          </Text>
+                        </View>
+                        <FrameButton
+                          compact
+                          glyph={entry().pinned ? "★" : "☆"}
+                          label={`Pin ${entry().title}`}
+                          selected={entry().pinned}
+                          onPress={() => togglePin(entry().url)}
+                        />
+                        <FrameButton
+                          compact
+                          glyph="×"
+                          label={`Remove ${entry().title}`}
+                          onPress={() => removeBookmark(entry().url)}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              ) : activeShelf() === "history" ? (
+                <View style={{ gap: 6 }}>
+                  <Input
+                    testID="history-search"
+                    value={historyQuery()}
+                    placeholder="Search history"
+                    accessibilityLabel="Search history"
+                    autoCorrect={false}
+                    onChange={(event) => historyQuery.set(event.value)}
+                    style={{
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      backgroundColor: pal().field,
+                      color: pal().ink,
+                      fontSize: 12,
+                    }}
+                  />
+                  <Each
+                    of={filteredHistory()}
+                    key={(entry) => `${entry.at}${entry.url}`}
+                  >
+                    {(entry) => (
+                      <View
+                        role="button"
+                        accessibilityLabel={`Open ${entry().title}`}
+                        onPress={() => navigateTo(entry().url)}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{ paddingVertical: 4 }}
+                      >
+                        <Text
+                          style={{
+                            numberOfLines: 1,
+                            fontSize: 12,
+                            color: pal().ink,
+                          }}
+                        >
+                          {entry().title || entry().url}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                  <FrameButton
+                    glyph="⌫"
+                    label="Clear history"
+                    onPress={clearHistory}
+                  />
+                </View>
+              ) : activeShelf() === "reading" ? (
+                <View style={{ gap: 6 }}>
+                  <View
+                    role="button"
+                    accessibilityLabel="Add current page to reading list"
+                    onPress={addCurrentToReading}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      + Add current
+                    </Text>
+                  </View>
+                  <Each of={reading()} key={(entry) => entry.url}>
+                    {(entry) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <View
+                          role="button"
+                          accessibilityLabel={`Open ${entry().title}`}
+                          onPress={() => navigateTo(entry().url)}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+                        >
+                          <Text
+                            style={{
+                              numberOfLines: 1,
+                              fontSize: 12,
+                              color: entry().read ? pal().muted : pal().ink,
+                            }}
+                          >
+                            {entry().title}
+                          </Text>
+                        </View>
+                        <FrameButton
+                          compact
+                          glyph={entry().read ? "●" : "○"}
+                          label={`Mark ${entry().read ? "unread" : "read"}`}
+                          onPress={() => toggleReadingRead(entry().url)}
+                        />
+                        <FrameButton
+                          compact
+                          glyph="×"
+                          label={`Remove ${entry().title}`}
+                          onPress={() => removeReading(entry().url)}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              ) : (
+                <View
+                  style={{
+                    gap: 8,
+                    padding: 10,
+                    borderRadius: 8,
+                    backgroundColor: pal().field,
                   }}
                 >
-                  <Text style={{ fontSize: 12, color: pal().accent }}>
-                    {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: "600",
+                      color: pal().ink,
+                    }}
+                  >
+                    Bramble
                   </Text>
-                </View>
-                <View
-                  role="button"
-                  accessibilityLabel={
-                    blocking() ? "Ad block: On" : "Ad block: Off"
-                  }
-                  onPress={() => setBlockingEnabled(!blocking())}
-                  hoverStyle={{ backgroundColor: pal().rowHover }}
-                  style={{
-                    alignSelf: "flex-start",
-                    paddingHorizontal: 8,
-                    paddingVertical: 6,
-                    borderRadius: 6,
-                    backgroundColor: pal().rowSelected,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: pal().accent }}>
-                    {blocking() ? "Ad block: On" : "Ad block: Off"}
+                  <Text
+                    accessibilityLiveRegion="polite"
+                    style={{ fontSize: 12, color: pal().muted }}
+                  >
+                    {extensionStatus()}
                   </Text>
+                  <View
+                    role="button"
+                    accessibilityLabel={
+                      brambleState() === "loaded" ? "Bramble" : "Load Bramble"
+                    }
+                    onPress={loadBramble}
+                    disabled={brambleState() === "loading"}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      {brambleState() === "loaded" ? "Bramble" : "Load Bramble"}
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    accessibilityLabel={
+                      blocking() ? "Ad block: On" : "Ad block: Off"
+                    }
+                    onPress={() => setBlockingEnabled(!blocking())}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      {blocking() ? "Ad block: On" : "Ad block: Off"}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            )}
+              )}
+            </Scroll>
           </View>
         </View>
       </View>

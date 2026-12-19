@@ -89,11 +89,15 @@ test("settings open and the SSH proxy validates its port", async () => {
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 
-  await app.press("id:shelf-ext");
+  await app.press("id:shelf-toggle");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
   expect(app.texts()).toContain("Load Bramble");
-  await app.press("label:Toggle notes shelf");
+  await app.press("label:Segment notes");
   expect(app.shows("id:notes-input")).toBe(true);
+  await app.press("label:Segment bookmarks");
+  expect(app.texts()).toContain(
+    "No bookmarks yet — use the star in the toolbar.",
+  );
   await app.press("label:Close shelf");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBe(0);
 
