@@ -181,7 +181,12 @@ A settings surface with section navigation and search (Electron has
   row via `Intl`; both degrade gracefully offline)
 - ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
   the shelf's AI chat; settings persist
-- ☐ Bramble biometrics/native messaging bridge
+- ◐ Bramble bridge — the quick unlock is in (Settings → Extensions and
+  the shelf's extensions panel arm a PIN in the app's keychain via a
+  Rust `Keychain` module — security-framework's generic-password store —
+  and Touch ID, or the device's passcode via a raw `LAContext`, opens
+  Bramble's popup); the native-messaging host bridge for
+  `app.bramble.desktop` (persistent message ports) ☐
 - ✅ Easter eggs — triple-clicking the toolbar's brand mark trips the
   fish: it swims across the screen with pulsing bubbles and a spark,
   then leaves (a click-burst counter with a gap, as Electron's)

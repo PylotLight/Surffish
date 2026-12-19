@@ -909,3 +909,27 @@ test("triple-clicking the brand swims the fish", async () => {
   await app.clock?.runFor(4200);
   expect(app.shows("id:brand-egg")).toBe(false);
 });
+
+test("quick unlock arms a keychain PIN behind Touch ID", async () => {
+  const app = await open("./App.tsx", {
+    ...desktop,
+    modules: {
+      "surffish-nsh-native": {
+        "Keychain.read": () => null,
+        "Keychain.store": () => undefined,
+        "Keychain.touchId": () => true,
+      },
+    },
+  });
+
+  await app.press("label:Settings");
+  // Nothing armed yet: the setup row offers to arm a PIN.
+  expect(app.shows("id:quick-unlock-setup")).toBe(true);
+  await app.press("id:quick-unlock-setup");
+  await app.type("id:quick-unlock-pin", "1234");
+  await app.press("label:Save PIN");
+  // Armed: the row unlocks Bramble behind Touch ID.
+  expect(app.shows("id:quick-unlock")).toBe(true);
+  expect(app.texts()).toContain("Quick unlock armed.");
+  await app.press("id:quick-unlock");
+});

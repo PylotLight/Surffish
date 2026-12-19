@@ -177,10 +177,10 @@ request fails with or without the blocker. The login form does not submit.
 - Native messaging callbacks return an unsupported-host error. Bramble's
   desktop link needs a host bridge for `app.bramble.desktop` (including
   persistent message ports); Electron implements this separately. The NSH
-  PoC also has no Touch ID/Keychain bridge or Chrome password-manager
-  privacy setting integration. Vault storage worked within the running app;
-  persistence across app relaunches was not checked, and the extension still
-  has to be loaded manually.
+  PoC's quick unlock (a keychain PIN + Touch ID/passcode) is in; the Chrome
+  password-manager privacy setting integration is not. Vault storage worked
+  within the running app; persistence across app relaunches was not
+  checked, and the extension still has to be loaded manually.
 - Address detection is intentionally simple: explicit HTTP(S), file URLs and
   `about:blank` are passed to WebKit; dotted hosts and `localhost` default
   to HTTPS. Suggestions cover tabs/bookmarks/history; external protocol

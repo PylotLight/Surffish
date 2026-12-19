@@ -1,0 +1,129 @@
+//! The keychain + Touch ID bridge behind Bramble's quick unlock.
+//!
+//! - `Keychain.store` creates or updates a value under a service/account
+//!   (the quick-unlock PIN); `Keychain.read` reads it back.
+//! - `Keychain.touchId` evaluates the device's biometric policy: Touch ID,
+//!   or the passcode when Touch ID isn't enrolled.
+//!
+//! The keychain is security-framework's generic-password store; Touch ID is
+//! an `LAContext` reached with the raw runtime (its typed crate isn't in the
+//! dependency tree).
+
+use nsh_core::prelude::*;
+
+/// The app's keychain entries and the biometric answer.
+#[module]
+pub struct Keychain;
+
+#[cfg(target_os = "macos")]
+#[module]
+impl Keychain {
+    /// Creates or updates the value under service/account.
+    pub async fn store(service: String, account: String, value: String) -> Result<(), String> {
+        macos::store(service, account, value).await
+    }
+
+    /// The stored value, or `null` when nothing is stored there.
+    pub fn read(service: String, account: String) -> Option<String> {
+        macos::read(&service, &account)
+    }
+
+    /// Touch ID (or the device's passcode): whether the policy passed.
+    pub async fn touch_id() -> Result<bool, String> {
+        macos::touch_id().await
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[module]
+impl Keychain {
+    /// As above; unavailable without the keychain.
+    pub async fn store(_: String, _: String, _: String) -> Result<(), String> {
+        Err("The keychain needs macOS".to_owned())
+    }
+
+    /// As above; empty without the keychain.
+    pub fn read(_: String, _: String) -> Option<String> {
+        None
+    }
+
+    /// As above; unavailable without Touch ID.
+    pub async fn touch_id() -> Result<bool, String> {
+        Err("Touch ID needs macOS".to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    // The link keeps LAContext's class symbol available at link time.
+    #[link(name = "LocalAuthentication", kind = "framework")]
+    unsafe extern "C" {}
+
+    use nsh_core::prelude::*;
+    use nsh_platform_macos::objc2::{
+        rc::Retained,
+        runtime::{AnyObject, Bool},
+        class, msg_send,
+    };
+    use nsh_platform_macos::objc2_foundation::NSError;
+
+    pub async fn store(
+        service: String,
+        account: String,
+        value: String,
+    ) -> Result<(), String> {
+        let run = move || {
+            security_framework::passwords::set_generic_password(
+                &service,
+                &account,
+                value.as_bytes(),
+            )
+            .map_err(|error| {
+                error
+                    .message()
+                    .unwrap_or_else(|| "the keychain write failed".to_owned())
+            })
+        };
+        // The keychain itself is thread-safe; the hop keeps the module's
+        // contract (its async fns may run off the main thread).
+        run_on_main_thread(run)
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    pub fn read(service: &str, account: &str) -> Option<String> {
+        match security_framework::passwords::get_generic_password(service, account) {
+            Ok(bytes) => String::from_utf8(bytes).ok(),
+            Err(_) => None,
+        }
+    }
+
+    // LAContextPolicyDeviceOwnerAuthentication is 0: Touch ID when
+    // enrolled, the passcode otherwise.
+    pub async fn touch_id() -> Result<bool, String> {
+        let receiver = run_on_main_thread(|| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let context_cls = class!(LAContext);
+            let alloc: *mut AnyObject = unsafe { msg_send![context_cls, alloc] };
+            let context: Retained<AnyObject> = unsafe {
+                Retained::from_raw(msg_send![alloc, init])
+                    .expect("LAContext init returned null")
+            };
+            let block: block2::RcBlock<dyn Fn(Bool, *mut NSError)> =
+                block2::RcBlock::new(move |success: Bool, _error: *mut NSError| {
+                    let _ = sender.send(success.as_bool());
+                });
+            // LAContextPolicyDeviceOwnerAuthentication is 0: Touch ID when
+            // enrolled, the passcode otherwise.
+            let _: Bool = unsafe {
+                msg_send![&*context, evaluatePolicy: 0i64, reply: &*block]
+            };
+            receiver
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .map_err(|_| "the biometric prompt timed out".to_owned())
+    }
+}

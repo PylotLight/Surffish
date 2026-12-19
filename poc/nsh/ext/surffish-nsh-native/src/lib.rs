@@ -8,6 +8,8 @@
 //!   `WKContentRuleList` ad block on its user content controller.
 //! - `WebExtensions`: loads and lists WebKit Web Extensions (Bramble & co)
 //!   from a directory.
+//! - `Keychain`: the app's keychain entries (Bramble's quick-unlock PIN)
+//!   and the Touch ID / passcode answer.
 //! - `SshProxy`: manages OpenSSH and routes the tabs through its SOCKS listener.
 //!
 //! The Apple side is macOS-only (`objc2-web-kit`); other targets get the
@@ -15,12 +17,14 @@
 
 use nsh_core::prelude::*;
 
+mod keychain;
 mod ssh_proxy;
 
 /// What the nshm exports to TSX, imported from `surffish-nsh-native`.
 #[native_module("surffish-nsh-native")]
 fn native(registry: &mut Registry) {
     registry.module::<WebExtensions>();
+    registry.module::<keychain::Keychain>();
     registry.module::<ssh_proxy::SshProxy>();
 }
 

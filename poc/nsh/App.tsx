@@ -30,7 +30,7 @@ import {
   type WindowRef,
 } from "nsh/desktop";
 import { checkForUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
-import { SshProxy, WebExtensions } from "surffish-nsh-native";
+import { Keychain, SshProxy, WebExtensions } from "surffish-nsh-native";
 import adblockRules from "./ext/surffish-nsh-native/adblock.json";
 
 interface Navigation {
@@ -625,6 +625,15 @@ const brandPressed = (): void => {
   }, 4000);
 };
 
+// Bramble quick unlock: the PIN lives in the app's keychain (the Rust
+// Keychain module); Touch ID — or the device's passcode — gates opening
+// Bramble's popup.
+const QUICK_UNLOCK_SERVICE = "com.pylotlight.surffish-nsh-frame";
+const quickUnlockPin = signal<string | null>(null);
+const quickUnlockDraft = signal("");
+const quickUnlockStatus = signal("");
+const quickUnlockSetupOpen = signal(false);
+
 // Glance: new-window link requests open in a floating sheet over the
 // current tab instead of a real tab; one sheet at a time.
 const glanceEnabled = signal(true);
@@ -1005,6 +1014,10 @@ async function hydrate(): Promise<void> {
     );
   }
   watchers.set(parse<Record<string, string | null>>(watchersRaw, {}));
+  // The keychain read answers the stored PIN (a test's stand-in may wrap
+  // it in a promise; anything not a string counts as nothing stored).
+  const storedPin: unknown = Keychain.read(QUICK_UNLOCK_SERVICE, "bramble-pin");
+  quickUnlockPin.set(typeof storedPin === "string" ? storedPin : null);
   const loadedFeeds = parse<{ url: string; title: string }[]>(feedsRaw, []);
   feeds.set(
     loadedFeeds.map((feed) => ({
@@ -1634,6 +1647,8 @@ function SettingsPanel(props: {
   extensionStatus: () => string;
   brambleState: () => "unloaded" | "loading" | "loaded";
   loadBramble: () => void;
+  quickUnlockSetup: () => void;
+  quickUnlockUnlock: () => void;
   blocking: () => boolean;
   setBlocking: (enabled: boolean) => void;
   clearHistory: () => void;
@@ -2234,6 +2249,70 @@ function SettingsPanel(props: {
                     ? "Bramble"
                     : "Load Bramble"}
                 </Text>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("bramble", "extension", "quick unlock", "touch id", "pin") ? (
+            <SettingRow
+              label="Bramble quick unlock"
+              hint={
+                quickUnlockPin() === null
+                  ? "Arm a PIN in the app's keychain; Touch ID (or the passcode) opens Bramble's popup."
+                  : quickUnlockStatus() ||
+                    "The PIN lives in the keychain; Touch ID (or the passcode) opens Bramble's popup."
+              }
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                {quickUnlockPin() === null && quickUnlockSetupOpen() ? (
+                  <Input
+                    testID="quick-unlock-pin"
+                    value={quickUnlockDraft()}
+                    placeholder="PIN"
+                    accessibilityLabel="Quick unlock PIN"
+                    autoCorrect={false}
+                    onChange={(event) => quickUnlockDraft.set(event.value)}
+                    onSubmit={() => props.quickUnlockSetup()}
+                    style={{
+                      width: 90,
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      backgroundColor: pal().field,
+                      color: pal().ink,
+                      fontSize: 12,
+                    }}
+                  />
+                ) : null}
+                {quickUnlockPin() === null ? (
+                  <FrameButton
+                    compact
+                    glyph="🔑"
+                    testID="quick-unlock-setup"
+                    label={
+                      quickUnlockSetupOpen()
+                        ? "Save PIN"
+                        : "Set up quick unlock"
+                    }
+                    onPress={() => {
+                      if (quickUnlockSetupOpen()) props.quickUnlockSetup();
+                      else quickUnlockSetupOpen.set(true);
+                    }}
+                  />
+                ) : (
+                  <FrameButton
+                    compact
+                    glyph="🔓"
+                    testID="quick-unlock"
+                    label="Unlock Bramble"
+                    onPress={props.quickUnlockUnlock}
+                  />
+                )}
               </View>
             </SettingRow>
           ) : null}
@@ -4025,6 +4104,32 @@ function App() {
       extensionStatus.set(String(error));
     }
   };
+  // Quick unlock: arm a PIN in the keychain, then open Bramble's popup
+  // behind Touch ID (or the passcode).
+  const setupQuickUnlock = () => {
+    const pin = quickUnlockDraft().trim();
+    if (!pin) return;
+    void Keychain.store(QUICK_UNLOCK_SERVICE, "bramble-pin", pin)
+      .then(() => {
+        quickUnlockPin.set(pin);
+        quickUnlockDraft.set("");
+        quickUnlockSetupOpen.set(false);
+        quickUnlockStatus.set("Quick unlock armed.");
+      })
+      .catch((error: unknown) => quickUnlockStatus.set(String(error)));
+  };
+  const unlockBramble = () => {
+    void Keychain.touchId()
+      .then((passed) => {
+        if (passed) {
+          quickUnlockStatus.set("");
+          command("bramble");
+        } else {
+          quickUnlockStatus.set("Touch ID didn't match.");
+        }
+      })
+      .catch((error: unknown) => quickUnlockStatus.set(String(error)));
+  };
 
   // Persisted-library hydration + the SSH quit hook + the menu bar.
   const menuItems = (): MenuItem[] => [
@@ -5600,6 +5705,8 @@ function App() {
               extensionStatus={extensionStatus}
               brambleState={brambleState}
               loadBramble={loadBramble}
+              quickUnlockSetup={setupQuickUnlock}
+              quickUnlockUnlock={unlockBramble}
               blocking={blocking}
               setBlocking={setBlockingEnabled}
               clearHistory={clearHistory}
@@ -6520,6 +6627,85 @@ function App() {
                           : "Load Bramble"}
                       </Text>
                     </View>
+                    {quickUnlockPin() === null ? (
+                      quickUnlockSetupOpen() ? (
+                        <View style={{ flexDirection: "row", gap: 6 }}>
+                          <Input
+                            testID="shelf-quick-unlock-pin"
+                            value={quickUnlockDraft()}
+                            placeholder="PIN"
+                            accessibilityLabel="Quick unlock PIN"
+                            autoCorrect={false}
+                            onChange={(event) =>
+                              quickUnlockDraft.set(event.value)
+                            }
+                            onSubmit={() => setupQuickUnlock()}
+                            style={{
+                              width: 80,
+                              borderRadius: 8,
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              backgroundColor: pal().field,
+                              color: pal().ink,
+                              fontSize: 12,
+                            }}
+                          />
+                          <View
+                            role="button"
+                            accessibilityLabel="Save PIN"
+                            onPress={setupQuickUnlock}
+                            hoverStyle={{ backgroundColor: pal().rowHover }}
+                            style={{
+                              alignSelf: "flex-start",
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              borderRadius: 6,
+                              backgroundColor: pal().rowSelected,
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, color: pal().accent }}>
+                              Save PIN
+                            </Text>
+                          </View>
+                        </View>
+                      ) : (
+                        <View
+                          role="button"
+                          accessibilityLabel="Set up quick unlock"
+                          onPress={() => quickUnlockSetupOpen.set(true)}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{
+                            alignSelf: "flex-start",
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                            borderRadius: 6,
+                            backgroundColor: pal().field,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, color: pal().muted }}>
+                            Quick unlock…
+                          </Text>
+                        </View>
+                      )
+                    ) : (
+                      <View
+                        role="button"
+                        accessibilityLabel="Unlock Bramble"
+                        onPress={unlockBramble}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          alignSelf: "flex-start",
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          borderRadius: 6,
+                          backgroundColor: pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().muted }}>
+                          Unlock Bramble
+                        </Text>
+                      </View>
+                    )}
                     <View
                       role="button"
                       accessibilityLabel={
