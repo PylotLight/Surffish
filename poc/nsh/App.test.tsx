@@ -373,6 +373,27 @@ test("the default browser row reports and offers to set", async () => {
   await app.press("label:Make default browser");
 });
 
+test("the shelf and rail panels resize", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // The shelf: dragging its left edge widens the panel.
+  await app.press("id:shelf-toggle");
+  const before = app.layout("id:shelf-panel")?.width ?? 0;
+  expect(before).toBeGreaterThan(0);
+  await app.drag("id:shelf-resize", { x: -60 });
+  const after = app.layout("id:shelf-panel")?.width ?? 0;
+  expect(after).toBeGreaterThan(before);
+
+  // The rail panel: dragging its right edge widens it too.
+  await app.press("label:Use vertical tabs");
+  await app.press("id:rail-pin");
+  const railBefore = app.layout("id:rail-panel")?.width ?? 0;
+  expect(railBefore).toBeGreaterThan(0);
+  await app.drag("id:rail-resize", { x: 50 });
+  const railAfter = app.layout("id:rail-panel")?.width ?? 0;
+  expect(railAfter).toBeGreaterThan(railBefore);
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

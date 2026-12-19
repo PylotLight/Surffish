@@ -337,6 +337,49 @@ const setRailPinned = (enabled: boolean) => {
   railPinned.set(enabled);
   persist("surffish.rail", enabled);
 };
+
+// The panels' widths: persisted and resizable via their edge handles.
+const SHELF_MIN_WIDTH = 180;
+const SHELF_MAX_WIDTH = 460;
+const RAIL_PANEL_WIDTH = 186;
+const RAIL_MIN_WIDTH = 140;
+const RAIL_MAX_WIDTH = 300;
+const shelfWidth = signal(SHELF_WIDTH);
+const railPanelWidth = signal(RAIL_PANEL_WIDTH);
+let shelfResizeDrag: { x: number; width: number } | null = null;
+let railResizeDrag: { x: number; width: number } | null = null;
+const clampWidth = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+// Drag the shelf's width from the pointer's page x: dragging left widens
+// (its edge is on the left). The drag's anchor is the first move after a
+// grab; a release clears it.
+const shelfResizeFrom = (x: number) => {
+  if (!shelfResizeDrag) {
+    shelfResizeDrag = { x, width: shelfWidth() };
+    return;
+  }
+  const next = clampWidth(
+    shelfResizeDrag.width + (shelfResizeDrag.x - x),
+    SHELF_MIN_WIDTH,
+    SHELF_MAX_WIDTH,
+  );
+  shelfWidth.set(next);
+  persist("surffish.shelfwidth", next);
+};
+// The rail panel's edge is on the right: dragging right widens.
+const railResizeFrom = (x: number) => {
+  if (!railResizeDrag) {
+    railResizeDrag = { x, width: railPanelWidth() };
+    return;
+  }
+  const next = clampWidth(
+    railResizeDrag.width + (x - railResizeDrag.x),
+    RAIL_MIN_WIDTH,
+    RAIL_MAX_WIDTH,
+  );
+  railPanelWidth.set(next);
+  persist("surffish.railwidth", next);
+};
 const pinnedSites = signal<PinnedSite[]>([]);
 // Per-origin ad-block exceptions: origin -> blocking off for that site.
 const adExceptions = signal<Record<string, boolean>>({});
@@ -569,6 +612,8 @@ async function hydrate(): Promise<void> {
     newTabThemeRaw,
     uiFontRaw,
     adRulesRaw,
+    shelfWidthRaw,
+    railWidthRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -593,6 +638,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.newtabtheme"),
     Storage.getItem("surffish.uifont"),
     Storage.getItem("surffish.adrules"),
+    Storage.getItem("surffish.shelfwidth"),
+    Storage.getItem("surffish.railwidth"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -638,6 +685,20 @@ async function hydrate(): Promise<void> {
     parse<number[]>(adRulesRaw, []).filter(
       (index) =>
         Number.isInteger(index) && index >= 0 && index < AD_RULES.length,
+    ),
+  );
+  shelfWidth.set(
+    clampWidth(
+      parse(shelfWidthRaw, SHELF_WIDTH),
+      SHELF_MIN_WIDTH,
+      SHELF_MAX_WIDTH,
+    ),
+  );
+  railPanelWidth.set(
+    clampWidth(
+      parse(railWidthRaw, RAIL_PANEL_WIDTH),
+      RAIL_MIN_WIDTH,
+      RAIL_MAX_WIDTH,
     ),
   );
   bookmarks.set(parse(bookmarksRaw, []));
@@ -4492,7 +4553,8 @@ function App() {
               accessibilityElementsHidden={!railOpen()}
               disabled={!railOpen()}
               style={{
-                width: railOpen() ? 186 : 0,
+                position: "relative",
+                width: railOpen() ? railPanelWidth() : 0,
                 overflow: "hidden",
                 pointerEvents: railOpen() ? "auto" : "none",
                 transitionProperty: "width",
@@ -4503,7 +4565,7 @@ function App() {
               <View
                 onMouseEnter={enterRail}
                 onMouseLeave={leaveRail}
-                style={{ width: 186, gap: 4 }}
+                style={{ width: railPanelWidth(), gap: 4, paddingRight: 24 }}
               >
                 <View
                   style={{
@@ -4613,6 +4675,29 @@ function App() {
                   />
                 </View>
               </View>
+              {/* The right edge drags the panel's width. */}
+              <View
+                testID="rail-resize"
+                onMouseMove={(event) => {
+                  if (event.pressedButton === "left") {
+                    railResizeFrom(event.pagePosition.x);
+                  }
+                }}
+                onTouchMove={(event) => railResizeFrom(event.pageX)}
+                onMouseUp={() => {
+                  railResizeDrag = null;
+                }}
+                onTouchEnd={() => {
+                  railResizeDrag = null;
+                }}
+                style={{
+                  position: "absolute",
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 24,
+                }}
+              />
             </View>
           </View>
         )}
@@ -4830,7 +4915,8 @@ function App() {
             disabled={!shelfOpen()}
             onMouseLeave={leaveShelf}
             style={{
-              width: shelfOpen() ? SHELF_WIDTH + 8 : 0,
+              position: "relative",
+              width: shelfOpen() ? shelfWidth() + 8 : 0,
               overflow: "hidden",
               pointerEvents: shelfOpen() ? "auto" : "none",
               transitionProperty: "width",
@@ -4842,7 +4928,7 @@ function App() {
               onMouseEnter={enterShelf}
               style={{
                 flex: 1,
-                width: SHELF_WIDTH,
+                width: shelfWidth(),
                 marginLeft: 8,
                 padding: 10,
                 gap: 10,
@@ -5351,6 +5437,29 @@ function App() {
                 )}
               </Scroll>
             </View>
+            {/* The left edge drags the panel's width. */}
+            <View
+              testID="shelf-resize"
+              onMouseMove={(event) => {
+                if (event.pressedButton === "left") {
+                  shelfResizeFrom(event.pagePosition.x);
+                }
+              }}
+              onTouchMove={(event) => shelfResizeFrom(event.pageX)}
+              onMouseUp={() => {
+                shelfResizeDrag = null;
+              }}
+              onTouchEnd={() => {
+                shelfResizeDrag = null;
+              }}
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 24,
+              }}
+            />
           </View>
         </View>
       </View>

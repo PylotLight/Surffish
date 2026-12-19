@@ -41,8 +41,9 @@ clean pop-out motion.
 - ✅ **Menu bar** (File / Edit / Tab / Bookmarks / History / View / Window)
   via NSH's `Menu` module, wired to commands + shortcuts
 - ✅ Popout shelf panel with hover grace + pinned toggle
-- ◐ Shelf/rail width persistence; keep-open pin — both pins persist now,
-  widths are still fixed
+- ✅ Shelf/rail width persistence and resizing — both panels' widths are
+  persisted and drag-resizable via their edge handles (the shelf's left
+  edge, the rail panel's right edge); the keep-open pins persist
 - ⊘ Electron's DOM/FLIP compositor morph + backdrop pixel blur
 
 ## Tier 1 — Settings & preferences
