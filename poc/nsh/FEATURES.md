@@ -26,9 +26,10 @@ clean pop-out motion.
 - ◐ Rail footer: an ARCHIVED section and settings/power buttons at the
   bottom (Electron has them; the PoC rail ends at New Tab + pin)
 - ✅ Vertical tabs strip (toggle) / horizontal tabs strip
-- ◐ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
-  by one toggle (segments: extensions/notes/bookmarks/history/downloads/
-  reading); the AI panel is still missing
+- ✅ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
+  by one toggle (segments: extensions/ai/notes/bookmarks/history/downloads/
+  reading); the AI panel chats through an OpenAI-compatible local server
+  (echo stub by default)
 - ✅ **Hover pop-out** for the shelf (grace period on exit)
 - ✅ Toolbar right actions: bookmark star, ad-block shield, theme switch,
   shelf toggle, vertical-tabs toggle, settings gear (profile/avatar missing)
@@ -139,7 +140,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ Weather + world clock on New Tab (Open-Meteo current conditions for
   a persisted preset city with city chips; a London/New York/Tokyo clock
   row via `Intl`; both degrade gracefully offline)
-- ☐ Local AI settings; Bramble biometrics/native messaging bridge
+- ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
+  the shelf's AI chat; settings persist
+- ☐ Bramble biometrics/native messaging bridge
 - ☐ Easter eggs; update system; migration/import/export
 
 ## Explicit non-ports

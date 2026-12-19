@@ -488,3 +488,15 @@ test("split view toggles two panes", async () => {
   await app.press("id:split-toggle");
   expect(app.shows("label:Open split view")).toBe(true);
 });
+
+test("the shelf's AI echoes a prompt", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment ai");
+  await app.type("id:ai-input", "hello");
+  await app.press("label:Send AI message");
+  const texts = app.texts();
+  expect(texts).toContain("hello");
+  expect(texts.some((text) => text.includes('You said "hello"'))).toBe(true);
+});

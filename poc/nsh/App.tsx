@@ -114,9 +114,16 @@ const HISTORY_LIMIT = 500;
 const REOPEN_LIMIT = 20;
 
 type ShelfPanel =
-  "extensions" | "notes" | "bookmarks" | "history" | "downloads" | "reading";
+  | "extensions"
+  | "ai"
+  | "notes"
+  | "bookmarks"
+  | "history"
+  | "downloads"
+  | "reading";
 const SHELF_SEGMENTS: ShelfPanel[] = [
   "extensions",
+  "ai",
   "notes",
   "bookmarks",
   "history",
@@ -226,6 +233,80 @@ const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
 const archivedTabs = signal<ArchivedTab[]>([]);
+
+interface AiMessage {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+}
+let aiMessageSeq = 0;
+const aiMessages = signal<AiMessage[]>([]);
+const aiDraft = signal("");
+type AiProvider = "echo" | "openai";
+interface AiSettings {
+  provider: AiProvider;
+  baseUrl: string;
+  model: string;
+}
+const DEFAULT_AI_SETTINGS: AiSettings = {
+  provider: "echo",
+  baseUrl: "http://127.0.0.1:1234/v1",
+  model: "",
+};
+const AI_PROVIDERS: { id: AiProvider; label: string }[] = [
+  { id: "echo", label: "Echo" },
+  { id: "openai", label: "OpenAI-compatible" },
+];
+const aiSettings = signal<AiSettings>({ ...DEFAULT_AI_SETTINGS });
+const setAiSettings = (patch: Partial<AiSettings>) => {
+  aiSettings.update((current) => {
+    const next = { ...current, ...patch };
+    persist("surffish.localai", next);
+    return next;
+  });
+};
+const sendAiMessage = () => {
+  const text = aiDraft().trim();
+  if (!text) return;
+  aiDraft.set("");
+  aiMessages.update((current) => [
+    ...current,
+    { id: ++aiMessageSeq, role: "user", text },
+  ]);
+  const settings = aiSettings();
+  const reply = (assistantText: string) =>
+    aiMessages.update((current) => [
+      ...current,
+      { id: ++aiMessageSeq, role: "assistant", text: assistantText },
+    ]);
+  if (settings.provider !== "openai" || !settings.baseUrl) {
+    reply(
+      `You said "${text}". Point Local AI at an OpenAI-compatible server in Settings for real answers.`,
+    );
+    return;
+  }
+  const history = aiMessages();
+  void fetch(`${settings.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: settings.model || undefined,
+      messages: history.map((message) => ({
+        role: message.role,
+        content: message.text,
+      })),
+    }),
+  })
+    .then((response) => response.json())
+    .then((data) => {
+      const choices = (
+        data as { choices?: { message?: { content?: string } }[] }
+      ).choices;
+      const answer = choices?.[0]?.message?.content;
+      reply(answer && answer.trim() ? answer : "(empty response)");
+    })
+    .catch(() => reply("(the local AI server did not answer)"));
+};
 const failedLoads = signal<Record<number, string>>({});
 const readerTabs = signal<Record<number, boolean>>({});
 const permissionPrompts = signal<
@@ -325,6 +406,7 @@ async function hydrate(): Promise<void> {
     notesRaw,
     readingRaw,
     archivedRaw,
+    aiSettingsRaw,
     zoomRaw,
     retentionRaw,
     bookmarkBarRaw,
@@ -343,6 +425,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.notes"),
     Storage.getItem("surffish.reading"),
     Storage.getItem("surffish.archived"),
+    Storage.getItem("surffish.localai"),
     Storage.getItem("surffish.zoom"),
     Storage.getItem("surffish.retention"),
     Storage.getItem("surffish.bookmarkbar"),
@@ -383,6 +466,12 @@ async function hydrate(): Promise<void> {
   notes.set(parse(notesRaw, ""));
   reading.set(parse<ReadingItem[]>(readingRaw, []));
   archivedTabs.set(parse<ArchivedTab[]>(archivedRaw, []));
+  const loadedAi = parse<Partial<AiSettings>>(aiSettingsRaw, {});
+  aiSettings.set({
+    provider: loadedAi.provider === "openai" ? "openai" : "echo",
+    baseUrl: loadedAi.baseUrl || DEFAULT_AI_SETTINGS.baseUrl,
+    model: loadedAi.model || "",
+  });
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
 }
 
@@ -1333,6 +1422,82 @@ function SettingsPanel(props: {
               />
             </SettingRow>
           ) : null}
+          {shows("local ai", "ai", "model", "chat", "llm") ? (
+            <SettingRow
+              label="Local AI"
+              hint="The shelf's AI answers through an OpenAI-compatible server."
+            >
+              <View style={{ gap: 6 }}>
+                <View style={{ flexDirection: "row", gap: 6 }}>
+                  <Each of={AI_PROVIDERS} key={(entry) => entry.id}>
+                    {(entry) => (
+                      <View
+                        role="button"
+                        accessibilityLabel={`AI provider ${entry().label}`}
+                        onPress={() => setAiSettings({ provider: entry().id })}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor:
+                            aiSettings().provider === entry().id
+                              ? pal().rowSelected
+                              : pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          {entry().label}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+                {aiSettings().provider === "openai" ? (
+                  <View style={{ flexDirection: "row", gap: 6 }}>
+                    <Input
+                      value={aiSettings().baseUrl}
+                      onChange={(event) =>
+                        setAiSettings({ baseUrl: event.value })
+                      }
+                      accessibilityLabel="AI server URL"
+                      placeholder="http://127.0.0.1:1234/v1"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={{
+                        flex: 1,
+                        backgroundColor: pal().field,
+                        borderRadius: 6,
+                        color: pal().ink,
+                        fontSize: 12,
+                        paddingHorizontal: 8,
+                        paddingVertical: 5,
+                      }}
+                    />
+                    <Input
+                      value={aiSettings().model}
+                      onChange={(event) =>
+                        setAiSettings({ model: event.value })
+                      }
+                      accessibilityLabel="AI model"
+                      placeholder="model (optional)"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={{
+                        width: 120,
+                        backgroundColor: pal().field,
+                        borderRadius: 6,
+                        color: pal().ink,
+                        fontSize: 12,
+                        paddingHorizontal: 8,
+                        paddingVertical: 5,
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </SettingRow>
+          ) : null}
 
           {shows(
             "privacy",
@@ -2254,6 +2419,14 @@ function App() {
       label: "Toggle shelf",
       keywords: "shelf library extensions notes bookmarks history downloads",
       run: () => toggleShelfOpen(),
+    },
+    {
+      label: "Open local AI",
+      keywords: "ai chat assistant llm prompt local",
+      run: () => {
+        shelfPanel.set("ai");
+        shelfOpenSig.set(true);
+      },
     },
     {
       label: vertical() ? "Use horizontal tabs" : "Use vertical tabs",
@@ -4029,7 +4202,67 @@ function App() {
               />
             </View>
             <Scroll style={{ flex: 1 }}>
-              {activeShelf() === "notes" ? (
+              {activeShelf() === "ai" ? (
+                <View style={{ gap: 8 }}>
+                  <View style={{ gap: 4 }}>
+                    {aiMessages().length === 0 ? (
+                      <Text style={{ fontSize: 12, color: pal().muted }}>
+                        Ask the local AI — it answers through an
+                        OpenAI-compatible server you point Settings at.
+                      </Text>
+                    ) : null}
+                    <Each of={aiMessages()} key={(message) => message.id}>
+                      {(message) => (
+                        <View
+                          style={{
+                            paddingVertical: 5,
+                            paddingHorizontal: 8,
+                            borderRadius: 8,
+                            alignSelf:
+                              message().role === "user"
+                                ? "flex-end"
+                                : "flex-start",
+                            maxWidth: "92%",
+                            backgroundColor:
+                              message().role === "user"
+                                ? pal().rowSelected
+                                : pal().field,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, color: pal().ink }}>
+                            {message().text}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                  <View style={{ flexDirection: "row", gap: 6 }}>
+                    <Input
+                      testID="ai-input"
+                      value={aiDraft()}
+                      placeholder="Ask the local AI…"
+                      accessibilityLabel="AI prompt"
+                      autoCorrect={false}
+                      onChange={(event) => aiDraft.set(event.value)}
+                      onSubmit={() => sendAiMessage()}
+                      style={{
+                        flex: 1,
+                        borderRadius: 8,
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        backgroundColor: pal().field,
+                        color: pal().ink,
+                        fontSize: 12,
+                      }}
+                    />
+                    <FrameButton
+                      glyph="↑"
+                      label="Send AI message"
+                      onPress={sendAiMessage}
+                    />
+                  </View>
+                </View>
+              ) : activeShelf() === "notes" ? (
                 <Input
                   testID="notes-input"
                   multiline
