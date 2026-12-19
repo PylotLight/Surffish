@@ -200,6 +200,8 @@ const certificates = signal<
   Record<number, { url: string; valid: boolean; chain: string[] }>
 >({});
 const certificateOpen = signal(false);
+const overviewOpen = signal(false);
+const overviewQuery = signal("");
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1258,6 +1260,7 @@ function App() {
   keymap.bind("mod+0", () => setZoom(1), { when: "always" });
   keymap.bind("mod+shift+p", () => togglePinTab(), { when: "always" });
   keymap.bind("mod+k", () => openPalette(), { when: "always" });
+  keymap.bind("mod+shift+a", () => openOverview(), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
@@ -1313,6 +1316,18 @@ function App() {
       next.splice(to, 0, moved);
       return next;
     });
+  };
+  const openOverview = () => {
+    overviewQuery.set("");
+    overviewOpen.set(true);
+  };
+  const overviewMatches = (): Tab[] => {
+    const needle = overviewQuery().trim().toLowerCase();
+    const list = tabs();
+    if (!needle) return list;
+    return list.filter((tab) =>
+      `${tab.title} ${tab.url}`.toLowerCase().includes(needle),
+    );
   };
   const closeTab = (id: number) => {
     const current = tabs();
@@ -1562,6 +1577,11 @@ function App() {
       run: () => certificateOpen.set(true),
     },
     {
+      label: "Tab overview",
+      keywords: "overview tabs grid windows",
+      run: () => openOverview(),
+    },
+    {
       label: "Zoom in",
       keywords: "zoom bigger",
       run: () =>
@@ -1802,6 +1822,11 @@ function App() {
         {
           label: "Certificate…",
           onSelect: () => certificateOpen.set(true),
+        },
+        {
+          label: "Tab Overview",
+          shortcut: "mod+shift+a",
+          onSelect: () => openOverview(),
         },
         { type: "separator" },
         {
@@ -2421,6 +2446,140 @@ function App() {
                 No certificate for this page yet.
               </Text>
             )}
+          </View>
+        </View>
+      ) : null}
+
+      {overviewOpen() ? (
+        <View
+          testID="tab-overview"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 40,
+          }}
+        >
+          <View
+            accessibilityLabel="Dismiss overview"
+            onPress={() => overviewOpen.set(false)}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: pal().frame,
+              opacity: 0.6,
+            }}
+          />
+          <View
+            style={{
+              marginTop: 70,
+              marginHorizontal: 100,
+              padding: 12,
+              gap: 10,
+              borderRadius: 12,
+              backgroundColor: pal().panel,
+              borderWidth: 1,
+              borderColor: pal().hairline,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <Text
+                style={{ fontSize: 14, fontWeight: "700", color: pal().ink }}
+              >
+                Tabs
+              </Text>
+              <View style={{ flex: 1 }} />
+              <FrameButton
+                glyph="×"
+                label="Close overview"
+                onPress={() => overviewOpen.set(false)}
+              />
+            </View>
+            <Input
+              testID="overview-search"
+              value={overviewQuery()}
+              placeholder="Search tabs"
+              accessibilityLabel="Search tabs"
+              autoCorrect={false}
+              submitBehavior="submit"
+              onSubmit={() => {
+                const list = overviewMatches();
+                const first = list[0];
+                if (first) {
+                  overviewOpen.set(false);
+                  selectTab(first.id);
+                }
+              }}
+              style={{
+                height: 30,
+                borderRadius: 8,
+                paddingHorizontal: 10,
+                backgroundColor: pal().field,
+                color: pal().ink,
+                fontSize: 12,
+              }}
+            />
+            <Scroll style={{ maxHeight: 340 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                {overviewMatches().map((tab) => (
+                  <View
+                    role="button"
+                    accessibilityLabel={`Tab ${tab.title || tab.url || "New tab"}`}
+                    onPress={() => {
+                      overviewOpen.set(false);
+                      selectTab(tab.id);
+                    }}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      width: 200,
+                      padding: 10,
+                      gap: 6,
+                      borderRadius: 10,
+                      backgroundColor:
+                        tab.id === activeId() ? pal().rowSelected : pal().field,
+                      borderWidth: 1,
+                      borderColor: pal().hairline,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 12,
+                        color: pal().ink,
+                      }}
+                    >
+                      {tab.title || tab.url || "New tab"}
+                    </Text>
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 10,
+                        color: pal().muted,
+                      }}
+                    >
+                      {`${tab.private ? "Private · " : ""}${tab.pinned ? "Pinned · " : ""}${tab.url}`}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </Scroll>
           </View>
         </View>
       ) : null}

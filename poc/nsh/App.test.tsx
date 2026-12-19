@@ -163,6 +163,15 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   const order = app.texts();
   expect(order.indexOf("example.org/x")).toBeLessThan(order.indexOf("Reading"));
 
+  // The tab overview lists every tab; searching jumps to one.
+  await app.keyboard.press("mod+shift+a");
+  expect(app.shows("id:tab-overview")).toBe(true);
+  expect(app.texts()).toContain("Reading");
+  await app.type("id:overview-search", "org");
+  await app.submit("id:overview-search");
+  expect(app.shows("id:tab-overview")).toBe(false);
+  expect(app.value(input)).toBe("https://example.org/x");
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("example.org/x");

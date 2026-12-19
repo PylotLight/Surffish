@@ -63,8 +63,10 @@ A settings surface with section navigation and search (Electron has
   persisted in the session)
 - ✅ Duplicate tab; **reopen closed tab** (bounded stack)
 - ✅ Tab **drag reorder** (dragValue/onDrop between tab rows; the pinned
-  cluster stays clustered — reordering happens within each group); tab
-  overview/search ☐
+  cluster stays clustered — reordering happens within each group)
+- ✅ **Tab overview** (⌘⇧A / palette / View menu: a grid of every tab —
+  title, URL, private/pinned marks — with a search box that jumps to the
+  first match)
 - ◐ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
 - ☐ **Omnibox suggestions** across tabs/history/bookmarks + keyword
   search indicators + keyboard flow
