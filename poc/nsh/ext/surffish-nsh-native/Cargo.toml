@@ -14,6 +14,8 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.1", default-features = false }
 block2 = "0.6.2"
+libc = "0.2"
+tokio = { version = "1", features = ["sync"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "block2",

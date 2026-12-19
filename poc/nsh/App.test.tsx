@@ -73,3 +73,15 @@ test("vertical tabs and the sidebar share tabs without replacing the pages", asy
   expect(app.shows("id:horizontal-tabs")).toBe(true);
   expect(app.shows("id:page-2")).toBe(true);
 });
+
+test("the SSH proxy panel reports its status and validates the port", async () => {
+  const app = await open("./App.tsx", desktop);
+  expect(app.texts()).toContain("SSH proxy stopped");
+
+  await app.clear("label:SSH target");
+  await app.type("label:SSH target", "nas");
+  await app.clear("label:SOCKS port");
+  await app.type("label:SOCKS port", "65536");
+  await app.press("label:Start SSH proxy");
+  expect(app.texts()).toContain("Enter a port between 1 and 65535");
+});

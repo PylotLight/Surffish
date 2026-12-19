@@ -1,6 +1,6 @@
 //! Surffish NSH — the app's own Rust, an nshm of `poc/nsh`.
 //!
-//! Two things, both answering the PoC's question — can an NSH shell drive
+//! Native pieces answering the PoC's question — can an NSH shell drive
 //! WebKit's browser APIs:
 //!
 //! - `surffish.tab`: a native component, one `WKWebView` per tab, made with
@@ -8,18 +8,20 @@
 //!   starter `WKContentRuleList` ad block on its user content controller.
 //! - `WebExtensions`: loads and lists WebKit Web Extensions (Bramble & co)
 //!   from a directory.
+//! - `SshProxy`: manages OpenSSH and routes the tabs through its SOCKS listener.
 //!
 //! The Apple side is macOS-only (`objc2-web-kit`); other targets get the
 //! module's "not here" answers and the component renders empty.
 
-use std::rc::Rc;
-
 use nsh_core::prelude::*;
+
+mod ssh_proxy;
 
 /// What the nshm exports to TSX, imported from `surffish-nsh-native`.
 #[native_module("surffish-nsh-native")]
 fn native(registry: &mut Registry) {
     registry.module::<WebExtensions>();
+    registry.module::<ssh_proxy::SshProxy>();
 }
 
 /// WebKit Web Extensions: loading and listing (macOS 15.4+).
@@ -66,6 +68,7 @@ mod macos;
 #[native_components(macos)]
 fn components(components: &nsh_platform_macos::Components) {
     use nsh_platform_macos::{ComponentContext, NativeComponent};
+    use std::rc::Rc;
 
     components.register(
         "surffish.tab",

@@ -22,6 +22,10 @@ product.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
   directory into the shared controller, granting its declared permissions —
   Bramble included.
+- **`SshProxy` (Rust module):** starts and stops a system OpenSSH SOCKS5
+  forward and sends status events to the frame. All tabs use the same
+  `WKWebsiteDataStore`; the proxy applies to existing tabs and newly opened
+  tabs.
 
 ## Run it
 
@@ -45,6 +49,31 @@ In the app:
   page. The open-tabs list acts on the same tabs as the main strip. **Load
   Bramble** in Extensions reports the actual result from WebKit.
 
+### SSH SOCKS5 proxy
+
+Enter an alias from `~/.ssh/config` or `user@host`, choose a port (default
+`1080`) and press **Start**. `SURFFISH_SSH_TARGET` can prefill the alias when
+launching `nsh run`. Once connected, the browser reloads its tabs through
+the tunnel and other local applications can use the displayed address:
+
+```sh
+curl --proxy socks5h://127.0.0.1:1080 http://api.ipify.org
+```
+
+OpenSSH binds directly to that port: there is one listener for WebKit and
+local applications, with no separate relay. The default is `127.0.0.1`.
+**Share on LAN** binds to `0.0.0.0`; clients can use the Mac's LAN IP and
+port. The SOCKS listener has no client authentication.
+
+The OS SSH config, known hosts, and keys/agent apply. OpenSSH runs in batch
+mode, so the key and trusted host must already be set up. Connection drops
+retry with backoff up to 30 seconds; authentication, host-key and bind
+errors require Start again after correcting the configuration. **Stop**
+cancels any retry and closes the listener. WebKit SOCKS failover is disabled
+while the proxy is configured; the browser uses its normal route when
+stopped, connecting, or retrying. There is no system-wide proxy or kill
+switch.
+
 ## What this answers
 
 1. **Can an NSH shell host the browser frame?** The chrome, keyboard
@@ -58,6 +87,11 @@ In the app:
    `#[native_components(macos)]`, which the generated dev host calls.
 3. **Do Web Extensions load?** Bramble's Firefox build loads from a
    directory into a `WKWebExtensionController` shared by every tab.
+4. **Can WebKit and other local apps share the SSH tunnel?** On macOS 27.3,
+   WebKit and `curl` using the same loopback SOCKS port reported the same
+   NAS exit IP, distinct from the direct connection. The app reconnected
+   after the SSH child was terminated, and Stop closed the port. LAN
+   sharing was not tested from another device.
 
 Verified on macOS with NSH 0.10.1: ⌘L replaced the selected address,
 Escape restored it, and Return loaded DuckDuckGo results in WebKit.
@@ -81,6 +115,9 @@ the Extensions panel reported Bramble 1.47.0 loaded.
   blur or overlay remote page pixels.
 - One profile, persistent web data; no session persistence, settings or
   history.
+- One active SSH target at a time. There are no password or host-trust prompts,
+  SSH settings persistence, or Local Network permission preflight. A forced
+  host exit can leave OpenSSH running.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 
@@ -91,7 +128,9 @@ App.tsx              the frame: toolbar, tab strip, omnibox, pages
 App.test.tsx         headless check (`nsh test`)
 get-bramble.sh       stages Bramble into extensions/bramble
 ext/surffish-nsh-native/
-  src/lib.rs         the nshm: WebExtensions module, component registry
-  src/macos.rs       WebKit: tabs, extensions, content rules
+  src/lib.rs         the nshm: module and component registry
+  src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings
+  src/ssh_proxy.rs   the SshProxy module and status API
+  src/ssh_proxy/macos.rs   OpenSSH process supervision on macOS
 extensions/          staged extensions (gitignored)
 ```

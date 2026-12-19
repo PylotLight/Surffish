@@ -1666,11 +1666,13 @@ name = "surffish-nsh-native"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "nsh-core",
  "nsh-platform-macos",
  "objc2-web-kit",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
