@@ -366,6 +366,64 @@ const setClockFormat = (id: ClockFormat) => {
   clockFormat.set(id);
   persist("surffish.clockformat", id);
 };
+
+// Page translation (Electron's shared/translation.ts): Google Translate's
+// page-translation URL and the persisted target language.
+const TRANSLATION_LANGUAGES: { code: string; label: string }[] = [
+  { code: "en", label: "English" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "it", label: "Italian" },
+  { code: "pt", label: "Portuguese" },
+  { code: "ja", label: "Japanese" },
+  { code: "ko", label: "Korean" },
+  { code: "zh-CN", label: "Chinese (Simplified)" },
+  { code: "zh-TW", label: "Chinese (Traditional)" },
+  { code: "ar", label: "Arabic" },
+  { code: "hi", label: "Hindi" },
+  { code: "ru", label: "Russian" },
+  { code: "uk", label: "Ukrainian" },
+  { code: "nl", label: "Dutch" },
+  { code: "pl", label: "Polish" },
+  { code: "tr", label: "Turkish" },
+  { code: "vi", label: "Vietnamese" },
+  { code: "th", label: "Thai" },
+  { code: "id", label: "Indonesian" },
+  { code: "sv", label: "Swedish" },
+  { code: "el", label: "Greek" },
+  { code: "he", label: "Hebrew" },
+];
+const translationTarget = signal("en");
+const setTranslationTarget = (code: string) => {
+  translationTarget.set(code);
+  persist("surffish.translate", code);
+};
+const translationUrl = (value: string): string | null => {
+  if (!/^https?:\/\//.test(value)) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (
+    !hostname.includes(".") ||
+    /\.(?:localhost|local|lan|internal|home|test|invalid|onion)\.?$/.test(
+      hostname,
+    )
+  ) {
+    return null;
+  }
+  url.hash = "";
+  const params = new URLSearchParams({
+    sl: "auto",
+    tl: translationTarget(),
+    u: url.toString(),
+  });
+  return `https://translate.google.com/translate?${params.toString()}`;
+};
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -439,6 +497,7 @@ async function hydrate(): Promise<void> {
     homepageRaw,
     startupRaw,
     clockFormatRaw,
+    translationRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -458,6 +517,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.homepage"),
     Storage.getItem("surffish.startup"),
     Storage.getItem("surffish.clockformat"),
+    Storage.getItem("surffish.translate"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -482,6 +542,12 @@ async function hydrate(): Promise<void> {
   const clockId = parse<ClockFormat>(clockFormatRaw, "24h");
   clockFormat.set(
     CLOCK_FORMATS.some((entry) => entry.id === clockId) ? clockId : "24h",
+  );
+  const translateCode = parse<string>(translationRaw, "en");
+  translationTarget.set(
+    TRANSLATION_LANGUAGES.some((entry) => entry.code === translateCode)
+      ? translateCode
+      : "en",
   );
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
@@ -1071,6 +1137,7 @@ function SettingsPanel(props: {
   setBlocking: (enabled: boolean) => void;
   clearHistory: () => void;
   setRetention: (id: RetentionId) => void;
+  translatePage: () => void;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
@@ -1217,6 +1284,59 @@ function SettingsPanel(props: {
                     </View>
                   )}
                 </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("translate", "translation", "language", "google") ? (
+            <SettingRow
+              label="Translate"
+              hint="Translates the current page in place via Google Translate; the target language persists."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <View
+                  role="button"
+                  accessibilityLabel="Translation language"
+                  onPress={() =>
+                    void Menu.popup(
+                      TRANSLATION_LANGUAGES.map((entry) => ({
+                        label:
+                          entry.code === translationTarget()
+                            ? `${entry.label} ✓`
+                            : entry.label,
+                        onSelect: () => setTranslationTarget(entry.code),
+                      })),
+                    )
+                  }
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().field,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().ink }}>
+                    {TRANSLATION_LANGUAGES.find(
+                      (entry) => entry.code === translationTarget(),
+                    )?.label ?? "English"}
+                  </Text>
+                </View>
+                <View
+                  role="button"
+                  accessibilityLabel="Translate page"
+                  onPress={props.translatePage}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    Translate page
+                  </Text>
+                </View>
               </View>
             </SettingRow>
           ) : null}
@@ -2379,6 +2499,12 @@ function App() {
     updateTab(id, { url, page: "web" });
     tabRefs.get(id)?.command("load", { url });
   };
+  const translatePage = () => {
+    const tab = activeTab();
+    if (!tab) return;
+    const url = translationUrl(tab.url);
+    if (url) navigateTo(url);
+  };
   const addCurrentToReading = () => {
     const tab = activeTab();
     if (!tab || !/^https?:/.test(tab.url)) return;
@@ -2543,6 +2669,11 @@ function App() {
       label: splitActive() ? "Close split view" : "Open split view",
       keywords: "split view panes side by side",
       run: () => toggleSplitView(),
+    },
+    {
+      label: "Translate page",
+      keywords: "translate translation language google",
+      run: () => translatePage(),
     },
     {
       label: bookmarkBar() ? "Hide bookmark bar" : "Show bookmark bar",
@@ -4156,6 +4287,7 @@ function App() {
             setBlocking={setBlockingEnabled}
             clearHistory={clearHistory}
             setRetention={setRetention}
+            translatePage={translatePage}
           />
         ) : (
           /* Chrome layout changes never move this subtree or re-create the WKWebViews. */

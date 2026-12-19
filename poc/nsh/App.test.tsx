@@ -299,6 +299,32 @@ test("settings open and the SSH proxy validates its port", async () => {
   expect(app.texts().some((text) => /AM|PM/.test(text))).toBe(true);
 });
 
+test("translate sends the page through Google Translate", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "translate");
+  expect(app.texts()).toContain("Translate");
+  await app.press("label:Translate page");
+  expect(app.value("id:omnibox")).toBe(
+    "https://translate.google.com/translate?sl=auto&tl=en&u=https%3A%2F%2Fexample.org%2F",
+  );
+
+  // The language picker retargets; the choice persists.
+  await app.press("label:Translation language");
+  await app.chooseMenuItem("Spanish");
+  await app.press("label:Translate page");
+  expect(app.value("id:omnibox")).toContain("tl=es");
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

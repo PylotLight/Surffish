@@ -123,7 +123,10 @@ A settings surface with section navigation and search (Electron has
 - ✅ Read Aloud (speak button + palette/View entries: the reader column's
   or the page's text goes to an AVSpeechSynthesizer via raw FFI; the
   toolbar button reflects the speaking state; stop supported)
-- ☐ Translate (page translation flow)
+- ✅ Translate — a page translation flow: Google Translate's page URL
+  (auto-source, persisted target language) sent through the current tab;
+  a Settings → General row picks the language and translates, and the
+  command palette offers it too
 - ☐ PDF viewer/editor (annotation, forms, signature)
 - ✅ Screenshots (toolbar button / palette / View menu: WKWebView
   snapshot at 2× width → PNG in ~/Downloads, listed in the downloads
