@@ -116,6 +116,17 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Turn off reader mode");
   expect(app.shows("label:Turn on reader mode")).toBe(true);
 
+  // A camera/mic request shows the permission bar until answered.
+  await app.nativeEvent("id:page-1", "permission", {
+    id: 1,
+    host: "example.com",
+    kind: "camera",
+  });
+  expect(app.shows("id:permission-bar")).toBe(true);
+  expect(app.texts()).toContain("example.com wants to use the camera");
+  await app.press("label:Allow");
+  expect(app.shows("id:permission-bar")).toBe(false);
+
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("Reading");

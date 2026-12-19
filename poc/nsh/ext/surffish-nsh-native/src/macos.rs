@@ -445,7 +445,7 @@ struct Page {
     web_view: Retained<WKWebView>,
     rules_controller: Option<Retained<WKUserContentController>>,
     _delegate: Retained<TabNavDelegate>,
-    _ui_delegate: Retained<TabUIDelegate>,
+    ui_delegate: Retained<TabUIDelegate>,
 }
 
 pub struct TabWebView {
@@ -516,7 +516,7 @@ impl TabWebView {
             web_view.setCustomUserAgent(Some(&*user_agent));
             let delegate = TabNavDelegate::new(mtm, self.context.clone());
             web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            let ui_delegate = TabUIDelegate::new(mtm);
+            let ui_delegate = TabUIDelegate::new(mtm, self.context.clone());
             // The web view outlives the call; WebKit keeps the delegate.
             web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate)));
             let extension_tab = extensions::open_tab(&web_view, self.context.clone());
@@ -532,7 +532,7 @@ impl TabWebView {
                 web_view,
                 rules_controller,
                 _delegate: delegate,
-                _ui_delegate: ui_delegate,
+                ui_delegate,
             });
         }
     }
@@ -779,22 +779,65 @@ define_class!(
         unsafe fn decide_media_capture(
             &self,
             _web_view: &WKWebView,
-            _origin: &WKSecurityOrigin,
+            origin: &WKSecurityOrigin,
             _frame: &WKFrameInfo,
-            _media_type: WKMediaCaptureType,
+            media_type: WKMediaCaptureType,
             decision_handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
         ) {
-            decision_handler.call((WKPermissionDecision::Grant,));
+            // Hold the decision: the frame asks the user first and answers
+            // with the permissionDecision command.
+            let id = NEXT_PERMISSION_ID.with(|counter| {
+                let next = counter.get();
+                counter.set(next + 1);
+                next
+            });
+            let kind = if media_type == WKMediaCaptureType::Camera {
+                "camera"
+            } else if media_type == WKMediaCaptureType::Microphone {
+                "microphone"
+            } else {
+                "camera and microphone"
+            };
+            let host = unsafe { origin.host().to_string() };
+            self.ivars()
+                .pending
+                .borrow_mut()
+                .push(PendingPermission {
+                    id,
+                    handler: decision_handler.copy(),
+                });
+            self.ivars().context.emit(
+                "permission",
+                json!({
+                    "id": id,
+                    "host": host,
+                    "kind": kind,
+                }),
+            );
         }
     }
 );
 
-#[derive(Default)]
-struct TabUIIvars;
+thread_local! {
+    static NEXT_PERMISSION_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+struct PendingPermission {
+    id: u64,
+    handler: block2::RcBlock<dyn Fn(WKPermissionDecision)>,
+}
+
+struct TabUIIvars {
+    context: ComponentContext,
+    pending: RefCell<Vec<PendingPermission>>,
+}
 
 impl TabUIDelegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(TabUIIvars);
+    fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TabUIIvars {
+            context,
+            pending: RefCell::new(Vec::new()),
+        });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
     }
@@ -912,6 +955,25 @@ impl NativeComponent for TabWebView {
                         // The web view outlives the call.
                         page.web_view
                             .evaluateJavaScript_completionHandler(&js, None);
+                    }
+                }
+                "permissionDecision" => {
+                    if let (Some(id), Some(allow)) = (
+                        args.get("id").and_then(JsonValue::as_u64),
+                        args.get("allow").and_then(JsonValue::as_bool),
+                    ) {
+                        let mut pending = page.ui_delegate.ivars().pending.borrow_mut();
+                        if let Some(position) = pending
+                            .iter()
+                            .position(|entry| entry.id == id)
+                        {
+                            let handler = pending.remove(position).handler;
+                            handler.call((if allow {
+                                WKPermissionDecision::Grant
+                            } else {
+                                WKPermissionDecision::Deny
+                            },));
+                        }
                     }
                 }
                 _ => {}

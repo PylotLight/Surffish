@@ -60,10 +60,19 @@ const TabWeb = nativeComponent<
     };
     failed: { url: string; message: string };
     audio: { playing: boolean };
+    permission: { id: number; host: string; kind: string };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
-  events: ["navigation", "openTab", "find", "download", "failed", "audio"],
+  events: [
+    "navigation",
+    "openTab",
+    "find",
+    "download",
+    "failed",
+    "audio",
+    "permission",
+  ],
 });
 
 const HOME = "https://example.com";
@@ -172,6 +181,9 @@ const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
 const failedLoads = signal<Record<number, string>>({});
 const readerTabs = signal<Record<number, boolean>>({});
+const permissionPrompts = signal<
+  Record<number, { id: number; host: string; kind: string }[]>
+>({});
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1587,6 +1599,35 @@ function App() {
       return next;
     });
   };
+  const queuePermission = (
+    id: number,
+    prompt: { id: number; host: string; kind: string },
+  ) => {
+    permissionPrompts.update((current) => ({
+      ...current,
+      [id]: [...(current[id] ?? []), prompt],
+    }));
+  };
+  const clearPermissions = (id: number) => {
+    permissionPrompts.update((current) => {
+      if (!current[id]?.length) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+  const decidePermission = (allow: boolean) => {
+    const tab = activeTab();
+    if (!tab) return;
+    const queue = permissionPrompts()[tab.id] ?? [];
+    const next = queue[0];
+    if (!next) return;
+    command("permissionDecision", { id: next.id, allow });
+    permissionPrompts.update((current) => ({
+      ...current,
+      [tab.id]: queue.slice(1),
+    }));
+  };
 
   const loadBramble = async () => {
     if (brambleState() === "loaded") {
@@ -2210,6 +2251,33 @@ function App() {
         </View>
       )}
 
+      {activeTab() && (permissionPrompts()[activeId()] ?? []).length > 0 ? (
+        <View
+          testID="permission-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 12, color: pal().ink }}>
+            {`${(permissionPrompts()[activeId()] ?? [])[0].host} wants to use the ${(permissionPrompts()[activeId()] ?? [])[0].kind}`}
+          </Text>
+          <FrameButton
+            glyph="✓"
+            label="Allow"
+            onPress={() => decidePermission(true)}
+          />
+          <FrameButton
+            glyph="✕"
+            label="Deny"
+            onPress={() => decidePermission(false)}
+          />
+        </View>
+      ) : null}
+
       {!vertical() && !settingsOpen() && (
         <View
           testID="horizontal-tabs"
@@ -2342,12 +2410,14 @@ function App() {
                       onAudio={(event) =>
                         updateTab(tab().id, { audio: event.playing })
                       }
+                      onPermission={(event) => queuePermission(tab().id, event)}
                       onNavigation={(navigation) => {
                         const previous = tab().url;
                         updateTab(tab().id, navigation);
                         if (navigation.loading) {
                           clearFailed(tab().id);
                           clearReader(tab().id);
+                          clearPermissions(tab().id);
                         }
                         if (navigation.url !== previous)
                           applyZoom(navigation.url);

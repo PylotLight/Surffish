@@ -82,7 +82,8 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Reading list** — add/read/remove + shelf panel
 - ◐ **Downloads** — WebKit download delegate, shelf panel, reveal in
   Finder; progress %/cancel in the panel ☐
-- ☐ **Site permissions** — camera/mic/location/notifications prompts
+- ◐ **Site permissions** — camera/mic prompts (a held WebKit decision +
+  a frame Allow/Deny bar per tab); location and notifications ☐
 - ◐ Ad blocking — curated WKContentRuleList + toggle; ☐ list management,
   per-site control, counts/diagnostics
 - ✅ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/⌘L/⌘+/⌘−/⌘0/…)
