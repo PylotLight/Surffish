@@ -597,6 +597,34 @@ const removeFeed = (url: string): void => {
   persistFeeds();
 };
 
+// The brand's triple-click easter egg (Electron's click burst): three
+// clicks in a gap trip a fish across the screen, with a swim phase so
+// the transition has its first frame before it moves.
+const EGG_GAP_MS = 700;
+const eggActive = signal(false);
+const eggSwim = signal(false);
+let eggBurst = { clicks: 0, lastAt: Number.NEGATIVE_INFINITY };
+let eggSwimTimer: ReturnType<typeof setTimeout> | undefined;
+let eggHideTimer: ReturnType<typeof setTimeout> | undefined;
+const brandPressed = (): void => {
+  const now = Date.now();
+  eggBurst =
+    now - eggBurst.lastAt <= EGG_GAP_MS
+      ? { clicks: eggBurst.clicks + 1, lastAt: now }
+      : { clicks: 1, lastAt: now };
+  if (eggBurst.clicks < 3) return;
+  eggBurst = { clicks: 0, lastAt: Number.NEGATIVE_INFINITY };
+  eggActive.set(true);
+  // The swim waits a frame so the fish has its first (still) frame.
+  if (eggSwimTimer) clearTimeout(eggSwimTimer);
+  eggSwimTimer = setTimeout(() => eggSwim.set(true), 80);
+  if (eggHideTimer) clearTimeout(eggHideTimer);
+  eggHideTimer = setTimeout(() => {
+    eggActive.set(false);
+    eggSwim.set(false);
+  }, 4000);
+};
+
 // Glance: new-window link requests open in a floating sheet over the
 // current tab instead of a real tab; one sheet at a time.
 const glanceEnabled = signal(true);
@@ -4323,6 +4351,21 @@ function App() {
           gap: 2,
         }}
       >
+        {/* The brand: triple-click it for the fish (the easter egg). */}
+        <View
+          role="button"
+          testID="brand"
+          accessibilityLabel="Surffish"
+          onPress={() => brandPressed()}
+          hoverStyle={{ backgroundColor: pal().rowHover }}
+          style={{
+            paddingHorizontal: 6,
+            paddingVertical: 2,
+            borderRadius: 6,
+          }}
+        >
+          <Text style={{ fontSize: 15 }}>🐟</Text>
+        </View>
         <FrameButton
           glyph="‹"
           label="Back"
@@ -6525,6 +6568,78 @@ function App() {
             />
           </View>
         </View>
+      </View>
+
+      {/* The easter egg: a fish swims across the screen (bubbles trail). */}
+      <View
+        testID="brand-egg"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          zIndex: 60,
+          pointerEvents: "none",
+          display: eggActive() ? "flex" : "none",
+        }}
+      >
+        <View
+          style={{
+            position: "absolute",
+            top: "42%",
+            left: 0,
+            transform: eggSwim()
+              ? "translateX(1400px) rotate(6deg)"
+              : "translateX(-90px)",
+            transitionProperty: "transform",
+            transitionDuration: "3600ms",
+            transitionTimingFunction: "ease-in-out",
+          }}
+        >
+          <Text style={{ fontSize: 34 }}>🐟</Text>
+        </View>
+        <Text
+          style={{
+            position: "absolute",
+            top: "38%",
+            left: 40,
+            fontSize: 14,
+            animationName: "pulse",
+            animationDuration: "900ms",
+            animationIterationCount: 4,
+          }}
+        >
+          🫧
+        </Text>
+        <Text
+          style={{
+            position: "absolute",
+            top: "48%",
+            left: 90,
+            fontSize: 10,
+            animationName: "pulse",
+            animationDuration: "1100ms",
+            animationDelay: "300ms",
+            animationIterationCount: 3,
+          }}
+        >
+          🫧
+        </Text>
+        <Text
+          style={{
+            position: "absolute",
+            top: "44%",
+            right: 60,
+            fontSize: 16,
+            animationName: "pulse",
+            animationDuration: "1300ms",
+            animationDelay: "600ms",
+            animationIterationCount: 3,
+          }}
+        >
+          ✨
+        </Text>
       </View>
     </View>
   );

@@ -169,10 +169,11 @@ request fails with or without the blocker. The login form does not submit.
 ## Known gaps (the PoC's edges)
 
 - Ad blocking uses a curated subset. There is no filter subscription or
-  EasyList/uBO conversion, per-site control, or persisted toggle.
+  EasyList/uBO conversion (per-site control, a global toggle, rule
+  management and diagnostics are in).
 - The delegate only models one window. New tabs append to the strip and
-  honor the URL and active flag; requested indices, pinning, muting, and new
-  windows are not implemented.
+  honor the URL and active flag; requested indices and per-tab mute are
+  in; new-window requests open as Glance sheets or mini windows.
 - Native messaging callbacks return an unsupported-host error. Bramble's
   desktop link needs a host bridge for `app.bramble.desktop` (including
   persistent message ports); Electron implements this separately. The NSH
@@ -184,18 +185,18 @@ request fails with or without the blocker. The login form does not submit.
   `about:blank` are passed to WebKit; dotted hosts and `localhost` default
   to HTTPS. Suggestions cover tabs/bookmarks/history; external protocol
   handlers are still absent.
-- Bookmarks have no folders and the bar no overflow menu; ad blocking has
-  no per-site control or filter subscriptions (the Settings row reports the
-  curated rule count). Reader mode extracts the richest article but has no
+- Bookmarks have folders (the bar has no overflow menu); ad blocking has
+  no filter subscriptions (the Settings row reports the curated rule count). Reader mode extracts the richest article but has no
   font/width controls; read aloud uses the system voice with no catalogue.
 - The frame resizes the page beside the shelf; it doesn't blur or overlay
-  remote page pixels, and there is no split view, glance or mini windows.
+  remote page pixels. Split view, Glance and mini windows are in.
 - One active SSH target at a time. There are no password or host-trust
   prompts, SSH settings persistence, or Local Network permission preflight.
   A forced host exit can leave OpenSSH running.
 - One profile; web data, history, bookmarks, notes, the reading list,
   downloads-in-session, theme, search engine, zoom, retention, the session
-  and the bookmark bar persist. No import/export or migration yet.
+  and the bookmark bar persist. The library exports/imports as one JSON
+  file.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 

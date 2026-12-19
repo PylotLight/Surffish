@@ -890,3 +890,22 @@ test("the feeds panel fetches and opens a feed", async () => {
   await app.press("label:First post");
   expect(app.shows("id:page-2")).toBe(true);
 });
+
+test("triple-clicking the brand swims the fish", async () => {
+  const app = await open("./App.tsx", { ...desktop, clock: {} });
+
+  // Two clicks do nothing; the third trips the egg.
+  await app.press("id:brand");
+  await app.press("id:brand");
+  expect(app.shows("id:brand-egg")).toBe(false);
+  await app.press("id:brand");
+  expect(app.shows("id:brand-egg")).toBe(true);
+
+  // The swim starts a frame later.
+  await app.clock?.runFor(200);
+  expect(app.shows("id:brand-egg")).toBe(true);
+
+  // And the fish leaves after its four seconds.
+  await app.clock?.runFor(4200);
+  expect(app.shows("id:brand-egg")).toBe(false);
+});

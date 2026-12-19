@@ -182,8 +182,11 @@ A settings surface with section navigation and search (Electron has
 - ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
   the shelf's AI chat; settings persist
 - ☐ Bramble biometrics/native messaging bridge
-- ◐ Easter eggs; migration/import/export — the update system is in (the
-  app's `nsh.json` names a GitHub source; Settings → About checks it and
+- ✅ Easter eggs — triple-clicking the toolbar's brand mark trips the
+  fish: it swims across the screen with pulsing bubbles and a spark,
+  then leaves (a click-burst counter with a gap, as Electron's)
+- ✅ Migration/import/export — the update system is in (the app's
+  `nsh.json` names a GitHub source; Settings → About checks it and
   offers the install) and the library migrates as one JSON file (Privacy
   → Library exports bookmarks, folders, notes, the reading list and
   history to ~/Downloads; importing one replaces the library)
