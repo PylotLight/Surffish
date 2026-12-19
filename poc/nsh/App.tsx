@@ -240,6 +240,17 @@ const setStartup = (id: StartupId) => {
   startup.set(id);
   persist("surffish.startup", id);
 };
+
+type ClockFormat = "12h" | "24h";
+const CLOCK_FORMATS: { id: ClockFormat; label: string }[] = [
+  { id: "12h", label: "12-hour" },
+  { id: "24h", label: "24-hour" },
+];
+const clockFormat = signal<ClockFormat>("24h");
+const setClockFormat = (id: ClockFormat) => {
+  clockFormat.set(id);
+  persist("surffish.clockformat", id);
+};
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -290,6 +301,7 @@ async function hydrate(): Promise<void> {
     pinnedSitesRaw,
     homepageRaw,
     startupRaw,
+    clockFormatRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -304,6 +316,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.pinnedsites"),
     Storage.getItem("surffish.homepage"),
     Storage.getItem("surffish.startup"),
+    Storage.getItem("surffish.clockformat"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -323,6 +336,10 @@ async function hydrate(): Promise<void> {
   const startupId = parse<StartupId>(startupRaw, "restore");
   startup.set(
     STARTUPS.some((entry) => entry.id === startupId) ? startupId : "restore",
+  );
+  const clockId = parse<ClockFormat>(clockFormatRaw, "24h");
+  clockFormat.set(
+    CLOCK_FORMATS.some((entry) => entry.id === clockId) ? clockId : "24h",
   );
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
@@ -569,9 +586,16 @@ function TabRow(props: {
 // ---- settings -------------------------------------------------------------
 
 function formatClock(date: Date): string {
-  const hours = date.getHours().toString().padStart(2, "0");
-  const minutes = date.getMinutes().toString().padStart(2, "0");
-  return `${hours}:${minutes}`;
+  const use12 = clockFormat() === "12h";
+  let hours = date.getHours();
+  let suffix = "";
+  if (use12) {
+    suffix = hours >= 12 ? " PM" : " AM";
+    hours = hours % 12 || 12;
+  }
+  const hh = use12 ? hours.toString() : hours.toString().padStart(2, "0");
+  const mm = date.getMinutes().toString().padStart(2, "0");
+  return `${hh}:${mm}${suffix}`;
 }
 
 function formatDate(date: Date): string {
@@ -620,6 +644,7 @@ function zoneTime(date: Date, timeZone: string): string {
     return new Intl.DateTimeFormat(undefined, {
       hour: "2-digit",
       minute: "2-digit",
+      hour12: clockFormat() === "12h",
       timeZone,
     }).format(date);
   } catch {
@@ -1134,6 +1159,38 @@ function SettingsPanel(props: {
             </SettingRow>
           ) : null}
 
+          {shows("clock", "time", "24", "12", "format") ? (
+            <SettingRow
+              label="Clock"
+              hint="The New Tab and world clocks' time format."
+            >
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <Each of={CLOCK_FORMATS} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Clock format ${entry().label}`}
+                      onPress={() => setClockFormat(entry().id)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        backgroundColor:
+                          clockFormat() === entry().id
+                            ? pal().rowSelected
+                            : pal().field,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: pal().ink }}>
+                        {entry().label}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </SettingRow>
+          ) : null}
           {shows("bramble", "extension", "ads", "ad block", "blocking") ? (
             <View
               ref={(node) => {

@@ -255,6 +255,14 @@ test("settings open and the SSH proxy validates its port", async () => {
   await app.press("label:Close settings");
   await app.press("label:Home");
   expect(app.value("id:omnibox")).toBe("https://surffish.test");
+
+  // Clock format: 12-hour puts AM/PM on the New Tab clock.
+  await app.press("label:Settings");
+  await app.press("label:Clock format 12-hour");
+  await app.press("label:Close settings");
+  await app.press("label:New tab");
+  expect(app.shows("id:newtab")).toBe(true);
+  expect(app.texts().some((text) => /AM|PM/.test(text))).toBe(true);
 });
 
 test("the star bookmarks the active tab and the theme toggles", async () => {
