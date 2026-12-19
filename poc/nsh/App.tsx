@@ -159,6 +159,11 @@ interface Bookmark {
   pinned: boolean;
 }
 
+interface PinnedSite {
+  url: string;
+  title: string;
+}
+
 interface HistoryEntry {
   url: string;
   title: string;
@@ -211,6 +216,12 @@ const setBookmarkBarEnabled = (enabled: boolean) => {
   persist("surffish.bookmarkbar", enabled);
 };
 const speechTabs = signal<Record<number, boolean>>({});
+const railPinned = signal(false);
+const setRailPinned = (enabled: boolean) => {
+  railPinned.set(enabled);
+  persist("surffish.rail", enabled);
+};
+const pinnedSites = signal<PinnedSite[]>([]);
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -257,6 +268,8 @@ async function hydrate(): Promise<void> {
     zoomRaw,
     retentionRaw,
     bookmarkBarRaw,
+    railRaw,
+    pinnedSitesRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -267,6 +280,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.zoom"),
     Storage.getItem("surffish.retention"),
     Storage.getItem("surffish.bookmarkbar"),
+    Storage.getItem("surffish.rail"),
+    Storage.getItem("surffish.pinnedsites"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -280,6 +295,8 @@ async function hydrate(): Promise<void> {
   searchEngine.set(parse(searchRaw, "duckduckgo"));
   retention.set(parse<RetentionId>(retentionRaw, "never"));
   bookmarkBar.set(parse(bookmarkBarRaw, false));
+  railPinned.set(parse(railRaw, false));
+  pinnedSites.set(parse(pinnedSitesRaw, []));
   bookmarks.set(parse(bookmarksRaw, []));
   history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
@@ -390,6 +407,18 @@ function FrameButton(props: {
   );
 }
 
+// Pinned tabs cluster at the start of a strip; within each group the
+// insertion order is kept.
+function orderedTabsOf(list: Tab[]): Tab[] {
+  return list
+    .map((tab, index) => ({ tab, index }))
+    .sort(
+      (a, b) =>
+        Number(b.tab.pinned) - Number(a.tab.pinned) || a.index - b.index,
+    )
+    .map((entry) => entry.tab);
+}
+
 function TabStrip(props: {
   tabsOf: () => Tab[];
   activeIdOf: () => number;
@@ -401,15 +430,7 @@ function TabStrip(props: {
   const horizontal = () => props.orientation === "horizontal";
   // Pinned tabs cluster at the start; within each group the insertion
   // order is kept. Called inside the JSX so each read becomes a binding.
-  const ordered = (): Tab[] =>
-    props
-      .tabsOf()
-      .map((tab, index) => ({ tab, index }))
-      .sort(
-        (a, b) =>
-          Number(b.tab.pinned) - Number(a.tab.pinned) || a.index - b.index,
-      )
-      .map((entry) => entry.tab);
+  const ordered = (): Tab[] => orderedTabsOf(props.tabsOf());
   return (
     <Scroll horizontal={horizontal()} style={{ flex: 1, minWidth: 0 }}>
       <View
@@ -1290,6 +1311,7 @@ function App() {
   const tabRefs = new Map<number, NativeComponentRef>();
   let addressRef: InputRef | undefined;
   let shelfHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let railHideTimer: ReturnType<typeof setTimeout> | undefined;
   let unbindEscape: (() => void) | undefined;
   let unbindSuggestionKeys: (() => void) | undefined;
   let unbindPaletteKeys: (() => void) | undefined;
@@ -1462,11 +1484,13 @@ function App() {
   keymap.bind("mod+shift+b", () => setBookmarkBarEnabled(!bookmarkBar()), {
     when: "always",
   });
+  keymap.bind("mod+shift+s", () => pinActiveSite(), { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
     unbindPaletteKeys?.();
     if (shelfHideTimer) clearTimeout(shelfHideTimer);
+    if (railHideTimer) clearTimeout(railHideTimer);
   });
 
   const submitAddress = (text: string) => {
@@ -1579,6 +1603,29 @@ function App() {
     }, SHELF_GRACE_MS);
   };
 
+  // The vertical-tabs rail: an always-visible icon column whose panel
+  // pops out on hover (with a grace period) or stays with its pin.
+  const railHover = signal(false);
+  const railOpen = (): boolean => railHover() || railPinned();
+  const enterRail = () => {
+    if (railHideTimer) {
+      clearTimeout(railHideTimer);
+      railHideTimer = undefined;
+    }
+    railHover.set(true);
+  };
+  const leaveRail = () => {
+    if (railHideTimer) clearTimeout(railHideTimer);
+    railHideTimer = setTimeout(() => {
+      railHover.set(false);
+      railHideTimer = undefined;
+    }, SHELF_GRACE_MS);
+  };
+  const collapseRail = () => {
+    railHover.set(false);
+    setRailPinned(false);
+  };
+
   const setBlockingEnabled = (enabled: boolean) => {
     command("setBlocking", { enabled });
     blocking.set(enabled);
@@ -1618,6 +1665,22 @@ function App() {
       persist("surffish.bookmarks", next);
       return next;
     });
+  };
+
+  const sitePinned = (url: string): boolean =>
+    pinnedSites().some((site) => site.url === url);
+  const togglePinnedSite = (url: string, title: string) => {
+    pinnedSites.update((current) => {
+      const next = current.some((site) => site.url === url)
+        ? current.filter((site) => site.url !== url)
+        : [...current, { url, title: title || url }];
+      persist("surffish.pinnedsites", next);
+      return next;
+    });
+  };
+  const pinActiveSite = () => {
+    const tab = activeTab();
+    if (tab) togglePinnedSite(tab.url, tab.title || tab.url);
   };
   const filteredHistory = (): HistoryEntry[] => {
     const query = historyQuery().toLowerCase();
@@ -1997,6 +2060,14 @@ function App() {
           label: activeTab()?.pinned ? "Unpin Tab" : "Pin Tab",
           shortcut: "mod+shift+p",
           onSelect: togglePinTab,
+        },
+        {
+          label:
+            activeTab() && sitePinned(activeTab()?.url ?? "")
+              ? "Unpin Site"
+              : "Pin Site",
+          shortcut: "mod+shift+s",
+          onSelect: pinActiveSite,
         },
       ],
     },
@@ -2394,6 +2465,13 @@ function App() {
                           {
                             label: "Open",
                             onSelect: () => navigateTo(entry().url),
+                          },
+                          {
+                            label: sitePinned(entry().url)
+                              ? "Unpin site"
+                              : "Pin site",
+                            onSelect: () =>
+                              togglePinnedSite(entry().url, entry().title),
                           },
                           {
                             label: "Remove",
@@ -2967,32 +3045,175 @@ function App() {
         {vertical() && !settingsOpen() && (
           <View
             testID="vertical-tabs"
-            style={{ width: 186, gap: 4, paddingRight: 8 }}
+            onMouseEnter={enterRail}
+            onMouseLeave={leaveRail}
+            style={{ flexDirection: "row", gap: 8, paddingRight: 8 }}
           >
+            {/* The rail: an always-visible icon column — pinned tabs
+                first, then the rest — with New tab and the panel pin. */}
             <View
-              style={{
-                height: 32,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingLeft: 7,
-              }}
+              onMouseEnter={enterRail}
+              onMouseLeave={leaveRail}
+              style={{ width: 44, gap: 4 }}
             >
-              <Text style={{ fontSize: 11, color: pal().muted }}>TABS</Text>
+              <Scroll style={{ flex: 1 }}>
+                <View style={{ gap: 4 }}>
+                  {pinnedSites().length > 0 ? (
+                    <View style={{ gap: 4 }}>
+                      <Each of={pinnedSites()} key={(site) => site.url}>
+                        {(site) => (
+                          <View
+                            role="button"
+                            accessibilityLabel={`Pinned site ${site().title}`}
+                            onPress={() => navigateTo(site().url)}
+                            onContextMenu={(event) =>
+                              void Menu.popup(
+                                [
+                                  {
+                                    label: "Unpin site",
+                                    onSelect: () =>
+                                      togglePinnedSite(
+                                        site().url,
+                                        site().title,
+                                      ),
+                                  },
+                                ],
+                                event.pagePosition,
+                              )
+                            }
+                            hoverStyle={{ backgroundColor: pal().rowHover }}
+                            style={{
+                              width: 36,
+                              height: 36,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              borderRadius: 8,
+                              backgroundColor: pal().field,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                color: pal().accent,
+                              }}
+                            >
+                              {site().title.trim().slice(0, 1).toUpperCase() ||
+                                "★"}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                      <View
+                        style={{
+                          height: 1,
+                          backgroundColor: pal().hairline,
+                          marginVertical: 2,
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                  <Each of={orderedTabsOf(tabs())} key={(tab) => tab.id}>
+                    {(tab) => (
+                      <View
+                        role="button"
+                        accessibilityLabel={`Rail tab ${tab().title || tab().url || "New tab"}`}
+                        tooltip={
+                          <FrameTooltip label={tab().title || tab().url} />
+                        }
+                        onPress={() => selectTab(tab().id)}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          width: 36,
+                          height: 36,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          borderRadius: 8,
+                          backgroundColor:
+                            tab().id === activeId()
+                              ? pal().rowSelected
+                              : "transparent",
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 14,
+                            color:
+                              tab().id === activeId()
+                                ? pal().accent
+                                : pal().muted,
+                          }}
+                        >
+                          {tab().loading
+                            ? "◌"
+                            : tab().audio
+                              ? "♪"
+                              : tab().private
+                                ? "○"
+                                : "◎"}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </Scroll>
               <FrameButton
                 glyph="+"
                 label="New tab"
                 onPress={() => addTabPage()}
               />
+              <FrameButton
+                glyph={railPinned() ? "◫" : "▯"}
+                testID="rail-pin"
+                label={railPinned() ? "Unpin tab panel" : "Pin tab panel open"}
+                selected={railPinned()}
+                onPress={() => setRailPinned(!railPinned())}
+              />
             </View>
-            <TabStrip
-              tabsOf={tabs}
-              activeIdOf={activeId}
-              orientation="vertical"
-              onSelect={selectTab}
-              onClose={closeTab}
-              onDropTab={moveTab}
-            />
+            {/* The panel pops out on hover and stays with the pin. */}
+            <View
+              testID="rail-panel"
+              accessibilityElementsHidden={!railOpen()}
+              disabled={!railOpen()}
+              style={{
+                width: railOpen() ? 186 : 0,
+                overflow: "hidden",
+                pointerEvents: railOpen() ? "auto" : "none",
+                transitionProperty: "width",
+                transitionDuration: 180,
+                transitionTimingFunction: "ease-out",
+              }}
+            >
+              <View
+                onMouseEnter={enterRail}
+                onMouseLeave={leaveRail}
+                style={{ width: 186, gap: 4 }}
+              >
+                <View
+                  style={{
+                    height: 32,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingLeft: 7,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: pal().muted }}>TABS</Text>
+                  <FrameButton
+                    glyph="×"
+                    label="Close panel"
+                    onPress={collapseRail}
+                  />
+                </View>
+                <TabStrip
+                  tabsOf={tabs}
+                  activeIdOf={activeId}
+                  orientation="vertical"
+                  onSelect={selectTab}
+                  onClose={closeTab}
+                  onDropTab={moveTab}
+                />
+              </View>
+            </View>
           </View>
         )}
 
@@ -3176,6 +3397,9 @@ function App() {
             width: shelfOpen() ? SHELF_WIDTH + 8 : 0,
             overflow: "hidden",
             pointerEvents: shelfOpen() ? "auto" : "none",
+            transitionProperty: "width",
+            transitionDuration: 180,
+            transitionTimingFunction: "ease-out",
           }}
         >
           <View

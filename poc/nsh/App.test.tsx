@@ -90,6 +90,21 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Use vertical tabs");
   expect(app.shows("id:vertical-tabs")).toBe(true);
   expect(app.shows("id:horizontal-tabs")).toBe(false);
+  // The rail's panel is collapsed until hovered or pinned.
+  expect(app.layout("id:rail-panel")?.width ?? 0).toBe(0);
+  await app.hover("id:vertical-tabs");
+  await app.wait(250);
+  expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
+  await app.press("id:rail-pin");
+  await app.press("label:Close panel");
+  await app.wait(250);
+  expect(app.layout("id:rail-panel")?.width ?? 0).toBe(0);
+  // Move the pointer off the rail (fires leave) and back on (fires enter).
+  await app.hover("id:omnibox");
+  await app.wait(250);
+  await app.hover("id:vertical-tabs");
+  await app.wait(250);
+  expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
   await app.press("label:Reading");
   expect(app.value(input)).toBe("https://example.com/read");
   expect(app.nativeProps("id:page-1")).toMatchObject({
@@ -191,6 +206,12 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   // Pin: File → Pin Tab (mod+shift+p) turns the row into an icon-only item.
   await app.keyboard.press("mod+shift+p");
   expect(app.texts()).not.toContain("example.org/x");
+
+  // Pin the active site to the rail (mod+shift+s); the collapsed rail then
+  // shows it as a pinned-site cluster above the tab list.
+  await app.keyboard.press("mod+shift+s");
+  await app.press("label:Use vertical tabs");
+  expect(app.shows("label:Pinned site https://example.org/x")).toBe(true);
 });
 
 test("settings open and the SSH proxy validates its port", async () => {

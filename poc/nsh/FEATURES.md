@@ -20,9 +20,11 @@ clean pop-out motion.
 - ✅ Hidden title bar + native window controls on a draggable toolbar band
 - ✅ Vibrancy/backdrop material on the frame (`macos` backdrop, "sidebar")
 - ◐ **Slim seamless top band** — toolbar merges with the tab strip; no seams
-- ◐ **Left rail with pinned-site cluster** that expands into a tabs panel
-  (Electron: rail icons → panel with pinned cluster, tab list, New Tab,
-  ARCHIVED section, settings/power at the bottom)
+- ✅ **Left rail with pinned-site cluster** that expands into a tabs panel
+  (rail icons → pinned-site cluster, tab list, New Tab, keep-open pin; the
+  pin persists across launches)
+- ◐ Rail footer: an ARCHIVED section and settings/power buttons at the
+  bottom (Electron has them; the PoC rail ends at New Tab + pin)
 - ✅ Vertical tabs strip (toggle) / horizontal tabs strip
 - ◐ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
   by one toggle (segments: extensions/notes/bookmarks/history/downloads/
@@ -33,7 +35,8 @@ clean pop-out motion.
 - ✅ **Menu bar** (File / Edit / Tab / Bookmarks / History / View / Window)
   via NSH's `Menu` module, wired to commands + shortcuts
 - ✅ Popout shelf panel with hover grace + pinned toggle
-- ◐ Shelf/rail width persistence; keep-open pin (pin exists, width fixed)
+- ◐ Shelf/rail width persistence; keep-open pin — both pins persist now,
+  widths are still fixed
 - ⊘ Electron's DOM/FLIP compositor morph + backdrop pixel blur
 
 ## Tier 1 — Settings & preferences
