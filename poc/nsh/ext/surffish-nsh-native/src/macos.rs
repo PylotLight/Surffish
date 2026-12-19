@@ -31,8 +31,8 @@ use nsh_platform_macos::{
         NSTextField,
     },
     objc2_foundation::{
-        NSArray, NSData, NSError, NSNumber, NSObjectProtocol, NSProcessInfo, NSProgressReporting,
-        NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
+        NSArray, NSData, NSError, NSNumber, NSBundle, NSObjectProtocol, NSProcessInfo,
+        NSProgressReporting, NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
@@ -237,6 +237,23 @@ fn navigation_json(web_view: &WKWebView, loading: bool, title: Option<&str>) -> 
             "progress": web_view.estimatedProgress(),
         })
     }
+}
+
+/// Whether this app currently opens http/https links: LaunchServices'
+/// handler for `https:` is our own bundle.
+fn is_default_browser() -> bool {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let handler = NSURL::URLWithString(&*NSString::from_str("https://"))
+        .and_then(|url| workspace.URLForApplicationToOpenURL(&url));
+    let path_of = |url: &Option<Retained<NSURL>>| -> String {
+        url.as_ref()
+            .and_then(|u| u.path())
+            .map(|path| path.to_string())
+            .unwrap_or_default()
+    };
+    let handler_path = path_of(&handler);
+    let mine = path_of(&Some(NSBundle::mainBundle().bundleURL()));
+    !handler_path.is_empty() && handler_path == mine
 }
 
 /// The back/forward lists for the navigation-history menus.
@@ -1023,6 +1040,26 @@ impl NativeComponent for TabWebView {
                         }
                         compile_rules_with(rules);
                     }
+                }
+                "defaultBrowser" => {
+                    self.context
+                        .emit("defaultBrowser", json!({ "isDefault": is_default_browser() }));
+                }
+                "makeDefaultBrowser" => {
+                    // macOS 14's workspace API: register this app for the
+                    // web schemes; the system confirms via LaunchServices.
+                    let workspace = NSWorkspace::sharedWorkspace();
+                    let bundle = NSBundle::mainBundle().bundleURL();
+                    for scheme in ["https", "http"] {
+                        let name = NSString::from_str(scheme);
+                        workspace.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                            &bundle,
+                            &name,
+                            None,
+                        );
+                    }
+                    self.context
+                        .emit("defaultBrowser", json!({ "isDefault": is_default_browser() }));
                 }
                 "find" => {
                     if let Some(query) = args.get("query").and_then(JsonValue::as_str) {

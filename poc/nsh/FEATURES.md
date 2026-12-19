@@ -53,9 +53,11 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Settings shell** — page-area view with section headers (General /
   Appearance / Privacy / Extensions / Connection / About), a search box
   that filters every row, and section-nav chips that reveal each section
-- ◐ **General** — search engine picker, a configurable homepage (+ the
-  toolbar's Home button), on-startup behaviour (restore session / new tab /
-  homepage) and the bookmark bar; default browser missing
+- ✅ **General** — search engine picker, a configurable homepage (+ the
+  toolbar's Home button), on-startup behaviour (restore session / new tab
+  / homepage), the bookmark bar and the default-browser row (a native
+  LaunchServices check plus a "Make default" that registers the app for
+  the web schemes)
 - ✅ **Appearance** — app theme (dark/light) and a 12/24-hour clock
   format for the New Tab and world clocks; a clock-size picker (the New
   Tab clock scales), a New Tab background theme (card/dim/tint) and a

@@ -361,6 +361,18 @@ test("ad rules can be managed", async () => {
   ).toBe(true);
 });
 
+test("the default browser row reports and offers to set", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // The native side answers with the state (while the page is mounted).
+  await app.nativeEvent("id:page-1", "defaultBrowser", { isDefault: true });
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "default browser");
+  expect(app.texts()).toContain("Default browser");
+  expect(app.texts()).toContain("Surffish opens links");
+  await app.press("label:Make default browser");
+});
+
 test("the star bookmarks the active tab and the theme toggles", async () => {
   const app = await open("./App.tsx", desktop);
 

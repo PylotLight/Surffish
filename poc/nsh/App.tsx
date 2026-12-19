@@ -82,6 +82,7 @@ const TabWeb = nativeComponent<
       path: string;
     };
     downloadProgress: { id: number; progress: number };
+    defaultBrowser: { isDefault: boolean };
     failed: { url: string; message: string };
     audio: { playing: boolean };
     progress: { progress: number };
@@ -99,6 +100,7 @@ const TabWeb = nativeComponent<
     "find",
     "download",
     "downloadProgress",
+    "defaultBrowser",
     "failed",
     "audio",
     "progress",
@@ -353,6 +355,8 @@ const AD_RULES: AdRule[] = adblockRules;
 const adRuleLabel = (rule: AdRule): string =>
   rule.trigger.selector ?? rule.trigger["url-filter"] ?? "rule";
 const disabledRules = signal<number[]>([]);
+// Whether Surffish opens the system's http/https links (native check).
+const defaultBrowserState = signal<boolean | null>(null);
 
 type StartupId = "restore" | "newtab" | "homepage";
 const STARTUPS: { id: StartupId; label: string }[] = [
@@ -1254,6 +1258,8 @@ function SettingsPanel(props: {
   setRetention: (id: RetentionId) => void;
   translatePage: () => void;
   toggleAdRule: (index: number) => void;
+  checkDefaultBrowser: () => void;
+  makeDefaultBrowser: () => void;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
@@ -1261,6 +1267,10 @@ function SettingsPanel(props: {
   const status = signal(SshProxy.status());
   const inputError = signal("");
   const adRulesOpen = signal(false);
+  // Ask the native side whether Surffish opens http/https links.
+  effect(() => {
+    props.checkDefaultBrowser();
+  });
   const active = () => !["stopped", "failed"].includes(status().phase);
   const query = signal("");
   const q = () => query().trim().toLowerCase();
@@ -1401,6 +1411,40 @@ function SettingsPanel(props: {
                     </View>
                   )}
                 </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("default browser", "links", "open") ? (
+            <SettingRow
+              label="Default browser"
+              hint="Whether Surffish opens the system's http/https links."
+            >
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+              >
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {defaultBrowserState() === null
+                    ? "Checking…"
+                    : defaultBrowserState()
+                      ? "Surffish opens links"
+                      : "Not the default"}
+                </Text>
+                <View
+                  role="button"
+                  accessibilityLabel="Make default browser"
+                  onPress={props.makeDefaultBrowser}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    Make default
+                  </Text>
+                </View>
               </View>
             </SettingRow>
           ) : null}
@@ -2795,6 +2839,14 @@ function App() {
     for (const tab of tabRefs.values()) {
       tab.command("setRules", { rules: JSON.stringify(rules) });
     }
+  };
+  const checkDefaultBrowser = () => {
+    for (const tab of tabRefs.values()) tab.command("defaultBrowser");
+  };
+  const makeDefaultBrowser = () => {
+    for (const tab of tabRefs.values()) tab.command("makeDefaultBrowser");
+    // LaunchServices confirms a moment later; re-check after it settles.
+    setTimeout(checkDefaultBrowser, 500);
   };
   const addCurrentToReading = () => {
     const tab = activeTab();
@@ -4589,6 +4641,8 @@ function App() {
               setRetention={setRetention}
               translatePage={translatePage}
               toggleAdRule={toggleAdRule}
+              checkDefaultBrowser={checkDefaultBrowser}
+              makeDefaultBrowser={makeDefaultBrowser}
             />
           ) : (
             /* Chrome layout changes never move this subtree or re-create the WKWebViews. */
@@ -4652,6 +4706,9 @@ function App() {
                         onDownload={(item) => recordDownload(item)}
                         onDownloadProgress={(event) =>
                           recordDownloadProgress(event.id, event.progress)
+                        }
+                        onDefaultBrowser={(event) =>
+                          defaultBrowserState.set(event.isDefault)
                         }
                         onFailed={(event) => failTab(tab().id, event.message)}
                         onAudio={(event) =>
