@@ -48,10 +48,16 @@ const TabWeb = nativeComponent<
     navigation: Navigation;
     openTab: { url: string; active: boolean; request: number };
     find: { count: number; index: number };
+    download: {
+      id: number;
+      name: string;
+      state: "downloading" | "done" | "failed";
+      path: string;
+    };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
-  events: ["navigation", "openTab", "find"],
+  events: ["navigation", "openTab", "find", "download"],
 });
 
 const HOME = "https://example.com";
@@ -61,12 +67,14 @@ const SHELF_GRACE_MS = 320;
 const HISTORY_LIMIT = 500;
 const REOPEN_LIMIT = 20;
 
-type ShelfPanel = "extensions" | "notes" | "bookmarks" | "history" | "reading";
+type ShelfPanel =
+  "extensions" | "notes" | "bookmarks" | "history" | "downloads" | "reading";
 const SHELF_SEGMENTS: ShelfPanel[] = [
   "extensions",
   "notes",
   "bookmarks",
   "history",
+  "downloads",
   "reading",
 ];
 type Theme = "dark" | "light";
@@ -135,11 +143,19 @@ interface ReadingItem {
   at: number;
 }
 
+interface DownloadItem {
+  id: number;
+  name: string;
+  state: "downloading" | "done" | "failed";
+  path: string;
+}
+
 const theme = signal<Theme>("dark");
 const searchEngine = signal<SearchEngineId>("duckduckgo");
 const bookmarks = signal<Bookmark[]>([]);
 const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
+const downloads = signal<DownloadItem[]>([]);
 const notes = signal("");
 const settingsOpen = signal(false);
 const findOpen = signal(false);
@@ -1070,6 +1086,21 @@ function App() {
     history.set([]);
     persist("surffish.history", []);
   };
+  const recordDownload = (item: DownloadItem) => {
+    downloads.update((current) => {
+      const existing = current.find((entry) => entry.id === item.id);
+      const next = existing
+        ? current.map((entry) =>
+            entry.id === item.id ? { ...entry, ...item } : entry,
+          )
+        : [item, ...current];
+      return next.slice(0, 50);
+    });
+  };
+  const revealDownload = (item: DownloadItem) => {
+    if (!item.path) return;
+    command("openPath", { path: item.path });
+  };
 
   const loadBramble = async () => {
     if (brambleState() === "loaded") {
@@ -1564,6 +1595,7 @@ function App() {
                     onFind={(result) => {
                       if (tab().id === activeId()) findResult.set(result);
                     }}
+                    onDownload={(item) => recordDownload(item)}
                     onNavigation={(navigation) => {
                       const previous = tab().url;
                       updateTab(tab().id, navigation);
@@ -1776,6 +1808,62 @@ function App() {
                     label="Clear history"
                     onPress={clearHistory}
                   />
+                </View>
+              ) : activeShelf() === "downloads" ? (
+                <View style={{ gap: 6 }} testID="downloads-list">
+                  {downloads().length === 0 ? (
+                    <Text style={{ fontSize: 12, color: pal().muted }}>
+                      No downloads yet.
+                    </Text>
+                  ) : null}
+                  <Each of={downloads()} key={(item) => item.id}>
+                    {(item) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <View
+                          style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+                        >
+                          <Text
+                            style={{
+                              numberOfLines: 1,
+                              fontSize: 12,
+                              color:
+                                item().state === "failed"
+                                  ? pal().muted
+                                  : pal().ink,
+                            }}
+                          >
+                            {item().name}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              color: pal().muted,
+                            }}
+                          >
+                            {item().state === "downloading"
+                              ? "downloading…"
+                              : item().state === "done"
+                                ? item().path
+                                : `failed — ${item().path}`}
+                          </Text>
+                        </View>
+                        {item().state === "done" ? (
+                          <FrameButton
+                            compact
+                            glyph="↩"
+                            label={`Reveal ${item().name}`}
+                            onPress={() => revealDownload(item())}
+                          />
+                        ) : null}
+                      </View>
+                    )}
+                  </Each>
                 </View>
               ) : activeShelf() === "reading" ? (
                 <View style={{ gap: 6 }}>

@@ -43,6 +43,8 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKNavigationDelegate",
   "WKNavigationAction",
   "WKNavigationResponse",
+  "WKDownload",
+  "WKDownloadDelegate",
   "WKBackForwardList",
   "WKBackForwardListItem",
   "WKWebsiteDataStore",

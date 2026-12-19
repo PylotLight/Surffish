@@ -99,6 +99,15 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   expect(app.texts()).toContain(
     "No bookmarks yet — use the star in the toolbar.",
   );
+  await app.press("label:Segment downloads");
+  expect(app.texts()).toContain("No downloads yet.");
+  await app.nativeEvent("id:page-1", "download", {
+    id: 1,
+    name: "surffish.dmg",
+    state: "done",
+    path: "/Users/x/Downloads/surffish.dmg",
+  });
+  expect(app.texts()).toContain("surffish.dmg");
   await app.press("label:Close shelf");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBe(0);
 

@@ -24,17 +24,17 @@ use nsh_platform_macos::{
         rc::Retained,
         runtime::{AnyObject, NSObject, ProtocolObject},
     },
-    objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
+    objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWorkspace},
     objc2_foundation::{
-        NSArray, NSError, NSObjectProtocol, NSProcessInfo, NSRect, NSString, NSURL,
-        NSURLRequest,
+        NSArray, NSData, NSError, NSObjectProtocol, NSProcessInfo, NSRect, NSString, NSURL,
+        NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationDelegate,
-    WKUserContentController, WKWebExtension, WKWebExtensionContext,
-    WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore,
+    WKContentRuleList, WKContentRuleListStore, WKDownload, WKDownloadDelegate, WKNavigation,
+    WKNavigationAction, WKNavigationDelegate, WKUserContentController, WKWebExtension,
+    WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -310,6 +310,25 @@ define_class!(
                 .emit("navigation", navigation_json(web_view, true, None));
         }
 
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn did_become_download(
+            &self,
+            _web_view: &WKWebView,
+            _navigation_action: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            let mtm =
+                MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+            let id = NEXT_DOWNLOAD_ID.with(|counter| {
+                let next = counter.get();
+                counter.set(next + 1);
+                next
+            });
+            let delegate = DownloadDelegate::new(mtm, id, self.ivars().clone());
+            // SAFETY: the download outlives the call; WebKit keeps the delegate.
+            unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
             extensions::tab_navigated(web_view);
@@ -478,6 +497,131 @@ impl Drop for TabWebView {
     }
 }
 
+// ---- downloads -------------------------------------------------------------
+
+thread_local! {
+    static NEXT_DOWNLOAD_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+struct DownloadIvars {
+    id: u64,
+    context: ComponentContext,
+    name: RefCell<Option<String>>,
+    path: RefCell<Option<String>>,
+}
+
+define_class!(
+    /// Tracks one WebKit download: picks `~/Downloads/<name>`, records the
+    /// path and reports `download` events (`downloading` / `done` / `failed`)
+    /// to the frame so a panel can list them.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DownloadIvars]
+    #[name = "SurffishDownloadDelegate"]
+    struct DownloadDelegate;
+
+    unsafe impl NSObjectProtocol for DownloadDelegate {}
+
+    unsafe impl WKDownloadDelegate for DownloadDelegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        unsafe fn decide_destination(
+            &self,
+            _download: &WKDownload,
+            _response: &NSURLResponse,
+            suggested_filename: &NSString,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            let name = suggested_filename.to_string();
+            let path = unique_download_path(&name);
+            self.ivars().name.replace(Some(name.clone()));
+            self.ivars().path.replace(Some(path.clone()));
+            self.ivars().context.emit(
+                "download",
+                json!({
+                    "id": self.ivars().id,
+                    "name": name,
+                    "state": "downloading",
+                    "path": path,
+                }),
+            );
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+            completion_handler.call((Retained::into_raw(url) as *mut NSURL,));
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        unsafe fn did_finish_download(&self, _download: &WKDownload) {
+            let path = self.ivars().path.borrow().clone();
+            self.ivars().context.emit(
+                "download",
+                json!({
+                    "id": self.ivars().id,
+                    "name": self.ivars().name.borrow().clone().unwrap_or_default(),
+                    "state": "done",
+                    "path": path.unwrap_or_default(),
+                }),
+            );
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        unsafe fn did_fail_download(
+            &self,
+            _download: &WKDownload,
+            error: &NSError,
+            _resume_data: Option<&NSData>,
+        ) {
+            self.ivars().context.emit(
+                "download",
+                json!({
+                    "id": self.ivars().id,
+                    "name": self.ivars().name.borrow().clone().unwrap_or_default(),
+                    "state": "failed",
+                    "path": error.localizedDescription().to_string(),
+                }),
+            );
+        }
+    }
+);
+
+impl DownloadDelegate {
+    fn new(
+        mtm: MainThreadMarker,
+        id: u64,
+        context: ComponentContext,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DownloadIvars {
+            id,
+            context,
+            name: RefCell::new(None),
+            path: RefCell::new(None),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// `~/Downloads/<name>`, deduplicated with a numeric suffix.
+fn unique_download_path(name: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let dir = format!("{home}/Downloads");
+    let _ = std::fs::create_dir_all(&dir);
+    let clean = name.replace('/', "_");
+    let base = format!("{dir}/{clean}");
+    if !std::path::Path::new(&base).exists() {
+        return base;
+    }
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
+        _ => (clean.clone(), String::new()),
+    };
+    for suffix in 1..1000 {
+        let candidate = format!("{dir}/{stem} ({suffix}){ext}");
+        if !std::path::Path::new(&candidate).exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
 impl NativeComponent for TabWebView {
     fn view(&self) -> Retained<NSView> {
         self.container.clone()
@@ -558,6 +702,12 @@ impl NativeComponent for TabWebView {
                 "zoom" => {
                     if let Some(factor) = args.get("factor").and_then(JsonValue::as_f64) {
                         page.web_view.setPageZoom(factor);
+                    }
+                }
+                "openPath" => {
+                    if let Some(path) = args.get("path").and_then(JsonValue::as_str) {
+                        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+                        let _ = NSWorkspace::sharedWorkspace().openURL(&url);
                     }
                 }
                 _ => {}
