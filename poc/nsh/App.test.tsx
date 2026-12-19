@@ -452,3 +452,28 @@ test("tabs can be grouped by colour", async () => {
   const chosen = app.menu()?.find((entry) => entry.label === "Group: Blue ✓");
   expect(chosen).toBeTruthy();
 });
+
+test("tabs can be archived and restored", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Archive the active tab (mod+shift+e): it leaves the strip.
+  await app.keyboard.press("mod+shift+e");
+  expect(app.shows("label:Org")).toBe(false);
+
+  // The overview lists it under ARCHIVED; restoring brings it back.
+  await app.keyboard.press("mod+shift+a");
+  expect(app.shows("id:tab-overview")).toBe(true);
+  expect(app.texts()).toContain("ARCHIVED");
+  expect(app.texts()).toContain("Org");
+  await app.press("label:Restore Org");
+  expect(app.shows("id:tab-overview")).toBe(false);
+  expect(app.value("id:omnibox")).toBe("https://example.org/");
+});

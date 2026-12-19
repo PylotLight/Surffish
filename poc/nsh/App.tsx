@@ -202,6 +202,14 @@ interface DownloadItem {
   path: string;
 }
 
+interface ArchivedTab {
+  url: string;
+  title: string;
+  page: "web" | "newtab";
+  private: boolean;
+  pinned: boolean;
+}
+
 interface Suggestion {
   kind: "url" | "search" | "tab" | "bookmark" | "history";
   label: string;
@@ -217,6 +225,7 @@ const bookmarkFolders = signal<string[]>([]);
 const history = signal<HistoryEntry[]>([]);
 const reading = signal<ReadingItem[]>([]);
 const downloads = signal<DownloadItem[]>([]);
+const archivedTabs = signal<ArchivedTab[]>([]);
 const failedLoads = signal<Record<number, string>>({});
 const readerTabs = signal<Record<number, boolean>>({});
 const permissionPrompts = signal<
@@ -315,6 +324,7 @@ async function hydrate(): Promise<void> {
     historyRaw,
     notesRaw,
     readingRaw,
+    archivedRaw,
     zoomRaw,
     retentionRaw,
     bookmarkBarRaw,
@@ -332,6 +342,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.history"),
     Storage.getItem("surffish.notes"),
     Storage.getItem("surffish.reading"),
+    Storage.getItem("surffish.archived"),
     Storage.getItem("surffish.zoom"),
     Storage.getItem("surffish.retention"),
     Storage.getItem("surffish.bookmarkbar"),
@@ -371,6 +382,7 @@ async function hydrate(): Promise<void> {
   history.set(pruneHistory(parse(historyRaw, [])));
   notes.set(parse(notesRaw, ""));
   reading.set(parse<ReadingItem[]>(readingRaw, []));
+  archivedTabs.set(parse<ArchivedTab[]>(archivedRaw, []));
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
 }
 
@@ -1761,6 +1773,9 @@ function App() {
     when: "always",
   });
   keymap.bind("mod+shift+s", () => pinActiveSite(), { when: "always" });
+  keymap.bind("mod+shift+e", () => archiveTab(activeId()), {
+    when: "always",
+  });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
@@ -1860,6 +1875,48 @@ function App() {
       restored.initial.request,
       restored.pinned,
     );
+  };
+  const archiveTab = (id: number) => {
+    const current = tabs();
+    const index = current.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    const archived = current[index];
+    const remaining = current.filter((tab) => tab.id !== id);
+    if (remaining.length === 0) remaining.push(newTab());
+    tabRefs.delete(id);
+    archivedTabs.update((stack) => {
+      const next = [
+        {
+          url: archived.url,
+          title: archived.title,
+          page: archived.page,
+          private: archived.private,
+          pinned: archived.pinned,
+        },
+        ...stack,
+      ].slice(0, 50);
+      persist("surffish.archived", next);
+      return next;
+    });
+    tabs.set(remaining);
+    if (activeId() === id) {
+      selectTab(remaining[Math.min(index, remaining.length - 1)].id);
+    }
+  };
+  const restoreArchived = (url: string) => {
+    const stack = archivedTabs();
+    const index = stack.findIndex((entry) => entry.url === url);
+    if (index < 0) return;
+    const entry = stack[index];
+    if (!entry) return;
+    const rest = stack.filter((_, position) => position !== index);
+    archivedTabs.set(rest);
+    persist("surffish.archived", rest);
+    if (entry.page === "newtab") {
+      addTabPage();
+    } else {
+      addTab(entry.url, entry.private, undefined, entry.pinned);
+    }
   };
   const duplicateTab = () => {
     const tab = activeTab();
@@ -2432,6 +2489,11 @@ function App() {
               : "Pin Site",
           shortcut: "mod+shift+s",
           onSelect: pinActiveSite,
+        },
+        {
+          label: "Archive Tab",
+          shortcut: "mod+shift+e",
+          onSelect: () => archiveTab(activeId()),
         },
       ],
     },
@@ -3411,6 +3473,43 @@ function App() {
                   )}
                 </Each>
               </View>
+              {archivedTabs().length > 0 ? (
+                <View style={{ marginTop: 12, gap: 6 }}>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: "700",
+                      color: pal().muted,
+                    }}
+                  >
+                    ARCHIVED
+                  </Text>
+                  <Each of={archivedTabs()} key={(entry) => entry.url}>
+                    {(entry) => (
+                      <View
+                        role="button"
+                        accessibilityLabel={`Restore ${entry().title || entry().url}`}
+                        onPress={() => {
+                          overviewOpen.set(false);
+                          restoreArchived(entry().url);
+                        }}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{ paddingVertical: 4 }}
+                      >
+                        <Text
+                          style={{
+                            numberOfLines: 1,
+                            fontSize: 12,
+                            color: pal().ink,
+                          }}
+                        >
+                          {entry().title || entry().url}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              ) : null}
             </Scroll>
           </View>
         </View>
