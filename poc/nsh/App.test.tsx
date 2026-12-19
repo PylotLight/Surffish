@@ -116,6 +116,12 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.press("label:Turn off reader mode");
   expect(app.shows("label:Turn on reader mode")).toBe(true);
 
+  // Read aloud: a speech event flips the toolbar button.
+  await app.nativeEvent("id:page-1", "speech", { speaking: true });
+  expect(app.shows("label:Stop reading aloud")).toBe(true);
+  await app.nativeEvent("id:page-1", "speech", { speaking: false });
+  expect(app.shows("label:Read aloud")).toBe(true);
+
   // A camera/mic request shows the permission bar until answered.
   await app.nativeEvent("id:page-1", "permission", {
     id: 1,

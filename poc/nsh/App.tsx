@@ -68,6 +68,7 @@ const TabWeb = nativeComponent<
     permission: { id: number; host: string; kind: string };
     history: { back: NavItem[]; forward: NavItem[] };
     certificate: { url: string; valid: boolean; chain: string[] };
+    speech: { speaking: boolean };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -81,6 +82,7 @@ const TabWeb = nativeComponent<
     "permission",
     "history",
     "certificate",
+    "speech",
   ],
 });
 
@@ -205,6 +207,7 @@ const setBookmarkBarEnabled = (enabled: boolean) => {
   bookmarkBar.set(enabled);
   persist("surffish.bookmarkbar", enabled);
 };
+const speechTabs = signal<Record<number, boolean>>({});
 const overviewOpen = signal(false);
 const overviewQuery = signal("");
 const notes = signal("");
@@ -1620,6 +1623,11 @@ function App() {
       run: () => certificateOpen.set(true),
     },
     {
+      label: speechTabs()[activeId()] ? "Stop reading aloud" : "Read aloud",
+      keywords: "read aloud speech speak voice",
+      run: () => command(speechTabs()[activeId()] ? "stopSpeak" : "speak"),
+    },
+    {
       label: "Tab overview",
       keywords: "overview tabs grid windows",
       run: () => openOverview(),
@@ -1877,6 +1885,11 @@ function App() {
           onSelect: () => openOverview(),
         },
         {
+          label: "Read Aloud",
+          onSelect: () =>
+            command(speechTabs()[activeId()] ? "stopSpeak" : "speak"),
+        },
+        {
           label: "Show Bookmark Bar",
           shortcut: "mod+shift+b",
           checked: bookmarkBar(),
@@ -2038,6 +2051,18 @@ function App() {
             }
             selected={!!readerTabs()[activeId()]}
             onPress={toggleReader}
+          />
+        ) : null}
+        {activeTab()?.page === "web" ? (
+          <FrameButton
+            glyph="🔈"
+            label={
+              speechTabs()[activeId()] ? "Stop reading aloud" : "Read aloud"
+            }
+            selected={!!speechTabs()[activeId()]}
+            onPress={() =>
+              command(speechTabs()[activeId()] ? "stopSpeak" : "speak")
+            }
           />
         ) : null}
         <View
@@ -2852,6 +2877,12 @@ function App() {
                         certificates.update((current) => ({
                           ...current,
                           [tab().id]: event,
+                        }))
+                      }
+                      onSpeech={(event) =>
+                        speechTabs.update((current) => ({
+                          ...current,
+                          [tab().id]: event.speaking,
                         }))
                       }
                       onNavigation={(navigation) => {

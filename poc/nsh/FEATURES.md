@@ -104,7 +104,9 @@ A settings surface with section navigation and search (Electron has
 - ✅ Reader mode (article extraction via injected JS: the richest
   article/main becomes a centered serif column on paper; toolbar button,
   palette action and View menu entry; resets on navigation)
-- ☐ Read Aloud (voice catalog, playback queue) — NSH `Audio`
+- ✅ Read Aloud (speak button + palette/View entries: the reader column's
+  or the page's text goes to an AVSpeechSynthesizer via raw FFI; the
+  toolbar button reflects the speaking state; stop supported)
 - ☐ Translate (page translation flow)
 - ☐ PDF viewer/editor (annotation, forms, signature)
 - ☐ Screenshots (full-page/scroll capture, annotation)

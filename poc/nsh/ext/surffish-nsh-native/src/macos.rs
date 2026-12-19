@@ -13,16 +13,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
 use nsh_platform_macos::{
     ComponentContext, NativeComponent,
     objc2::{
-        DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
+        DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
         rc::Retained,
         runtime::{AnyObject, Bool, NSObject, ProtocolObject},
+        sel,
     },
     objc2_app_kit::{
         NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSView, NSWorkspace,
@@ -366,6 +367,16 @@ const READER_JS: &str = r##"(function(on){
   return "on";
 })("%ON%")"##;
 
+/// Read aloud: the reader column's text (or the page's), whitespace
+/// folded and capped, as JSON.
+const SPEAK_JS: &str = r##"(function(){
+  var main = document.querySelector(".surf-reader-main");
+  var el = main || document.body;
+  var text = (el.innerText || "").replace(/\s+/g, " ").trim();
+  if (text.length > 20000) text = text.slice(0, 20000);
+  return JSON.stringify(text);
+})()"##;
+
 impl TabNavDelegate {
     fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(context);
@@ -481,6 +492,8 @@ struct Page {
     rules_controller: Option<Retained<WKUserContentController>>,
     _delegate: Retained<TabNavDelegate>,
     ui_delegate: Retained<TabUIDelegate>,
+    /// The tab's read-aloud synthesizer, kept alive across speaks.
+    speech: Arc<RefCell<Option<Retained<AnyObject>>>>,
 }
 
 pub struct TabWebView {
@@ -568,6 +581,7 @@ impl TabWebView {
                 rules_controller,
                 _delegate: delegate,
                 ui_delegate,
+                speech: Arc::new(RefCell::new(None)),
             });
         }
     }
@@ -1070,6 +1084,57 @@ impl NativeComponent for TabWebView {
                             json!({ "url": url, "valid": valid, "chain": chain }),
                         );
                     }
+                }
+                "speak" => {
+                    let context = self.context.clone();
+                    let speech = page.speech.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |result: *mut AnyObject, _error: *mut NSError| {
+                                let text =
+                                    serde_json::from_str::<String>(&js_string(result))
+                                        .unwrap_or_default();
+                                if text.is_empty() {
+                                    context.emit("speech", json!({ "speaking": false }));
+                                    return;
+                                }
+                                let ns_text = NSString::from_str(&text);
+                                let utterance_cls = class!(AVSpeechUtterance);
+                                let alloc: *mut AnyObject = msg_send![utterance_cls, alloc];
+                                let utterance_ptr: *mut AnyObject =
+                                    msg_send![alloc, initWithString: &*ns_text];
+                                let utterance = Retained::from_raw(utterance_ptr)
+                                    .expect("AVSpeechUtterance init returned null");
+                                let synthesizer_cls = class!(AVSpeechSynthesizer);
+                                let mut slot = speech.borrow_mut();
+                                let synthesizer: Retained<AnyObject> =
+                                    match slot.as_ref() {
+                                        Some(existing) => Retained::clone(existing),
+                                        None => {
+                                            let fresh_ptr: *mut AnyObject =
+                                                msg_send![synthesizer_cls, new];
+                                            let fresh = Retained::from_raw(fresh_ptr)
+                                                .expect(
+                                                    "AVSpeechSynthesizer init returned null",
+                                                );
+                                            *slot = Some(Retained::clone(&fresh));
+                                            fresh
+                                        }
+                                    };
+                                let _: () =
+                                    msg_send![&*synthesizer, speakUtterance: &*utterance];
+                                context.emit("speech", json!({ "speaking": true }));
+                            },
+                        );
+                    let script = NSString::from_str(SPEAK_JS);
+                    page.web_view
+                        .evaluateJavaScript_completionHandler(&script, Some(&*block));
+                }
+                "stopSpeak" => {
+                    if let Some(synthesizer) = page.speech.borrow().as_ref() {
+                        let _: () = msg_send![&**synthesizer, stopSpeaking];
+                    }
+                    self.context.emit("speech", json!({ "speaking": false }));
                 }
                 _ => {}
             }
