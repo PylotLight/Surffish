@@ -259,6 +259,8 @@ test("the star bookmarks the active tab and the theme toggles", async () => {
   await app.press("label:New tab");
   expect(app.shows("id:newtab")).toBe(true);
   expect(app.texts()).toContain("Org");
+  // The New Tab page carries weather city chips and a world clock.
+  expect(app.texts()).toContain("Tokyo");
 
   // The bookmark bar (mod+shift+b) lists bookmarks as chips.
   await app.keyboard.press("mod+shift+b");

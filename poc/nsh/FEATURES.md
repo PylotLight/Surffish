@@ -122,7 +122,9 @@ A settings surface with section navigation and search (Electron has
 - ☐ Network tools / inspector / overrides / mocks — ⊘ native alternative
 - ☐ Task manager / per-tab CPU+memory — ⊘ native alternative
 - ☐ Memory saver / tab sleep / preconnect / prerender / wake snapshots
-- ☐ Weather + world clock on New Tab
+- ✅ Weather + world clock on New Tab (Open-Meteo current conditions for
+  a persisted preset city with city chips; a London/New York/Tokyo clock
+  row via `Intl`; both degrade gracefully offline)
 - ☐ Local AI settings; Bramble biometrics/native messaging bridge
 - ☐ Easter eggs; update system; migration/import/export
 

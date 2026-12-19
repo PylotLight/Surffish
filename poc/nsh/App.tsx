@@ -533,6 +533,52 @@ function formatDate(date: Date): string {
   });
 }
 
+interface WeatherCity {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+const WEATHER_CITIES: WeatherCity[] = [
+  { id: "london", name: "London", lat: 51.5, lon: -0.12 },
+  { id: "new-york", name: "New York", lat: 40.71, lon: -74.01 },
+  { id: "tokyo", name: "Tokyo", lat: 35.68, lon: 139.69 },
+  { id: "berlin", name: "Berlin", lat: 52.52, lon: 13.4 },
+  { id: "sydney", name: "Sydney", lat: -33.87, lon: 151.21 },
+  { id: "paris", name: "Paris", lat: 48.86, lon: 2.35 },
+];
+
+const WORLD_CLOCK = [
+  { name: "London", tz: "Europe/London" },
+  { name: "New York", tz: "America/New_York" },
+  { name: "Tokyo", tz: "Asia/Tokyo" },
+];
+
+function weatherGlyph(code: number): string {
+  if (code === 0) return "☀️";
+  if (code <= 3) return "⛅";
+  if (code === 45 || code === 48) return "🌫";
+  if (code >= 51 && code <= 67) return "🌧";
+  if (code >= 71 && code <= 77) return "🌨";
+  if (code >= 80 && code <= 82) return "🌦";
+  if (code >= 95) return "⛈";
+  return "🌡";
+}
+
+function zoneTime(date: Date, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone,
+    }).format(date);
+  } catch {
+    // A runtime without the zone database still shows the local time.
+    return formatClock(date);
+  }
+}
+
 /// The built-in New Tab page: a clock, a search box and quick links
 /// (pinned bookmarks first, then recent history). Rendered by NSH, not WebKit.
 function NewTabView(props: {
@@ -546,6 +592,41 @@ function NewTabView(props: {
     const timer = setInterval(() => now.set(new Date()), 30_000);
     return () => clearInterval(timer);
   });
+  // Weather: Open-Meteo current conditions for a persisted preset city.
+  const city = signal<WeatherCity>(WEATHER_CITIES[0]);
+  const weather = signal<{ temp: number; code: number } | null>(null);
+  const weatherFailed = signal(false);
+  const loadWeather = (target: WeatherCity) => {
+    city.set(target);
+    weatherFailed.set(false);
+    void Storage.setItem("surffish.weather", target.id).catch(() => undefined);
+    void fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${target.lat}&longitude=${target.lon}&current_weather=true`,
+    )
+      .then((response) => response.json())
+      .then(
+        (data: {
+          current_weather?: { temperature: number; weathercode: number };
+        }) => {
+          const current = data.current_weather;
+          if (current) {
+            weather.set({
+              temp: current.temperature,
+              code: current.weathercode,
+            });
+          } else {
+            weatherFailed.set(true);
+          }
+        },
+      )
+      .catch(() => weatherFailed.set(true));
+  };
+  effect(() => {
+    void Storage.getItem("surffish.weather").then((raw) => {
+      const saved = WEATHER_CITIES.find((entry) => entry.id === raw);
+      loadWeather(saved ?? WEATHER_CITIES[0]);
+    });
+  });
   // Pinned bookmarks first, then recent history. Called inside the JSX so
   // the read becomes a binding (a snapshot here would go stale).
   const links = (): (Bookmark | HistoryEntry)[] =>
@@ -558,6 +639,13 @@ function NewTabView(props: {
           !props.bookmarks.some((bookmark) => bookmark.url === entry.url),
       ),
     ].slice(0, 8);
+
+  const weatherLabel = (): string => {
+    const current = weather();
+    if (current)
+      return `${weatherGlyph(current.code)} ${Math.round(current.temp)}°`;
+    return weatherFailed() ? "Weather unavailable" : "Weather…";
+  };
 
   return (
     <View
@@ -577,6 +665,40 @@ function NewTabView(props: {
       <Text style={{ fontSize: 13, color: pal().muted }}>
         {formatDate(now())}
       </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Text style={{ fontSize: 14, color: pal().ink }}>{weatherLabel()}</Text>
+        {WEATHER_CITIES.map((entry) => (
+          <View
+            role="button"
+            accessibilityLabel={`Weather city ${entry.name}`}
+            onPress={() => loadWeather(entry)}
+            hoverStyle={{ backgroundColor: pal().rowHover }}
+            style={{
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              borderRadius: 6,
+              backgroundColor:
+                city().id === entry.id ? pal().rowSelected : pal().field,
+            }}
+          >
+            <Text style={{ fontSize: 10, color: pal().muted }}>
+              {entry.name}
+            </Text>
+          </View>
+        ))}
+      </View>
+      <View style={{ flexDirection: "row", gap: 16 }}>
+        {WORLD_CLOCK.map((zone) => (
+          <View style={{ alignItems: "center", gap: 2 }}>
+            <Text style={{ fontSize: 12, color: pal().ink }}>
+              {zoneTime(now(), zone.tz)}
+            </Text>
+            <Text style={{ fontSize: 10, color: pal().muted }}>
+              {zone.name}
+            </Text>
+          </View>
+        ))}
+      </View>
       <Input
         testID="newtab-search"
         value=""
