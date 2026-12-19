@@ -9,7 +9,9 @@ Electron on `main` stays the product.
 
 This branch merges three parallel workstreams built off the same base: the
 browser **frame**, the **SSH/SOCKS proxy** port, and **extension support**
-(Bramble + ad blocking).
+(Bramble + ad blocking). [FEATURES.md](FEATURES.md) is the long, sorted
+inventory of the Electron product's features with this PoC's status
+against each — the build order and the parity scorecard.
 
 ## What it is
 
@@ -21,9 +23,12 @@ browser **frame**, the **SSH/SOCKS proxy** port, and **extension support**
   native component, made with the app's shared `WKWebExtensionController`
   and a shared `WKWebsiteDataStore` (the SSH proxy's route) on its
   configuration, plus a compiled `WKContentRuleList` ad block on its user
-  content controller. Navigation events (url/title/loading/canGoBack/
-  canGoForward) and `tabs.create` requests flow to the frame; commands
-  `load`/`back`/`forward`/`reload`/`stop`/`bramble`/`setBlocking` drive it.
+  content controller. Navigation, downloads, failures, find results,
+  media-playback state, permission requests, back/forward lists,
+  certificate chains, speech state, screenshots and `tabs.create` requests
+  flow to the frame as events; load/back/forward/reload/stop/bramble/
+  setBlocking/find/zoom/reader/speak/screenshot/certificate/permission
+  decisions drive it.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
   directory into the shared controller. The frame reports the permissions
   and host patterns granted at load; AppKit prompts answer optional
@@ -46,13 +51,22 @@ SURFFISH_SSH_TARGET=nas nsh run
 In the app:
 
 - Click the address field or press **⌘L** to select its contents. **Return**
-  loads a URL or searches DuckDuckGo; **Escape** discards the edit, restores
-  the current page URL and leaves the field.
+  loads a URL or searches the chosen engine; **Escape** discards the edit.
+  While typing, the omnibox suggests matching open tabs, bookmarks and
+  history plus an open/search row — arrow keys pick, Return opens.
 - The button to the right of the address field switches between horizontal
   tabs across the top and vertical tabs on the left. Both strips support
-  adding, switching and closing tabs.
-- Use the right-hand rail to open **Open tabs** or **Extensions** next to the
-  page. The open-tabs list acts on the same tabs as the main strip.
+  adding, switching, closing, **pinning** (⌘⇧P) and **drag reordering**
+  tabs; right-clicking Back/Forward opens the navigation-history menus.
+- The right-hand rail toggles the **shelf**: extensions, notes, bookmarks,
+  history, downloads and the reading list — with hover pop-out.
+- **⌘K** opens the command palette; **⌘⇧A** the tab overview; **⌘⇧B** the
+  bookmark bar; **⌘F** find-in-page; **⌘+/⌘−/⌘0** per-origin zoom.
+- Per-tab tooling: reader mode (📖), read aloud (🔈), screenshots (📸),
+  a certificate panel, and camera/mic permission prompts.
+- Settings (⚙) has a search box and General / Appearance / Privacy /
+  Extensions / Connection / About sections; tabs, library stores, theme,
+  zoom and the session itself persist.
 
 ### SSH SOCKS5 proxy
 
@@ -168,16 +182,20 @@ request fails with or without the blocker. The login form does not submit.
   has to be loaded manually.
 - Address detection is intentionally simple: explicit HTTP(S), file URLs and
   `about:blank` are passed to WebKit; dotted hosts and `localhost` default
-  to HTTPS. There are no suggestions, history search, or external protocol
-  handlers.
-- No tab drag-reordering or previews, bookmarks panel or persistence, or
-  saved frame layout. The sidebar resizes the page beside it; it doesn't
-  blur or overlay remote page pixels.
+  to HTTPS. Suggestions cover tabs/bookmarks/history; external protocol
+  handlers are still absent.
+- Bookmarks have no folders and the bar no overflow menu; ad blocking has
+  no per-site control or filter subscriptions (the Settings row reports the
+  curated rule count). Reader mode extracts the richest article but has no
+  font/width controls; read aloud uses the system voice with no catalogue.
+- The frame resizes the page beside the shelf; it doesn't blur or overlay
+  remote page pixels, and there is no split view, glance or mini windows.
 - One active SSH target at a time. There are no password or host-trust
   prompts, SSH settings persistence, or Local Network permission preflight.
   A forced host exit can leave OpenSSH running.
-- One profile, persistent web data; no session persistence, settings or
-  history.
+- One profile; web data, history, bookmarks, notes, the reading list,
+  downloads-in-session, theme, search engine, zoom, retention, the session
+  and the bookmark bar persist. No import/export or migration yet.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 
