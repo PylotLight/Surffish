@@ -1958,6 +1958,16 @@ fn attach_screen_sharing(
             true,
         );
         controller.addUserScript(&script);
+        // A reused configuration (a popup's own, or an extension context's)
+        // can already carry the handler from an earlier mount of the same
+        // tab; WebKit throws on a second add of the same name, so clear it
+        // first and let the fresh bridge take the slot.
+        if controller.respondsToSelector(sel!(removeScriptMessageHandlerForName:)) {
+            let _: () = msg_send![
+                controller,
+                removeScriptMessageHandlerForName: &*NSString::from_str("surffishScreen")
+            ];
+        }
         controller.addScriptMessageHandler_name(
             &ProtocolObject::from_ref(&*bridge),
             &NSString::from_str("surffishScreen"),
