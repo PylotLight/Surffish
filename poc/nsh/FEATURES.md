@@ -60,6 +60,13 @@ clean pop-out motion.
 - ✅ Shelf/rail width persistence and resizing — both panels' widths are
   persisted and drag-resizable via their edge handles (the shelf's left
   edge, the rail panel's right edge); the keep-open pins persist
+- ✅ **App identity** — the Dock shows the product's icon and "Surffish":
+  a generated wrapper bundle (`poc/nsh/app-bundle.sh` → `Surffish.app`,
+  gitignored) gives the dev host a bundle identity for the daily run
+  (`run-app.sh`, `bun run poc:app`), and the crate sets the running
+  app's icon image from the embedded product icon, so even a bare
+  `nsh run` drops the generic `exec` chip. The window title and the
+  packaged release form (`nsh package`) are unchanged
 - ⊘ Electron's DOM/FLIP compositor morph + backdrop pixel blur
 
 ## Tier 1 — Settings & preferences

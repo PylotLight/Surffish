@@ -121,4 +121,8 @@ fn components(components: &nsh_platform_macos::Components) {
             Box::new(macos::SymbolIcon::new())
         }),
     );
+    // The app's Dock identity, wherever a host or test engine makes the
+    // app's views — including the development host, a bare executable
+    // that would otherwise show the generic `exec` chip in the Dock.
+    macos::set_app_identity();
 }

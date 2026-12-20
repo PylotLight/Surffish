@@ -29,9 +29,9 @@ use nsh_platform_macos::{
         sel,
     },
     objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSEvent, NSEventMask,
-        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView, NSView, NSWorkspace,
-        NSTextField,
+        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions, NSEvent,
+        NSEventMask, NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView,
+        NSRunningApplication, NSView, NSWorkspace, NSTextField,
     },
     objc2_foundation::{
         NSArray, NSData, NSError, NSNumber, NSBundle, NSObjectProtocol, NSProcessInfo,
@@ -71,6 +71,70 @@ pub async fn bramble_capture() -> Result<String, String> {
 
 pub async fn bramble_captured() -> Result<String, String> {
     extensions::bramble_captured().await
+}
+
+/// The product's icon (`src/resources/icons/surffish-256.png`), embedded so
+/// a host built from a bare executable — the development host, which has no
+/// bundle of its own — still shows Surffish in the Dock rather than the
+/// generic `exec` chip.
+const APP_ICON_PNG: &[u8] =
+    include_bytes!("../../../../../src/resources/icons/surffish-256.png");
+
+thread_local! {
+    /// The Dock identity's name line is logged once per process.
+    static APP_IDENTITY_LOGGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Puts the product's icon on the running app (`NSApp`'s
+/// `applicationIconImage`) and logs its name once, so the Dock — and the
+/// app switcher — show Surffish even when the host is a bare executable
+/// with no bundle of its own; the log line is the identity check. The
+/// component registration calls it wherever a host or test engine makes
+/// the app's views: idempotent, and headless-safe — it does nothing
+/// rather than panic off the main thread.
+pub(super) fn set_app_identity() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return; // Headless: no AppKit, no Dock.
+    };
+    // NSImage is any-thread; its `alloc` comes from the AnyThread trait.
+    use nsh_platform_macos::objc2::AnyThread as _;
+    let Some(image) =
+        NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(APP_ICON_PNG))
+    else {
+        log::warn!("surffish: the embedded app icon is not an image");
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: the setter is unsafe only because it might not take `None`;
+    // this passes an image (as nsh's own host does for its `--icon`).
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+    APP_IDENTITY_LOGGED.with(|logged| {
+        if logged.get() {
+            return;
+        }
+        logged.set(true);
+        let name = NSRunningApplication::currentApplication()
+            .localizedName()
+            .map(|name| ns_string(&name))
+            .unwrap_or_default();
+        // The dev host's logger forwards records whose target starts with
+        // "nsh" (or any warn and above), so the line names its target.
+        log::info!(target: "nsh::surffish", "the app's name is {name:?} — its Dock identity");
+    });
+}
+
+/// An NSString as Rust text — the UTF8String idiom the module's JS results
+/// use.
+fn ns_string(value: &NSString) -> String {
+    // SAFETY: UTF8String is a standard NSString method answering a NUL-
+    // terminated UTF-8 C string the receiver keeps.
+    let bytes: *const c_char = unsafe { msg_send![value, UTF8String] };
+    if bytes.is_null() {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(bytes) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 // The icon view: pure decoration, so its `hitTest:` declines every point
@@ -2615,4 +2679,18 @@ fn resolve_path(path: &str) -> String {
         }
     }
     path.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The embedded Dock icon is the product's PNG — the include path and
+    /// the file's identity, so a moved or renamed icon fails here rather
+    /// than in the Dock.
+    #[test]
+    fn the_embedded_app_icon_is_the_products_png() {
+        assert_eq!(&APP_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(APP_ICON_PNG.len() > 1024, "the icon is too small to be real");
+    }
 }

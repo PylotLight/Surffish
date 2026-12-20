@@ -58,6 +58,46 @@ nsh run            # an AppKit window on this machine
 SURFFISH_SSH_TARGET=nas nsh run
 ```
 
+### The daily run — `bun run poc:app`
+
+`nsh run` spawns its own host, and a bare Mach-O has no app identity:
+macOS gives it the generic `exec` Dock chip and the binary's filename as
+its name and tooltip. The daily run gives it one instead:
+
+```sh
+bun run poc:app    # from the repo root (or ./poc/nsh/run-app.sh)
+```
+
+`poc/nsh/run-app.sh` stops the previous dev server and host, rebuilds the
+host binary when the app's Rust is newer than it, regenerates
+`poc/nsh/Surffish.app` (`poc/nsh/app-bundle.sh`: an `Info.plist` with
+`CFBundleName=Surffish` and the app's bundle id, a symlink to the current
+host binary — so the bundle never goes stale — and the product's
+`Surffish.icns`; a gitignored artifact), starts `nsh dev --server-only`
+on port 8790 with `SURFFISH_SSH_TARGET=nas`, and launches the bundled
+host with the argv `nsh run` gives its own host — detached, logging to
+`/tmp/nsh-run.log`.
+
+Hot reload works as it does under `nsh run`: the bundled host stays
+attached to the same dev server, so App.tsx edits apply live to the
+running app. Rust crate edits need the script again — it rebuilds the
+host binary, but a running host keeps the one it launched with.
+
+The Dock identity has two halves:
+
+- the wrapper bundle gives the running host a bundle: the Dock tile is
+  the product's icon (`CFBundleIconFile`) named "Surffish"
+  (`CFBundleName`);
+- the crate sets `NSApp`'s `applicationIconImage` from the embedded
+  product icon (`src/resources/icons/surffish-256.png`) wherever the
+  app's views are made, so even a plain `nsh run` — a bare executable —
+  shows the icon instead of the `exec` chip. Its Dock name stays the
+  binary's until the app runs from a bundle.
+
+The window title and the app menu's name stay "Surffish NSH Frame" — the
+Dock name is the point. `nsh package --target macos` still makes the
+signed release `.app`; the wrapper is for the dev loop.
+
 In the app:
 
 - Click the address field or press **⌘L** to select its contents. **Return**
@@ -300,6 +340,11 @@ request fails with or without the blocker. The login form does not submit.
 App.tsx              the frame: toolbar, tab strip, omnibox, sidebar, pages
 App.test.tsx         headless check (`nsh test`)
 get-bramble.sh       stages Bramble into extensions/bramble
+app-bundle.sh        generates Surffish.app — the dev host's wrapper bundle
+                     (Dock identity); a gitignored artifact
+run-app.sh           the daily run: dev server + bundled host, detached
+                     (`bun run poc:app`); logs to /tmp/nsh-run.log
+Surffish.app/        generated — the wrapper bundle (gitignored)
 fixtures/            local ad-block, login form and screen-share checks
 ext/surffish-nsh-native/
   src/lib.rs         the nshm: module and component registry

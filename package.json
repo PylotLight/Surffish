@@ -17,6 +17,7 @@
     "release": "bun scripts/release.ts",
     "start": "electron ./out/main/index.js",
     "preview": "electron-vite preview",
+    "poc:app": "./poc/nsh/run-app.sh",
     "clean": "rm -rf out",
     "check:dead": "bun x knip@5.88.1 --no-progress",
     "typecheck": "bun check",
