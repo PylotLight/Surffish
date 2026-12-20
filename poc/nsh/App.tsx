@@ -1816,7 +1816,7 @@ const TOOLBAR_BUTTONS: Record<ToolbarButtonId, ToolbarButtonDef> = {
   },
   vertical: {
     label: "Tabs orientation",
-    hint: "Switches the tab strip between horizontal and vertical.",
+    hint: "Pins or unpins the tabs panel.",
     glyph: "◫",
     side: "actions",
   },
@@ -2914,15 +2914,85 @@ function faviconMapOf(tabs: Tab[]): Record<string, string> {
   return map;
 }
 
-/** A tab with no declared icon shows its host's initial ("◎" for the
- *  built-in new-tab page, which has no host). */
+/** A tab with no declared icon shows its host's initial, or N for a new tab. */
 function hostInitial(url: string): string {
   const host = url
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
     .replace(/^www\./i, "")
     .split(/[/:?#]/)[0];
   const letter = host.match(/[a-z0-9]/i)?.[0];
-  return letter ? letter.toUpperCase() : "\u25ce";
+  return letter ? letter.toUpperCase() : "N";
+}
+
+function TabMark(props: {
+  tab: Pick<Tab, "url"> & Partial<Tab>;
+  selected: boolean;
+}) {
+  return (
+    <View
+      style={{
+        position: "relative",
+        width: 20,
+        height: 20,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 10,
+        borderWidth: props.selected ? 1 : 0,
+        borderColor: pal().accent,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 11,
+          fontWeight: "700",
+          color: props.selected ? pal().accent : pal().muted,
+        }}
+      >
+        {hostInitial(props.tab.url)}
+      </Text>
+      {props.tab.favicon &&
+      /\.(png|jpe?g|webp|gif|avif)$/i.test(
+        props.tab.favicon.split(/[?#]/)[0],
+      ) ? (
+        <Image
+          testID={`tab-favicon-${props.tab.id}`}
+          src={props.tab.favicon}
+          fadeDuration={120}
+          style={{
+            position: "absolute",
+            left: 2,
+            top: 2,
+            width: 16,
+            height: 16,
+          }}
+        />
+      ) : null}
+      {props.tab.loading ||
+      props.tab.audio ||
+      props.tab.private ||
+      props.tab.screenShare ? (
+        <Text
+          testID={`tab-badge-${props.tab.id}`}
+          style={{
+            position: "absolute",
+            right: -3,
+            bottom: -3,
+            fontSize: 9,
+            color: pal().accent,
+            backgroundColor: pal().field,
+          }}
+        >
+          {props.tab.loading
+            ? "◌"
+            : props.tab.screenShare
+              ? "⧉"
+              : props.tab.audio
+                ? "♪"
+                : "○"}
+        </Text>
+      ) : null}
+    </View>
+  );
 }
 
 function TabStrip(props: {
@@ -2986,11 +3056,14 @@ function TabRow(props: {
   onSplitWith: () => void;
   onPopOut: () => void;
 }) {
+  const hovered = signal(false);
   const title = () =>
-    props.tab.title || props.tab.url.replace(/^https?:\/\//, "");
+    props.tab.title || props.tab.url.replace(/^https?:\/\//, "") || "New tab";
   return (
     <View
       dragValue={props.tab.id}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
       onDrop={(event) => {
         if (typeof event.value === "number") props.onDropTab(event.value);
       }}
@@ -3061,72 +3134,7 @@ function TabRow(props: {
             }}
           />
         ) : null}
-        {props.tab.loading ||
-        props.tab.audio ||
-        props.tab.private ||
-        props.tab.screenShare ? (
-          <Text
-            style={{
-              fontSize: 12,
-              color: props.selected ? pal().accent : pal().muted,
-            }}
-          >
-            {props.tab.loading
-              ? "◌"
-              : props.tab.screenShare
-                ? "⧉"
-                : props.tab.audio
-                  ? "♪"
-                  : "○"}
-          </Text>
-        ) : props.tab.favicon &&
-          /\.(png|jpe?g|webp|gif|avif)$/i.test(
-            props.tab.favicon.split(/[?#]/)[0],
-          ) ? (
-          // The monogram sits behind the image: formats NSH cannot decode
-          // (.ico/.svg) never reach <Image> (its failures retry on every
-          // render), and a failed decode still shows the letter.
-          <View
-            style={{
-              position: "relative",
-              width: 16,
-              height: 16,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "700",
-                color: props.selected ? pal().accent : pal().muted,
-              }}
-            >
-              {hostInitial(props.tab.url)}
-            </Text>
-            <Image
-              src={props.tab.favicon}
-              fadeDuration={120}
-              style={{
-                position: "absolute",
-                left: 0,
-                top: 0,
-                width: 16,
-                height: 16,
-              }}
-            />
-          </View>
-        ) : (
-          <Text
-            style={{
-              fontSize: 11,
-              fontWeight: "700",
-              color: props.selected ? pal().accent : pal().muted,
-            }}
-          >
-            {hostInitial(props.tab.url)}
-          </Text>
-        )}
+        <TabMark tab={props.tab} selected={props.selected} />
         {props.tab.pinned ? null : (
           <Text
             style={{
@@ -3141,7 +3149,8 @@ function TabRow(props: {
           </Text>
         )}
       </View>
-      {props.tab.pinned && props.horizontal ? null : (
+      {(props.selected || hovered()) &&
+      !(props.tab.pinned && props.horizontal) ? (
         <FrameButton
           compact
           glyph="×"
@@ -3149,7 +3158,7 @@ function TabRow(props: {
           label={`Close ${title()}`}
           onPress={props.onClose}
         />
-      )}
+      ) : null}
     </View>
   );
 }
@@ -6606,7 +6615,6 @@ function App() {
   const activeId = signal(first.id);
   const draft = signal<string | null>(null);
   const addressFocused = signal(false);
-  const vertical = signal(false);
   // Split view: the partner tab shown beside the active one (null = off).
   const splitWith = signal<number | null>(null);
   const shelfOpenSig = signal(false);
@@ -7307,7 +7315,6 @@ function App() {
     const starred = bookmarked();
     const siteBlocked = siteAdBlocked(activeTab()?.url ?? "");
     const dark = theme() === "dark";
-    const columned = vertical();
     const split = splitActive();
     const mutedNow = !!mutedTabs()[activeId()];
     return {
@@ -7454,11 +7461,11 @@ function App() {
         onContextMenu: toolbarButtonMenu("shelf"),
       },
       vertical: {
-        label: columned ? "Use horizontal tabs" : "Use vertical tabs",
-        glyph: columned ? "▤" : "◫",
+        label: railPinned() ? "Unpin tabs panel" : "Pin tabs panel",
+        glyph: "◫",
         testID: "toolbar-vertical",
-        selected: columned,
-        onPress: () => vertical.set(!columned),
+        selected: railPinned(),
+        onPress: () => setRailPinned(!railPinned()),
         onContextMenu: toolbarButtonMenu("vertical"),
       },
       split: {
@@ -8025,9 +8032,9 @@ function App() {
       },
     },
     {
-      label: vertical() ? "Use horizontal tabs" : "Use vertical tabs",
-      keywords: "vertical tabs layout",
-      run: () => vertical.set(!vertical()),
+      label: railPinned() ? "Unpin tabs panel" : "Pin tabs panel",
+      keywords: "sidebar rail tabs",
+      run: () => setRailPinned(!railPinned()),
     },
     {
       label: blocking() ? "Ad block: off" : "Ad block: on",
@@ -8613,8 +8620,8 @@ function App() {
         { label: "Actual Size", shortcut: "mod+0", onSelect: () => setZoom(1) },
         { type: "separator" },
         {
-          label: vertical() ? "Horizontal Tabs" : "Vertical Tabs",
-          onSelect: () => vertical.set(!vertical()),
+          label: railPinned() ? "Unpin Tabs Panel" : "Pin Tabs Panel",
+          onSelect: () => setRailPinned(!railPinned()),
         },
         {
           label: blocking() ? "Ad Block: On" : "Ad Block: Off",
@@ -9693,38 +9700,6 @@ function App() {
         </View>
       ) : null}
 
-      {!vertical() && !settingsOpen() && (
-        <View
-          testID="horizontal-tabs"
-          desktop={{ windowDrag: true }}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 9,
-            paddingBottom: 8,
-          }}
-        >
-          <TabStrip
-            tabsOf={visibleTabs}
-            activeIdOf={activeId}
-            orientation="horizontal"
-            onSelect={selectTab}
-            onClose={closeTab}
-            onDropTab={moveTab}
-            onGroupColor={setTabGroupColor}
-            onSplitWith={splitWithTab}
-            onPopOut={popOutTab}
-          />
-          <FrameButton
-            glyph="+"
-            icon="plus"
-            label="New tab"
-            onPress={() => addTabPage()}
-          />
-        </View>
-      )}
-
       <View
         style={{
           flex: 1,
@@ -9737,7 +9712,7 @@ function App() {
           position: "relative",
         }}
       >
-        {vertical() && !settingsOpen() && !pageFullscreen() && (
+        {!settingsOpen() && !pageFullscreen() && (
           <View
             testID="vertical-tabs"
             onMouseEnter={enterRail}
@@ -9745,14 +9720,20 @@ function App() {
             // The rail's empty background drags the window; its icon
             // rows keep their presses.
             desktop={{ windowDrag: true }}
-            style={{ flexDirection: "row", gap: 8, paddingRight: 8 }}
+            style={{ width: 52, flexDirection: "row", gap: 8, paddingRight: 8 }}
           >
             {/* The rail: an always-visible icon column — pinned tabs
                 first, then the rest — with New tab and the panel pin. */}
             <View
               onMouseEnter={enterRail}
               onMouseLeave={leaveRail}
-              style={{ width: 44, gap: 4 }}
+              accessibilityElementsHidden={railVisible()}
+              disabled={railVisible()}
+              style={{
+                width: 44,
+                gap: 4,
+                display: railVisible() ? "none" : "flex",
+              }}
             >
               <Scroll style={{ flex: 1 }}>
                 <View style={{ gap: 4 }}>
@@ -9789,15 +9770,19 @@ function App() {
                               backgroundColor: pal().field,
                             }}
                           >
-                            <Text
-                              style={{
-                                fontSize: 13,
-                                color: pal().accent,
+                            <TabMark
+                              tab={{
+                                url: site().url,
+                                favicon: tabs().find(
+                                  (tab) =>
+                                    originOf(tab.url) === originOf(site().url),
+                                )?.favicon,
                               }}
-                            >
-                              {site().title.trim().slice(0, 1).toUpperCase() ||
-                                "★"}
-                            </Text>
+                              selected={
+                                originOf(activeTab()?.url ?? "") ===
+                                originOf(site().url)
+                              }
+                            />
                           </View>
                         )}
                       </Each>
@@ -9810,7 +9795,7 @@ function App() {
                       />
                     </View>
                   ) : null}
-                  <Each of={orderedTabsOf(tabs())} key={(tab) => tab.id}>
+                  <Each of={orderedTabsOf(visibleTabs())} key={(tab) => tab.id}>
                     {(tab) => (
                       <View
                         role="button"
@@ -9832,25 +9817,10 @@ function App() {
                               : "transparent",
                         }}
                       >
-                        <Text
-                          style={{
-                            fontSize: 14,
-                            color:
-                              tab().id === activeId()
-                                ? pal().accent
-                                : pal().muted,
-                          }}
-                        >
-                          {tab().loading
-                            ? "◌"
-                            : tab().screenShare
-                              ? "⧉"
-                              : tab().audio
-                                ? "♪"
-                                : tab().private
-                                  ? "○"
-                                  : "◎"}
-                        </Text>
+                        <TabMark
+                          tab={tab()}
+                          selected={tab().id === activeId()}
+                        />
                       </View>
                     )}
                   </Each>
@@ -9886,9 +9856,9 @@ function App() {
             flexDirection: "row",
             position: "relative",
             paddingLeft:
-              vertical() && !settingsOpen()
+              !settingsOpen() && !pageFullscreen()
                 ? railPinned() && railVisible()
-                  ? railPanelWidth() + 8
+                  ? Math.max(0, railPanelWidth() - 52) + 8
                   : 0
                 : 8,
             paddingRight:
@@ -11152,10 +11122,8 @@ function App() {
             disabled={!railVisible()}
             style={{
               position: "absolute",
-              // The panel's containing block is the content column, which
-              // itself starts after the 52pt rail — so flush with the
-              // rail is left: 0 here, not 52.
-              left: 0,
+              // The content column starts after the 52pt rail.
+              left: !settingsOpen() && !pageFullscreen() ? -52 : 0,
               top: 0,
               bottom: 0,
               width: railVisible() ? railPanelWidth() : 0,
@@ -11163,7 +11131,7 @@ function App() {
               zIndex: 30,
               opacity: railVisible() ? 1 : 0,
               pointerEvents: railVisible() ? "auto" : "none",
-              transitionProperty: "all",
+              transitionProperty: "opacity, transform",
               transitionDuration: 180,
               transitionTimingFunction: "ease-out",
             }}
@@ -11181,6 +11149,7 @@ function App() {
                 // Flush with the window's left edge: a full-bleed glass
                 // material, no corners, no elevation.
                 ...glassSurface(0, false),
+                borderWidth: 0,
               }}
             >
               <View
@@ -11196,11 +11165,53 @@ function App() {
                   {`${activeSpaceName()} · TABS`}
                 </Text>
                 <FrameButton
+                  glyph={railPinned() ? "◫" : "▯"}
+                  icon={railPinned() ? "pin.fill" : "pin"}
+                  testID="rail-panel-pin"
+                  label={
+                    railPinned() ? "Unpin tab panel" : "Pin tab panel open"
+                  }
+                  selected={railPinned()}
+                  onPress={() => setRailPinned(!railPinned())}
+                />
+                <FrameButton
                   glyph="×"
                   icon="xmark"
                   label="Close panel"
                   onPress={collapseRail}
                 />
+              </View>
+              <View style={{ flexDirection: "row", gap: 4 }}>
+                <Each of={pinnedSites()} key={(site) => site.url}>
+                  {(site) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Pinned site ${site().title}`}
+                      onPress={() => navigateTo(site().url)}
+                      hoverStyle={{ backgroundColor: pal().rowHover }}
+                      style={{
+                        width: 32,
+                        height: 32,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 8,
+                      }}
+                    >
+                      <TabMark
+                        tab={{
+                          url: site().url,
+                          favicon: tabs().find(
+                            (tab) => originOf(tab.url) === originOf(site().url),
+                          )?.favicon,
+                        }}
+                        selected={
+                          originOf(activeTab()?.url ?? "") ===
+                          originOf(site().url)
+                        }
+                      />
+                    </View>
+                  )}
+                </Each>
               </View>
               <TabStrip
                 tabsOf={visibleTabs}
@@ -11212,6 +11223,12 @@ function App() {
                 onGroupColor={setTabGroupColor}
                 onSplitWith={splitWithTab}
                 onPopOut={popOutTab}
+              />
+              <FrameButton
+                glyph="+"
+                icon="plus"
+                label="New tab"
+                onPress={() => addTabPage()}
               />
               {railArchiveOpen() ? (
                 <Scroll style={{ height: 150 }}>

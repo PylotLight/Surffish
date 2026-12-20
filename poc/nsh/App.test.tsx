@@ -82,6 +82,7 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
   });
   expect(app.shows("id:load-progress")).toBe(false);
   await app.nativeEvent("id:page-1", "audio", { playing: true });
+  await app.press("label:Pin tabs panel");
   expect(app.texts()).toContain("♪");
 
   await app.keyboard.press("mod+f");
@@ -90,6 +91,36 @@ test("the omnibox searches, opens addresses and cancels edits", async () => {
   await app.submit("id:find-input");
   await app.press("label:Close find");
   expect(app.shows("id:find-bar")).toBe(false);
+});
+
+test("tab marks keep favicons and monograms underneath state badges", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.press("label:Pin tabs panel");
+  expect(app.texts()).toContain("E");
+  expect(app.shows("label:Close Org")).toBe(true);
+  await app.nativeEvent("id:page-1", "favicon", {
+    url: "https://example.org/icon.svg",
+  });
+  expect(app.shows("id:tab-favicon-1")).toBe(false);
+  await app.nativeEvent("id:page-1", "favicon", {
+    url: "https://example.org/icon.png?v=1",
+  });
+  expect(app.shows("id:tab-favicon-1")).toBe(true);
+  await app.nativeEvent("id:page-1", "audio", { playing: true });
+  expect(app.shows("id:tab-badge-1")).toBe(true);
+  expect(app.shows("id:tab-favicon-1")).toBe(true);
+  await app.press("label:New tab");
+  expect(app.shows("label:New tab")).toBe(true);
+  expect(app.shows("label:Close Org")).toBe(false);
+  await app.hover("label:Org");
+  expect(app.shows("label:Close Org")).toBe(true);
 });
 
 test("tabs switch and the shelf pops out without replacing the pages", async () => {
@@ -115,7 +146,6 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   expect(app.shows("id:newtab")).toBe(true);
   expect(app.value(input)).toBe("");
 
-  await app.press("label:Use vertical tabs");
   expect(app.shows("id:vertical-tabs")).toBe(true);
   expect(app.shows("id:horizontal-tabs")).toBe(false);
   // The rail's panel is collapsed until hovered or pinned.
@@ -123,7 +153,8 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   await app.hover("id:vertical-tabs");
   await app.wait(250);
   expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
-  await app.press("id:rail-pin");
+  expect(app.layout("id:rail-panel")?.x).toBe(0);
+  await app.press("id:rail-panel-pin");
   await app.press("label:Close panel");
   await app.wait(250);
   expect(app.layout("id:rail-panel")?.width ?? 0).toBe(0);
@@ -142,8 +173,8 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     props: { initial: { url: "https://example.com/read" } },
   });
 
-  await app.press("label:Use horizontal tabs");
-  expect(app.shows("id:horizontal-tabs")).toBe(true);
+  await app.press("id:rail-panel-pin");
+  expect(app.shows("id:horizontal-tabs")).toBe(false);
   expect(app.shows("id:page-1")).toBe(true);
   expect(app.shows("id:page-2")).toBe(false);
 
@@ -226,7 +257,7 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     active: false,
     request: 1,
   });
-  // The rail panel lists the same tabs as the strip; name the strip's rows.
+  // Reorder the rows in the panel.
   await app.drag("label:example.org/x >> nth=0", "label:Reading >> nth=0");
   const order = app.texts();
   expect(order.indexOf("example.org/x")).toBeLessThan(order.indexOf("Reading"));
@@ -247,7 +278,9 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
   // Pin the active site to the rail (mod+shift+s); the collapsed rail then
   // shows it as a pinned-site cluster above the tab list.
   await app.keyboard.press("mod+shift+s");
-  await app.press("label:Use vertical tabs");
+  await app.press("label:Unpin tabs panel");
+  await app.hover("id:omnibox");
+  await app.wait(250);
   expect(app.shows("label:Pinned site https://example.org/x")).toBe(true);
 });
 
@@ -394,8 +427,7 @@ test("the shelf and rail panels resize", async () => {
   expect(after).toBeGreaterThan(before);
 
   // The rail panel: dragging its right edge widens it too.
-  await app.press("label:Use vertical tabs");
-  await app.press("id:rail-pin");
+  await app.press("label:Pin tabs panel");
   const railBefore = app.layout("id:rail-panel")?.width ?? 0;
   expect(railBefore).toBeGreaterThan(0);
   await app.drag("id:rail-resize", { x: 50 });
@@ -487,12 +519,14 @@ test("idle tabs sleep and wake", async () => {
   expect(app.texts()).toContain("Tab slept — select it to wake");
 
   // Selecting the slept tab wakes it: its page remounts.
+  await app.press("label:Pin tabs panel");
   await app.press("label:Org");
   expect(app.shows("id:page-1")).toBe(true);
 });
 
 test("spaces hold separate tab sets", async () => {
   const app = await open("./App.tsx", desktop);
+  await app.press("label:Pin tabs panel");
 
   await app.nativeEvent("id:page-1", "navigation", {
     url: "https://example.org/",
@@ -737,6 +771,7 @@ test("history groups by host in the shelf", async () => {
 
 test("tabs can be grouped by colour", async () => {
   const app = await open("./App.tsx", desktop);
+  await app.press("label:Pin tabs panel");
 
   await app.nativeEvent("id:page-1", "navigation", {
     url: "https://example.org/",
@@ -807,8 +842,7 @@ test("the rail footer reaches the archive, settings and quit", async () => {
   });
 
   // Pin the panel open and reach its footer.
-  await app.press("label:Use vertical tabs");
-  await app.press("id:rail-pin");
+  await app.press("label:Pin tabs panel");
   // The rail sits flush with the window's left edge.
   expect(app.layout("id:vertical-tabs")?.x ?? -1).toBe(0);
   expect(app.layout("id:rail-panel")?.width ?? 0).toBeGreaterThan(0);
@@ -850,6 +884,7 @@ test("the shelf's AI echoes a prompt", async () => {
 
 test("a tab pops out to a mini window and returns", async () => {
   const app = await open("./App.tsx", desktop);
+  await app.press("label:Pin tabs panel");
 
   await app.nativeEvent("id:page-1", "navigation", {
     url: "https://example.org/",
@@ -1338,6 +1373,7 @@ test("a crashed tab shows its recovery surface and reloads", async () => {
 
 test("a crashed tab reloaded on activation is capped", async () => {
   const app = await open("./App.tsx", { ...desktop, clock: {} });
+  await app.press("label:Pin tabs panel");
 
   await app.nativeEvent("id:page-1", "navigation", {
     url: "https://example.org/",
@@ -1440,6 +1476,7 @@ test("a slept tab's wake snapshot restores on waking", async () => {
   await app.press("label:Close settings");
   await app.clock?.runFor(6 * 60_000);
   expect(app.texts()).toContain("Tab slept — select it to wake");
+  await app.press("label:Pin tabs panel");
 
   // Selecting the slept tab wakes it; its first finished load restores the
   // snapshot and consumes it.
@@ -1602,7 +1639,6 @@ test("a fullscreen page clears the frame's overlays out of its way", async () =>
     canGoForward: false,
   });
 
-  await app.press("label:Use vertical tabs");
   expect(app.shows("id:vertical-tabs")).toBe(true);
   await app.press("id:shelf-toggle");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
@@ -2024,6 +2060,7 @@ test("screen sharing asks per prompt and marks the sharing tab", async () => {
     phase: "sharing",
     id: 0,
   });
+  await app.press("label:Pin tabs panel");
   expect(app.texts()).toContain("⧉");
   await app.nativeEvent("id:page-1", "screenShare", {
     host: "example.com",

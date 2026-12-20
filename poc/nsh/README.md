@@ -16,8 +16,8 @@ against each — the build order and the parity scorecard.
 ## What it is
 
 - **Frame (TSX, `App.tsx`):** a continuous, tinted AppKit surface with a
-  hidden title bar, native window controls, a draggable toolbar, horizontal
-  or vertical tab strips, and a popout sidebar. One `surffish.tab` page per
+  hidden title bar, native window controls, a draggable toolbar, and a left
+  tab rail that swaps into a flush sidebar. One `surffish.tab` page per
   tab stays mounted as the frame changes layout. Floating surfaces use glass
   materials, gradients and shadows with native SF Symbol icons; the New Tab
   page has a glass search, clock, weather and quick links.
@@ -105,10 +105,12 @@ In the app:
   engine (`gh surffish`, `surffish !gh`); **Escape** discards the edit.
   While typing, the omnibox suggests matching open tabs, bookmarks and
   history plus an open/search row — arrow keys pick, Return opens.
-- The button to the right of the address field switches between horizontal
-  tabs across the top and vertical tabs on the left. Both strips support
-  adding, switching, closing, **pinning** (⌘⇧P) and **drag reordering**
-  tabs; right-clicking Back/Forward opens the navigation-history menus.
+- Tabs appear in the left rail and its hover-revealed or pinned panel, never
+  in a horizontal strip. The panel supports adding, switching, closing,
+  **pinning** (⌘⇧P) and **drag reordering** tabs; the toolbar panel button
+  pins it open. Marks show favicons or monograms with state badges. The swap
+  fades rather than performing Electron's individual mark fly-morph.
+  Right-clicking Back/Forward opens the navigation-history menus.
 - The right-hand rail toggles the **shelf**: extensions, notes, bookmarks,
   history, downloads and the reading list — with hover pop-out.
 - **⌘K** opens the command palette; **⌘⇧A** the tab overview; **⌘⇧B** the

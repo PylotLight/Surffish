@@ -35,25 +35,26 @@ clean pop-out motion.
 - ✅ **Material system** — glass surfaces (glassEffect with blur fallback),
   gradients, inset highlights and elevation shadows across floating frame
   surfaces; SF Symbol icons via a native component
-- ✅ **Slim seamless top band** — toolbar, tab strip, rail and shelf draw
+- ✅ **Slim seamless top band** — toolbar, rail and shelf draw
   no surfaces of their own over one shared frame ground (Electron's
   "no seam in any state"); the load bar is a flush hairline, the rail
   sits flush with the window's left edge, and the page stays a rounded
   card inset from the band
-- ✅ **Left rail with pinned-site cluster** that expands into a tabs panel
-  (rail icons → pinned-site cluster, tab list, New Tab, keep-open pin; the
-  pin persists across launches)
+- ◐ **Left rail and tabs panel** — a flush single-surface swap, with hover
+  reveal or a persisted keep-open pin. Tab marks use decodable favicons or
+  host monograms, active rings and state badges. The Electron fly-morph and
+  collapsed `+N` pin cluster are not yet implemented.
 - ✅ Rail footer: the panel's footer carries an ARCHIVED section (the
   persisted archive list, restore on press) plus settings and quit
   buttons; the collapsed rail keeps its pin, as in Electron
-- ✅ Vertical tabs strip (toggle) / horizontal tabs strip
+- ✅ Tabs live in the rail and tabs panel only; there is no horizontal strip.
 - ✅ **Right shelf = extensions / AI / notes** — shelf exists and is pinned
   by one toggle (segments: extensions/ai/notes/bookmarks/history/downloads/
   reading/feeds); the AI panel chats through an OpenAI-compatible local server
   (echo stub by default)
 - ✅ **Hover pop-out** for the shelf (grace period on exit)
 - ✅ Toolbar right actions: bookmark star, ad-block shield, theme switch,
-  shelf toggle, vertical-tabs toggle, settings gear (profile/avatar missing)
+  shelf toggle, tabs-panel pin, settings gear (profile/avatar missing)
 - ✅ **Menu bar** (File / Edit / Tab / Bookmarks / History / View / Window)
   via NSH's `Menu` module, wired to commands + shortcuts
 - ✅ Popout shelf panel with hover grace + pinned toggle
