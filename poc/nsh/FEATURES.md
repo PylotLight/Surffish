@@ -8,9 +8,9 @@ Status is against this branch (`poc/nsh-app`).
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
 PoC is ~12.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (31 headless NSH tests), but the inventory below previously omitted
+tested (34 headless NSH tests), but the inventory below previously omitted
 whole Electron feature areas — they are now listed in Tier 4. Of the items
-below: 61 ✅, 9 ◐, 20 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
+below: 62 ✅, 10 ◐, 18 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
 real; anything a daily driver touches beyond that (spellcheck,
 site-data control, toolbar customization, network tooling, tab-crash and
 wake-snapshot recovery, preconnect/prerender, external-protocol routing,
@@ -87,6 +87,30 @@ A settings surface with section navigation and search (Electron has
 - ✅ **About** — version info
 - ✅ Proxy/SSH settings panel (folded into Settings→Connection)
 - ✅ Ad-block toggle (folded into Settings→Extensions)
+- ◐ **Toolbar customization** — show/hide and reorder the toolbar's buttons
+  from a persisted layout (`surffish.toolbar`, hydrated at start). A
+  Settings → Appearance row lists both clusters (navigation, right side)
+  with a hide/show toggle and ◀ ▶ moves per button, plus "Reset to
+  defaults"; right-clicking a band button offers the same hide/move items.
+  Hidden buttons keep their slot, so showing one restores where it was;
+  five near-miss buttons cover Electron's Reading List / History /
+  Extensions / Downloads / Cast slots with actions the frame already has
+  (they open the shelf's matching segment or mute the active tab).
+  Electron drags buttons to reorder and pins by right-click; the band has
+  no drag, so Settings and the menu carry the moves, and there is no
+  "menu-only" placement (the PoC has no Surffish menu).
+  (`src/shared/toolbar-layout.ts`, Settings → Toolbar)
+- ✅ **Diagnostics view** — a Settings → Diagnostics section (the palette's
+  Diagnostics entry and Shift+Esc reach it, as Electron's task manager
+  shortcut does): the app's name/version/build, every tab and its state
+  (active, loading, playing, pinned, slept, private, popped out, its
+  space), the SSH proxy's status, ad-block rule and exception counts,
+  download counts, bookmark/folder/history/reading-list/archived counts,
+  feed and watcher counts, and the spaces. Electron's view is a process
+  task manager sampling CPU/memory every 2 s; WebKit exposes no
+  per-process metrics, so this reports the frame's own signals instead.
+  (`src/shared/diagnostics.ts`, `src/main/diagnostics.ts`,
+  `DiagnosticsView.tsx`)
 
 ## Tier 2 — Core browsing
 
@@ -263,11 +287,6 @@ Electron locations are the modules that would need porting.
 - ☐ **Site-data inspection & clearing** — per-site cookies/storage/cache
   beyond clearing history (`src/shared/browsing-data.ts`,
   `src/main/browsing-data-clear.ts`, Settings → Site Data)
-- ☐ **Toolbar customization** — add/remove/reorder toolbar buttons
-  (`src/shared/toolbar-layout.ts`, Settings → Toolbar)
-- ☐ **Diagnostics view** — app/tab health surface (`src/shared/diagnostics.ts`,
-  `src/main/diagnostics.ts`, `DiagnosticsView.tsx`); the PoC has only
-  ad-block rule counts
 - ☐ **Network rules / overrides / mocks & HAR capture**
   (`src/main/network-tools.ts`, `src/shared/har.ts`,
   Settings → Network Rules)

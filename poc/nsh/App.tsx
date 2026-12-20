@@ -3,6 +3,7 @@
 // Rust `surffish.tab` component, with the shared WKWebExtensionController and
 // ad-block rules behind it), persisted library stores and a Settings surface.
 import {
+  appInfo,
   cleanup,
   effect,
   Image,
@@ -448,6 +449,8 @@ const spaces = signal<Space[]>([{ id: 1, name: "Space 1" }]);
 const activeSpaceId = signal(1);
 const activeSpaceName = (): string =>
   spaces().find((space) => space.id === activeSpaceId())?.name ?? "Space 1";
+const spaceNameOf = (id: number): string =>
+  spaces().find((space) => space.id === id)?.name ?? "";
 let shelfResizeDrag: { x: number; width: number } | null = null;
 let railResizeDrag: { x: number; width: number } | null = null;
 const clampWidth = (value: number, min: number, max: number): number =>
@@ -1000,6 +1003,7 @@ async function hydrate(): Promise<void> {
     keywordsRaw,
     httpsOnlyRaw,
     httpsExceptionsRaw,
+    toolbarRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -1036,6 +1040,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.keywords"),
     Storage.getItem("surffish.httpsonly"),
     Storage.getItem("surffish.httpsexceptions"),
+    Storage.getItem("surffish.toolbar"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -1055,6 +1060,7 @@ async function hydrate(): Promise<void> {
   railPinned.set(parse(railRaw, false));
   pinnedSites.set(parse(pinnedSitesRaw, []));
   adExceptions.set(parse(adExceptionsRaw, {}));
+  toolbarLayout.set(parseToolbarLayoutState(parse(toolbarRaw, null)));
   homepage.set(homepageRaw && homepageRaw.trim() ? homepageRaw : HOME);
   const startupId = parse<StartupId>(startupRaw, "restore");
   startup.set(
@@ -1147,6 +1153,359 @@ async function hydrate(): Promise<void> {
   void Notifications.permission()
     .then((permission) => notificationPermission.set(permission))
     .catch(() => notificationPermission.set("unavailable"));
+}
+
+// ---- toolbar layout (Electron's shared/toolbar-layout.ts) ------------------
+//
+// Every button the toolbar draws, which side of the band it lives on (the
+// structure stays fixed — navigation cluster · address field · action
+// cluster), its label and icon. The persisted layout orders each side and
+// hides buttons; a hidden button keeps its slot, so showing it again
+// restores where it was. Five near-miss buttons cover Electron's Reading
+// List / History / Extensions / Downloads / Cast slots with actions the
+// frame already has (opening the shelf's matching segment, muting the
+// active tab); they stay hidden until the layout shows them. The brand mark
+// is not a toolbar item — like Electron's, it stays pinned at the band's
+// start.
+
+type ToolbarButtonId =
+  | "back"
+  | "forward"
+  | "reload"
+  | "home"
+  | "reader"
+  | "speak"
+  | "screenshot"
+  | "bookmark"
+  | "reading"
+  | "adshield"
+  | "mute"
+  | "history"
+  | "extensions"
+  | "downloads"
+  | "theme"
+  | "shelf"
+  | "vertical"
+  | "split"
+  | "settings";
+
+interface ToolbarButtonDef {
+  label: string;
+  hint: string;
+  /** An SF Symbol name for Settings' row; omit it to draw the glyph. */
+  icon?: string;
+  /** The glyph a Settings row draws when the button has no icon. */
+  glyph?: string;
+  /** Which side of the address field the button lives on. */
+  side: "nav" | "actions";
+  /** Only meaningful on a web page (reader / read aloud / screenshot). */
+  webOnly?: boolean;
+  /** Not drawn until the layout shows it. */
+  hiddenByDefault?: boolean;
+}
+
+const TOOLBAR_BUTTONS: Record<ToolbarButtonId, ToolbarButtonDef> = {
+  back: {
+    label: "Back",
+    hint: "Back through the tab's history; right-click it for the history menu.",
+    icon: "chevron.backward",
+    side: "nav",
+  },
+  forward: {
+    label: "Forward",
+    hint: "Forward through the tab's history; right-click it for the history menu.",
+    icon: "chevron.forward",
+    side: "nav",
+  },
+  reload: {
+    label: "Reload / stop",
+    hint: "Reloads the page, or stops it while it loads.",
+    icon: "arrow.clockwise",
+    side: "nav",
+  },
+  home: {
+    label: "Home",
+    hint: "Opens the homepage (Settings → General).",
+    icon: "house",
+    side: "nav",
+  },
+  reader: {
+    label: "Reader mode",
+    hint: "The richest article in a readable column; web pages only.",
+    icon: "book",
+    side: "nav",
+    webOnly: true,
+  },
+  speak: {
+    label: "Read aloud",
+    hint: "Reads the page aloud with the system voice; web pages only.",
+    icon: "speaker.wave.2",
+    side: "nav",
+    webOnly: true,
+  },
+  screenshot: {
+    label: "Screenshot",
+    hint: "Saves a snapshot of the page; web pages only.",
+    icon: "camera",
+    side: "nav",
+    webOnly: true,
+  },
+  bookmark: {
+    label: "Bookmark this tab",
+    hint: "Bookmarks the active tab (Electron's Bookmarks slot).",
+    icon: "star",
+    side: "actions",
+  },
+  reading: {
+    label: "Reading list",
+    hint: "Opens the shelf's reading list.",
+    icon: "text.bookmarked",
+    side: "actions",
+    hiddenByDefault: true,
+  },
+  adshield: {
+    label: "Ad blocker",
+    hint: "Blocks ads for the active site; the global switch is in Settings → Extensions.",
+    icon: "shield",
+    side: "actions",
+  },
+  mute: {
+    label: "Mute this tab",
+    hint: "The PoC's Cast slot: mutes the active tab's media.",
+    icon: "speaker.slash",
+    side: "actions",
+    hiddenByDefault: true,
+  },
+  history: {
+    label: "History",
+    hint: "Opens the shelf's history panel.",
+    icon: "clock.arrow.circlepath",
+    side: "actions",
+    hiddenByDefault: true,
+  },
+  extensions: {
+    label: "Extensions",
+    hint: "Opens the shelf's extensions panel.",
+    icon: "puzzlepiece.extension",
+    side: "actions",
+    hiddenByDefault: true,
+  },
+  downloads: {
+    label: "Downloads",
+    hint: "Opens the shelf's downloads panel.",
+    icon: "arrow.down.circle",
+    side: "actions",
+    hiddenByDefault: true,
+  },
+  theme: {
+    label: "Theme switch",
+    hint: "Switches the frame between dark and light.",
+    icon: "circle.lefthalf.filled",
+    side: "actions",
+  },
+  shelf: {
+    label: "Shelf toggle",
+    hint: "Pins the right shelf open.",
+    icon: "sidebar.right",
+    side: "actions",
+  },
+  vertical: {
+    label: "Tabs orientation",
+    hint: "Switches the tab strip between horizontal and vertical.",
+    glyph: "◫",
+    side: "actions",
+  },
+  split: {
+    label: "Split view",
+    hint: "Shows a second tab beside the active one.",
+    icon: "rectangle.split.2x1",
+    side: "actions",
+  },
+  settings: {
+    label: "Settings",
+    hint: "Opens Settings.",
+    icon: "gearshape",
+    side: "actions",
+  },
+};
+
+// The two clusters, in their default order; hidden buttons keep their slot.
+const NAV_BUTTON_IDS: ToolbarButtonId[] = [
+  "back",
+  "forward",
+  "reload",
+  "home",
+  "reader",
+  "speak",
+  "screenshot",
+];
+const ACTION_BUTTON_IDS: ToolbarButtonId[] = [
+  "bookmark",
+  "reading",
+  "adshield",
+  "mute",
+  "history",
+  "extensions",
+  "downloads",
+  "theme",
+  "shelf",
+  "vertical",
+  "split",
+  "settings",
+];
+const DEFAULT_HIDDEN_TOOLBAR_BUTTONS: ToolbarButtonId[] = (
+  Object.keys(TOOLBAR_BUTTONS) as ToolbarButtonId[]
+).filter((id) => TOOLBAR_BUTTONS[id].hiddenByDefault);
+
+interface ToolbarLayoutState {
+  version: number;
+  /** Each side's buttons, left to right. */
+  nav: ToolbarButtonId[];
+  actions: ToolbarButtonId[];
+  /** Buttons off the band; they keep their slot in the order. */
+  hidden: ToolbarButtonId[];
+}
+
+const TOOLBAR_LAYOUT_VERSION = 1;
+
+const cloneToolbarLayout = (
+  layout: ToolbarLayoutState,
+): ToolbarLayoutState => ({
+  version: TOOLBAR_LAYOUT_VERSION,
+  nav: [...layout.nav],
+  actions: [...layout.actions],
+  hidden: [...layout.hidden],
+});
+
+const DEFAULT_TOOLBAR_LAYOUT: ToolbarLayoutState = {
+  version: TOOLBAR_LAYOUT_VERSION,
+  nav: [...NAV_BUTTON_IDS],
+  actions: [...ACTION_BUTTON_IDS],
+  hidden: [...DEFAULT_HIDDEN_TOOLBAR_BUTTONS],
+};
+
+/**
+ * Read a stored layout. Nothing stored, an unknown version or junk gives the
+ * defaults; each side keeps the ids it knows, in the stored order, and ids
+ * missing from it re-insert at their default position (after the id that
+ * precedes them by default) — Electron's parseToolbarLayout, per side.
+ */
+function parseToolbarSideIds(
+  value: unknown,
+  defaults: ToolbarButtonId[],
+): ToolbarButtonId[] {
+  const order: ToolbarButtonId[] = [];
+  if (Array.isArray(value))
+    for (const entry of value) {
+      if (
+        typeof entry !== "string" ||
+        !defaults.includes(entry as ToolbarButtonId) ||
+        order.includes(entry as ToolbarButtonId)
+      )
+        continue;
+      order.push(entry as ToolbarButtonId);
+    }
+  defaults.forEach((id, index) => {
+    if (order.includes(id)) return;
+    const before = defaults
+      .slice(0, index)
+      .reverse()
+      .find((other) => order.includes(other));
+    order.splice(before ? order.indexOf(before) + 1 : 0, 0, id);
+  });
+  return order;
+}
+
+function parseToolbarLayoutState(value: unknown): ToolbarLayoutState {
+  if (!value || typeof value !== "object")
+    return cloneToolbarLayout(DEFAULT_TOOLBAR_LAYOUT);
+  const raw = value as {
+    version?: unknown;
+    nav?: unknown;
+    actions?: unknown;
+    hidden?: unknown;
+  };
+  if (raw.version !== undefined && raw.version !== TOOLBAR_LAYOUT_VERSION)
+    return cloneToolbarLayout(DEFAULT_TOOLBAR_LAYOUT);
+  const known = [...NAV_BUTTON_IDS, ...ACTION_BUTTON_IDS];
+  const hidden = Array.isArray(raw.hidden)
+    ? raw.hidden.filter(
+        (id): id is ToolbarButtonId =>
+          typeof id === "string" && known.includes(id as ToolbarButtonId),
+      )
+    : [];
+  return {
+    version: TOOLBAR_LAYOUT_VERSION,
+    nav: parseToolbarSideIds(raw.nav, NAV_BUTTON_IDS),
+    actions: parseToolbarSideIds(raw.actions, ACTION_BUTTON_IDS),
+    hidden: [...new Set(hidden)],
+  };
+}
+
+function isDefaultToolbarLayout(layout: ToolbarLayoutState): boolean {
+  return (
+    layout.nav.every((id, index) => id === DEFAULT_TOOLBAR_LAYOUT.nav[index]) &&
+    layout.actions.every(
+      (id, index) => id === DEFAULT_TOOLBAR_LAYOUT.actions[index],
+    ) &&
+    DEFAULT_HIDDEN_TOOLBAR_BUTTONS.every((id) => layout.hidden.includes(id)) &&
+    layout.hidden.every((id) => DEFAULT_HIDDEN_TOOLBAR_BUTTONS.includes(id))
+  );
+}
+
+const toolbarLayout = signal<ToolbarLayoutState>(
+  cloneToolbarLayout(DEFAULT_TOOLBAR_LAYOUT),
+);
+
+const setToolbarLayoutState = (next: ToolbarLayoutState): void => {
+  toolbarLayout.set(next);
+  persist("surffish.toolbar", next);
+};
+
+/** Settings' ◀ ▶ and the right-click menu's Move items: one step within the
+ *  button's side. Electron drags buttons to reorder; the band has no drag. */
+const shiftToolbarButton = (
+  side: "nav" | "actions",
+  id: ToolbarButtonId,
+  delta: -1 | 1,
+): void => {
+  const layout = toolbarLayout();
+  const order = layout[side];
+  const index = order.indexOf(id);
+  const target = order[index + delta];
+  if (index < 0 || !target) return;
+  const next = order.filter((other) => other !== id);
+  next.splice(next.indexOf(target) + (delta > 0 ? 1 : 0), 0, id);
+  setToolbarLayoutState(
+    side === "nav" ? { ...layout, nav: next } : { ...layout, actions: next },
+  );
+};
+
+const toggleToolbarButtonHidden = (id: ToolbarButtonId): void => {
+  const layout = toolbarLayout();
+  const hidden = layout.hidden.includes(id)
+    ? layout.hidden.filter((other) => other !== id)
+    : [...layout.hidden, id];
+  setToolbarLayoutState({ ...layout, hidden });
+};
+
+const resetToolbarLayout = (): void => {
+  setToolbarLayoutState(cloneToolbarLayout(DEFAULT_TOOLBAR_LAYOUT));
+};
+
+/** What a toolbar button draws and does right now. The frame builds these
+ *  from live state; the layout picks which appear and in which order. */
+interface ToolbarButtonSpec {
+  label: string;
+  glyph: string;
+  icon?: string;
+  testID?: string;
+  selected?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
+  onContextMenu?: (event: { pagePosition: { x: number; y: number } }) => void;
 }
 
 const SEARCH_URLS: Record<SearchEngineId, (query: string) => string> = {
@@ -2279,6 +2638,157 @@ function ShelfSegmentRow(props: {
   );
 }
 
+/** One row of Settings → Toolbar: the button's icon, label and hint, its
+ *  hide/show toggle and its ◀ ▶ move buttons. Electron reorders by dragging
+ *  the band's buttons (and pins by right-clicking them); the PoC's band has
+ *  no drag, so Settings moves them — as Electron's own Settings panel does —
+ *  and the right-click menu on the band carries the hide/move items. */
+function ToolbarSettingsRow(props: {
+  id: () => ToolbarButtonId;
+  side: "nav" | "actions";
+  layout: () => ToolbarLayoutState;
+}) {
+  const def = TOOLBAR_BUTTONS[props.id()];
+  const hidden = (): boolean => props.layout().hidden.includes(props.id());
+  const moveDisabledLeft = (): boolean =>
+    props.layout()[props.side].indexOf(props.id()) <= 0;
+  const moveDisabledRight = (): boolean =>
+    props.layout()[props.side].indexOf(props.id()) >=
+    props.layout()[props.side].length - 1;
+  return (
+    <View
+      testID={`toolbar-setting-${props.id()}`}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 3,
+      }}
+    >
+      {def.icon ? (
+        <SymbolIcon
+          name={def.icon}
+          size={14}
+          color={hidden() ? pal().muted : pal().ink}
+          weight="medium"
+          style={{ width: 14, height: 14 }}
+        />
+      ) : (
+        <Text
+          style={{ fontSize: 13, color: hidden() ? pal().muted : pal().ink }}
+        >
+          {def.glyph ?? "•"}
+        </Text>
+      )}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text
+          style={{ fontSize: 12, color: hidden() ? pal().muted : pal().ink }}
+        >
+          {def.label}
+        </Text>
+        <Text style={{ fontSize: 10, color: pal().muted }}>{def.hint}</Text>
+      </View>
+      <View
+        role="button"
+        testID={`toolbar-hide-${props.id()}`}
+        accessibilityLabel={`${hidden() ? "Show" : "Hide"} ${def.label}`}
+        onPress={() => toggleToolbarButtonHidden(props.id())}
+        hoverStyle={{ backgroundColor: pal().rowHover }}
+        style={{
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+          borderRadius: 6,
+          backgroundColor: pal().rowSelected,
+        }}
+      >
+        <Text style={{ fontSize: 11, color: pal().accent }}>
+          {hidden() ? "Show" : "Hide"}
+        </Text>
+      </View>
+      <View
+        role="button"
+        testID={`toolbar-left-${props.id()}`}
+        accessibilityLabel={`Move ${def.label} left`}
+        disabled={moveDisabledLeft()}
+        onPress={() => shiftToolbarButton(props.side, props.id(), -1)}
+        hoverStyle={{ backgroundColor: pal().rowHover }}
+        style={{
+          width: 22,
+          height: 22,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 6,
+          backgroundColor: pal().field,
+        }}
+      >
+        <Text style={{ fontSize: 10, color: pal().ink }}>◀</Text>
+      </View>
+      <View
+        role="button"
+        testID={`toolbar-right-${props.id()}`}
+        accessibilityLabel={`Move ${def.label} right`}
+        disabled={moveDisabledRight()}
+        onPress={() => shiftToolbarButton(props.side, props.id(), 1)}
+        hoverStyle={{ backgroundColor: pal().rowHover }}
+        style={{
+          width: 22,
+          height: 22,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 6,
+          backgroundColor: pal().field,
+        }}
+      >
+        <Text style={{ fontSize: 10, color: pal().ink }}>▶</Text>
+      </View>
+    </View>
+  );
+}
+
+/** One tab's row in Settings → Diagnostics: its title, then the frame's
+ *  marks for it (active, loading, playing, pinned, slept, private, popped
+ *  out, its space). Electron's task manager adds per-process CPU and
+ *  memory here; WebKit exposes none to the frame. */
+function DiagnosticsTabRow(props: {
+  tab: () => Tab;
+  activeId: () => number;
+  spaceName: (id: number) => string;
+}) {
+  const detail = (): string => {
+    const tab = props.tab();
+    const parts: string[] = [];
+    if (tab.title && tab.title !== tab.url) parts.push(tab.url);
+    const marks: string[] = [];
+    if (tab.id === props.activeId()) marks.push("active");
+    if (tab.loading) marks.push("loading");
+    if (tab.audio) marks.push("♪");
+    if (tab.pinned) marks.push("pinned");
+    if (tab.sleeping) marks.push("slept");
+    if (tab.private) marks.push("private");
+    if (tab.mini) marks.push("mini window");
+    if (tab.page === "newtab") marks.push("new tab");
+    if (marks.length > 0) parts.push(marks.join(" · "));
+    const space = props.spaceName(tab.spaceId);
+    if (space) parts.push(space);
+    return parts.join(" · ");
+  };
+  return (
+    <View style={{ paddingLeft: 14 }}>
+      <Text
+        style={{
+          fontSize: 11,
+          color: props.tab().id === props.activeId() ? pal().accent : pal().ink,
+        }}
+      >
+        {props.tab().title || props.tab().url}
+      </Text>
+      {detail() ? (
+        <Text style={{ fontSize: 10, color: pal().muted }}>{detail()}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 function NewTabView(props: {
   bookmarks: Bookmark[];
   recent: HistoryEntry[];
@@ -2691,8 +3201,14 @@ const SETTINGS_SECTIONS: { id: string; label: string }[] = [
   { id: "extensions", label: "Extensions" },
   { id: "privacy", label: "Privacy" },
   { id: "connection", label: "Connection" },
+  { id: "diagnostics", label: "Diagnostics" },
   { id: "about", label: "About" },
 ];
+
+// A jump request: open Settings at one section (the palette's Diagnostics
+// entry and Shift+Esc raise it; the panel reveals and forgets each request).
+const settingsJump = signal<{ section: string; at: number } | null>(null);
+let settingsJumpSeq = 0;
 
 function SettingsPanel(props: {
   onClose: () => void;
@@ -2712,6 +3228,9 @@ function SettingsPanel(props: {
   makeDefaultBrowser: () => void;
   exportLibrary: () => void;
   importLibrary: () => void;
+  /** The Diagnostics section lists every tab and its state. */
+  tabs: () => Tab[];
+  activeTabId: () => number;
 }) {
   const target = signal(SshProxy.defaultTarget());
   const port = signal("1080");
@@ -2760,6 +3279,16 @@ function SettingsPanel(props: {
   const sectionRefs: Record<string, ViewRef | undefined> = {};
   const jumpToSection = (id: string) => sectionRefs[id]?.reveal();
 
+  // A jump request (the palette's Diagnostics entry, Shift+Esc) reveals its
+  // section once the panel has mounted it.
+  let handledJump: number | null = null;
+  effect(() => {
+    const jump = settingsJump();
+    if (!jump || jump.at === handledJump) return;
+    handledJump = jump.at;
+    queueMicrotask(() => jumpToSection(jump.section));
+  });
+
   effect(() =>
     SshProxy.onStatus((next) => {
       status.set(next);
@@ -2775,6 +3304,46 @@ function SettingsPanel(props: {
     } catch (error) {
       inputError.set(error instanceof Error ? error.message : String(error));
     }
+  };
+
+  // The Diagnostics section's rows: the frame's own signals, read where they
+  // render. WebKit exposes no per-process metrics, so this is the frame's
+  // state, not a task manager's CPU/memory numbers.
+  const diagnosticsAppLine = (): string => {
+    const info = appInfo();
+    const version = info.version ?? "?";
+    const build = info.build === null ? "?" : String(info.build);
+    return `${info.name ?? "Surffish NSH"} · version ${version} · build ${build}${info.development ? " · development build" : ""}`;
+  };
+  const diagnosticsTabsLine = (): string => {
+    const list = props.tabs();
+    const loading = list.filter((tab) => tab.loading).length;
+    const playing = list.filter((tab) => tab.audio).length;
+    const pinned = list.filter((tab) => tab.pinned).length;
+    const slept = list.filter((tab) => tab.sleeping).length;
+    return `Tabs · ${list.length} ${list.length === 1 ? "tab" : "tabs"} · ${loading} loading · ${playing} playing · ${pinned} pinned · ${slept} slept`;
+  };
+  const diagnosticsConnectionLine = (): string => {
+    const state = status();
+    const parts = [`SSH proxy ${state.phase}`];
+    if (state.endpoint) parts.push(state.endpoint);
+    if (state.message) parts.push(state.message);
+    return `Connection · ${parts.join(" · ")}`;
+  };
+  const diagnosticsAdBlockLine = (): string =>
+    `Ad blocking · ${props.blocking() ? "on" : "off"} · ${AD_RULES.length - disabledRules().length} of ${AD_RULES.length} rules active · ${Object.keys(adExceptions()).length} per-site exceptions`;
+  const diagnosticsDownloadsLine = (): string => {
+    const list = downloads();
+    const running = list.filter((item) => item.state === "downloading").length;
+    const done = list.filter((item) => item.state === "done").length;
+    const failed = list.filter((item) => item.state === "failed").length;
+    return `Downloads · ${list.length} · ${running} in flight · ${done} done · ${failed} failed`;
+  };
+  const diagnosticsLibraryLine = (): string =>
+    `Library · ${bookmarks().length} bookmarks (${bookmarkFolders().length} folders) · ${history().length} history entries · ${reading().length} reading list · ${archivedTabs().length} archived`;
+  const diagnosticsFeedsLine = (): string => {
+    const items = feeds().reduce((sum, feed) => sum + feed.items.length, 0);
+    return `Feeds & watchers · ${feeds().length} feeds (${items} items) · ${Object.keys(watchers()).length} watched pages`;
   };
 
   return (
@@ -3289,6 +3858,80 @@ function SettingsPanel(props: {
                     </View>
                   )}
                 </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+
+          {shows("toolbar", "buttons", "reorder", "customize", "arrange") ? (
+            <SettingRow
+              label="Toolbar"
+              hint="Show, hide and reorder the toolbar's buttons; right-click a toolbar button for the same. A hidden button keeps its slot, so showing it again restores where it was."
+            >
+              <View style={{ gap: 2 }}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: "700",
+                    color: pal().muted,
+                  }}
+                >
+                  NAVIGATION
+                </Text>
+                <Each of={toolbarLayout().nav} key={(id) => id}>
+                  {(id) => (
+                    <ToolbarSettingsRow
+                      id={id}
+                      side="nav"
+                      layout={toolbarLayout}
+                    />
+                  )}
+                </Each>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: "700",
+                    color: pal().muted,
+                    marginTop: 6,
+                  }}
+                >
+                  RIGHT SIDE
+                </Text>
+                <Each of={toolbarLayout().actions} key={(id) => id}>
+                  {(id) => (
+                    <ToolbarSettingsRow
+                      id={id}
+                      side="actions"
+                      layout={toolbarLayout}
+                    />
+                  )}
+                </Each>
+                <View
+                  role="button"
+                  testID="toolbar-reset"
+                  accessibilityLabel="Reset toolbar layout"
+                  disabled={isDefaultToolbarLayout(toolbarLayout())}
+                  onPress={resetToolbarLayout}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    alignSelf: "flex-start",
+                    marginTop: 6,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().field,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      color: isDefaultToolbarLayout(toolbarLayout())
+                        ? pal().muted
+                        : pal().accent,
+                    }}
+                  >
+                    Reset to defaults
+                  </Text>
+                </View>
               </View>
             </SettingRow>
           ) : null}
@@ -4017,6 +4660,63 @@ function SettingsPanel(props: {
             </SettingRow>
           ) : null}
 
+          {shows("diagnostics", "health", "status", "task manager") ? (
+            <View
+              ref={(node) => {
+                sectionRefs.diagnostics = node;
+              }}
+              testID="section-diagnostics"
+            >
+              <Text
+                style={{ fontSize: 12, fontWeight: "700", color: pal().muted }}
+              >
+                DIAGNOSTICS
+              </Text>
+            </View>
+          ) : null}
+          {shows("diagnostics", "health", "status", "task manager", "tabs") ? (
+            <View style={{ gap: 6, paddingVertical: 4 }}>
+              <Text style={{ fontSize: 11, color: pal().muted }}>
+                What the frame can see of itself. WebKit exposes no per-process
+                CPU or memory, so this reports the frame's own state rather than
+                a task manager's numbers.
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsAppLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsTabsLine()}
+              </Text>
+              <Each of={props.tabs()} key={(tab) => tab.id}>
+                {(tab) => (
+                  <DiagnosticsTabRow
+                    tab={tab}
+                    activeId={props.activeTabId}
+                    spaceName={spaceNameOf}
+                  />
+                )}
+              </Each>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsConnectionLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsAdBlockLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsDownloadsLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsLibraryLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsFeedsLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {`Spaces · ${spaces().length} · the active one is ${activeSpaceName()}`}
+              </Text>
+            </View>
+          ) : null}
+
           {shows("about", "version", "poc") ? (
             <View
               ref={(node) => {
@@ -4309,6 +5009,12 @@ function App() {
     }
     cancelAddress();
   };
+  // Settings → Diagnostics (the palette entry and Shift+Esc, as Electron's
+  // task manager): open Settings and reveal its Diagnostics section.
+  const openDiagnostics = () => {
+    settingsJump.set({ section: "diagnostics", at: ++settingsJumpSeq });
+    settingsOpen.set(true);
+  };
   keymap.bind(
     "mod+l",
     () => {
@@ -4347,6 +5053,8 @@ function App() {
   keymap.bind("mod+shift+e", () => archiveTab(activeId()), {
     when: "always",
   });
+  // Shift+Esc opens Diagnostics, as Electron's task manager does.
+  keymap.bind("shift+escape", openDiagnostics, { when: "always" });
   cleanup(() => {
     unbindEscape?.();
     unbindSuggestionKeys?.();
@@ -4719,6 +5427,259 @@ function App() {
       shelfHoverSig.set(false);
       shelfHideTimer = undefined;
     }, SHELF_GRACE_MS);
+  };
+  // A toolbar button that opens a shelf segment (the near-miss buttons):
+  // select the segment and pin the shelf open, as the palette's entries do.
+  const openShelfPanel = (panel: ShelfPanel) => {
+    shelfPanel.set(panel);
+    shelfOpenSig.set(true);
+  };
+
+  // ---- toolbar buttons (Electron's toolbar customization) -----------------
+  //
+  // The spec factory reads live state; the toolbar calls it per button, so
+  // each button's own scope tracks what it draws. Right-clicking a button
+  // offers the layout's own items (hide/show, move) — Electron pins by
+  // right-click and reorders by dragging; the band has no drag, so the menu
+  // and Settings → Toolbar carry the moves.
+  const toolbarButtonMenu =
+    (id: ToolbarButtonId) =>
+    (event: { pagePosition: { x: number; y: number } }) => {
+      const layout = toolbarLayout();
+      const def = TOOLBAR_BUTTONS[id];
+      const order = layout[def.side];
+      const index = order.indexOf(id);
+      const items: MenuItem[] = [
+        {
+          label: layout.hidden.includes(id)
+            ? `Show ${def.label}`
+            : `Hide ${def.label}`,
+          onSelect: () => toggleToolbarButtonHidden(id),
+        },
+        {
+          label: "Move left",
+          disabled: index <= 0,
+          onSelect: () => shiftToolbarButton(def.side, id, -1),
+        },
+        {
+          label: "Move right",
+          disabled: index >= order.length - 1,
+          onSelect: () => shiftToolbarButton(def.side, id, 1),
+        },
+      ];
+      void Menu.popup(items, event.pagePosition);
+    };
+  const toolbarSpecs = (): Record<ToolbarButtonId, ToolbarButtonSpec> => {
+    const loading = !!activeTab()?.loading;
+    const readerOn = !!readerTabs()[activeId()];
+    const speechOn = !!speechTabs()[activeId()];
+    const starred = bookmarked();
+    const siteBlocked = siteAdBlocked(activeTab()?.url ?? "");
+    const dark = theme() === "dark";
+    const columned = vertical();
+    const split = splitActive();
+    const mutedNow = !!mutedTabs()[activeId()];
+    return {
+      back: {
+        label: "Back",
+        glyph: "‹",
+        icon: "chevron.backward",
+        testID: "toolbar-back",
+        disabled: !activeTab()?.canGoBack,
+        onPress: () => command("back"),
+        onContextMenu: (event) => openHistoryMenu("back", event),
+      },
+      forward: {
+        label: "Forward",
+        glyph: "›",
+        icon: "chevron.forward",
+        testID: "toolbar-forward",
+        disabled: !activeTab()?.canGoForward,
+        onPress: () => command("forward"),
+        onContextMenu: (event) => openHistoryMenu("forward", event),
+      },
+      reload: {
+        label: loading ? "Stop loading" : "Reload",
+        glyph: loading ? "×" : "⟳",
+        icon: loading ? "xmark" : "arrow.clockwise",
+        testID: "toolbar-reload",
+        onPress: () => command(loading ? "stop" : "reload"),
+        onContextMenu: toolbarButtonMenu("reload"),
+      },
+      home: {
+        label: "Home",
+        glyph: "⌂",
+        icon: "house",
+        testID: "toolbar-home",
+        onPress: () => navigateTo(homepage()),
+        onContextMenu: toolbarButtonMenu("home"),
+      },
+      reader: {
+        label: readerOn ? "Turn off reader mode" : "Turn on reader mode",
+        glyph: "📖",
+        icon: "book",
+        testID: "toolbar-reader",
+        selected: readerOn,
+        onPress: toggleReader,
+        onContextMenu: toolbarButtonMenu("reader"),
+      },
+      speak: {
+        label: speechOn ? "Stop reading aloud" : "Read aloud",
+        glyph: "🔈",
+        icon: "speaker.wave.2",
+        testID: "toolbar-speak",
+        selected: speechOn,
+        onPress: () => command(speechOn ? "stopSpeak" : "speak"),
+        onContextMenu: toolbarButtonMenu("speak"),
+      },
+      screenshot: {
+        label: "Screenshot",
+        glyph: "📸",
+        icon: "camera",
+        testID: "toolbar-screenshot",
+        onPress: () => command("screenshot"),
+        onContextMenu: toolbarButtonMenu("screenshot"),
+      },
+      bookmark: {
+        label: starred ? "Remove bookmark" : "Bookmark this tab",
+        glyph: starred ? "★" : "☆",
+        icon: starred ? "star.fill" : "star",
+        testID: "toolbar-bookmark",
+        selected: starred,
+        onPress: toggleBookmark,
+        onContextMenu: toolbarButtonMenu("bookmark"),
+      },
+      reading: {
+        label: "Reading list",
+        glyph: "📚",
+        icon: "text.bookmarked",
+        testID: "toolbar-reading",
+        onPress: () => openShelfPanel("reading"),
+        onContextMenu: toolbarButtonMenu("reading"),
+      },
+      adshield: {
+        label: siteBlocked ? "Site ads blocked" : "Site ads allowed",
+        glyph: "🛡",
+        icon: "shield",
+        testID: "site-ad-shield",
+        selected: siteBlocked,
+        onPress: toggleSiteAdBlocking,
+        onContextMenu: toolbarButtonMenu("adshield"),
+      },
+      mute: {
+        label: mutedNow ? "Unmute this tab" : "Mute this tab",
+        glyph: mutedNow ? "🔇" : "🔉",
+        icon: mutedNow ? "speaker.slash.fill" : "speaker.slash",
+        testID: "toolbar-mute",
+        selected: mutedNow,
+        onPress: toggleMute,
+        onContextMenu: toolbarButtonMenu("mute"),
+      },
+      history: {
+        label: "History",
+        glyph: "🕘",
+        icon: "clock.arrow.circlepath",
+        testID: "toolbar-history",
+        onPress: () => openShelfPanel("history"),
+        onContextMenu: toolbarButtonMenu("history"),
+      },
+      extensions: {
+        label: "Extensions",
+        glyph: "🧩",
+        icon: "puzzlepiece.extension",
+        testID: "toolbar-extensions",
+        onPress: () => openShelfPanel("extensions"),
+        onContextMenu: toolbarButtonMenu("extensions"),
+      },
+      downloads: {
+        label: "Downloads",
+        glyph: "⬇",
+        icon: "arrow.down.circle",
+        testID: "toolbar-downloads",
+        onPress: () => openShelfPanel("downloads"),
+        onContextMenu: toolbarButtonMenu("downloads"),
+      },
+      theme: {
+        label: dark ? "Switch to light" : "Switch to dark",
+        glyph: dark ? "◐" : "◑",
+        icon: "circle.lefthalf.filled",
+        testID: "toolbar-theme",
+        onPress: () => {
+          const next = dark ? "light" : "dark";
+          theme.set(next);
+          persist("surffish.theme", next);
+        },
+        onContextMenu: toolbarButtonMenu("theme"),
+      },
+      shelf: {
+        label: "Toggle shelf",
+        glyph: "❏",
+        icon: "sidebar.right",
+        testID: "shelf-toggle",
+        selected: shelfOpenSig(),
+        onPress: toggleShelfOpen,
+        onMouseEnter: enterShelf,
+        onMouseLeave: leaveShelf,
+        onContextMenu: toolbarButtonMenu("shelf"),
+      },
+      vertical: {
+        label: columned ? "Use horizontal tabs" : "Use vertical tabs",
+        glyph: columned ? "▤" : "◫",
+        testID: "toolbar-vertical",
+        selected: columned,
+        onPress: () => vertical.set(!columned),
+        onContextMenu: toolbarButtonMenu("vertical"),
+      },
+      split: {
+        label: split ? "Close split view" : "Open split view",
+        glyph: "⇋",
+        icon: "rectangle.split.2x1",
+        testID: "split-toggle",
+        selected: split,
+        onPress: toggleSplitView,
+        onContextMenu: toolbarButtonMenu("split"),
+      },
+      settings: {
+        label: "Settings",
+        glyph: "⚙",
+        icon: "gearshape",
+        testID: "toolbar-settings",
+        selected: settingsOpen(),
+        onPress: () => settingsOpen.set(!settingsOpen()),
+        onContextMenu: toolbarButtonMenu("settings"),
+      },
+    };
+  };
+  /** The side's visible buttons, in the layout's order: hidden ones drop
+   *  out, and the web-only trio needs a web page. */
+  const toolbarSideButtons = (side: "nav" | "actions"): ToolbarButtonId[] => {
+    const layout = toolbarLayout();
+    const web = activeTab()?.page === "web";
+    return layout[side].filter(
+      (id) =>
+        !layout.hidden.includes(id) && (!TOOLBAR_BUTTONS[id].webOnly || web),
+    );
+  };
+  /** One toolbar button, drawn from its spec. NSH tracks signal reads at
+   *  JSX-expression granularity, so every attribute asks the spec factory
+   *  again: each expression becomes its own binding and the button updates
+   *  when any of the state it reads changes. */
+  const toolbarButtonView = (id: () => ToolbarButtonId): JSX.Element => {
+    const spec = (): ToolbarButtonSpec => toolbarSpecs()[id()];
+    return (
+      <FrameButton
+        label={spec().label}
+        glyph={spec().glyph}
+        icon={spec().icon}
+        testID={spec().testID}
+        selected={spec().selected}
+        disabled={spec().disabled}
+        onPress={spec().onPress}
+        onMouseEnter={spec().onMouseEnter}
+        onMouseLeave={spec().onMouseLeave}
+        onContextMenu={spec().onContextMenu}
+      />
+    );
   };
 
   // The vertical-tabs rail: an always-visible icon column whose panel
@@ -5258,6 +6219,11 @@ function App() {
         setZoom((zoomByOrigin()[originOf(activeTab()?.url ?? "")] ?? 1) / 1.25),
     },
     { label: "Actual size", keywords: "zoom reset", run: () => setZoom(1) },
+    {
+      label: "Diagnostics",
+      keywords: "diagnostics health status task manager tabs info",
+      run: openDiagnostics,
+    },
     {
       label: "Settings",
       keywords: "settings preferences",
@@ -5840,68 +6806,13 @@ function App() {
         >
           <Text style={{ fontSize: 15 }}>🐟</Text>
         </View>
-        <FrameButton
-          glyph="‹"
-          icon="chevron.backward"
-          label="Back"
-          disabled={!activeTab()?.canGoBack}
-          onPress={() => command("back")}
-          onContextMenu={(event) => openHistoryMenu("back", event)}
-        />
-        <FrameButton
-          glyph="›"
-          icon="chevron.forward"
-          label="Forward"
-          disabled={!activeTab()?.canGoForward}
-          onPress={() => command("forward")}
-          onContextMenu={(event) => openHistoryMenu("forward", event)}
-        />
-        <FrameButton
-          glyph={activeTab()?.loading ? "×" : "⟳"}
-          icon={activeTab()?.loading ? "xmark" : "arrow.clockwise"}
-          label={activeTab()?.loading ? "Stop loading" : "Reload"}
-          onPress={() => command(activeTab()?.loading ? "stop" : "reload")}
-        />
-        <FrameButton
-          glyph="⌂"
-          icon="house"
-          label="Home"
-          onPress={() => navigateTo(homepage())}
-        />
-        {activeTab()?.page === "web" ? (
-          <FrameButton
-            glyph="📖"
-            icon="book"
-            label={
-              readerTabs()[activeId()]
-                ? "Turn off reader mode"
-                : "Turn on reader mode"
-            }
-            selected={!!readerTabs()[activeId()]}
-            onPress={toggleReader}
-          />
-        ) : null}
-        {activeTab()?.page === "web" ? (
-          <FrameButton
-            glyph="🔈"
-            icon="speaker.wave.2"
-            label={
-              speechTabs()[activeId()] ? "Stop reading aloud" : "Read aloud"
-            }
-            selected={!!speechTabs()[activeId()]}
-            onPress={() =>
-              command(speechTabs()[activeId()] ? "stopSpeak" : "speak")
-            }
-          />
-        ) : null}
-        {activeTab()?.page === "web" ? (
-          <FrameButton
-            glyph="📸"
-            icon="camera"
-            label="Screenshot"
-            onPress={() => command("screenshot")}
-          />
-        ) : null}
+        {/* The toolbar draws from the persisted layout: hidden buttons drop
+            out and the order follows it. The band's empty space stays a
+            window-drag region; the buttons keep their presses (the drag
+            walk stops at a pressable view). */}
+        <Each of={toolbarSideButtons("nav")} key={(id) => id}>
+          {(id) => toolbarButtonView(id)}
+        </Each>
         <View
           testID="address-wrap"
           style={{
@@ -5978,66 +6889,9 @@ function App() {
           />
           <Text style={{ fontSize: 11, color: pal().muted }}>⌘L</Text>
         </View>
-        <FrameButton
-          glyph={bookmarked() ? "★" : "☆"}
-          icon={bookmarked() ? "star.fill" : "star"}
-          label={bookmarked() ? "Remove bookmark" : "Bookmark this tab"}
-          selected={bookmarked()}
-          onPress={toggleBookmark}
-        />
-        <FrameButton
-          glyph="🛡"
-          icon="shield"
-          testID="site-ad-shield"
-          label={
-            siteAdBlocked(activeTab()?.url ?? "")
-              ? "Site ads blocked"
-              : "Site ads allowed"
-          }
-          selected={siteAdBlocked(activeTab()?.url ?? "")}
-          onPress={toggleSiteAdBlocking}
-        />
-        <FrameButton
-          glyph={theme() === "dark" ? "◐" : "◑"}
-          icon="circle.lefthalf.filled"
-          label={theme() === "dark" ? "Switch to light" : "Switch to dark"}
-          onPress={() => {
-            const next = theme() === "dark" ? "light" : "dark";
-            theme.set(next);
-            persist("surffish.theme", next);
-          }}
-        />
-        <FrameButton
-          glyph="❏"
-          icon="sidebar.right"
-          testID="shelf-toggle"
-          label="Toggle shelf"
-          selected={shelfOpenSig()}
-          onPress={toggleShelfOpen}
-          onMouseEnter={enterShelf}
-          onMouseLeave={leaveShelf}
-        />
-        <FrameButton
-          glyph={vertical() ? "▤" : "◫"}
-          label={vertical() ? "Use horizontal tabs" : "Use vertical tabs"}
-          selected={vertical()}
-          onPress={() => vertical.set(!vertical())}
-        />
-        <FrameButton
-          glyph="⇋"
-          icon="rectangle.split.2x1"
-          testID="split-toggle"
-          label={splitActive() ? "Close split view" : "Open split view"}
-          selected={splitActive()}
-          onPress={toggleSplitView}
-        />
-        <FrameButton
-          glyph="⚙"
-          icon="gearshape"
-          label="Settings"
-          selected={settingsOpen()}
-          onPress={() => settingsOpen.set(!settingsOpen())}
-        />
+        <Each of={toolbarSideButtons("actions")} key={(id) => id}>
+          {(id) => toolbarButtonView(id)}
+        </Each>
       </View>
 
       {activeTab()?.loading ? (
@@ -7277,6 +8131,8 @@ function App() {
                 makeDefaultBrowser={makeDefaultBrowser}
                 exportLibrary={exportLibrary}
                 importLibrary={importLibrary}
+                tabs={tabs}
+                activeTabId={activeId}
               />
             </View>
           ) : null}

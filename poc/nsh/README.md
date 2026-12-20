@@ -64,12 +64,15 @@ In the app:
 - The right-hand rail toggles the **shelf**: extensions, notes, bookmarks,
   history, downloads and the reading list — with hover pop-out.
 - **⌘K** opens the command palette; **⌘⇧A** the tab overview; **⌘⇧B** the
-  bookmark bar; **⌘F** find-in-page; **⌘+/⌘−/⌘0** per-origin zoom.
+  bookmark bar; **⌘F** find-in-page; **⌘+/⌘−/⌘0** per-origin zoom;
+  **Shift+Esc** the diagnostics section.
 - Per-tab tooling: reader mode (📖), read aloud (🔈), screenshots (📸),
   a certificate panel, and camera/mic permission prompts.
 - Settings (⚙) has a search box and General / Appearance / Privacy /
-  Extensions / Connection / About sections; tabs, library stores, theme,
-  zoom and the session itself persist.
+  Extensions / Connection / Diagnostics / About sections; Appearance's
+  Toolbar row — and right-clicking a toolbar button — shows, hides and
+  reorders the toolbar's buttons; tabs, library stores, theme, zoom, the
+  toolbar layout and the session itself persist.
 
 ### SSH SOCKS5 proxy
 
@@ -174,13 +177,15 @@ request fails with or without the blocker. The login form does not submit.
 - The PoC is ~12.7k lines against the Electron product's ~180k lines of
   TS/TSX: it is a working shell with core browsing, not parity.
   Whole Electron areas are absent — spellcheck, per-site data
-  inspection/clearing, toolbar customization, network rules/mocks/HAR,
-  diagnostics, scrolling screenshots, tab-crash and wake-snapshot
-  recovery, preconnect/prerender, external-protocol routing, a proxy
-  kill switch, Chrome/Firefox/Safari import, and the full Bramble
-  vault/host bridge. FEATURES.md Tier 4 lists each with its Electron
-  source module; the headline counts there (61 done / 9 partial / 20
-  missing / 4 native-alternative) are the honest score.
+  inspection/clearing, network rules/mocks/HAR, scrolling screenshots,
+  tab-crash and wake-snapshot recovery, preconnect/prerender,
+  external-protocol routing, a proxy kill switch, Chrome/Firefox/Safari
+  import, and the full Bramble vault/host bridge. Toolbar customization
+  and a diagnostics section are in, both shallower than Electron's
+  (reorder via Settings buttons, no drag; no per-process metrics).
+  FEATURES.md Tier 4 lists each absent area with its Electron source
+  module; the headline counts there (62 done / 10 partial / 18 missing /
+  4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).
@@ -210,8 +215,8 @@ request fails with or without the blocker. The login form does not submit.
   A forced host exit can leave OpenSSH running.
 - One profile; web data, history, bookmarks, notes, the reading list,
   downloads-in-session, theme, search engine, search keywords, zoom,
-  retention, https-only mode, the session and the bookmark bar persist.
-  The library exports/imports as one JSON file.
+  retention, https-only mode, the toolbar layout, the session and the
+  bookmark bar persist. The library exports/imports as one JSON file.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 

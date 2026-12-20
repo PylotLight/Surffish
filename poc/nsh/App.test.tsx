@@ -1074,3 +1074,195 @@ test("tracking parameters are stripped from stored links", async () => {
   await app.keyboard.press("mod+shift+a");
   expect(app.texts()).toContain("https://example.org/a?q=keep");
 });
+
+test("toolbar buttons hide, reorder and persist", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // Defaults: the frame's buttons are all on the band; the near-miss
+  // buttons (Electron's Reading List / History / Extensions / Downloads /
+  // Cast slots) wait hidden.
+  expect(app.shows("id:toolbar-home")).toBe(true);
+  expect(app.shows("id:toolbar-reading")).toBe(false);
+  expect(app.shows("id:toolbar-mute")).toBe(false);
+
+  const storedNav = (): string[] => {
+    try {
+      return (
+        (JSON.parse(app.storage()["surffish.toolbar"] ?? "{}").nav as
+          string[] | undefined) ?? []
+      );
+    } catch {
+      return [];
+    }
+  };
+  const storedHidden = (): string[] => {
+    try {
+      return (
+        (JSON.parse(app.storage()["surffish.toolbar"] ?? "{}").hidden as
+          string[] | undefined) ?? []
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "toolbar");
+  expect(app.texts()).toContain("NAVIGATION");
+
+  // Hiding Home removes it from the band; showing it again restores its
+  // slot (it comes back between Reload and Reader, as it was).
+  await app.press("id:toolbar-hide-home");
+  expect(app.shows("id:toolbar-home")).toBe(false);
+  await app.press("id:toolbar-hide-home");
+  expect(app.shows("id:toolbar-home")).toBe(true);
+
+  // Reordering moves the band's button: Forward lands past Reload.
+  await app.press("id:toolbar-right-forward");
+  await app.waitUntil(() => {
+    const nav = storedNav();
+    return nav.length > 0 && nav.indexOf("forward") > nav.indexOf("reload");
+  });
+  expect(app.layout("id:toolbar-forward")!.x).toBeGreaterThan(
+    app.layout("id:toolbar-reload")!.x,
+  );
+
+  // Reset restores the defaults.
+  await app.press("id:toolbar-reset");
+  await app.waitUntil(() => {
+    const nav = storedNav();
+    return nav[0] === "back" && nav[1] === "forward" && nav[2] === "reload";
+  });
+  expect(storedHidden()).toEqual([
+    "reading",
+    "mute",
+    "history",
+    "extensions",
+    "downloads",
+  ]);
+
+  // Hide Home once more, close Settings and reopen the app: the stored
+  // layout applies on hydration.
+  await app.press("id:toolbar-hide-home");
+  await app.waitUntil(() => storedHidden().includes("home"));
+  await app.press("label:Close settings");
+  expect(app.shows("id:toolbar-home")).toBe(false);
+
+  const app2 = await open("./App.tsx", {
+    ...desktop,
+    storage: { "surffish.toolbar": app.storage()["surffish.toolbar"] ?? "{}" },
+  });
+  expect(app2.shows("id:toolbar-home")).toBe(false);
+  expect(app2.shows("id:toolbar-reload")).toBe(true);
+});
+
+test("a hidden toolbar button can be shown, used and right-click managed", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // Show the Reading list button from Settings; pressing it opens the
+  // shelf on the reading segment.
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "toolbar");
+  await app.press("id:toolbar-hide-reading");
+  expect(app.shows("id:toolbar-reading")).toBe(true);
+  await app.press("label:Close settings");
+  await app.press("id:toolbar-reading");
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
+  expect(app.texts()).toContain("READING");
+
+  // Right-clicking a toolbar button offers the layout's items; hiding it
+  // there takes it off the band.
+  await app.rightClick("id:toolbar-theme");
+  const menu = app.menu()?.map((entry) => entry.label) ?? [];
+  expect(menu).toContain("Hide Theme switch");
+  expect(menu).toContain("Move left");
+  await app.chooseMenuItem("Hide Theme switch");
+  expect(app.shows("id:toolbar-theme")).toBe(false);
+
+  // The settings row shows it again.
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "toolbar");
+  await app.press("id:toolbar-hide-theme");
+  expect(app.shows("id:toolbar-theme")).toBe(true);
+});
+
+test("the diagnostics section reports the frame's state", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.nativeEvent("id:page-1", "audio", { playing: true });
+  await app.nativeEvent("id:page-1", "download", {
+    id: 1,
+    name: "surffish.dmg",
+    state: "done",
+    path: "/Users/x/Downloads/surffish.dmg",
+  });
+
+  // The palette reaches it; Settings opens on its Diagnostics section.
+  await app.keyboard.press("mod+k");
+  await app.type("id:palette-input", "diagnostics");
+  await app.submit("id:palette-input");
+  expect(app.shows("id:settings")).toBe(true);
+
+  await app.type("id:settings-search", "diagnostics");
+  expect(app.texts()).toContain("DIAGNOSTICS");
+  const texts = app.texts();
+  // The app's build info…
+  expect(texts.some((text) => text.includes("Surffish NSH"))).toBe(true);
+  // …the tab count and per-tab state (the audio mark rides the tab's row)…
+  expect(
+    texts.some((text) =>
+      text.startsWith(
+        "Tabs · 1 tab · 0 loading · 1 playing · 0 pinned · 0 slept",
+      ),
+    ),
+  ).toBe(true);
+  expect(texts).toContain("Org");
+  expect(
+    texts.some(
+      (text) => text.includes("https://example.org/") && text.includes("♪"),
+    ),
+  ).toBe(true);
+  // …and the frame's own signals.
+  expect(texts.some((text) => text.startsWith("Connection · SSH proxy"))).toBe(
+    true,
+  );
+  expect(
+    texts.some(
+      (text) =>
+        text.includes("rules active") && text.includes("per-site exceptions"),
+    ),
+  ).toBe(true);
+  expect(
+    texts.some((text) =>
+      text.startsWith("Downloads · 1 · 0 in flight · 1 done · 0 failed"),
+    ),
+  ).toBe(true);
+  expect(
+    texts.some((text) =>
+      text.startsWith("Library · 0 bookmarks (0 folders) · 1 history entries"),
+    ),
+  ).toBe(true);
+  expect(
+    texts.some((text) =>
+      text.startsWith("Feeds & watchers · 0 feeds (0 items) · 0 watched pages"),
+    ),
+  ).toBe(true);
+  expect(
+    texts.some((text) =>
+      text.startsWith("Spaces · 1 · the active one is Space 1"),
+    ),
+  ).toBe(true);
+
+  // Shift+Esc reaches it from anywhere (Electron's task manager shortcut).
+  await app.press("label:Close settings");
+  expect(app.shows("id:settings")).toBe(false);
+  await app.keyboard.press("shift+escape");
+  expect(app.shows("id:settings")).toBe(true);
+});
