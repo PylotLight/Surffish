@@ -28,9 +28,10 @@ against each — the build order and the parity scorecard.
   content controller. Navigation, downloads, failures, find results,
   media-playback state, permission requests, back/forward lists,
   certificate chains, speech state, screenshots, `tabs.create` requests,
-  external-app link requests, fullscreen flips and trackpad swipes flow to
-  the frame as events; load/back/forward/reload/stop/bramble/setBlocking/
-  find/zoom/reader/speak/screenshot/certificate/permission decisions
+  external-app link requests, fullscreen flips, trackpad swipes and the
+  page's own storage estimate flow to the frame as events;
+  load/back/forward/reload/stop/bramble/setBlocking/find/zoom/reader/
+  speak/screenshot/certificate/permission decisions/storage estimates
   drive it.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
   directory into the shared controller. The frame reports the permissions
@@ -179,27 +180,39 @@ request fails with or without the blocker. The login form does not submit.
   and the request completed.
 - WebKit and `curl` through the SSH tunnel reported the same NAS exit IP;
   the app reconnected after the SSH child was killed.
+- Settings → Privacy's site-data row listed the real WebKit store's six
+  sites (duckduckgo.com "2 cookies · cache, cookies, storage"; youtube.com
+  "11 cookies · cache, cookies, indexeddb, storage"), the page behind
+  Settings answered its own estimate ("0 B stored"), and clearing
+  example.com dropped it from the list ("Forgot example.com. Reload the
+  page to start fresh.").
+- The browser import found this machine's Chrome profile ("Your Chrome")
+  and Safari: Chrome's 33 history entries imported ("No new bookmarks.
+  Added 33 of 33 history entries"); Safari has no Bookmarks.plist here —
+  the panel says so — and its History.db's three entries imported through
+  the sqlite3 copy. Firefox isn't installed; its path is unit-tested.
 
 ## Known gaps (the PoC's edges)
 
-- The PoC is ~13.7k lines against the Electron product's ~180k lines of
+- The PoC is ~15.7k lines against the Electron product's ~180k lines of
   TS/TSX: it is a working shell with core browsing, not parity.
-  Whole Electron areas are absent — spellcheck, per-site data
-  inspection/clearing, network rules/mocks/HAR, scrolling screenshots,
-  preconnect/prerender, a proxy kill switch, Chrome/Firefox/Safari
-  import, and the full Bramble vault/host bridge. Toolbar customization,
-  diagnostics, external-protocol routing, page-fullscreen management and
-  trackpad swipes are in too, some shallower than Electron's
-  (reorder via Settings buttons, no drag; no per-process metrics; the
-  fullscreen hook reads the fullscreen API only — no DOM "theater"
-  polling; swipes carry a hint card rather than a page slide and do not
-  yield to a scrollable page edge). Tab crash recovery and wake snapshots
-  are in too, both shallower than Electron's (no crash reason codes from
-  WebKit; state snapshots, not the bitmap "last picture" overlay, and a
-  tab-leave trigger rather than a system hook).
-  FEATURES.md Tier 4 lists each absent area with its Electron source
-  module; the headline counts there (64 done / 13 partial / 13 missing /
-  4 native-alternative) are the honest score.
+  Whole Electron areas are absent — spellcheck, network rules/mocks/HAR,
+  scrolling screenshots, preconnect/prerender, a proxy kill switch, and
+  the full Bramble vault/host bridge. Toolbar customization, diagnostics,
+  external-protocol routing, page-fullscreen management, trackpad swipes,
+  site-data inspection & clearing and the Chrome/Firefox/Safari import are
+  in too, some shallower than Electron's (reorder via Settings buttons, no
+  drag; no per-process metrics; the fullscreen hook reads the fullscreen
+  API only — no DOM "theater" polling; swipes carry a hint card rather
+  than a page slide and do not yield to a scrollable page edge; site-data
+  clearing is all-time and the listing lives in Privacy, the PoC having no
+  Sites panel; the import has no Brave/Edge/Arc sources and no HTML-file
+  path). Tab crash recovery and wake snapshots are in too, both shallower
+  than Electron's (no crash reason codes from WebKit; state snapshots, not
+  the bitmap "last picture" overlay, and a tab-leave trigger rather than a
+  system hook). FEATURES.md Tier 4 lists each absent area with its Electron
+  source module; the headline counts there (66 done / 13 partial /
+  11 missing / 4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).
@@ -232,7 +245,10 @@ request fails with or without the blocker. The login form does not submit.
   downloads-in-session, theme, search engine, search keywords, zoom,
   retention, https-only mode, the toolbar layout, the external-app site
   choices, the session and the bookmark bar persist. The library
-  exports/imports as one JSON file.
+  exports/imports as one JSON file, and Chrome/Firefox/Safari's bookmarks
+  and history import into it (Settings → General → Import from a browser;
+  the site-data list itself is WebKit's, read fresh each time — nothing
+  new persists for it).
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 
@@ -247,6 +263,9 @@ ext/surffish-nsh-native/
   src/lib.rs         the nshm: module and component registry
   src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings
   src/macos/extensions.rs  extension controller delegate and window/tab adapters
+  src/site_data.rs   the SiteData module: the website data store's records
+  src/browser_import.rs  the BrowserImport module: other browsers' profiles,
+                     bookmarks (JSON/plist) and history (sqlite3 copies)
   src/ssh_proxy.rs   the SshProxy module and status API
   src/ssh_proxy/macos.rs   OpenSSH process supervision on macOS
   adblock.json       curated WebKit content rules

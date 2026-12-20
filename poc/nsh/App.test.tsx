@@ -1688,3 +1688,176 @@ test("a committed trackpad swipe navigates the tab's history", async () => {
   await app.type("id:settings-search", "diagnostics");
   expect(app.texts()).toContain("Swipes · 1 committed trackpad navigations");
 });
+
+test("site data lists and clears what each site keeps", async () => {
+  const sites = [
+    { host: "example.com", cookies: 2, classes: ["cookies", "storage"] },
+    { host: "example.org", cookies: 0, classes: ["cache"] },
+  ];
+  const app = await open("./App.tsx", {
+    ...desktop,
+    modules: {
+      "surffish-nsh-native": {
+        "SiteData.list": () => JSON.stringify({ sites }),
+        "SiteData.clearSite": (host: string) =>
+          JSON.stringify({ sites: sites.filter((site) => site.host !== host) }),
+        "SiteData.clearAll": () => JSON.stringify({ sites: [] }),
+      },
+    },
+  });
+
+  // The store's records render in Settings → Privacy, with their counts.
+  // (The list arrives from the native side on a later tick: waitUntil.)
+  await app.press("label:Settings");
+  expect(app.texts()).toContain("Cookies and site data");
+  await app.waitUntil(() => app.texts().includes("2 sites with data"));
+  expect(app.texts()).toContain("2 cookies · cookies, storage");
+  expect(app.shows("label:Clear site data for example.org")).toBe(true);
+
+  // Forgetting a site clears it — the native side answers with the store
+  // as it is afterwards — and the message asks for the reload.
+  await app.press("label:Clear site data for example.com");
+  await app.waitUntil(() =>
+    app.texts().includes("Forgot example.com. Reload the page to start fresh."),
+  );
+  expect(app.shows("label:Clear site data for example.com")).toBe(false);
+  await app.waitUntil(() => app.texts().includes("1 site with data"));
+
+  // Clearing all empties the store.
+  await app.press("label:Clear all site data");
+  await app.waitUntil(() =>
+    app
+      .texts()
+      .includes("Cleared every site's data. Reload pages to start fresh."),
+  );
+  await app.waitUntil(() => app.texts().includes("0 sites with data"));
+});
+
+test("browser import previews and merges into the library", async () => {
+  const app = await open("./App.tsx", {
+    ...desktop,
+    storage: {
+      "surffish.bookmarks": JSON.stringify([
+        { url: "https://example.org/keep", title: "Keep", pinned: false },
+      ]),
+    },
+    modules: {
+      "surffish-nsh-native": {
+        "BrowserImport.sources": () =>
+          JSON.stringify([
+            {
+              id: "chrome:/Users/x/Chrome",
+              browser: "chrome",
+              label: "Chrome",
+              profile: "Default",
+              hasBookmarks: true,
+              hasHistory: true,
+            },
+            {
+              id: "firefox:/Users/x/Firefox",
+              browser: "firefox",
+              label: "Firefox",
+              profile: "default",
+              hasBookmarks: true,
+              hasHistory: false,
+            },
+          ]),
+        "BrowserImport.bookmarks": () =>
+          JSON.stringify([
+            {
+              title: "Bookmarks Bar",
+              children: [
+                {
+                  title: "Dev",
+                  children: [
+                    { title: "Rust", url: "https://www.rust-lang.org/" },
+                    { title: "Keep", url: "https://example.org/keep" },
+                  ],
+                },
+                { title: "Direct", url: "https://direct.example/" },
+              ],
+            },
+          ]),
+        "BrowserImport.history": () =>
+          JSON.stringify([
+            {
+              url: "https://example.org/keep",
+              title: "Keep",
+              visitedAt: 1700000000000,
+            },
+            {
+              url: "https://news.example/?utm_source=x",
+              title: "News",
+              visitedAt: 1700000100000,
+            },
+          ]),
+      },
+    },
+  });
+
+  // The row's panel lists the found profiles; the first is selected.
+  // (The scan arrives from the native side on a later tick: waitUntil.)
+  await app.press("label:Settings");
+  await app.press("label:Import from a browser");
+  await app.waitUntil(
+    () =>
+      app.shows("label:Import from Chrome — Default") &&
+      app.shows("label:Import from Firefox — default"),
+  );
+
+  // The preview counts what the source holds: three bookmarks in two
+  // folders, one of them already bookmarked here.
+  await app.press("label:Preview import");
+  await app.waitUntil(() =>
+    app.texts().join(" ").includes("Found 3 bookmarks in 2 folders"),
+  );
+  expect(app.texts().join(" ")).toContain(
+    "Found 3 bookmarks in 2 folders · 1 already bookmarked",
+  );
+
+  // History is off by default; turning the chip on previews it too.
+  await app.press("label:Import history");
+  await app.press("label:Preview import");
+  await app.waitUntil(() =>
+    app.texts().join(" ").includes("· 2 history entries"),
+  );
+
+  // Importing merges, as Electron does: the duplicate is skipped and the
+  // rest land under an "Imported from …" folder.
+  await app.press("label:Import now");
+  await app.waitUntil(() =>
+    app.texts().join(" ").includes("Added 2 bookmarks in 2 folders"),
+  );
+  const texts = app.texts().join(" ");
+  expect(texts).toContain(
+    "Added 2 bookmarks in 2 folders to “Imported from Chrome” (1 duplicate skipped).",
+  );
+  expect(texts).toContain(
+    "Added 2 of 2 history entries (Surffish keeps the newest 500).",
+  );
+
+  // The library shows the imported folders; history took the entries.
+  await app.press("label:Close settings");
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment bookmarks");
+  expect(app.texts()).toContain("Imported from Chrome / Bookmarks Bar / Dev");
+  expect(app.shows("label:Open Rust")).toBe(true);
+  await app.press("label:Segment history");
+  expect(app.shows("label:Open News")).toBe(true);
+
+  // And the import persists with the library.
+  const app2 = await open("./App.tsx", {
+    ...desktop,
+    storage: {
+      "surffish.bookmarks": app.storage()["surffish.bookmarks"] ?? "[]",
+      "surffish.bookmarkfolders":
+        app.storage()["surffish.bookmarkfolders"] ?? "[]",
+      "surffish.history": app.storage()["surffish.history"] ?? "[]",
+    },
+  });
+  await app2.press("id:shelf-toggle");
+  await app2.press("label:Segment bookmarks");
+  expect(app2.shows("label:Open Rust")).toBe(true);
+  await app2.press("label:Segment history");
+  expect(app2.shows("label:Open News")).toBe(true);
+});

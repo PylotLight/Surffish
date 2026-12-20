@@ -7,12 +7,12 @@ Status is against this branch (`poc/nsh-app`).
 
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
-PoC is ~13.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (40 headless NSH tests), but the inventory below previously omitted
-whole Electron feature areas — they are now listed in Tier 4. Of the items
-below: 64 ✅, 13 ◐, 13 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
-real; anything a daily driver touches beyond that (spellcheck,
-site-data control, toolbar customization, network tooling,
+PoC is ~15.7k lines (App.tsx + the Rust crate). What is ported works and is
+tested (42 headless NSH tests, 5 Rust crate tests), but the inventory below
+previously omitted whole Electron feature areas — they are now listed in
+Tier 4. Of the items below: 66 ✅, 13 ◐, 11 ☐ (incl. Tier 4), 4 ⊘. The
+frame and core browsing are real; anything a daily driver touches beyond
+that (spellcheck, toolbar customization, network tooling,
 preconnect/prerender,
 the full Bramble vault/PRF flow) is partial or absent. Read a ✅ as "the
 PoC has this feature", not "this matches the Electron product feature for
@@ -82,6 +82,23 @@ A settings surface with section navigation and search (Electron has
   text, so the choice scopes to that page's typography)
 - ✅ **Privacy** — clear history, history retention (never/30d/90d/1y,
   applied on record, hydrate and change)
+- ✅ **Site-data inspection & clearing** — Settings → Privacy's "Cookies and
+  site data" row lists the persistent `WKWebsiteDataStore`'s records: the
+  hosts WebKit groups data under, their cookie counts (via
+  `WKHTTPCookieStore`) and the data classes they hold (cache, cookies,
+  indexeddb, storage), each with a Clear, plus a Clear all. The native side
+  answers with the store as it is afterwards — the list is read when the
+  panel opens and after every clear, never cached — and a cleared site's
+  message asks for the reload, as Electron's does. Forgetting a site also
+  drops the frame's own records for it (its zoom, ad-block exception and
+  external-app choice), as Electron's Forget does. The page behind Settings
+  answers its own `navigator.storage.estimate` ("0 B stored" / "storage
+  unknown", as Electron's does). Private tabs' data lives in the
+  non-persistent store — noted in the hint, not listed; Electron's private
+  sessions keep theirs in memory too. Deviations: the PoC has no
+  Settings → Sites panel, so the listing lives in Privacy; clearing is
+  all-time (Electron's time ranges ride its Clear-browsing-data dialog).
+  (`src/shared/browsing-data.ts`, `src/main/browsing-data-clear.ts`)
 - ✅ **Extensions** — loaded-extension status, Bramble load, ad-block toggle
 - ✅ **Connection** — SSH/SOCKS target, port, LAN share, status, start/stop
 - ✅ **About** — version info
@@ -337,8 +354,27 @@ A settings surface with section navigation and search (Electron has
   offers the install) and the PoC's **own** library moves as one JSON
   file (Privacy → Library exports bookmarks, folders, notes, the
   reading list and history to ~/Downloads; importing one replaces the
-  library). Importing an existing browser's bookmarks (Chrome/Firefox/
-  Safari) is not ported — see Tier 4
+  library). Another browser's data migrates in through the row below;
+  the Netscape HTML export and the HTML-file import Electron's bookmark
+  manager carries are not ported
+- ✅ **Browser migration import** — Settings → General's "Import from a
+  browser" row (and the palette's entry) scans this machine's Chrome
+  profiles (`Bookmarks` JSON, `Local State` names), Firefox profiles
+  (`profiles.ini` + `places.sqlite`) and Safari (`Bookmarks.plist` +
+  `History.db`), previews what a source holds (counts and examples), and
+  imports its bookmarks and history with Electron's merge semantics:
+  everything lands under an "Imported from …" folder — the library's
+  flat folders carry the source's folder path — addresses already
+  bookmarked or repeated within the import are skipped, and a folder
+  nothing lands in is never created. SQLite has no crate in the offline
+  cache, so the databases are read through `/usr/bin/sqlite3 -json` over
+  a copy — the WAL sidecars travel too (Safari keeps its history
+  there); the tree builders are ports of the Electron shared module's,
+  unit-tested in the crate. Deviations: no Brave/Edge/Arc sources and no
+  HTML-file import (Electron's panel carries those); the Firefox path is
+  unit-tested but this machine has no Firefox profile to exercise it
+  live. (`src/shared/bookmark-import.ts`,
+  `src/main/bookmark-import.ts`, `src/main/bookmark-import-db.ts`)
 
 ## Tier 4 — In the Electron product, not in the PoC (audited 2026-12-20)
 
@@ -347,9 +383,6 @@ Electron locations are the modules that would need porting.
 
 - ☐ **Spellcheck** — language packs, dictionary management
   (`src/shared/spellcheck.ts`, `src/main/spellcheck-settings.ts`)
-- ☐ **Site-data inspection & clearing** — per-site cookies/storage/cache
-  beyond clearing history (`src/shared/browsing-data.ts`,
-  `src/main/browsing-data-clear.ts`, Settings → Site Data)
 - ☐ **Network rules / overrides / mocks & HAR capture**
   (`src/main/network-tools.ts`, `src/shared/har.ts`,
   Settings → Network Rules)
@@ -364,9 +397,6 @@ Electron locations are the modules that would need porting.
 - ☐ **Per-site routing** (Site Routes settings panel in Electron)
 - ☐ **Screen-share permission flow** (`getDisplayMedia`); camera/mic are
   granted outright in the PoC
-- ☐ **Browser migration import** — Chrome/Firefox/Safari bookmarks &c.
-  (`src/main/bookmark-import.ts`); the PoC exports/imports only its own
-  library JSON
 - ☐ **Bramble host bridge** — vault/PRF parity and the
   `app.bramble.desktop` native-messaging ports (quick unlock is in;
   the vault itself is not — see the Bramble ◐ row)

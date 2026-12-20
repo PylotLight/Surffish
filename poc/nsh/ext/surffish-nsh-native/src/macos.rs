@@ -43,7 +43,7 @@ use objc2_web_kit::{
     WKDownloadDelegate, WKFrameInfo, WKFullscreenState, WKMediaCaptureType, WKMediaPlaybackState,
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKPermissionDecision, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate,
-    WKUserContentController, WKWebExtension, WKWebExtensionContext,
+    WKContentWorld, WKUserContentController, WKWebExtension, WKWebExtensionContext,
     WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
@@ -1840,6 +1840,40 @@ impl NativeComponent for TabWebView {
                     // block until it answers.
                     page.web_view
                         .evaluateJavaScript_completionHandler(&*script, Some(&*block));
+                }
+                "storageEstimate" => {
+                    // The site-data row's storage figure: the page's own
+                    // navigator.storage.estimate, like Electron's call for
+                    // the page behind Settings. callAsyncJavaScript awaits
+                    // the promise — a plain evaluateJavaScript hands a
+                    // promise back as nil.
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |value: *mut AnyObject, _error: *mut NSError| {
+                                let usage = value
+                                    .as_ref()
+                                    .and_then(|value| value.downcast_ref::<NSString>())
+                                    .and_then(|usage| usage.to_string().parse::<f64>().ok());
+                                context.emit("storageEstimate", json!({ "usage": usage }));
+                            },
+                        );
+                    let mtm = MainThreadMarker::new()
+                        .expect("the web view lives on the main thread");
+                    let world = WKContentWorld::pageWorld(mtm);
+                    let script = NSString::from_str(
+                        "if (!navigator.storage || !navigator.storage.estimate) return \"\";\nconst estimate = await navigator.storage.estimate();\nreturn String(estimate.usage ?? \"\");",
+                    );
+                    // The web view outlives the call; WebKit keeps the
+                    // block until it answers.
+                    page.web_view
+                        .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                            &script,
+                            None,
+                            None,
+                            &world,
+                            Some(&*block),
+                        );
                 }
                 "exportLibrary" => {
                     // The frame's library as one JSON file in ~/Downloads.

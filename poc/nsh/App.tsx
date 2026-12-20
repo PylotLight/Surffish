@@ -34,7 +34,13 @@ import {
   type WindowRef,
 } from "nsh/desktop";
 import { checkForUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
-import { Keychain, SshProxy, WebExtensions } from "surffish-nsh-native";
+import {
+  Keychain,
+  SshProxy,
+  WebExtensions,
+  BrowserImport,
+  SiteData,
+} from "surffish-nsh-native";
 import adblockRules from "./ext/surffish-nsh-native/adblock.json";
 
 interface Navigation {
@@ -272,6 +278,9 @@ const TabWeb = nativeComponent<
     fullscreen: { entering: boolean };
     /** A two-finger trackpad swipe over the page. */
     swipe: SwipeEvent;
+    /** The page's own navigator.storage.estimate usage, in bytes (the
+     *  site-data row's storage figure for the page behind Settings). */
+    storageEstimate: { usage: number | null };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -298,6 +307,7 @@ const TabWeb = nativeComponent<
     "externalLink",
     "fullscreen",
     "swipe",
+    "storageEstimate",
   ],
 });
 
@@ -672,6 +682,27 @@ const disabledRules = signal<number[]>([]);
 const defaultBrowserState = signal<boolean | null>(null);
 // Where the last library export landed (native writes the JSON file).
 const exportedLibrary = signal<string | null>(null);
+// The page behind Settings' own storage estimate (navigator.storage.
+// estimate on that page; null: unknown). The site-data row shows it for
+// its host, as Electron does for the page it opened Settings from.
+const siteStorage = signal<{ host: string; bytes: number | null } | null>(null);
+
+// Settings → Privacy: the website data store's per-site records. The list
+// lives in WebKit, not in Storage — it is read when the panel opens and
+// after every clear, never cached across them. (Module level, like the
+// keychain and update state, whose promise callbacks write them; the rows
+// read them in their JSX, where NSH tracks the subscription.)
+const siteDataSites = signal<SiteDataRow[] | null>(null);
+const siteDataMessage = signal("");
+// Settings → General: the browser import's panel state, likewise.
+const importOpen = signal(false);
+const importSources = signal<ImportSource[] | null>(null);
+const importSelected = signal("");
+const importWithBookmarks = signal(true);
+const importWithHistory = signal(false);
+const importBusy = signal(false);
+const importPreview = signal<ImportPreview | null>(null);
+const importMessage = signal("");
 
 // Page watchers: watched url → its last digest (null: not recorded yet).
 const watchers = signal<Record<string, string | null>>({});
@@ -3614,6 +3645,375 @@ function SettingRow(props: {
   );
 }
 
+// ---- site data & browser import (Settings) ----------------------------------
+
+/** One site's row of the website data store (the native side's answer). */
+interface SiteDataRow {
+  host: string;
+  cookies: number;
+  classes: string[];
+}
+
+/** One browser profile the native side found (BrowserImport.sources). */
+interface ImportSource {
+  id: string;
+  browser: string;
+  label: string;
+  profile: string;
+  hasBookmarks: boolean;
+  hasHistory: boolean;
+}
+
+/** A bookmark or folder of another browser (BrowserImport.bookmarks). */
+interface ImportedNode {
+  title: string;
+  url?: string;
+  children?: ImportedNode[];
+}
+
+/** One imported history entry (BrowserImport.history). */
+interface ImportedHistoryEntry {
+  url: string;
+  title: string;
+  visitedAt: number;
+}
+
+/** What the import preview found in a source. */
+interface ImportPreview {
+  found: number;
+  folders: number;
+  duplicates: number;
+  skipped: number;
+  history: number | null;
+  samples: string[];
+}
+
+function parseSiteDataList(raw: string): SiteDataRow[] {
+  try {
+    const parsed = JSON.parse(raw) as { sites?: SiteDataRow[] };
+    return Array.isArray(parsed.sites)
+      ? parsed.sites.filter(
+          (site) =>
+            !!site &&
+            typeof site.host === "string" &&
+            Array.isArray(site.classes),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseImportSources(raw: string): ImportSource[] {
+  try {
+    const parsed = JSON.parse(raw) as ImportSource[];
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (source) =>
+            !!source &&
+            typeof source.id === "string" &&
+            typeof source.label === "string",
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseImportTree(raw: string): ImportedNode[] {
+  try {
+    const parsed = JSON.parse(raw) as ImportedNode[];
+    return Array.isArray(parsed)
+      ? parsed.filter((node) => !!node && typeof node.title === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseImportHistory(raw: string): ImportedHistoryEntry[] {
+  try {
+    const parsed = JSON.parse(raw) as ImportedHistoryEntry[];
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (entry) =>
+            !!entry &&
+            typeof entry.url === "string" &&
+            Number.isFinite(entry.visitedAt),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function importErrorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+/**
+ * Merges an imported tree into the library, as Electron's importBookmark
+ * does: everything lands under an "Imported from …" folder (its source
+ * folders as " / "-joined path segments, the library being flat), URLs
+ * already bookmarked anywhere — or repeated within the import — are
+ * skipped, and a folder with nothing landing in it is never created.
+ * Addresses store the clean link, like every other bookmark here.
+ */
+function mergeImportedBookmarks(
+  nodes: readonly ImportedNode[],
+  sourceLabel: string,
+  current: readonly Bookmark[],
+  currentFolders: readonly string[],
+): {
+  bookmarks: Bookmark[];
+  folders: string[];
+  added: number;
+  folderCount: number;
+  duplicates: number;
+  skipped: number;
+  folderTitle: string;
+} {
+  const folderTitle = `Imported from ${sourceLabel}`;
+  const existing = new Set(current.map((entry) => entry.url));
+  const folders = new Set(currentFolders);
+  const next: Bookmark[] = current.map((entry) => ({ ...entry }));
+  const landed = new Set<string>();
+  let added = 0;
+  let duplicates = 0;
+  let skipped = 0;
+  const countLeaves = (list: readonly ImportedNode[]): number =>
+    list.reduce(
+      (sum, node) => sum + (node.children ? countLeaves(node.children) : 1),
+      0,
+    );
+  const visit = (
+    list: readonly ImportedNode[],
+    path: readonly string[],
+    depth: number,
+  ): void => {
+    for (const node of list) {
+      if (node.children) {
+        if (depth >= 20) {
+          skipped += countLeaves(node.children);
+          continue;
+        }
+        visit(
+          node.children,
+          [...path, node.title || "Untitled folder"],
+          depth + 1,
+        );
+        continue;
+      }
+      const url = node.url ? cleanLinkUrl(node.url) : "";
+      if (!/^https?:\/\//i.test(url)) {
+        skipped++;
+        continue;
+      }
+      if (existing.has(url)) {
+        duplicates++;
+        continue;
+      }
+      existing.add(url);
+      const folder = [folderTitle, ...path].join(" / ");
+      if (!landed.has(folder)) {
+        landed.add(folder);
+        folders.add(folder);
+      }
+      next.push({ url, title: node.title || url, pinned: false, folder });
+      added++;
+    }
+  };
+  visit(nodes, [], 0);
+  return {
+    bookmarks: next,
+    folders: [...folders],
+    added,
+    folderCount: landed.size,
+    duplicates,
+    skipped,
+    folderTitle,
+  };
+}
+
+/**
+ * Merges imported history, as Electron's importBrowsingHistory does:
+ * (time, url) pairs already here are skipped, the rest sort in newest
+ * first, and the library's cap keeps the newest entries.
+ */
+function mergeImportedHistory(
+  entries: readonly ImportedHistoryEntry[],
+  current: readonly HistoryEntry[],
+): { history: HistoryEntry[]; added: number; found: number } {
+  const seen = new Set(current.map((entry) => `${entry.at}\n${entry.url}`));
+  const added: HistoryEntry[] = [];
+  for (const entry of entries) {
+    const url = entry.url ? cleanLinkUrl(entry.url) : "";
+    if (!/^https?:\/\//i.test(url) || !Number.isFinite(entry.visitedAt))
+      continue;
+    const key = `${entry.visitedAt}\n${url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    added.push({ url, title: entry.title.trim() || url, at: entry.visitedAt });
+  }
+  if (added.length === 0)
+    return { history: [...current], added: 0, found: entries.length };
+  const addedKeys = new Set(added.map((entry) => `${entry.at}\n${entry.url}`));
+  const merged = [...current, ...added]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, HISTORY_LIMIT);
+  const kept = merged.filter((entry) =>
+    addedKeys.has(`${entry.at}\n${entry.url}`),
+  ).length;
+  return { history: merged, added: kept, found: entries.length };
+}
+
+/** The first leaves' titles, for the import preview's examples. */
+function sampleImportTitles(
+  nodes: readonly ImportedNode[],
+  limit: number,
+): string[] {
+  const samples: string[] = [];
+  const visit = (list: readonly ImportedNode[]): void => {
+    for (const node of list) {
+      if (samples.length >= limit) return;
+      if (node.children) visit(node.children);
+      else samples.push(node.title || node.url || "Untitled");
+    }
+  };
+  visit(nodes);
+  return samples;
+}
+
+/** src/shared/browsing-data.ts's storage formatter. */
+function formatStorageBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes)) return "storage unknown";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function describeSiteData(site: {
+  cookies: number;
+  classes: string[];
+  /** The page's own estimate for this host, when the frame asked it
+   *  (null bytes: asked, unknown — "storage unknown", as Electron). */
+  storage: { bytes: number | null } | null;
+}): string {
+  const parts = [
+    `${site.cookies} ${site.cookies === 1 ? "cookie" : "cookies"}`,
+  ];
+  if (site.classes.length > 0) parts.push(site.classes.join(", "));
+  if (site.storage !== null)
+    parts.push(
+      site.storage.bytes === null
+        ? formatStorageBytes(null)
+        : `${formatStorageBytes(site.storage.bytes)} stored`,
+    );
+  return parts.join(" · ");
+}
+
+/** One site's row of Settings → Cookies and site data (extracted: `Each`
+ *  rows track the signal reads made in JSX attribute expressions). */
+function SiteDataRowView(props: {
+  host: string;
+  cookies: number;
+  classes: string[];
+  storage: { bytes: number | null } | null;
+  onClear: (host: string) => void;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 2,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 11,
+          color: pal().ink,
+          flex: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+        }}
+      >
+        {props.host}
+      </Text>
+      <Text style={{ fontSize: 10, color: pal().muted }}>
+        {describeSiteData(props)}
+      </Text>
+      <View
+        role="button"
+        accessibilityLabel={`Clear site data for ${props.host}`}
+        onPress={() => props.onClear(props.host)}
+        hoverStyle={{ backgroundColor: pal().rowHover }}
+        style={{
+          paddingHorizontal: 10,
+          paddingVertical: 5,
+          borderRadius: 6,
+          backgroundColor: pal().rowSelected,
+        }}
+      >
+        <Text style={{ fontSize: 11, color: pal().accent }}>Clear</Text>
+      </View>
+    </View>
+  );
+}
+
+/** One browser profile's row of the import panel (same `Each` rule). */
+function ImportSourceRowView(props: {
+  label: string;
+  profile: string;
+  hasBookmarks: boolean;
+  hasHistory: boolean;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const marks = [
+    props.hasBookmarks ? null : "no bookmarks",
+    props.hasHistory ? null : "no history",
+  ]
+    .filter((mark): mark is string => mark !== null)
+    .join(", ");
+  return (
+    <View
+      role="button"
+      accessibilityLabel={`Import from ${props.label} — ${props.profile}`}
+      onPress={props.onSelect}
+      hoverStyle={{ backgroundColor: pal().rowHover }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 6,
+        backgroundColor: props.selected ? pal().rowSelected : pal().field,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 11,
+          color: props.selected ? pal().accent : pal().ink,
+        }}
+      >
+        {`${props.label} — ${props.profile}`}
+      </Text>
+      {marks ? (
+        <Text style={{ fontSize: 10, color: pal().muted }}>({marks})</Text>
+      ) : null}
+    </View>
+  );
+}
+
 // The settings sections in display order; the nav chips reveal each one.
 const SETTINGS_SECTIONS: { id: string; label: string }[] = [
   { id: "general", label: "General" },
@@ -3648,6 +4048,9 @@ function SettingsPanel(props: {
   makeDefaultBrowser: () => void;
   exportLibrary: () => void;
   importLibrary: () => void;
+  /** Forgetting a site also drops the frame's own records for it (zoom,
+   *  the ad exception, the external-app choice), as Electron's does. */
+  forgetSite: (host: string) => void;
   /** The Diagnostics section lists every tab and its state. */
   tabs: () => Tab[];
   activeTabId: () => number;
@@ -3658,6 +4061,192 @@ function SettingsPanel(props: {
   const status = signal(SshProxy.status());
   const inputError = signal("");
   const adRulesOpen = signal(false);
+  const refreshSiteData = () => {
+    void SiteData.list()
+      .then((raw) => siteDataSites.set(parseSiteDataList(raw)))
+      .catch(() => siteDataSites.set([]));
+  };
+  effect(() => {
+    queueMicrotask(refreshSiteData);
+  });
+  const clearSiteData = (host: string) => {
+    void SiteData.clearSite(host)
+      .then((raw) => {
+        siteDataSites.set(parseSiteDataList(raw));
+        props.forgetSite(host);
+        siteDataMessage.set(`Forgot ${host}. Reload the page to start fresh.`);
+      })
+      .catch(() => siteDataMessage.set("Could not clear this site's data."));
+  };
+  const clearAllSiteData = () => {
+    void SiteData.clearAll()
+      .then((raw) => {
+        siteDataSites.set(parseSiteDataList(raw));
+        siteDataMessage.set(
+          "Cleared every site's data. Reload pages to start fresh.",
+        );
+      })
+      .catch(() => siteDataMessage.set("Could not clear the site data."));
+  };
+  // Settings → General: importing another browser's bookmarks and history.
+  const loadImportSources = () => {
+    // The previous list stays while a re-scan runs (the opening effect
+    // keys off `null`, so Refresh must not blank it).
+    void BrowserImport.sources()
+      .then((raw) => {
+        const sources = parseImportSources(raw);
+        importSources.set(sources);
+        importSelected.set(sources.length > 0 ? sources[0]!.id : "");
+      })
+      .catch(() => importSources.set([]));
+  };
+  const toggleImportPanel = () => {
+    importOpen.set(!importOpen());
+  };
+  // The panel loads its sources when it opens, whoever opened it (the row's
+  // button, the palette's entry); Refresh scans again.
+  effect(() => {
+    if (importOpen() && importSources() === null)
+      queueMicrotask(loadImportSources);
+  });
+  const selectImportSource = (id: string) => {
+    importSelected.set(id);
+    importPreview.set(null);
+    importMessage.set("");
+  };
+  const selectedImportSource = (): ImportSource | null =>
+    importSources()?.find((source) => source.id === importSelected()) ?? null;
+  /** The label an import folder carries: the profile joins the name only
+   *  when the machine has several profiles of that browser (Electron's). */
+  const importLabelFor = (source: ImportSource): string => {
+    const sameBrowser = (importSources() ?? []).filter(
+      (candidate) => candidate.browser === source.browser,
+    ).length;
+    return sameBrowser > 1
+      ? `${source.label} (${source.profile})`
+      : source.label;
+  };
+  /** Reads the selected source's tree and history for the chosen checkboxes. */
+  const readImportData = async (): Promise<{
+    tree: ImportedNode[] | null;
+    entries: ImportedHistoryEntry[] | null;
+    errors: string[];
+  }> => {
+    const source = selectedImportSource();
+    const errors: string[] = [];
+    if (!source) {
+      errors.push("No browser profile is selected.");
+      return { tree: null, entries: null, errors };
+    }
+    const wantBookmarks = importWithBookmarks() && source.hasBookmarks;
+    const wantHistory = importWithHistory() && source.hasHistory;
+    if (!wantBookmarks && !wantHistory)
+      errors.push("Choose Bookmarks, History or both.");
+    const results = await Promise.allSettled([
+      wantBookmarks ? BrowserImport.bookmarks(source.id) : Promise.resolve(""),
+      wantHistory ? BrowserImport.history(source.id) : Promise.resolve(""),
+    ]);
+    let tree: ImportedNode[] | null = null;
+    let entries: ImportedHistoryEntry[] | null = null;
+    if (wantBookmarks) {
+      const result = results[0]!;
+      if (result.status === "fulfilled") tree = parseImportTree(result.value);
+      else errors.push(importErrorMessage(result.reason));
+    }
+    if (wantHistory) {
+      const result = results[1]!;
+      if (result.status === "fulfilled")
+        entries = parseImportHistory(result.value);
+      else errors.push(importErrorMessage(result.reason));
+    }
+    return { tree, entries, errors };
+  };
+  const previewImport = () => {
+    if (importBusy()) return;
+    importBusy.set(true);
+    importMessage.set("");
+    void readImportData().then(({ tree, entries, errors }) => {
+      importBusy.set(false);
+      if (tree === null && entries === null) {
+        importPreview.set(null);
+        importMessage.set(errors.join(" ") || "Nothing to preview.");
+        return;
+      }
+      const source = selectedImportSource();
+      const merged = tree
+        ? mergeImportedBookmarks(
+            tree,
+            source ? importLabelFor(source) : "browser",
+            bookmarks(),
+            bookmarkFolders(),
+          )
+        : null;
+      importPreview.set({
+        found: merged ? merged.added + merged.duplicates + merged.skipped : 0,
+        folders: merged?.folderCount ?? 0,
+        duplicates: merged?.duplicates ?? 0,
+        skipped: merged?.skipped ?? 0,
+        history: entries ? entries.length : null,
+        samples: tree ? sampleImportTitles(tree, 3) : [],
+      });
+      // A half-readable source says why now, not only after importing.
+      importMessage.set(errors.join(" "));
+    });
+  };
+  const runImport = () => {
+    if (importBusy()) return;
+    const source = selectedImportSource();
+    if (!source) {
+      importMessage.set("No browser profile is selected.");
+      return;
+    }
+    importBusy.set(true);
+    void readImportData().then(({ tree, entries, errors }) => {
+      importBusy.set(false);
+      const lines: string[] = [];
+      if (tree) {
+        const merged = mergeImportedBookmarks(
+          tree,
+          importLabelFor(source),
+          bookmarks(),
+          bookmarkFolders(),
+        );
+        bookmarks.set(merged.bookmarks);
+        persist("surffish.bookmarks", merged.bookmarks);
+        bookmarkFolders.set(merged.folders);
+        persist("surffish.bookmarkfolders", merged.folders);
+        const extras = [
+          merged.duplicates
+            ? `${merged.duplicates} duplicate${merged.duplicates === 1 ? "" : "s"} skipped`
+            : "",
+          merged.skipped ? `${merged.skipped} unsupported skipped` : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        lines.push(
+          merged.added > 0
+            ? `Added ${merged.added} ${merged.added === 1 ? "bookmark" : "bookmarks"}${
+                merged.folderCount
+                  ? ` in ${merged.folderCount} ${merged.folderCount === 1 ? "folder" : "folders"}`
+                  : ""
+              } to “${merged.folderTitle}”${extras ? ` (${extras})` : ""}.`
+            : `No new bookmarks${extras ? ` (${extras})` : ""}.`,
+        );
+      }
+      if (entries) {
+        const merged = mergeImportedHistory(entries, history());
+        history.set(merged.history);
+        persist("surffish.history", merged.history);
+        lines.push(
+          merged.found === 0
+            ? "No history found."
+            : `Added ${merged.added} of ${merged.found.toLocaleString()} history entries (Surffish keeps the newest ${HISTORY_LIMIT}).`,
+        );
+      }
+      importPreview.set(null);
+      importMessage.set([...lines, ...errors].join(" "));
+    });
+  };
   // The search-keyword form: a name, a keyword and a %s URL template.
   const keywordDraft = signal("");
   const keywordNameDraft = signal("");
@@ -4234,6 +4823,209 @@ function SettingsPanel(props: {
                   transform: [{ translateX: bookmarkBar() ? 12 : 0 }],
                 }}
               />
+            </SettingRow>
+          ) : null}
+
+          {shows(
+            "import",
+            "browser",
+            "migration",
+            "chrome",
+            "firefox",
+            "safari",
+          ) ? (
+            <SettingRow
+              label="Import from a browser"
+              hint="Another browser's bookmarks and history, copied into an “Imported from …” folder; addresses you already have are skipped. Passwords stay in Bramble."
+            >
+              <View style={{ gap: 6 }}>
+                <View
+                  role="button"
+                  accessibilityLabel={
+                    importOpen()
+                      ? "Hide browser import"
+                      : "Import from a browser"
+                  }
+                  onPress={toggleImportPanel}
+                  hoverStyle={{ backgroundColor: pal().rowHover }}
+                  style={{
+                    alignSelf: "flex-start",
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: pal().rowSelected,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: pal().accent }}>
+                    {importOpen() ? "Hide import" : "Import…"}
+                  </Text>
+                </View>
+                {importOpen() ? (
+                  <View style={{ gap: 6 }}>
+                    {importSources() === null ? (
+                      <Text style={{ fontSize: 11, color: pal().muted }}>
+                        Looking for browsers…
+                      </Text>
+                    ) : importSources()!.length === 0 ? (
+                      <Text style={{ fontSize: 11, color: pal().muted }}>
+                        No other browsers found.
+                      </Text>
+                    ) : (
+                      <Each of={importSources()!} key={(source) => source.id}>
+                        {(source) => (
+                          <ImportSourceRowView
+                            label={source().label}
+                            profile={source().profile}
+                            hasBookmarks={source().hasBookmarks}
+                            hasHistory={source().hasHistory}
+                            selected={importSelected() === source().id}
+                            onSelect={() => selectImportSource(source().id)}
+                          />
+                        )}
+                      </Each>
+                    )}
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      <View
+                        role="button"
+                        accessibilityLabel="Import bookmarks"
+                        onPress={() => {
+                          importWithBookmarks.set(!importWithBookmarks());
+                          importPreview.set(null);
+                        }}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor: importWithBookmarks()
+                            ? pal().rowSelected
+                            : pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          {importWithBookmarks() ? "✓ Bookmarks" : "Bookmarks"}
+                        </Text>
+                      </View>
+                      <View
+                        role="button"
+                        accessibilityLabel="Import history"
+                        onPress={() => {
+                          importWithHistory.set(!importWithHistory());
+                          importPreview.set(null);
+                        }}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor: importWithHistory()
+                            ? pal().rowSelected
+                            : pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          {importWithHistory() ? "✓ History" : "History"}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: "row", gap: 6 }}>
+                      <View
+                        role="button"
+                        accessibilityLabel="Preview import"
+                        onPress={previewImport}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor: pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          Preview
+                        </Text>
+                      </View>
+                      <View
+                        role="button"
+                        accessibilityLabel="Import now"
+                        onPress={runImport}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor: pal().rowSelected,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().accent }}>
+                          Import
+                        </Text>
+                      </View>
+                      <View
+                        role="button"
+                        accessibilityLabel="Refresh browser list"
+                        onPress={loadImportSources}
+                        hoverStyle={{ backgroundColor: pal().rowHover }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          backgroundColor: pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          Refresh
+                        </Text>
+                      </View>
+                    </View>
+                    {importPreview() !== null ? (
+                      <View style={{ gap: 2 }}>
+                        <Text style={{ fontSize: 11, color: pal().muted }}>
+                          {`Found ${importPreview()!.found.toLocaleString()} ${
+                            importPreview()!.found === 1
+                              ? "bookmark"
+                              : "bookmarks"
+                          }${
+                            importPreview()!.folders
+                              ? ` in ${importPreview()!.folders} ${
+                                  importPreview()!.folders === 1
+                                    ? "folder"
+                                    : "folders"
+                                }`
+                              : ""
+                          }${
+                            importPreview()!.duplicates
+                              ? ` · ${importPreview()!.duplicates} already bookmarked`
+                              : ""
+                          }${
+                            importPreview()!.skipped
+                              ? ` · ${importPreview()!.skipped} unsupported`
+                              : ""
+                          }${
+                            importPreview()!.history !== null
+                              ? ` · ${importPreview()!.history!.toLocaleString()} ${
+                                  importPreview()!.history === 1
+                                    ? "history entry"
+                                    : "history entries"
+                                }`
+                              : ""
+                          }`}
+                        </Text>
+                        {importPreview()!.samples.length > 0 ? (
+                          <Text style={{ fontSize: 11, color: pal().muted }}>
+                            {`Examples: ${importPreview()!.samples.join(", ")}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+                    {importMessage() ? (
+                      <Text style={{ fontSize: 11, color: pal().accent }}>
+                        {importMessage()}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
             </SettingRow>
           ) : null}
 
@@ -4986,6 +5778,92 @@ function SettingsPanel(props: {
                 <Text style={{ fontSize: 12, color: pal().accent }}>
                   Clear history
                 </Text>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows(
+            "site data",
+            "cookies",
+            "storage",
+            "cache",
+            "indexeddb",
+            "website data",
+          ) ? (
+            <SettingRow
+              label="Cookies and site data"
+              hint="What each site keeps on this device — cookies, storage, caches, IndexedDB — and forgetting it; clearing a site's data asks for a reload. Private tabs' data stays in memory and is wiped when they close."
+            >
+              <View style={{ gap: 4 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: pal().muted }}>
+                    {siteDataSites() === null
+                      ? "Reading the website data store…"
+                      : `${siteDataSites()!.length} ${
+                          siteDataSites()!.length === 1 ? "site" : "sites"
+                        } with data`}
+                  </Text>
+                  <View
+                    role="button"
+                    accessibilityLabel="Refresh site data"
+                    onPress={refreshSiteData}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>
+                      Refresh
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    accessibilityLabel="Clear all site data"
+                    onPress={clearAllSiteData}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      Clear all
+                    </Text>
+                  </View>
+                </View>
+                {siteDataSites() !== null ? (
+                  <Each of={siteDataSites()!} key={(site) => site.host}>
+                    {(site) => (
+                      <SiteDataRowView
+                        host={site().host}
+                        cookies={site().cookies}
+                        classes={site().classes}
+                        storage={
+                          siteStorage() !== null &&
+                          siteStorage()!.host === site().host
+                            ? { bytes: siteStorage()!.bytes }
+                            : null
+                        }
+                        onClear={clearSiteData}
+                      />
+                    )}
+                  </Each>
+                ) : null}
+                {siteDataMessage() ? (
+                  <Text style={{ fontSize: 11, color: pal().accent }}>
+                    {siteDataMessage()}
+                  </Text>
+                ) : null}
               </View>
             </SettingRow>
           ) : null}
@@ -6258,6 +7136,65 @@ function App() {
     for (const tab of tabs()) applySiteBlocking(tab.id, tab.url);
   };
 
+  // Forgetting a site (Settings → Cookies and site data) also drops the
+  // frame's own records for it — its zoom, its ad-block exception and its
+  // external-app choice — as Electron's Forget does, and puts its open
+  // pages back on their defaults.
+  const forgetSiteRecords = (host: string) => {
+    const matches = (url: string): boolean => {
+      const origin = originOf(url);
+      if (!origin) return false;
+      try {
+        return new URL(origin).hostname.toLowerCase() === host;
+      } catch {
+        return false;
+      }
+    };
+    const drop = <T,>(record: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(
+        Object.entries(record).filter(([origin]) => {
+          try {
+            return new URL(origin).hostname.toLowerCase() !== host;
+          } catch {
+            return true;
+          }
+        }),
+      );
+    zoomByOrigin.update((current) => {
+      const next = drop(current);
+      persist("surffish.zoom", next);
+      return next;
+    });
+    adExceptions.update((current) => {
+      const next = drop(current);
+      persist("surffish.adexceptions", next);
+      return next;
+    });
+    externalApps.update((current) => {
+      const next = drop(current);
+      persist("surffish.externalapps", next);
+      return next;
+    });
+    for (const tab of tabs()) {
+      if (!matches(tab.url)) continue;
+      applyZoom(tab.url);
+      applySiteBlocking(tab.id, tab.url);
+    }
+  };
+
+  // The site-data row's storage figure: ask the page behind Settings for
+  // its own navigator.storage.estimate, as Electron does for the page it
+  // opened Settings from.
+  effect(() => {
+    if (!settingsOpen()) return;
+    const tab = activeTab();
+    if (!tab || tab.page !== "web" || !/^https?:/.test(tab.url)) return;
+    queueMicrotask(() => {
+      siteStorage.set(null);
+      tabRefs.get(tab.id)?.command("storageEstimate");
+    });
+  });
+
   const bookmarked = (): boolean => {
     const url = activeTab()?.url;
     // Bookmarks store the clean link: no tracking parameters.
@@ -6751,6 +7688,15 @@ function App() {
       label: "Diagnostics",
       keywords: "diagnostics health status task manager tabs info",
       run: openDiagnostics,
+    },
+    {
+      label: "Import from a browser",
+      keywords: "import chrome firefox safari migration bookmarks history",
+      run: () => {
+        settingsOpen.set(true);
+        importOpen.set(true);
+        settingsJump.set({ section: "general", at: ++settingsJumpSeq });
+      },
     },
     {
       label: "Settings",
@@ -8533,6 +9479,19 @@ function App() {
                         onLibraryExported={(event) =>
                           exportedLibrary.set(event.path)
                         }
+                        onStorageEstimate={(event) => {
+                          // The site-data row's storage figure belongs to
+                          // the page that answered, not to whatever loads
+                          // after it.
+                          try {
+                            siteStorage.set({
+                              host: new URL(tab().url).hostname,
+                              bytes: event.usage,
+                            });
+                          } catch {
+                            // An address nothing can be said about: no figure.
+                          }
+                        }}
                         onPageDigest={(event) =>
                           recordDigest(tab().url, event.digest)
                         }
@@ -8891,6 +9850,7 @@ function App() {
                 makeDefaultBrowser={makeDefaultBrowser}
                 exportLibrary={exportLibrary}
                 importLibrary={importLibrary}
+                forgetSite={forgetSiteRecords}
                 tabs={tabs}
                 activeTabId={activeId}
               />

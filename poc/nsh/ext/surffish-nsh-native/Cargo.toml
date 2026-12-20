@@ -12,6 +12,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 security-framework = "3.7"
 security-framework-sys = "2.17"
+# Safari's Bookmarks.plist is a binary plist; the parser ships in the
+# offline cache (its deps: base64, indexmap, quick-xml, time).
+plist = "1.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.1", default-features = false }
@@ -45,6 +48,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKWebExtensionWindow",
   "WKContentRuleList",
   "WKContentRuleListStore",
+  "WKContentWorld",
   "WKUserContentController",
   "WKUserScript",
   "WKNavigationDelegate",
@@ -60,5 +64,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKBackForwardList",
   "WKBackForwardListItem",
   "WKWebsiteDataStore",
+  "WKWebsiteDataRecord",
+  "WKHTTPCookieStore",
 ] }
 objc2-security = "0.3.2"

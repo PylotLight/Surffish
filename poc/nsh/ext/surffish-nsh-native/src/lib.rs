@@ -10,6 +10,10 @@
 //!   from a directory.
 //! - `Keychain`: the app's keychain entries (Bramble's quick-unlock PIN)
 //!   and the Touch ID / passcode answer.
+//! - `SiteData`: the persistent website data store's per-site records and
+//!   their clearing (Settings → Privacy).
+//! - `BrowserImport`: other browsers' profiles, bookmarks and history
+//!   (Settings → General → Import).
 //! - `SshProxy`: manages OpenSSH and routes the tabs through its SOCKS listener.
 //!
 //! The Apple side is macOS-only (`objc2-web-kit`); other targets get the
@@ -18,6 +22,8 @@
 use nsh_core::prelude::*;
 
 mod keychain;
+mod site_data;
+mod browser_import;
 mod ssh_proxy;
 
 /// What the nshm exports to TSX, imported from `surffish-nsh-native`.
@@ -25,6 +31,8 @@ mod ssh_proxy;
 fn native(registry: &mut Registry) {
     registry.module::<WebExtensions>();
     registry.module::<keychain::Keychain>();
+    registry.module::<site_data::SiteData>();
+    registry.module::<browser_import::BrowserImport>();
     registry.module::<ssh_proxy::SshProxy>();
 }
 
