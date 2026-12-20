@@ -9767,7 +9767,11 @@ function App() {
                 display: railVisible() ? "none" : "flex",
               }}
             >
-              <Scroll style={{ flex: 1 }}>
+              {/* The empty rail space must drag the window: the runtime's
+                  drag walk stops at a touch-handling view (this scroll)
+                  before consulting ancestors, so the flag rides here —
+                  the tab rows inside keep their presses. */}
+              <Scroll style={{ flex: 1 }} desktop={{ windowDrag: true }}>
                 <View style={{ gap: 4 }}>
                   {pinnedSites().length > 0 ? (
                     <View style={{ gap: 4 }}>
@@ -11185,6 +11189,7 @@ function App() {
               }}
             >
               <View
+                desktop={{ windowDrag: true }}
                 style={{
                   height: 32,
                   flexDirection: "row",
