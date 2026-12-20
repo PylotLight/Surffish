@@ -170,6 +170,16 @@ request fails with or without the blocker. The login form does not submit.
 
 ## Known gaps (the PoC's edges)
 
+- The PoC is ~12.7k lines against the Electron product's ~180k lines of
+  TS/TSX: it is a working shell with core browsing, not parity.
+  Whole Electron areas are absent — spellcheck, https-only mode, search
+  keywords, per-site data inspection/clearing, toolbar customization,
+  network rules/mocks/HAR, diagnostics, scrolling screenshots, tab-crash
+  and wake-snapshot recovery, preconnect/prerender, external-protocol
+  routing, a proxy kill switch, Chrome/Firefox/Safari import, and the
+  full Bramble vault/host bridge. FEATURES.md Tier 4 lists each with
+  its Electron source module; the headline counts there (58 done /
+  9 partial / 23 missing / 4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).

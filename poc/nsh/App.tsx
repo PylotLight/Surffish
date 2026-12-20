@@ -5,6 +5,7 @@
 import {
   cleanup,
   effect,
+  Image,
   keymap,
   mount,
   nativeComponent,
@@ -71,6 +72,9 @@ interface Tab extends Navigation {
   spaceId: number;
   /** Popped out to a mini window: hidden from the strip until it returns. */
   mini: boolean;
+  /** The page's declared icon URL (the native side reads it on finish);
+   *  absent until a page with an icon loads. */
+  favicon?: string;
 }
 
 // The tab-group palette: a colour per group, named for the context menu.
@@ -108,6 +112,7 @@ const TabWeb = nativeComponent<
     permission: { id: number; host: string; kind: string };
     history: { back: NavItem[]; forward: NavItem[] };
     certificate: { url: string; valid: boolean; chain: string[] };
+    favicon: { url: string };
     speech: { speaking: boolean };
     screenshot: { saved: boolean; path: string };
   }
@@ -128,6 +133,7 @@ const TabWeb = nativeComponent<
     "permission",
     "history",
     "certificate",
+    "favicon",
     "speech",
     "screenshot",
   ],
@@ -1270,6 +1276,33 @@ function orderedTabsOf(list: Tab[]): Tab[] {
     .map((entry) => entry.tab);
 }
 
+/** Host -> favicon URL from every open tab that has reported one; the
+ *  New Tab tiles and history rows draw their real site icons from it. */
+function faviconMapOf(tabs: Tab[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const tab of tabs) {
+    if (!tab.favicon) continue;
+    try {
+      const hostname = new URL(tab.url).hostname.replace(/^www\./, "");
+      if (hostname && !map[hostname]) map[hostname] = tab.favicon;
+    } catch {
+      // A tab URL that does not parse (the built-in page) has no favicon.
+    }
+  }
+  return map;
+}
+
+/** A tab with no declared icon shows its host's initial ("◎" for the
+ *  built-in new-tab page, which has no host). */
+function hostInitial(url: string): string {
+  const host = url
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+    .replace(/^www\./i, "")
+    .split(/[/:?#]/)[0];
+  const letter = host.match(/[a-z0-9]/i)?.[0];
+  return letter ? letter.toUpperCase() : "\u25ce";
+}
+
 function TabStrip(props: {
   tabsOf: () => Tab[];
   activeIdOf: () => number;
@@ -1286,7 +1319,16 @@ function TabStrip(props: {
   // order is kept. Called inside the JSX so each read becomes a binding.
   const ordered = (): Tab[] => orderedTabsOf(props.tabsOf());
   return (
-    <Scroll horizontal={horizontal()} style={{ flex: 1, minWidth: 0 }}>
+    // The horizontal strip's empty space is a window-drag region, as a
+    // title bar's would be; the tab rows themselves keep their presses
+    // (the runtime's drag walk stops at a pressable view before
+    // consulting ancestors, and at the scroll's own touch handling
+    // before the strip wrapper — so the flag goes on the scroll itself).
+    <Scroll
+      horizontal={horizontal()}
+      desktop={{ windowDrag: horizontal() }}
+      style={{ flex: 1, minWidth: 0 }}
+    >
       <View
         role="tablist"
         style={{ flexDirection: horizontal() ? "row" : "column", gap: 4 }}
@@ -1397,20 +1439,32 @@ function TabRow(props: {
             }}
           />
         ) : null}
-        <Text
-          style={{
-            fontSize: 12,
-            color: props.selected ? pal().accent : pal().muted,
-          }}
-        >
-          {props.tab.loading
-            ? "◌"
-            : props.tab.audio
-              ? "♪"
-              : props.tab.private
-                ? "○"
-                : "◎"}
-        </Text>
+        {props.tab.loading || props.tab.audio || props.tab.private ? (
+          <Text
+            style={{
+              fontSize: 12,
+              color: props.selected ? pal().accent : pal().muted,
+            }}
+          >
+            {props.tab.loading ? "◌" : props.tab.audio ? "♪" : "○"}
+          </Text>
+        ) : props.tab.favicon ? (
+          <Image
+            src={props.tab.favicon}
+            fadeDuration={120}
+            style={{ width: 16, height: 16 }}
+          />
+        ) : (
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: "700",
+              color: props.selected ? pal().accent : pal().muted,
+            }}
+          >
+            {hostInitial(props.tab.url)}
+          </Text>
+        )}
         {props.tab.pinned ? null : (
           <Text
             style={{
@@ -1510,9 +1564,62 @@ function zoneTime(date: Date, timeZone: string): string {
 
 /// The built-in New Tab page: a clock, a search box and quick links
 /// (pinned bookmarks first, then recent history). Rendered by NSH, not WebKit.
+/** One row of the shelf's segment grid: equal chips, the active one
+ *  selected. Split into rows by the caller so the eight segments form
+ *  an even 4×2 grid at any shelf width. */
+function ShelfSegmentRow(props: {
+  segments: ShelfPanel[];
+  active: ShelfPanel;
+  onSelect: (segment: ShelfPanel) => void;
+}) {
+  return (
+    <View style={{ flexDirection: "row", gap: 4 }}>
+      <Each of={props.segments} key={(segment) => segment}>
+        {(segment) => (
+          <View
+            role="button"
+            accessibilityLabel={`Segment ${segment()}`}
+            onPress={() => props.onSelect(segment())}
+            hoverStyle={{ backgroundColor: pal().rowHover }}
+            focusVisibleStyle={{ backgroundColor: pal().rowHover }}
+            style={{
+              flex: 1,
+              height: 28,
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 2,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor:
+                props.active === segment() ? pal().hairline : "transparent",
+              backgroundColor:
+                props.active === segment() ? pal().rowSelected : "transparent",
+              transitionProperty: "colors",
+              transitionDuration: 120,
+            }}
+          >
+            <Text
+              style={{
+                numberOfLines: 1,
+                fontSize: 11,
+                color: props.active === segment() ? pal().accent : pal().muted,
+              }}
+            >
+              {segment()}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
 function NewTabView(props: {
   bookmarks: Bookmark[];
   recent: HistoryEntry[];
+  /** Host -> favicon URL, gathered from open tabs; tiles fall back to a
+   *  monogram when their host has none yet. */
+  favicons?: Record<string, string>;
   onOpen: (url: string) => void;
   onSearch: (text: string) => void;
 }) {
@@ -1810,17 +1917,25 @@ function NewTabView(props: {
                     backgroundColor: pal().rowSelected,
                   }}
                 >
-                  <Text
-                    style={{
-                      fontSize: 14,
-                      fontWeight: "bold",
-                      color: pal().accent,
-                    }}
-                  >
-                    {(link().title || host(link().url) || "?")
-                      .slice(0, 1)
-                      .toUpperCase()}
-                  </Text>
+                  {props.favicons?.[host(link().url)] ? (
+                    <Image
+                      src={props.favicons[host(link().url)]}
+                      fadeDuration={120}
+                      style={{ width: 20, height: 20 }}
+                    />
+                  ) : (
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: "bold",
+                        color: pal().accent,
+                      }}
+                    >
+                      {(link().title || host(link().url) || "?")
+                        .slice(0, 1)
+                        .toUpperCase()}
+                    </Text>
+                  )}
                 </View>
                 <Text
                   style={{
@@ -3456,6 +3571,7 @@ function App() {
             <NewTabView
               bookmarks={bookmarks()}
               recent={history()}
+              favicons={faviconMapOf(tabs())}
               onOpen={(url) => openInTab(id, url)}
               onSearch={(text) => {
                 const url = addressTarget(text);
@@ -3478,6 +3594,9 @@ function App() {
               active={true}
               style={{ flex: 1, width: "100%", height: "100%" }}
               onNavigation={(navigation) => updateTab(id, navigation)}
+              onFavicon={(event) =>
+                updateTab(id, { favicon: event.url || undefined })
+              }
               onOpenTab={(event) => addTab(event.url, false, event.request)}
               onDownload={(item) => recordDownload(item)}
               onDownloadProgress={(event) =>
@@ -4735,6 +4854,7 @@ function App() {
     >
       {/* One continuous top band: nav + omnibox + the right-side actions. */}
       <View
+        testID="toolbar"
         desktop={{ windowDrag: true }}
         style={{
           height: 52,
@@ -4823,6 +4943,7 @@ function App() {
           />
         ) : null}
         <View
+          testID="address-wrap"
           style={{
             flex: 1,
             minWidth: 0,
@@ -5660,6 +5781,9 @@ function App() {
             testID="vertical-tabs"
             onMouseEnter={enterRail}
             onMouseLeave={leaveRail}
+            // The rail's empty background drags the window; its icon
+            // rows keep their presses.
+            desktop={{ windowDrag: true }}
             style={{ flexDirection: "row", gap: 8, paddingRight: 8 }}
           >
             {/* The rail: an always-visible icon column — pinned tabs
@@ -5869,6 +5993,7 @@ function App() {
                       <NewTabView
                         bookmarks={bookmarks()}
                         recent={history()}
+                        favicons={faviconMapOf(tabs())}
                         onOpen={(url) => openInTab(tab().id, url)}
                         onSearch={(text) => {
                           const url = addressTarget(text);
@@ -5974,6 +6099,11 @@ function App() {
                             path: event.path,
                           });
                         }}
+                        onFavicon={(event) =>
+                          updateTab(tab().id, {
+                            favicon: event.url || undefined,
+                          })
+                        }
                         onNavigation={(navigation) => {
                           const previous = tab().url;
                           updateTab(tab().id, navigation);
@@ -6206,55 +6336,45 @@ function App() {
                 ...glassSurface(10),
               }}
             >
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  flexWrap: "wrap",
-                }}
-              >
-                <Each of={SHELF_SEGMENTS} key={(segment) => segment}>
-                  {(segment) => (
-                    <View
-                      role="button"
-                      accessibilityLabel={`Segment ${segment()}`}
-                      onPress={() => shelfPanel.set(segment())}
-                      hoverStyle={{ backgroundColor: pal().rowHover }}
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 6,
-                        backgroundColor:
-                          shelfPanel() === segment()
-                            ? pal().rowSelected
-                            : "transparent",
-                      }}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          color:
-                            shelfPanel() === segment()
-                              ? pal().accent
-                              : pal().muted,
-                        }}
-                      >
-                        {segment()}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-                <View style={{ flex: 1 }} />
-                <FrameButton
-                  compact
-                  glyph="×"
-                  icon="xmark"
-                  label="Close shelf"
-                  onPress={() => {
-                    shelfOpenSig.set(false);
-                    shelfHoverSig.set(false);
+              {/* Header + an even 4×2 segment grid: the eight segments
+                  never wrap raggedly at any shelf width. */}
+              <View style={{ gap: 6 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
                   }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: "700",
+                      color: pal().muted,
+                    }}
+                  >
+                    {shelfPanel().toUpperCase()}
+                  </Text>
+                  <FrameButton
+                    compact
+                    glyph="×"
+                    icon="xmark"
+                    label="Close shelf"
+                    onPress={() => {
+                      shelfOpenSig.set(false);
+                      shelfHoverSig.set(false);
+                    }}
+                  />
+                </View>
+                <ShelfSegmentRow
+                  segments={SHELF_SEGMENTS.slice(0, 4)}
+                  active={shelfPanel()}
+                  onSelect={(segment) => shelfPanel.set(segment)}
+                />
+                <ShelfSegmentRow
+                  segments={SHELF_SEGMENTS.slice(4, 8)}
+                  active={shelfPanel()}
+                  onSelect={(segment) => shelfPanel.set(segment)}
                 />
               </View>
               <Scroll style={{ flex: 1 }}>
@@ -6932,7 +7052,10 @@ function App() {
             disabled={!railOpen()}
             style={{
               position: "absolute",
-              left: 52,
+              // The panel's containing block is the content column, which
+              // itself starts after the 52pt rail — so flush with the
+              // rail is left: 0 here, not 52.
+              left: 0,
               top: 0,
               bottom: 0,
               width: railOpen() ? railPanelWidth() : 0,
@@ -6950,6 +7073,9 @@ function App() {
               onMouseLeave={leaveRail}
               style={{
                 width: railPanelWidth(),
+                // Fill the panel: the tab list takes the slack and the
+                // footer stays pinned to the bottom.
+                flex: 1,
                 gap: 4,
                 paddingRight: 24,
                 // Flush with the window's left edge: a full-bleed glass

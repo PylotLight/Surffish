@@ -5,6 +5,19 @@ this PoC builds it: **settings/UI/frame first** (a glassy, performant
 replacement browser), then the core browsing features, then the extras.
 Status is against this branch (`poc/nsh-app`).
 
+**Honest headline (audited 2026-12-20): this is not parity.** The Electron
+tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
+PoC is ~12.7k lines (App.tsx + the Rust crate). What is ported works and is
+tested (28 headless NSH tests), but the inventory below previously omitted
+whole Electron feature areas — they are now listed in Tier 4. Of the items
+below: 58 ✅, 9 ◐, 23 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
+real; anything a daily driver touches beyond that (spellcheck, https-only,
+site-data control, toolbar customization, network tooling, tab-crash and
+wake-snapshot recovery, preconnect/prerender, external-protocol routing,
+the full Bramble vault/PRF flow) is partial or absent. Read a ✅ as "the
+PoC has this feature", not "this matches the Electron product feature for
+feature" — known shallowness is called out inline on the ◐ rows.
+
 Sources: `src/renderer/src/views/**` + `views/settings/**`, `src/shared/types.ts`,
 the parked Swift PoC's parity checklist (`poc/native-webkit-app`), and the
 v1.5.0 UI reference (collapsed rail / expanded tabs panel).
@@ -98,7 +111,15 @@ A settings surface with section navigation and search (Electron has
 - ✅ **Navigation recovery** page for failed loads
 - ✅ **Find in page** (match count, next/prev, Escape-to-close)
 - ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)
-- ✅ **New Tab page** (built-in: clock, date, quick links, search)
+- ✅ **Tab favicons** — the native side reads the page's declared
+  icon/apple-touch-icon on navigation finish (generation-guarded) and
+  the strip draws it; sites that declare none show a host monogram.
+  The conventional `/favicon.ico` fallback is not fetched (declared
+  links only), and New Tab tiles reuse the same per-host icons
+- ✅ **New Tab page** (built-in: clock, date, quick links from pinned
+  bookmarks then recent history with real favicons, weather, search);
+  no tile editing, pinned-site management or photo backgrounds (see
+  Tier 4)
 - ✅ **Session restore** (tabs + page kind + privacy + active index)
 - ✅ Private browsing (non-persistent WKWebsiteDataStore per tab)
 - ✅ **Audio/mute indicator per tab** (♪ when media plays; polled via
@@ -134,9 +155,10 @@ A settings surface with section navigation and search (Electron has
 - ✅ Reader mode (article extraction via injected JS: the richest
   article/main becomes a centered serif column on paper; toolbar button,
   palette action and View menu entry; resets on navigation)
-- ✅ Read Aloud (speak button + palette/View entries: the reader column's
+- ◐ Read Aloud (speak button + palette/View entries: the reader column's
   or the page's text goes to an AVSpeechSynthesizer via raw FFI; the
-  toolbar button reflects the speaking state; stop supported)
+  toolbar button reflects the speaking state; stop supported. No voice
+  choice, queue, speed control or PDF read-aloud, which Electron has)
 - ✅ Translate — a page translation flow: Google Translate's page URL
   (auto-source, persisted target language) sent through the current tab;
   a Settings → General row picks the language and translates, and the
@@ -174,8 +196,9 @@ A settings surface with section navigation and search (Electron has
   new-window link request opens in a floating sheet over the page
   instead of a new tab: the backdrop or Esc closes it, its button
   promotes the sheet's page to a real tab; Settings → General toggles it.
-  Extension openTab events are wired; website target=_blank popups are
-  being added through WKUIDelegate
+  Extension openTab events are wired, and website target=_blank popups
+  arrive through WKUIDelegate (popup views retained until the frame
+  mounts them as Glance sheets or tabs; not yet live-validated)
 - ✅ Tab archive — archive a tab (⌘⇧E / Tab menu) into a persisted list;
   the overview shows an ARCHIVED section to restore it
 - ✅ Mini windows — a tab pops out (tab right-click, View menu or the
@@ -193,9 +216,10 @@ A settings surface with section navigation and search (Electron has
   unloads idle tabs' pages after 5/15/30/60 minutes (off by default); a
   slept tab shows a placeholder and wakes — reloading — when selected;
   there are no state snapshots
-- ✅ Weather + world clock on New Tab (Open-Meteo current conditions for
-  a persisted preset city with city chips; a London/New York/Tokyo clock
-  row via `Intl`; both degrade gracefully offline)
+- ◐ Weather + world clock on New Tab (Open-Meteo **current conditions
+  only** for a persisted preset city with city chips — no multi-day
+  forecast popover, see Tier 4; a London/New York/Tokyo clock row via
+  `Intl`; both degrade gracefully offline)
 - ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
   the shelf's AI chat; settings persist
 - ◐ Bramble bridge — the quick unlock is in (Settings → Extensions and
@@ -207,11 +231,66 @@ A settings surface with section navigation and search (Electron has
 - ✅ Easter eggs — triple-clicking the toolbar's brand mark trips the
   fish: it swims across the screen with pulsing bubbles and a spark,
   then leaves (a click-burst counter with a gap, as Electron's)
-- ✅ Migration/import/export — the update system is in (the app's
+- ◐ Library import/export — the update system is in (the app's
   `nsh.json` names a GitHub source; Settings → About checks it and
-  offers the install) and the library migrates as one JSON file (Privacy
-  → Library exports bookmarks, folders, notes, the reading list and
-  history to ~/Downloads; importing one replaces the library)
+  offers the install) and the PoC's **own** library moves as one JSON
+  file (Privacy → Library exports bookmarks, folders, notes, the
+  reading list and history to ~/Downloads; importing one replaces the
+  library). Importing an existing browser's bookmarks (Chrome/Firefox/
+  Safari) is not ported — see Tier 4
+
+## Tier 4 — In the Electron product, not in the PoC (audited 2026-12-20)
+
+Each gap below was verified by searching `poc/nsh/App.tsx` — no hits.
+Electron locations are the modules that would need porting.
+
+- ☐ **Spellcheck** — language packs, dictionary management
+  (`src/shared/spellcheck.ts`, `src/main/spellcheck-settings.ts`)
+- ☐ **HTTPS-only mode** — upgrade http→https with per-site exceptions
+  (`src/shared/https-only.ts`, `src/main/https-only-mode.ts`)
+- ☐ **Search keywords** — custom omnibox keywords routing to engines
+  (`src/shared/search-keywords.ts`)
+- ☐ **Site-data inspection & clearing** — per-site cookies/storage/cache
+  beyond clearing history (`src/shared/browsing-data.ts`,
+  `src/main/browsing-data-clear.ts`, Settings → Site Data)
+- ☐ **Toolbar customization** — add/remove/reorder toolbar buttons
+  (`src/shared/toolbar-layout.ts`, Settings → Toolbar)
+- ☐ **Diagnostics view** — app/tab health surface (`src/shared/diagnostics.ts`,
+  `src/main/diagnostics.ts`, `DiagnosticsView.tsx`); the PoC has only
+  ad-block rule counts
+- ☐ **Network rules / overrides / mocks & HAR capture**
+  (`src/main/network-tools.ts`, `src/shared/har.ts`,
+  Settings → Network Rules)
+- ☐ **Scrolling (full-page) screenshots** (`src/shared/screenshot-scrolling.ts`);
+  the PoC takes viewport snapshots only
+- ☐ **Page fullscreen management** (`src/shared/page-fullscreen.ts`)
+- ☐ **Trackpad swipe navigation** (`src/preload/mac-trackpad-swipe.ts`)
+- ☐ **Tab crash detection & recovery** (`src/shared/tab-crash.ts`);
+  a dead WebKit process currently just looks like a hung tab
+- ☐ **Wake snapshots** — slept tabs restore scroll/form state from disk
+  (`src/shared/wake-snapshot.ts`); the PoC reloads from the URL
+- ☐ **Preconnect & omnibox prerender/preload pages**
+  (`src/shared/preconnect.ts`, `src/shared/omnibox-prerender.ts`)
+- ☐ **External-protocol routing** — handing `mailto:`/app links to the OS
+  with per-scheme policy (`src/shared/external-links.ts`,
+  `src/main/external-protocol.ts`)
+- ☐ **Clean-link stripping** of tracking parameters (`src/shared/clean-link.ts`)
+- ☐ **Cloudflare challenge handling** (`src/shared/cloudflare-challenge.ts`)
+- ☐ **Google/WebKit sign-in fixes** (`src/main/google-webkit-sign-in.ts`)
+- ☐ **Proxy kill switch** — block traffic if the SSH proxy drops
+  (`src/main/proxy-kill-switch.ts`); the PoC proxy can fail open
+- ☐ **Per-site routing** (Site Routes settings panel in Electron)
+- ☐ **Screen-share permission flow** (`getDisplayMedia`); camera/mic are
+  granted outright in the PoC
+- ☐ **Browser migration import** — Chrome/Firefox/Safari bookmarks &c.
+  (`src/main/bookmark-import.ts`); the PoC exports/imports only its own
+  library JSON
+- ☐ **Bramble host bridge** — vault/PRF parity and the
+  `app.bramble.desktop` native-messaging ports (quick unlock is in;
+  the vault itself is not — see the Bramble ◐ row)
+- ☐ **Weather forecast** — multi-day forecast popover
+  (`src/shared/weather-forecast.ts`); the PoC New Tab shows current
+  conditions only
 
 ## Explicit non-ports
 

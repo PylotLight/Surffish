@@ -518,11 +518,89 @@ const SPEAK_JS: &str = r##"(function(){
   return JSON.stringify(text);
 })()"##;
 
+/// The page's icon URL: the icon `<link>` the page declares, the largest
+/// declared one first (the pick the Electron product's tab strip makes).
+/// Reading `.href` resolves it against the document; `null` when the page
+/// declares none.
+const FAVICON_JS: &str = r##"(function(){
+  var links = Array.prototype.slice.call(
+    document.querySelectorAll('link[rel~="icon"], link[rel~="apple-touch-icon"]'));
+  links.sort(function(a, b){
+    return (b.getAttribute("sizes") || "").length - (a.getAttribute("sizes") || "").length;
+  });
+  for (var i = 0; i < links.length; i++) {
+    if (links[i].href) return links[i].href;
+  }
+  return null;
+})()"##;
+
+/// What one tab's navigation delegate carries: the frame's event sink,
+/// and the generation counter the tab's in-flight favicon reads guard
+/// against.
+struct TabNavIvars {
+    context: ComponentContext,
+    /// Bumped on every navigation commit: a favicon read scheduled for an
+    /// older generation is discarded when it answers.
+    favicon_generation: Cell<u64>,
+}
+
 impl TabNavDelegate {
     fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(context);
+        let this = Self::alloc(mtm).set_ivars(TabNavIvars {
+            context,
+            favicon_generation: Cell::new(0),
+        });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Reads the finished page's icon URL and reports it to the app as the
+    /// tab's `favicon` event — the empty string when the page declares no
+    /// icon, so a tab navigating from icon to icon clears its favicon.
+    /// The read is async, so an answer whose navigation has been
+    /// superseded — a newer one started, or the page moved on — is
+    /// discarded.
+    fn emit_favicon(&self, web_view: &WKWebView) {
+        let delegate = self.retain();
+        let generation = delegate.ivars().favicon_generation.get();
+        // SAFETY: the web view is alive for the call.
+        let page_url = unsafe {
+            web_view
+                .URL()
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_default()
+        };
+        let context = delegate.ivars().context.clone();
+        let kept_web_view = web_view.retain();
+        let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+            block2::RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+                if delegate.ivars().favicon_generation.get() != generation {
+                    return;
+                }
+                // SAFETY: the web view is alive for the call.
+                let current_url = unsafe {
+                    kept_web_view
+                        .URL()
+                        .and_then(|url| url.absoluteString())
+                        .map(|url| url.to_string())
+                        .unwrap_or_default()
+                };
+                if current_url != page_url {
+                    return;
+                }
+                // A null answer (no icon link) reports the empty string.
+                let url = unsafe { value.as_ref() }
+                    .and_then(|value| value.downcast_ref::<NSString>())
+                    .map(|url| url.to_string())
+                    .unwrap_or_default();
+                context.emit("favicon", json!({ "url": url }));
+            });
+        let script = NSString::from_str(FAVICON_JS);
+        // SAFETY: the web view outlives the call; WebKit keeps the block.
+        unsafe {
+            web_view.evaluateJavaScript_completionHandler(&*script, Some(&*block));
+        }
     }
 }
 
@@ -531,7 +609,7 @@ define_class!(
     /// component owns it.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = ComponentContext]
+    #[ivars = TabNavIvars]
     #[name = "SurffishTabNavigationDelegate"]
     struct TabNavDelegate;
 
@@ -541,9 +619,16 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
             extensions::tab_navigated(web_view);
+            // A new navigation supersedes any favicon read still in
+            // flight for the previous page.
+            let generation = self.ivars().favicon_generation.get();
+            self.ivars().favicon_generation.set(generation + 1);
             self.ivars()
+                .context
                 .emit("navigation", navigation_json(web_view, true, None));
-            self.ivars().emit("history", history_json(web_view));
+            self.ivars()
+                .context
+                .emit("history", history_json(web_view));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -560,7 +645,8 @@ define_class!(
                 counter.set(next + 1);
                 next
             });
-            let delegate = DownloadDelegate::new(mtm, id, self.ivars().clone());
+            let delegate =
+                DownloadDelegate::new(mtm, id, self.ivars().context.clone());
             // SAFETY: the download outlives the call; WebKit keeps the delegate.
             unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
             ACTIVE_DOWNLOADS.with(|active| {
@@ -577,7 +663,7 @@ define_class!(
         ) {
             // SAFETY: the web view is alive for the call.
             unsafe {
-                self.ivars().emit(
+                self.ivars().context.emit(
                     "failed",
                     json!({
                         "url": web_view
@@ -594,7 +680,8 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
             extensions::tab_navigated(web_view);
-            let context = self.ivars().clone();
+            self.emit_favicon(web_view);
+            let context = self.ivars().context.clone();
             let title = unsafe { web_view.title() }.map(|title| title.to_string());
             context.emit(
                 "navigation",
@@ -623,6 +710,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn did_terminate(&self, web_view: &WKWebView) {
             self.ivars()
+                .context
                 .emit("navigation", navigation_json(web_view, false, None));
         }
     }
