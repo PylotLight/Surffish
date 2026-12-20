@@ -14,7 +14,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
@@ -27,21 +29,23 @@ use nsh_platform_macos::{
         sel,
     },
     objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSImage, NSView, NSWorkspace,
-        NSTextField,
+        NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSEvent, NSEventMask,
+        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSView, NSWorkspace, NSTextField,
     },
     objc2_foundation::{
         NSArray, NSData, NSError, NSNumber, NSBundle, NSObjectProtocol, NSProcessInfo,
-        NSProgressReporting, NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
+        NSProgressReporting, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
+        NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
     WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKDownload,
-    WKDownloadDelegate, WKFrameInfo, WKMediaCaptureType, WKMediaPlaybackState, WKNavigation,
-    WKNavigationAction, WKNavigationDelegate, WKPermissionDecision, WKSecurityOrigin,
-    WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKWebExtension,
-    WKWebExtensionContext, WKWebExtensionContextPermissionStatus, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKDownloadDelegate, WKFrameInfo, WKFullscreenState, WKMediaCaptureType, WKMediaPlaybackState,
+    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKPermissionDecision, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate,
+    WKUserContentController, WKWebExtension, WKWebExtensionContext,
+    WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWindowFeatures,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -671,6 +675,43 @@ define_class!(
     unsafe impl NSObjectProtocol for TabNavDelegate {}
 
     unsafe impl WKNavigationDelegate for TabNavDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        unsafe fn decide_policy(
+            &self,
+            _web_view: &WKWebView,
+            navigation_action: &WKNavigationAction,
+            decision_handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            // The page schemes load in the tab (WebKit also loads data:,
+            // blob: and javascript: itself). Every other scheme is an
+            // external-app candidate — mailto:, tel:, magnet:, a chat or
+            // meeting deep link: report it to the frame, which applies the
+            // per-scheme policy (src/shared/navigation.ts's external
+            // routing) and hands the OS what is allowed; the tab stays
+            // where it is either way.
+            let url = unsafe { navigation_action.request().URL() };
+            let scheme = url
+                .as_ref()
+                .and_then(|url| url.scheme())
+                .map(|scheme| scheme.to_string().to_lowercase())
+                .unwrap_or_default();
+            if matches!(
+                scheme.as_str(),
+                "http" | "https" | "file" | "about" | "data" | "blob" | "javascript"
+            ) {
+                decision_handler.call((WKNavigationActionPolicy::Allow,));
+                return;
+            }
+            let target = url
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_default();
+            self.ivars()
+                .context
+                .emit("externalLink", json!({ "url": target, "scheme": scheme }));
+            decision_handler.call((WKNavigationActionPolicy::Cancel,));
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, _navigation: &WKNavigation) {
             extensions::tab_navigated(web_view);
@@ -778,6 +819,383 @@ define_class!(
     }
 );
 
+/// What one tab's fullscreen observer carries: the frame's event sink.
+struct TabFSIvars {
+    context: ComponentContext,
+}
+
+define_class!(
+    /// Hears one tab's HTML5 fullscreen flips: the web view's own
+    /// `fullscreenState` property is the documented observation point (the
+    /// SDK carries no `WKFullScreenDelegate`), and WebKit flips it when the
+    /// page's video goes fullscreen — WebKit then replaces the web view
+    /// with a placeholder and moves it into a fullscreen window. The frame
+    /// tracks the state and clears its overlays out of an expanded page's
+    /// way — Electron's page-fullscreen chrome half
+    /// (src/shared/page-fullscreen.ts).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TabFSIvars]
+    #[name = "SurffishTabFullScreenObserver"]
+    struct TabFSObserver;
+
+    unsafe impl NSObjectProtocol for TabFSObserver {}
+
+    impl TabFSObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        unsafe fn observe(
+            &self,
+            _key_path: Option<&NSString>,
+            object: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            // The observed object's own state answers: entering or in
+            // fullscreen reads as fullscreen, exiting or out as not; the
+            // intermediate flips dedupe in the frame.
+            let Some(web_view) =
+                object.and_then(|object| object.downcast_ref::<WKWebView>())
+            else {
+                return;
+            };
+            let state = unsafe { web_view.fullscreenState() };
+            let entering = state == WKFullscreenState::EnteringFullscreen
+                || state == WKFullscreenState::InFullscreen;
+            self.ivars()
+                .context
+                .emit("fullscreen", json!({ "entering": entering }));
+        }
+    }
+);
+
+impl TabFSObserver {
+    fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(TabFSIvars { context });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+// ---- trackpad swipes (src/preload/mac-trackpad-swipe.ts) -------------------
+
+/// A two-finger horizontal swipe over a page navigates its history, as
+/// Electron's native module does (src/native/macos/mac-trackpad-swipe.mm):
+/// a scroll-event monitor accumulates the gesture, a pre-filter and an
+/// intent check (src/shared/swipe-intent.ts's defaults) decide whether it
+/// is a history swipe, and AppKit's swipe tracking then reports the
+/// progress until the gesture ends. The frame shows the edge hint while
+/// the gesture runs and navigates on a committed swipe.
+///
+/// The gesture's state, shared by the tab's scroll monitor and its
+/// tracking handler.
+#[derive(Default)]
+struct SwipeGesture {
+    /// The running horizontal/vertical deltas since the fingers went down
+    /// and the moment they went down (the event's timestamp), while the
+    /// intent check decides; `pending_refused` marks a gesture the check
+    /// has already refused (a scroll — it stays the page's until the
+    /// fingers lift).
+    pending_dx: f64,
+    pending_dy: f64,
+    pending_began_at: f64,
+    pending_refused: bool,
+    /// The tracked gesture: its direction (back when the deltas run
+    /// positive, as the natural-scrolling trackpad reports them), the peak
+    /// progress, when tracking started (the lost-gesture timeout) and
+    /// whether its end was already reported.
+    tracking: bool,
+    direction_back: bool,
+    peak: f64,
+    started_at: Option<Instant>,
+    release_reported: bool,
+    /// Bumped when a tracking is dropped or finished: a stale tracking
+    /// handler stops reporting.
+    generation: u64,
+}
+
+/// The native pre-filter's thresholds (the .mm's constants): the
+/// sideways travel a gesture must cover before the intent check runs.
+const SWIPE_MIN_HORIZONTAL_POINTS: f64 = 3.0;
+const SWIPE_HORIZONTAL_RATIO: f64 = 1.35;
+const SWIPE_MAX_VERTICAL_POINTS: f64 = 18.0;
+/// A committed swipe AppKit reports as complete counts when it reached at
+/// least this progress; a lost gesture times out after this.
+const SWIPE_COMPLETION_FALLBACK: f64 = 0.995;
+const SWIPE_LOST_GESTURE: Duration = Duration::from_secs(12);
+
+/// The intent check's thresholds — src/shared/swipe-intent.ts's
+/// `DEFAULT_SWIPE_INTENT`, tuned to keep deliberate swipes easy: a real
+/// two-finger swipe covers 10pt in roughly 30–80ms; reading drift and
+/// scroll wobble are well under it.
+const SWIPE_INTENT_MIN_DISTANCE: f64 = 10.0;
+const SWIPE_INTENT_MIN_RATIO: f64 = 2.0;
+const SWIPE_INTENT_MIN_VELOCITY: f64 = 0.08;
+const SWIPE_INTENT_MAX_VERTICAL: f64 = 14.0;
+const SWIPE_INTENT_MAX_MS: f64 = 450.0;
+
+#[derive(PartialEq, Eq)]
+enum SwipeIntent {
+    /// Not enough intent yet: keep watching the gesture.
+    Wait,
+    /// A deliberate swipe: start tracking it.
+    Accept,
+    /// A scroll or a drift: leave it to the page.
+    Refuse,
+}
+
+fn classify_swipe_intent(dx: f64, dy: f64, elapsed_ms: f64) -> SwipeIntent {
+    let horizontal = dx.abs();
+    let vertical = dy.abs();
+    let elapsed = elapsed_ms.max(0.0);
+    if vertical > SWIPE_INTENT_MAX_VERTICAL {
+        return SwipeIntent::Refuse;
+    }
+    if horizontal >= SWIPE_INTENT_MIN_DISTANCE
+        && horizontal >= vertical * SWIPE_INTENT_MIN_RATIO
+    {
+        // The first event of a gesture can arrive with ~0ms elapsed;
+        // count it as one frame.
+        let velocity = horizontal / elapsed.max(16.0);
+        if velocity >= SWIPE_INTENT_MIN_VELOCITY {
+            return SwipeIntent::Accept;
+        }
+    }
+    if elapsed > SWIPE_INTENT_MAX_MS {
+        SwipeIntent::Refuse
+    } else {
+        SwipeIntent::Wait
+    }
+}
+
+/// One scroll event of one tab's gesture, answered with whether the tab
+/// swallowed it (a tracked swipe consumes the events AppKit would
+/// otherwise scroll the page with).
+fn handle_swipe_event(
+    event: &NSEvent,
+    gesture: &Rc<RefCell<SwipeGesture>>,
+    context: &ComponentContext,
+    web_view: &WKWebView,
+) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // The gesture belongs to the tab whose page is under the fingers:
+    // another tab's page (or the toolbar) keeps the events.
+    let Some(window) = event.window(mtm) else {
+        return false;
+    };
+    let Some(view_window) = web_view.window() else {
+        return false;
+    };
+    if window.windowNumber() != view_window.windowNumber() {
+        return false;
+    }
+    let point = web_view.convertPoint_fromView(event.locationInWindow(), None);
+    let bounds = web_view.bounds();
+    if point.x < bounds.origin.x
+        || point.x > bounds.origin.x + bounds.size.width
+        || point.y < bounds.origin.y
+        || point.y > bounds.origin.y + bounds.size.height
+    {
+        return false;
+    }
+
+    let phase = event.phase();
+    let began = phase.contains(NSEventPhase::Began);
+    let mut state = gesture.borrow_mut();
+
+    if state.tracking {
+        let timed_out = state
+            .started_at
+            .is_some_and(|started| started.elapsed() > SWIPE_LOST_GESTURE);
+        if !began && !timed_out {
+            // Once AppKit owns the swipe, don't second-guess it: the
+            // tracking handler advances it.
+            return true;
+        }
+        // A new gesture (or a stale tracking): the old one ends
+        // uncommitted.
+        if !state.release_reported {
+            state.release_reported = true;
+            emit_swipe_end(context, state.direction_back, false, state.peak);
+        }
+        state.tracking = false;
+        state.peak = 0.0;
+        state.release_reported = false;
+        state.pending_dx = 0.0;
+        state.pending_dy = 0.0;
+        state.pending_refused = false;
+        if timed_out && !began {
+            state.pending_refused = true;
+            return false;
+        }
+    }
+
+    if began {
+        state.pending_dx = 0.0;
+        state.pending_dy = 0.0;
+        state.pending_refused = false;
+        state.pending_began_at = event.timestamp();
+        return false;
+    }
+
+    if state.pending_refused
+        || !phase.contains(NSEventPhase::Changed)
+        || event.momentumPhase() != NSEventPhase::None
+        || !event.hasPreciseScrollingDeltas()
+    {
+        return false;
+    }
+
+    state.pending_dx += event.scrollingDeltaX();
+    state.pending_dy += event.scrollingDeltaY();
+
+    if state.pending_dy.abs() > SWIPE_MAX_VERTICAL_POINTS {
+        state.pending_refused = true;
+        return false;
+    }
+
+    let horizontal = state.pending_dx.abs();
+    let vertical = state.pending_dy.abs();
+    if horizontal < SWIPE_MIN_HORIZONTAL_POINTS
+        || horizontal <= vertical * SWIPE_HORIZONTAL_RATIO
+    {
+        return false;
+    }
+
+    let elapsed_ms = if state.pending_began_at > 0.0 {
+        ((event.timestamp() - state.pending_began_at) * 1000.0).max(0.0)
+    } else {
+        0.0
+    };
+    match classify_swipe_intent(state.pending_dx, state.pending_dy, elapsed_ms) {
+        SwipeIntent::Wait => return false,
+        SwipeIntent::Refuse => {
+            state.pending_refused = true;
+            return false;
+        }
+        SwipeIntent::Accept => {}
+    }
+
+    // Natural scrolling: the deltas run positive going back. A tab with no
+    // history in that direction keeps the gesture (Electron refuses the
+    // same way before tracking).
+    let back = state.pending_dx > 0.0;
+    let can_navigate = unsafe {
+        if back {
+            web_view.canGoBack()
+        } else {
+            web_view.canGoForward()
+        }
+    };
+    if !can_navigate {
+        state.pending_refused = true;
+        return false;
+    }
+
+    state.tracking = true;
+    state.direction_back = back;
+    state.peak = 0.0;
+    state.release_reported = false;
+    state.started_at = Some(Instant::now());
+    state.generation += 1;
+    let generation = state.generation;
+    let direction = if back { "back" } else { "forward" };
+    drop(state);
+
+    context.emit(
+        "swipe",
+        json!({ "direction": direction, "phase": "begin" }),
+    );
+
+    // AppKit takes the gesture over: the handler reports the running
+    // progress until the fingers lift (ended/cancelled) or the gesture
+    // completes.
+    let tracked_gesture = gesture.clone();
+    let tracked_context = context.clone();
+    let handler: block2::RcBlock<dyn Fn(f64, NSEventPhase, Bool, std::ptr::NonNull<Bool>)> =
+        block2::RcBlock::new(
+            move |amount: f64,
+                  phase: NSEventPhase,
+                  complete: Bool,
+                  stop: std::ptr::NonNull<Bool>| {
+                let mut tracked = tracked_gesture.borrow_mut();
+                if !tracked.tracking || tracked.generation != generation {
+                    // SAFETY: the stop flag outlives the call.
+                    unsafe { *stop.as_ptr() = Bool::from(true) };
+                    return;
+                }
+                let progress = amount.abs().clamp(0.0, 1.0);
+                if progress > tracked.peak {
+                    tracked.peak = progress;
+                }
+                if !tracked.release_reported {
+                    tracked_context.emit(
+                        "swipe",
+                        json!({
+                            "direction": if tracked.direction_back { "back" } else { "forward" },
+                            "phase": "progress",
+                            "progress": progress,
+                        }),
+                    );
+                }
+                let ended = phase.contains(NSEventPhase::Ended);
+                let cancelled = phase.contains(NSEventPhase::Cancelled);
+                if (ended || cancelled) && !tracked.release_reported {
+                    tracked.release_reported = true;
+                    emit_swipe_end(
+                        &tracked_context,
+                        tracked.direction_back,
+                        ended,
+                        tracked.peak,
+                    );
+                }
+                if !complete.as_bool() {
+                    return;
+                }
+                if !tracked.release_reported {
+                    tracked.release_reported = true;
+                    emit_swipe_end(
+                        &tracked_context,
+                        tracked.direction_back,
+                        progress >= SWIPE_COMPLETION_FALLBACK,
+                        tracked.peak,
+                    );
+                }
+                tracked.tracking = false;
+                tracked.release_reported = false;
+                tracked.peak = 0.0;
+                tracked.pending_dx = 0.0;
+                tracked.pending_dy = 0.0;
+                tracked.pending_refused = false;
+            },
+        );
+    // SAFETY: the event outlives the call; AppKit keeps the handler until
+    // the gesture ends.
+    event.trackSwipeEventWithOptions_dampenAmountThresholdMin_max_usingHandler(
+        NSEventSwipeTrackingOptions::LockDirection,
+        -1.0,
+        1.0,
+        &handler,
+    );
+    true
+}
+
+/// Reports a gesture's end: `committed` when AppKit ended it as a swipe
+/// (or completed it far enough), with the peak progress the frame's
+/// minimum-commit check reads.
+fn emit_swipe_end(context: &ComponentContext, back: bool, committed: bool, peak: f64) {
+    context.emit(
+        "swipe",
+        json!({
+            "direction": if back { "back" } else { "forward" },
+            "phase": "end",
+            "committed": committed,
+            "peak": peak,
+        }),
+    );
+}
+
 /// One tab: a `WKWebView` with the shared extension controller and the
 /// ad-block rules. `surffish.tab` in TSX.
 struct Page {
@@ -786,6 +1204,7 @@ struct Page {
     rules_controller: Option<Retained<WKUserContentController>>,
     _delegate: Retained<TabNavDelegate>,
     ui_delegate: Retained<TabUIDelegate>,
+    _fullscreen_observer: Retained<TabFSObserver>,
     /// The tab's read-aloud synthesizer, kept alive across speaks.
     speech: Arc<RefCell<Option<Retained<AnyObject>>>>,
 }
@@ -795,6 +1214,10 @@ pub struct TabWebView {
     context: ComponentContext,
     page: Option<Page>,
     active: bool,
+    /// The tab's scroll monitor (its trackpad swipe) and the gesture's
+    /// state, shared with the monitor's block.
+    swipe_monitor: Option<Retained<AnyObject>>,
+    swipe_gesture: Rc<RefCell<SwipeGesture>>,
 }
 
 impl TabWebView {
@@ -806,6 +1229,8 @@ impl TabWebView {
             context,
             page: None,
             active: false,
+            swipe_monitor: None,
+            swipe_gesture: Rc::new(RefCell::new(SwipeGesture::default())),
         }
     }
 
@@ -871,6 +1296,38 @@ impl TabWebView {
             let ui_delegate = TabUIDelegate::new(mtm, self.context.clone());
             // The web view outlives the call; WebKit keeps the delegate.
             web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate)));
+            // The HTML5 fullscreen state (the page's videos going
+            // fullscreen): the web view's `fullscreenState` property is the
+            // documented observation point, and the frame hears every flip.
+            let fullscreen_observer = TabFSObserver::new(mtm, self.context.clone());
+            web_view.addObserver_forKeyPath_options_context(
+                &fullscreen_observer,
+                &NSString::from_str("fullscreenState"),
+                NSKeyValueObservingOptions::New,
+                std::ptr::null_mut(),
+            );
+            // The trackpad swipe: a scroll monitor over the app's windows
+            // watches this tab's page (src/preload/mac-trackpad-swipe.ts's
+            // gesture half). The gesture's state is shared with the block.
+            let gesture = self.swipe_gesture.clone();
+            let swipe_context = self.context.clone();
+            let tracked_web_view = web_view.retain();
+            let swipe_block: block2::RcBlock<dyn Fn(std::ptr::NonNull<NSEvent>) -> *mut NSEvent> =
+                block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+                    // The monitor's block is called with a valid event
+                    // pointer for the duration of the call; returning it
+                    // passes the event on, null swallows it.
+                    let handled =
+                        handle_swipe_event(event.as_ref(), &gesture, &swipe_context, &tracked_web_view);
+                    if handled {
+                        std::ptr::null_mut()
+                    } else {
+                        event.as_ptr()
+                    }
+                });
+            let monitor =
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &swipe_block);
+            self.swipe_monitor = monitor;
             let extension_tab = extensions::open_tab(&web_view, self.context.clone());
             if self.active {
                 extensions::activate_tab(&extension_tab);
@@ -887,6 +1344,7 @@ impl TabWebView {
                 rules_controller,
                 _delegate: delegate,
                 ui_delegate,
+                _fullscreen_observer: fullscreen_observer,
                 speech: Arc::new(RefCell::new(None)),
             });
         }
@@ -916,6 +1374,10 @@ impl TabWebView {
 
 impl Drop for TabWebView {
     fn drop(&mut self) {
+        if let Some(monitor) = self.swipe_monitor.take() {
+            // SAFETY: the monitor is the object the add returned.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
         if let Some(page) = &self.page {
             extensions::close_tab(&page.extension_tab);
             if let Some(controller) = &page.rules_controller {

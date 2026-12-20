@@ -7,13 +7,13 @@ Status is against this branch (`poc/nsh-app`).
 
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
-PoC is ~12.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (37 headless NSH tests), but the inventory below previously omitted
+PoC is ~13.7k lines (App.tsx + the Rust crate). What is ported works and is
+tested (40 headless NSH tests), but the inventory below previously omitted
 whole Electron feature areas — they are now listed in Tier 4. Of the items
-below: 63 ✅, 11 ◐, 16 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
+below: 64 ✅, 13 ◐, 13 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
 real; anything a daily driver touches beyond that (spellcheck,
 site-data control, toolbar customization, network tooling,
-preconnect/prerender, external-protocol routing,
+preconnect/prerender,
 the full Bramble vault/PRF flow) is partial or absent. Read a ✅ as "the
 PoC has this feature", not "this matches the Electron product feature for
 feature" — known shallowness is called out inline on the ◐ rows.
@@ -131,7 +131,33 @@ A settings surface with section navigation and search (Electron has
   `!gh` opens its home). The defaults mirror the Electron module, and
   Settings → General adds/removes keywords (name, keyword and a `%s` URL
   template, validated). (`src/shared/search-keywords.ts`)
+- ✅ **External-protocol routing** — `mailto:`/`tel:`/`sms:`/`facetime:`
+  links open in the OS without asking (the click is the consent, as in
+  Chrome); other app schemes (magnet:, spotify:, …) ask once per site and
+  the site's answer persists; blocked schemes (ftp, ws, data, …) never
+  open; a typed scheme opens on submit with the tab staying put (typed
+  input is the consent). The native side cancels the non-page navigation
+  and reports the link; the frame applies Electron's per-scheme policy and
+  hands the OS the URL (`openUrl` — NSWorkspace on macOS). Settings →
+  Privacy shows how many sites are allowed and resets the choices.
+  Electron carries the choice as a per-site switch in the site menu; the
+  PoC has no site menu, so the ask bar writes the persisted choice.
+  (`src/shared/navigation.ts`'s external half,
+  `src/main/external-protocol.ts`, `src/shared/external-links.ts`)
 - ✅ Back / forward / reload / stop; loading state
+- ◐ **Trackpad swipe navigation** — a two-finger horizontal swipe over a
+  page navigates its history: the native side's scroll monitor runs
+  Electron's pre-filter and intent check (the same thresholds, natively),
+  refuses a direction with no history, then AppKit's swipe tracking
+  reports the running progress; the frame shows an edge hint card (arrow,
+  direction, progress bar) while the gesture runs and navigates on a
+  committed swipe past the minimum progress. The hint card — not a page
+  slide — is the presentation (Electron's "swipe slides page" setting is
+  absent), and a swipe does not yield to a page that can still scroll in
+  that direction (Electron's scroll-edge report is absent); Space
+  switching and the tab overview's selection stepping are not ported.
+  (`src/preload/mac-trackpad-swipe.ts`, `src/shared/swipe-intent.ts`,
+  `src/native/macos/mac-trackpad-swipe.mm`)
 - ✅ Load **progress bar** — a determinate accent fill driven by WebKit's
   estimatedProgress, refreshed on navigation events and the media poll
 - ✅ Navigation **history menus** on back/forward (right-click a nav
@@ -151,6 +177,18 @@ A settings surface with section navigation and search (Electron has
   until the memory saver unloads it rather than hibernating at once)
 - ✅ **Find in page** (match count, next/prev, Escape-to-close)
 - ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)
+- ◐ **Page fullscreen management** — the native side observes the web
+  view's `fullscreenState` (the documented hook — the SDK carries no
+  `WKFullScreenDelegate`) and reports the flips to the frame; while the
+  active page is fullscreen the rail and the shelf step aside — an
+  expanded video would overlap them and steal their clicks — and return
+  with it. The toolbar stays, as Electron's does for an in-page expanded
+  video. Electron additionally polls for DOM "theater" expansions (a
+  video stretched over the viewport, as X does — no fullscreen event
+  fires); the PoC reads the fullscreen API only, and macOS's native
+  window fullscreen is left to the system (the page area simply follows
+  the window). (`src/shared/page-fullscreen.ts`,
+  `src/main/page-fullscreen.ts`)
 - ✅ **Tab favicons** — the native side reads the page's declared
   icon/apple-touch-icon on navigation finish (generation-guarded) and
   the strip draws it; sites that declare none show a host monogram.
@@ -317,13 +355,8 @@ Electron locations are the modules that would need porting.
   Settings → Network Rules)
 - ☐ **Scrolling (full-page) screenshots** (`src/shared/screenshot-scrolling.ts`);
   the PoC takes viewport snapshots only
-- ☐ **Page fullscreen management** (`src/shared/page-fullscreen.ts`)
-- ☐ **Trackpad swipe navigation** (`src/preload/mac-trackpad-swipe.ts`)
 - ☐ **Preconnect & omnibox prerender/preload pages**
   (`src/shared/preconnect.ts`, `src/shared/omnibox-prerender.ts`)
-- ☐ **External-protocol routing** — handing `mailto:`/app links to the OS
-  with per-scheme policy (`src/shared/external-links.ts`,
-  `src/main/external-protocol.ts`)
 - ☐ **Cloudflare challenge handling** (`src/shared/cloudflare-challenge.ts`)
 - ☐ **Google/WebKit sign-in fixes** (`src/main/google-webkit-sign-in.ts`)
 - ☐ **Proxy kill switch** — block traffic if the SSH proxy drops

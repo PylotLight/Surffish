@@ -27,10 +27,11 @@ against each — the build order and the parity scorecard.
   configuration, plus a compiled `WKContentRuleList` ad block on its user
   content controller. Navigation, downloads, failures, find results,
   media-playback state, permission requests, back/forward lists,
-  certificate chains, speech state, screenshots and `tabs.create` requests
-  flow to the frame as events; load/back/forward/reload/stop/bramble/
-  setBlocking/find/zoom/reader/speak/screenshot/certificate/permission
-  decisions drive it.
+  certificate chains, speech state, screenshots, `tabs.create` requests,
+  external-app link requests, fullscreen flips and trackpad swipes flow to
+  the frame as events; load/back/forward/reload/stop/bramble/setBlocking/
+  find/zoom/reader/speak/screenshot/certificate/permission decisions
+  drive it.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
   directory into the shared controller. The frame reports the permissions
   and host patterns granted at load; AppKit prompts answer optional
@@ -68,6 +69,11 @@ In the app:
   **Shift+Esc** the diagnostics section.
 - Per-tab tooling: reader mode (📖), read aloud (🔈), screenshots (📸),
   a certificate panel, and camera/mic permission prompts.
+- A two-finger horizontal **trackpad swipe** over a page navigates its
+  history (an edge card shows the direction and progress); a page's
+  **fullscreen** video clears the rail and shelf out of its way;
+  `mailto:`/`tel:` links open in the OS, and other app links ask once per
+  site (Settings → Privacy resets the choices).
 - Settings (⚙) has a search box and General / Appearance / Privacy /
   Extensions / Connection / Diagnostics / About sections; Appearance's
   Toolbar row — and right-clicking a toolbar button — shows, hides and
@@ -176,21 +182,23 @@ request fails with or without the blocker. The login form does not submit.
 
 ## Known gaps (the PoC's edges)
 
-- The PoC is ~12.7k lines against the Electron product's ~180k lines of
+- The PoC is ~13.7k lines against the Electron product's ~180k lines of
   TS/TSX: it is a working shell with core browsing, not parity.
   Whole Electron areas are absent — spellcheck, per-site data
   inspection/clearing, network rules/mocks/HAR, scrolling screenshots,
-  preconnect/prerender,
-  external-protocol routing, a proxy kill switch, Chrome/Firefox/Safari
-  import, and the full Bramble vault/host bridge. Toolbar customization
-  and a diagnostics section are in, both shallower than Electron's
-  (reorder via Settings buttons, no drag; no per-process metrics). Tab
-  crash recovery and wake snapshots are in too, both shallower than
-  Electron's (no crash reason codes from WebKit; state snapshots, not
-  the bitmap "last picture" overlay, and a tab-leave trigger rather than
-  a system hook).
+  preconnect/prerender, a proxy kill switch, Chrome/Firefox/Safari
+  import, and the full Bramble vault/host bridge. Toolbar customization,
+  diagnostics, external-protocol routing, page-fullscreen management and
+  trackpad swipes are in too, some shallower than Electron's
+  (reorder via Settings buttons, no drag; no per-process metrics; the
+  fullscreen hook reads the fullscreen API only — no DOM "theater"
+  polling; swipes carry a hint card rather than a page slide and do not
+  yield to a scrollable page edge). Tab crash recovery and wake snapshots
+  are in too, both shallower than Electron's (no crash reason codes from
+  WebKit; state snapshots, not the bitmap "last picture" overlay, and a
+  tab-leave trigger rather than a system hook).
   FEATURES.md Tier 4 lists each absent area with its Electron source
-  module; the headline counts there (63 done / 11 partial / 16 missing /
+  module; the headline counts there (64 done / 13 partial / 13 missing /
   4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
@@ -210,7 +218,8 @@ request fails with or without the blocker. The login form does not submit.
 - Address detection is intentionally simple: explicit HTTP(S), file URLs and
   `about:blank` are passed to WebKit; dotted hosts and `localhost` default
   to HTTPS. Suggestions cover tabs/bookmarks/history; external protocol
-  handlers are still absent.
+  handlers are in (mail/phone links open in the OS, other app links ask
+  per site, a typed scheme opens on submit).
 - Bookmarks have folders (the bar has no overflow menu); ad blocking has
   no filter subscriptions (the Settings row reports the curated rule count). Reader mode extracts the richest article but has no
   font/width controls; read aloud uses the system voice with no catalogue.
@@ -221,8 +230,9 @@ request fails with or without the blocker. The login form does not submit.
   A forced host exit can leave OpenSSH running.
 - One profile; web data, history, bookmarks, notes, the reading list,
   downloads-in-session, theme, search engine, search keywords, zoom,
-  retention, https-only mode, the toolbar layout, the session and the
-  bookmark bar persist. The library exports/imports as one JSON file.
+  retention, https-only mode, the toolbar layout, the external-app site
+  choices, the session and the bookmark bar persist. The library
+  exports/imports as one JSON file.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 

@@ -11,6 +11,7 @@ import {
   mount,
   nativeComponent,
   Notifications,
+  openUrl,
   Picker,
   Scroll,
   signal,
@@ -220,6 +221,20 @@ function sameWakePage(snapshotUrl: string, targetUrl: string): boolean {
   return captured !== null && captured === strip(targetUrl);
 }
 
+/** One phase of a trackpad swipe gesture (the native side's scroll monitor,
+ *  src/preload/mac-trackpad-swipe.ts's gesture half): `begin` when the
+ *  intent check accepts the gesture, `progress` while AppKit tracks it,
+ *  `end` when the fingers lift — `committed` when the gesture ended as a
+ *  swipe, and `peak` the progress it reached (the frame's minimum-commit
+ *  check reads it). */
+interface SwipeEvent {
+  direction: "back" | "forward";
+  phase: "begin" | "progress" | "end";
+  progress?: number;
+  committed?: boolean;
+  peak?: number;
+}
+
 const TabWeb = nativeComponent<
   {
     initial: { url: string; request?: number; private?: boolean };
@@ -250,6 +265,13 @@ const TabWeb = nativeComponent<
     screenshot: { saved: boolean; path: string };
     crashed: { reason: string };
     wakeState: { url: string; state: unknown };
+    /** A navigation the native side cancelled: an external-app scheme
+     *  (mailto:, tel:, a deep link), for the frame's per-scheme policy. */
+    externalLink: { url: string; scheme: string };
+    /** The page's HTML5 fullscreen flipped (a video going fullscreen). */
+    fullscreen: { entering: boolean };
+    /** A two-finger trackpad swipe over the page. */
+    swipe: SwipeEvent;
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -273,6 +295,9 @@ const TabWeb = nativeComponent<
     "screenshot",
     "crashed",
     "wakeState",
+    "externalLink",
+    "fullscreen",
+    "swipe",
   ],
 });
 
@@ -678,6 +703,69 @@ const recordDigest = (url: string, digest: string) => {
   watchers.update((current) => ({ ...current, [url]: digest }));
   persist("surffish.watchers", watchers());
 };
+
+// ---- page fullscreen + external apps + trackpad swipes ---------------------
+
+// Per-tab HTML5 fullscreen (src/shared/page-fullscreen.ts): the native
+// side reports the WKWebView's fullscreen flips, and the frame tracks the
+// active page's — an expanded video's chrome step-aside.
+const fullscreenTabs = signal<Record<number, boolean>>({});
+
+// Per-site answers to "open external apps" (Electron's per-site
+// "Open external apps" switch): origin -> allowed. A site that has not
+// answered yet asks; its answer persists.
+const externalApps = signal<Record<string, boolean>>({});
+
+// The pending ask: a non-page-safe scheme from a site without an answer.
+const externalAsk = signal<{
+  tabId: number;
+  origin: string;
+  host: string;
+  url: string;
+} | null>(null);
+
+const setExternalAppChoice = (origin: string, allowed: boolean): void => {
+  externalApps.update((current) => {
+    const next = { ...current, [origin]: allowed };
+    persist("surffish.externalapps", next);
+    return next;
+  });
+};
+
+/** Answer the pending ask: the site's choice persists, and an allowed
+ *  site's link opens right away. */
+const answerExternalAsk = (allowed: boolean): void => {
+  const ask = externalAsk();
+  if (!ask) return;
+  externalAsk.set(null);
+  setExternalAppChoice(ask.origin, allowed);
+  if (allowed) openExternalUrl(ask.url);
+};
+
+const resetExternalApps = (): void => {
+  externalApps.set({});
+  persist("surffish.externalapps", {});
+};
+
+/** A navigation away from the asking page drops its ask (the permission
+ *  bar's behaviour). */
+const clearExternalAsk = (tabId: number): void => {
+  if (externalAsk()?.tabId === tabId) externalAsk.set(null);
+};
+
+// The swipe hint: the edge badge shown while a trackpad swipe runs
+// (src/preload/mac-trackpad-swipe.ts's presentation half), and the count
+// of committed swipe navigations (the diagnostics line).
+const swipeHint = signal<{
+  tabId: number;
+  direction: "back" | "forward";
+  progress: number;
+} | null>(null);
+const swipeCommits = signal(0);
+
+/** A committed swipe navigates only when it went far enough to be on
+ *  purpose (src/shared/swipe-intent.ts's minCommitProgress). */
+const SWIPE_MIN_COMMIT_PROGRESS = 0.12;
 
 // Feeds: an RSS/Atom reader in the shelf's feeds segment. The feed list
 // (url + title) persists; items fetch on add and on demand, and opening
@@ -1144,6 +1232,7 @@ async function hydrate(): Promise<void> {
     httpsOnlyRaw,
     httpsExceptionsRaw,
     toolbarRaw,
+    externalAppsRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -1181,6 +1270,7 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.httpsonly"),
     Storage.getItem("surffish.httpsexceptions"),
     Storage.getItem("surffish.toolbar"),
+    Storage.getItem("surffish.externalapps"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -1200,6 +1290,7 @@ async function hydrate(): Promise<void> {
   railPinned.set(parse(railRaw, false));
   pinnedSites.set(parse(pinnedSitesRaw, []));
   adExceptions.set(parse(adExceptionsRaw, {}));
+  externalApps.set(parse(externalAppsRaw, {}));
   toolbarLayout.set(parseToolbarLayoutState(parse(toolbarRaw, null)));
   homepage.set(homepageRaw && homepageRaw.trim() ? homepageRaw : HOME);
   const startupId = parse<StartupId>(startupRaw, "restore");
@@ -2275,6 +2366,126 @@ function upgradeForHttpsOnly(url: string): string {
 // request gate in Electron does the same within a short window).
 const httpsUpgrades = new Map<number, { httpUrl: string; at: number }>();
 
+// ---- external-protocol routing (src/shared/navigation.ts) ------------------
+
+/** Schemes never handed to the OS: they execute shell commands or reach
+ *  local resources (file, shell, javascript, …), are browser-internal
+ *  (chrome, surffish, devtools, …) or are dead ones Chromium no longer
+ *  loads (ftp, ws, …) — Electron's hard denylist. */
+const BLOCKED_EXTERNAL_SCHEMES = new Set([
+  "about",
+  "afp",
+  "applescript",
+  "blob",
+  "chrome",
+  "chrome-extension",
+  "chrome-search",
+  "chrome-untrusted",
+  "data",
+  "devtools",
+  "disk",
+  "disks",
+  "edge",
+  "file",
+  "filesystem",
+  "ftp",
+  "gopher",
+  "hcp",
+  "http",
+  "https",
+  "ie.http",
+  "intent",
+  "jar",
+  "javascript",
+  "mk",
+  "moz-extension",
+  "ms-browser-extension",
+  "ms-help",
+  "ms-msdt",
+  "nntp",
+  "res",
+  "shell",
+  "smb",
+  "surffish",
+  "vbscript",
+  "view-source",
+  "vnd.ms.radio",
+  "ws",
+  "wss",
+]);
+
+/** Communication schemes a page may hand to the OS on a click, like
+ *  Chrome's prompt-free mailto handling: opening a mail composer or
+ *  dialer carries no surprise beyond the click itself. Every other app
+ *  scheme needs the site's answer (Electron's per-site "Open external
+ *  apps" switch; here the first non-mail link asks and the answer
+ *  persists). */
+const PAGE_SAFE_EXTERNAL_SCHEMES = new Set([
+  "facetime",
+  "mailto",
+  "sms",
+  "tel",
+]);
+
+function parseAbsoluteUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/** The external-app scheme of a fully-formed URL (mailto:, tel:, magnet:,
+ *  spotify:, …), or null when the URL is a tab page, a blocked scheme or
+ *  not a URL. Single-letter schemes are drive letters, never app schemes. */
+function externalProtocolScheme(value: string): string | null {
+  const url = parseAbsoluteUrl(value);
+  if (!url) return null;
+  const scheme = url.protocol.replace(/:$/, "").toLowerCase();
+  if (scheme.length < 2 || BLOCKED_EXTERNAL_SCHEMES.has(scheme)) return null;
+  return scheme;
+}
+
+function isPageSafeExternalScheme(scheme: string): boolean {
+  return PAGE_SAFE_EXTERNAL_SCHEMES.has(scheme.toLowerCase());
+}
+
+/** Address-bar input that names an external app handler (a typed mailto:,
+ *  tel:, magnet: or any other app scheme), canonicalized for the OS, or
+ *  null. Typing the scheme is the consent, as in Chrome's omnibox;
+ *  host:port input (example.com:8443) is not a scheme, and input with
+ *  whitespace is ordinary search text. */
+function resolveExternalProtocolTarget(input: string): string | null {
+  const value = input.trim();
+  if (!value || /\s/.test(value) || value.length > 4096) return null;
+  const match = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(value);
+  if (!match) return null;
+  const scheme = match[1]!.toLowerCase();
+  const rest = match[2]!;
+  if (scheme.length < 2) return null;
+  // tel:12345 reaches a phone number, not a port; every other scheme
+  // followed by digits is a bare host:port address, which the normal
+  // resolver handles.
+  const bypassesPortGuard =
+    scheme === "facetime" ||
+    scheme === "magnet" ||
+    scheme === "mailto" ||
+    scheme === "sms" ||
+    scheme === "tel";
+  if (!bypassesPortGuard && /^\d+(?:[/?#]|$)/.test(rest)) return null;
+  const url = parseAbsoluteUrl(value);
+  if (!url) return null;
+  const canonical = url.toString();
+  return externalProtocolScheme(canonical) ? canonical : null;
+}
+
+/** Hand a validated external-app URL to the OS (mail, dialer, chat and
+ *  meeting apps, …): NSH's `openUrl` is NSWorkspace on macOS. A missing
+ *  handler resolves `opened: false` — the tab simply stays where it was. */
+function openExternalUrl(url: string): void {
+  void openUrl(url).catch(() => undefined);
+}
+
 // ---- frame primitives -----------------------------------------------------
 
 function addressTarget(text: string): string | null {
@@ -2930,6 +3141,74 @@ function DiagnosticsTabRow(props: {
   );
 }
 
+/** The swipe hint (src/preload/mac-trackpad-swipe.ts's presentation half):
+ *  the edge card a trackpad swipe raises — an arrow, the direction and a
+ *  progress bar that fills with the gesture. Electron's preload draws the
+ *  same card (and can slide the page with it, as a setting; the PoC's
+ *  page does not move). Hidden for tabs without a gesture in flight. The
+ *  swipe signal is read per JSX attribute: a value computed in the body
+ *  would go stale (the Each-row quirk). */
+function SwipeHintBadge(props: { tabId: number }) {
+  const shown = (): boolean => swipeHint()?.tabId === props.tabId;
+  const back = (): boolean => swipeHint()?.direction === "back";
+  const progress = (): number => swipeHint()?.progress ?? 0;
+  return (
+    <View
+      testID={`swipe-hint-${props.tabId}`}
+      accessibilityElementsHidden
+      style={{
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        ...(back() ? { left: 0 } : { right: 0 }),
+        width: 88,
+        alignItems: "center",
+        justifyContent: "center",
+        pointerEvents: "none",
+        display: shown() ? "flex" : "none",
+        opacity: Math.min(1, progress() * 1.8),
+      }}
+    >
+      <View
+        style={{
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 9,
+          borderRadius: 16,
+          ...glassSurface(8),
+        }}
+      >
+        <Text style={{ fontSize: 24, color: pal().ink }}>
+          {back() ? "←" : "→"}
+        </Text>
+        <Text style={{ fontSize: 12, fontWeight: "500", color: pal().ink }}>
+          {back() ? "Back" : "Forward"}
+        </Text>
+        <View
+          style={{
+            width: 32,
+            height: 2,
+            borderRadius: 2,
+            overflow: "hidden",
+            backgroundColor: pal().hairline,
+          }}
+        >
+          <View
+            testID={`swipe-hint-fill-${props.tabId}`}
+            style={{
+              width: `${Math.round(progress() * 100)}%`,
+              height: 2,
+              borderRadius: 2,
+              backgroundColor: pal().accent,
+            }}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
 function NewTabView(props: {
   bookmarks: Bookmark[];
   recent: HistoryEntry[];
@@ -3487,6 +3766,8 @@ function SettingsPanel(props: {
     const items = feeds().reduce((sum, feed) => sum + feed.items.length, 0);
     return `Feeds & watchers · ${feeds().length} feeds (${items} items) · ${Object.keys(watchers()).length} watched pages`;
   };
+  const diagnosticsSwipesLine = (): string =>
+    `Swipes · ${swipeCommits()} committed trackpad navigations`;
 
   return (
     <View
@@ -4599,6 +4880,40 @@ function SettingsPanel(props: {
               </View>
             </SettingRow>
           ) : null}
+          {shows("external", "apps", "mailto", "scheme", "deep link") ? (
+            <SettingRow
+              label="External apps"
+              hint="Pages open mail, phone and similar links directly; other app links ask once per site, and each site's answer persists."
+            >
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+              >
+                <Text style={{ fontSize: 12, color: pal().muted }}>
+                  {`${
+                    Object.values(externalApps()).filter(Boolean).length
+                  } sites allowed`}
+                </Text>
+                {Object.keys(externalApps()).length > 0 ? (
+                  <View
+                    role="button"
+                    accessibilityLabel="Reset external app choices"
+                    onPress={resetExternalApps}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      Reset
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </SettingRow>
+          ) : null}
           {shows("library", "export", "import", "migrate", "data") ? (
             <SettingRow
               label="Library"
@@ -4852,6 +5167,9 @@ function SettingsPanel(props: {
               </Text>
               <Text style={{ fontSize: 12, color: pal().ink }}>
                 {diagnosticsFeedsLine()}
+              </Text>
+              <Text style={{ fontSize: 12, color: pal().ink }}>
+                {diagnosticsSwipesLine()}
               </Text>
               <Text style={{ fontSize: 12, color: pal().ink }}>
                 {`Spaces · ${spaces().length} · the active one is ${activeSpaceName()}`}
@@ -5207,6 +5525,16 @@ function App() {
   });
 
   const submitAddress = (text: string) => {
+    // A typed app scheme (mailto:, tel:, a chat/meeting deep link, …)
+    // opens the external app and leaves the tab where it is, like
+    // Chrome's omnibox: typed input is the consent. Checked before the
+    // suggestions — the first one stays highlighted while typing.
+    const external = resolveExternalProtocolTarget(text);
+    if (external) {
+      openExternalUrl(external);
+      cancelAddress();
+      return;
+    }
     const chosen = highlightedSuggestion();
     if (chosen) {
       openSuggestion(chosen);
@@ -5393,7 +5721,11 @@ function App() {
               onPageDigest={(event) =>
                 recordDigest(tab()?.url ?? "", event.digest)
               }
+              onExternalLink={(event) => handleExternalLink(id, event.url)}
+              onFullscreen={(event) => setPageFullscreen(id, event.entering)}
+              onSwipe={(event) => handleSwipe(id, event)}
             />
+            <SwipeHintBadge tabId={id} />
           </View>
         )}
       </View>
@@ -5870,6 +6202,19 @@ function App() {
   const railHover = signal(false);
   const railArchiveOpen = signal(false);
   const railOpen = (): boolean => railHover() || railPinned();
+  // Page fullscreen (page-fullscreen.ts's chrome half): an expanded page's
+  // video overlaps the frame's floating overlays and steals their clicks,
+  // so the rail and the shelf step aside while the active page is
+  // fullscreen — Electron collapses its sidebar the same way. The toolbar
+  // stays, as Electron's does for an in-page expanded video.
+  const pageFullscreen = (): boolean => !!fullscreenTabs()[activeId()];
+  const setPageFullscreen = (id: number, entering: boolean) => {
+    fullscreenTabs.update((current) =>
+      !!current[id] === entering ? current : { ...current, [id]: entering },
+    );
+  };
+  const railVisible = (): boolean => railOpen() && !pageFullscreen();
+  const shelfVisible = (): boolean => shelfOpen() && !pageFullscreen();
   const enterRail = () => {
     if (railHideTimer) {
       clearTimeout(railHideTimer);
@@ -6587,6 +6932,59 @@ function App() {
       [tab.id]: queue.slice(1),
     }));
   };
+
+  // ---- external-protocol routing -------------------------------------------
+  // The native side cancels a navigation whose scheme is not a page scheme
+  // and reports it; the frame applies the per-scheme policy (Electron's
+  // navigation.ts): communication schemes open on the click itself, every
+  // other app scheme needs the site's persisted answer (the first one
+  // asks), and a blocked scheme never opens.
+  const handleExternalLink = (tabId: number, url: string) => {
+    const scheme = externalProtocolScheme(url);
+    if (!scheme) return;
+    if (isPageSafeExternalScheme(scheme)) {
+      openExternalUrl(url);
+      return;
+    }
+    const tab = tabs().find((entry) => entry.id === tabId);
+    const origin = originOf(tab?.url ?? "");
+    const answer = externalApps()[origin];
+    if (answer === true) {
+      openExternalUrl(url);
+    } else if (answer === undefined) {
+      externalAsk.set({ tabId, origin, host: hostOf(origin), url });
+    }
+  };
+
+  // ---- trackpad swipes ------------------------------------------------------
+  // The native gesture's phases: the hint badge rides begin/progress, and
+  // a committed swipe past the minimum progress navigates the tab's own
+  // history (Electron re-checks the history before navigating too).
+  const handleSwipe = (tabId: number, event: SwipeEvent) => {
+    if (event.phase === "begin") {
+      swipeHint.set({ tabId, direction: event.direction, progress: 0 });
+      return;
+    }
+    if (event.phase === "progress") {
+      swipeHint.update((current) =>
+        current && current.tabId === tabId
+          ? { ...current, progress: event.progress ?? current.progress }
+          : current,
+      );
+      return;
+    }
+    swipeHint.update((current) => (current?.tabId === tabId ? null : current));
+    if (!event.committed) return;
+    if ((event.peak ?? 0) < SWIPE_MIN_COMMIT_PROGRESS) return;
+    const tab = tabs().find((entry) => entry.id === tabId);
+    if (!tab || tab.page !== "web") return;
+    const canNavigate =
+      event.direction === "back" ? tab.canGoBack : tab.canGoForward;
+    if (!canNavigate) return;
+    swipeCommits.update((count) => count + 1);
+    tabRefs.get(tabId)?.command(event.direction);
+  };
+
   const openHistoryMenu = (
     which: "back" | "forward",
     event: { pagePosition: { x: number; y: number } },
@@ -7526,6 +7924,39 @@ function App() {
         </View>
       ) : null}
 
+      {/* A non-mail external-app link from a site without an answer: the
+          ask writes the site's persisted choice (Electron's per-site
+          "Open external apps" switch has no prompt of its own — the NSH
+          frame has no site menu to carry it). */}
+      {externalAsk() !== null && externalAsk()!.tabId === activeId() ? (
+        <View
+          testID="external-ask-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 12, color: pal().ink }}>
+            {`${externalAsk()!.host} wants to open an external app`}
+          </Text>
+          <FrameButton
+            glyph="↗"
+            icon="arrow.up.right.square"
+            label="Open"
+            onPress={() => answerExternalAsk(true)}
+          />
+          <FrameButton
+            glyph="✕"
+            icon="xmark"
+            label="Not now"
+            onPress={() => answerExternalAsk(false)}
+          />
+        </View>
+      ) : null}
+
       {certificateOpen() ? (
         <View
           testID="certificate-panel"
@@ -7820,7 +8251,7 @@ function App() {
           position: "relative",
         }}
       >
-        {vertical() && !settingsOpen() && (
+        {vertical() && !settingsOpen() && !pageFullscreen() && (
           <View
             testID="vertical-tabs"
             onMouseEnter={enterRail}
@@ -7968,11 +8399,12 @@ function App() {
             position: "relative",
             paddingLeft:
               vertical() && !settingsOpen()
-                ? railPinned() && railOpen()
+                ? railPinned() && railVisible()
                   ? railPanelWidth() + 8
                   : 0
                 : 8,
-            paddingRight: shelfOpenSig() ? shelfWidth() + 8 : 0,
+            paddingRight:
+              shelfOpenSig() && !pageFullscreen() ? shelfWidth() + 8 : 0,
             transitionProperty: "all",
             transitionDuration: 180,
             transitionTimingFunction: "ease-out",
@@ -8164,6 +8596,7 @@ function App() {
                             clearReader(tab().id);
                             clearPermissions(tab().id);
                             clearCrashed(tab().id);
+                            clearExternalAsk(tab().id);
                             mutedTabs.update((current) => ({
                               ...current,
                               [tab().id]: false,
@@ -8182,6 +8615,13 @@ function App() {
                           if (tab().id === activeId() && !tab().private)
                             recordHistory(url, navigation.title);
                         }}
+                        onExternalLink={(event) =>
+                          handleExternalLink(tab().id, event.url)
+                        }
+                        onFullscreen={(event) =>
+                          setPageFullscreen(tab().id, event.entering)
+                        }
+                        onSwipe={(event) => handleSwipe(tab().id, event)}
                         onCrashed={() => crashTab(tab().id)}
                         onWakeState={(event) => {
                           const state = parseWakeState(event.state, event.url);
@@ -8326,6 +8766,9 @@ function App() {
                           </View>
                         </View>
                       ) : null}
+                      {/* The trackpad swipe's hint card, for this tab's
+                          gesture only. */}
+                      <SwipeHintBadge tabId={tab().id} />
                     </View>
                   )
                 }
@@ -8458,19 +8901,19 @@ function App() {
               the page on hover; the pin reserves its width. */}
           <View
             testID="shelf-panel"
-            accessibilityElementsHidden={!shelfOpen()}
-            disabled={!shelfOpen()}
+            accessibilityElementsHidden={!shelfVisible()}
+            disabled={!shelfVisible()}
             onMouseLeave={leaveShelf}
             style={{
               position: "absolute",
               right: 0,
               top: 0,
               bottom: 0,
-              width: shelfOpen() ? shelfWidth() + 8 : 0,
+              width: shelfVisible() ? shelfWidth() + 8 : 0,
               overflow: "hidden",
               zIndex: 30,
-              opacity: shelfOpen() ? 1 : 0,
-              pointerEvents: shelfOpen() ? "auto" : "none",
+              opacity: shelfVisible() ? 1 : 0,
+              pointerEvents: shelfVisible() ? "auto" : "none",
               transitionProperty: "all",
               transitionDuration: 180,
               transitionTimingFunction: "ease-out",
@@ -9199,8 +9642,8 @@ function App() {
               reflows) and the pin turns that float into reserved width. */}
           <View
             testID="rail-panel"
-            accessibilityElementsHidden={!railOpen()}
-            disabled={!railOpen()}
+            accessibilityElementsHidden={!railVisible()}
+            disabled={!railVisible()}
             style={{
               position: "absolute",
               // The panel's containing block is the content column, which
@@ -9209,11 +9652,11 @@ function App() {
               left: 0,
               top: 0,
               bottom: 0,
-              width: railOpen() ? railPanelWidth() : 0,
+              width: railVisible() ? railPanelWidth() : 0,
               overflow: "hidden",
               zIndex: 30,
-              opacity: railOpen() ? 1 : 0,
-              pointerEvents: railOpen() ? "auto" : "none",
+              opacity: railVisible() ? 1 : 0,
+              pointerEvents: railVisible() ? "auto" : "none",
               transitionProperty: "all",
               transitionDuration: 180,
               transitionTimingFunction: "ease-out",

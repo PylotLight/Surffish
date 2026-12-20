@@ -1479,3 +1479,212 @@ test("a slept tab's wake snapshot restores on waking", async () => {
     { timeout: 6000 },
   );
 });
+
+test("external app links route to the OS under their scheme's policy", async () => {
+  const app = await open("./App.tsx", desktop);
+  const input = "id:omnibox";
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // A page's mail link: a communication scheme opens without asking.
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "mailto:hi@example.org",
+    scheme: "mailto",
+  });
+  expect(app.openedUrls()).toEqual(["mailto:hi@example.org"]);
+
+  // A typed scheme opens too — typed input is the consent — and the tab
+  // stays where it is.
+  await app.clear(input);
+  await app.type(input, "tel:+15551234567");
+  await app.submit(input);
+  expect(app.openedUrls()).toEqual([
+    "mailto:hi@example.org",
+    "tel:+15551234567",
+  ]);
+  expect(app.value(input)).toBe("https://example.org/");
+
+  // A blocked scheme (ftp) never opens.
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "ftp://files.example.org/x",
+    scheme: "ftp",
+  });
+  expect(app.openedUrls().length).toBe(2);
+
+  // Another app's scheme asks once per site; the answer persists.
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "magnet:?xt=urn:btih:abc",
+    scheme: "magnet",
+  });
+  expect(app.shows("id:external-ask-bar")).toBe(true);
+  expect(app.texts()).toContain("example.org wants to open an external app");
+  await app.press("label:Not now");
+  expect(app.shows("id:external-ask-bar")).toBe(false);
+  expect(app.storage()["surffish.externalapps"]).toBe(
+    '{"https://example.org":false}',
+  );
+  // Refused: the site's later app links stay quiet…
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "spotify:track:1",
+    scheme: "spotify",
+  });
+  expect(app.openedUrls().length).toBe(2);
+
+  // …and the Settings row reports the policy and resets the choices.
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "external");
+  expect(app.texts()).toContain("External apps");
+  expect(app.texts()).toContain("0 sites allowed");
+  await app.press("label:Reset external app choices");
+  expect(app.storage()["surffish.externalapps"]).toBe("{}");
+  await app.press("label:Close settings");
+
+  // Asking again opens: the choice is the site's, and it opens the link.
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "magnet:?xt=urn:btih:abc",
+    scheme: "magnet",
+  });
+  await app.press("label:Open");
+  expect(app.openedUrls()).toEqual([
+    "mailto:hi@example.org",
+    "tel:+15551234567",
+    "magnet:?xt=urn:btih:abc",
+  ]);
+  expect(app.storage()["surffish.externalapps"]).toBe(
+    '{"https://example.org":true}',
+  );
+
+  // The allowed site's links open without asking again…
+  await app.nativeEvent("id:page-1", "externalLink", {
+    url: "spotify:track:1",
+    scheme: "spotify",
+  });
+  expect(app.openedUrls().length).toBe(4);
+
+  // …and the choice survives a restart.
+  const app2 = await open("./App.tsx", {
+    ...desktop,
+    storage: {
+      "surffish.externalapps": app.storage()["surffish.externalapps"] ?? "{}",
+    },
+  });
+  await app2.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app2.nativeEvent("id:page-1", "externalLink", {
+    url: "spotify:track:2",
+    scheme: "spotify",
+  });
+  expect(app2.openedUrls()).toEqual(["spotify:track:2"]);
+  await app2.press("label:Settings");
+  await app2.type("id:settings-search", "external");
+  expect(app2.texts()).toContain("1 sites allowed");
+});
+
+test("a fullscreen page clears the frame's overlays out of its way", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  await app.press("label:Use vertical tabs");
+  expect(app.shows("id:vertical-tabs")).toBe(true);
+  await app.press("id:shelf-toggle");
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
+
+  // The page's video goes fullscreen: the rail and the shelf step aside
+  // (Electron's page-fullscreen chrome half — the toolbar stays), and
+  // return when the page shrinks back.
+  await app.nativeEvent("id:page-1", "fullscreen", { entering: true });
+  await app.wait(250);
+  expect(app.shows("id:vertical-tabs")).toBe(false);
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBe(0);
+
+  await app.nativeEvent("id:page-1", "fullscreen", { entering: false });
+  await app.wait(250);
+  expect(app.shows("id:vertical-tabs")).toBe(true);
+  expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
+});
+
+test("a committed trackpad swipe navigates the tab's history", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/b",
+    title: "B",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+
+  // The hint card rides the gesture: it shows on begin, and its progress
+  // bar fills as AppKit tracks the swipe.
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "begin",
+  });
+  expect(app.shows("id:swipe-hint-1")).toBe(true);
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "progress",
+    progress: 0.25,
+  });
+  const narrow = app.layout("id:swipe-hint-fill-1")?.width ?? 0;
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "progress",
+    progress: 0.75,
+  });
+  const wide = app.layout("id:swipe-hint-fill-1")?.width ?? 0;
+  expect(wide).toBeGreaterThan(narrow);
+
+  // A committed swipe past the minimum progress navigates back (the
+  // diagnostics line counts the frame's commits).
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "end",
+    committed: true,
+    peak: 0.75,
+  });
+  expect(app.shows("id:swipe-hint-1")).toBe(false);
+
+  // A short flick, an uncommitted lift and a direction with no history do
+  // not navigate.
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "end",
+    committed: true,
+    peak: 0.05,
+  });
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "end",
+    committed: false,
+    peak: 0.9,
+  });
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "forward",
+    phase: "end",
+    committed: true,
+    peak: 0.9,
+  });
+
+  await app.keyboard.press("shift+escape");
+  await app.type("id:settings-search", "diagnostics");
+  expect(app.texts()).toContain("Swipes · 1 committed trackpad navigations");
+});
