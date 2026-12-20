@@ -8,9 +8,9 @@ Status is against this branch (`poc/nsh-app`).
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
 PoC is ~15.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (42 headless NSH tests, 5 Rust crate tests), but the inventory below
+tested (45 headless NSH tests, 8 Rust crate tests), but the inventory below
 previously omitted whole Electron feature areas — they are now listed in
-Tier 4. Of the items below: 66 ✅, 13 ◐, 11 ☐ (incl. Tier 4), 4 ⊘. The
+Tier 4. Of the items below: 68 ✅, 14 ◐, 8 ☐ (incl. Tier 4), 4 ⊘. The
 frame and core browsing are real; anything a daily driver touches beyond
 that (spellcheck, toolbar customization, network tooling,
 preconnect/prerender,
@@ -162,6 +162,33 @@ A settings surface with section navigation and search (Electron has
   (`src/shared/navigation.ts`'s external half,
   `src/main/external-protocol.ts`, `src/shared/external-links.ts`)
 - ✅ Back / forward / reload / stop; loading state
+- ✅ **Proxy kill switch** — the SSH proxy failing closed: while the switch
+  is on, a tunnel that is down or coming up keeps its SOCKS configuration in
+  force (a `desired_config(phase, kill_switch)` decision — connected keeps
+  the proxy, down/coming-up keeps it while the switch holds, stopping drops
+  it), so requests fail instead of leaking direct past a dead proxy, as
+  Electron's request gate does; failover stays off. Settings → Connection
+  carries the "Proxy kill switch" switch (`surffish.proxykill`, persisted)
+  with its state line (watching / blocking / turns on when running), a
+  "Proxy down – traffic blocked" banner names the unreachable endpoint and
+  offers Retry (which restarts the tunnel — a reconnected supervisor resumes
+  traffic the way Electron's first good probe does), and the diagnostics'
+  Connection row reports the switch. Loopback never leaves the machine (the
+  exclusions keep local pages loading). Deviations: Retry restarts rather
+  than probes immediately (the supervisor already retries on its own), and
+  one watched endpoint — the SSH proxy.
+  (`src/main/proxy-kill-switch.ts`, `src/shared/proxy-guard.ts`)
+- ◐ **Per-site routing (Site Routes)** — a Settings → Connection row lists
+  Direct rules (pattern + a Proxy/Direct picker), validated, removable and
+  persisted (`surffish.siteroutes`): a Direct host becomes a WebKit proxy
+  exclusion, so it keeps loading while the kill switch blocks everything
+  else (live-verified: a Direct-rule site loads and a proxied one fails into
+  the recovery surface with the tunnel down). The pattern normalisation and
+  domain-suffix matching are the Electron module's ports. Partial because
+  WebKit's proxy configuration is store-global — no named extra proxies, and
+  an exact or wildcard pattern collapses to a domain-suffix exclusion (a
+  rule also covers its subdomains, as the row's hint says).
+  (`src/shared/proxy-routing.ts`)
 - ◐ **Trackpad swipe navigation** — a two-finger horizontal swipe over a
   page navigates its history: the native side's scroll monitor runs
   Electron's pre-filter and intent check (the same thresholds, natively),
@@ -239,6 +266,18 @@ A settings surface with section navigation and search (Electron has
   a frame Allow/Deny bar per tab); notifications via the app's system
   permission (Settings → Privacy row, test notification); location
   rides WKWebView's own system prompt (no UI-delegate hook)
+- ✅ **Screen-share permission flow** — a page's `getDisplayMedia` ask
+  reaches the frame: a document-start wrapper gates it on a secure origin
+  (Electron's `screenShareAllowedFor`), reports the ask over a script
+  message, and the frame's bar asks "{host} wants to share your screen"
+  with Share screen / Don't share — the answer rides back to the page
+  (`screenShareDecision`), WebKit's system picker then chooses what to
+  share, and the sharing tab carries a ⧉ mark (tab strip, mini strip and
+  the diagnostics row) until navigation or the track ends. Non-secure
+  origins get no ask at all. Deviations: the chooser is WebKit's own (no
+  fallback picker or TCC dialog), and the wrapper is injected script
+  rather than a delegate hook. (`src/main/screen-share.ts`,
+  `src/shared/screen-share.ts`)
 - ✅ Ad blocking — curated WKContentRuleList, a global toggle and
   per-site control (the toolbar shield toggles the current origin,
   persisted and re-applied on navigation); list management (a Settings
@@ -392,11 +431,6 @@ Electron locations are the modules that would need porting.
   (`src/shared/preconnect.ts`, `src/shared/omnibox-prerender.ts`)
 - ☐ **Cloudflare challenge handling** (`src/shared/cloudflare-challenge.ts`)
 - ☐ **Google/WebKit sign-in fixes** (`src/main/google-webkit-sign-in.ts`)
-- ☐ **Proxy kill switch** — block traffic if the SSH proxy drops
-  (`src/main/proxy-kill-switch.ts`); the PoC proxy can fail open
-- ☐ **Per-site routing** (Site Routes settings panel in Electron)
-- ☐ **Screen-share permission flow** (`getDisplayMedia`); camera/mic are
-  granted outright in the PoC
 - ☐ **Bramble host bridge** — vault/PRF parity and the
   `app.bramble.desktop` native-messaging ports (quick unlock is in;
   the vault itself is not — see the Bramble ◐ row)

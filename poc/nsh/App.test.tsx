@@ -1861,3 +1861,190 @@ test("browser import previews and merges into the library", async () => {
   await app2.press("label:Segment history");
   expect(app2.shows("label:Open News")).toBe(true);
 });
+
+test("the kill switch blocks traffic while the SSH proxy is down", async () => {
+  const app = await open("./App.tsx", desktop);
+
+  // The Settings row toggles it; the hint reports the state, as
+  // Electron's kill-switch row does.
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "kill switch");
+  expect(app.texts()).toContain("Kill switch");
+  expect(app.texts()).toContain(
+    "Blocks proxied traffic if the proxy stops answering.",
+  );
+  await app.press("label:Proxy kill switch");
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("Turns on when the SSH proxy is running.")),
+  ).toBe(true);
+
+  // A tunnel that cannot come up leaves traffic blocked: the banner shows
+  // with its Retry (a down or coming-up tunnel is the blocked state).
+  await app.clear("id:settings-search");
+  await app.clear("label:SSH target");
+  await app.type("label:SSH target", "nosuchhost.invalid");
+  await app.press("label:Start SSH proxy");
+  await app.press("label:Close settings");
+  expect(app.shows("id:proxy-down-bar")).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) => text.startsWith("Proxy down – traffic blocked.")),
+  ).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("sites with a Direct rule still load")),
+  ).toBe(true);
+
+  // Retry brings the tunnel up again; the same dead host keeps it down, so
+  // the banner stays (Electron resumes on the first good probe).
+  await app.press("label:Retry proxy");
+  await app.wait(800);
+  expect(app.shows("id:proxy-down-bar")).toBe(true);
+
+  // The switch turns the blocking off and on again.
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "kill switch");
+  await app.press("label:Proxy kill switch");
+  await app.press("label:Close settings");
+  expect(app.shows("id:proxy-down-bar")).toBe(false);
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "kill switch");
+  await app.press("label:Proxy kill switch");
+  await app.press("label:Close settings");
+  expect(app.shows("id:proxy-down-bar")).toBe(true);
+
+  // The diagnostics report the guard with the connection line.
+  await app.press("label:Settings");
+  await app.clear("id:settings-search");
+  await app.type("id:settings-search", "diagnostics");
+  expect(
+    app.texts().some((text) => text.includes("kill switch blocking")),
+  ).toBe(true);
+});
+
+test("site routes list, validate, remove and persist", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.press("label:Settings");
+  await app.type("id:settings-search", "routes");
+  expect(app.texts()).toContain("Site routes");
+
+  // An unusable pattern is refused with a message, as Electron's panel is.
+  await app.type("id:site-route-input", "not a host");
+  await app.press("label:Add site route");
+  expect(
+    app.texts().some((text) => text.includes("isn't a site pattern")),
+  ).toBe(true);
+
+  // A Direct rule lands (the row's default choice) and the input clears.
+  await app.clear("id:site-route-input");
+  await app.type("id:site-route-input", "*.example.com");
+  await app.press("label:Add site route");
+  expect(app.texts()).toContain("*.example.com · Direct");
+  expect(app.value("id:site-route-input")).toBe("");
+
+  // A pattern's duplicate is refused.
+  await app.type("id:site-route-input", "*.example.com");
+  await app.press("label:Add site route");
+  expect(app.texts()).toContain("*.example.com already has a rule.");
+
+  // The route picker chooses Proxy (SSH) for the next rule.
+  await app.clear("id:site-route-input");
+  await app.press("label:Site route choice");
+  await app.chooseMenuItem("Proxy");
+  await app.type("id:site-route-input", "https://direct.test/x");
+  await app.press("label:Add site route");
+  expect(app.texts()).toContain("direct.test · Proxy (SSH)");
+
+  // The kill switch's hint acknowledges Direct sites keep loading.
+  await app.clear("id:settings-search");
+  await app.type("id:settings-search", "kill switch");
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("Sites with a Direct rule still load.")),
+  ).toBe(true);
+
+  // Removing a rule drops its row.
+  await app.clear("id:settings-search");
+  await app.type("id:settings-search", "routes");
+  await app.press("label:Remove route *.example.com");
+  expect(app.texts()).not.toContain("*.example.com · Direct");
+  expect(app.texts()).toContain("direct.test · Proxy (SSH)");
+
+  // The rules persist with the library.
+  const app2 = await open("./App.tsx", {
+    ...desktop,
+    storage: {
+      "surffish.siteroutes": app.storage()["surffish.siteroutes"] ?? "[]",
+    },
+  });
+  await app2.press("label:Settings");
+  await app2.type("id:settings-search", "routes");
+  expect(app2.texts()).toContain("direct.test · Proxy (SSH)");
+  expect(app2.texts()).not.toContain("*.example.com · Direct");
+});
+
+test("screen sharing asks per prompt and marks the sharing tab", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/share",
+    title: "Share",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // A getDisplayMedia ask shows the bar until answered (Electron's
+  // per-prompt consent: nothing is remembered between asks).
+  await app.nativeEvent("id:page-1", "screenShare", {
+    host: "example.com",
+    phase: "ask",
+    id: 1,
+  });
+  expect(app.shows("id:screen-share-bar")).toBe(true);
+  expect(app.texts()).toContain("example.com wants to share your screen");
+  await app.press("label:Don't share");
+  expect(app.shows("id:screen-share-bar")).toBe(false);
+
+  // Allowing it hands the page to WebKit's picker; the share starting
+  // marks the tab's strip, ending clears it.
+  await app.nativeEvent("id:page-1", "screenShare", {
+    host: "example.com",
+    phase: "ask",
+    id: 2,
+  });
+  await app.press("label:Share screen");
+  expect(app.shows("id:screen-share-bar")).toBe(false);
+  await app.nativeEvent("id:page-1", "screenShare", {
+    host: "example.com",
+    phase: "sharing",
+    id: 0,
+  });
+  expect(app.texts()).toContain("⧉");
+  await app.nativeEvent("id:page-1", "screenShare", {
+    host: "example.com",
+    phase: "ended",
+    id: 0,
+  });
+  expect(app.texts()).not.toContain("⧉");
+
+  // A navigation away from the asking page drops its ask.
+  await app.nativeEvent("id:page-1", "screenShare", {
+    host: "example.com",
+    phase: "ask",
+    id: 3,
+  });
+  expect(app.shows("id:screen-share-bar")).toBe(true);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.com/other",
+    title: "Other",
+    loading: true,
+    canGoBack: true,
+    canGoForward: false,
+  });
+  expect(app.shows("id:screen-share-bar")).toBe(false);
+});

@@ -30,20 +30,22 @@ use nsh_platform_macos::{
     },
     objc2_app_kit::{
         NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSEvent, NSEventMask,
-        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSView, NSWorkspace, NSTextField,
+        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView, NSView, NSWorkspace,
+        NSTextField,
     },
     objc2_foundation::{
         NSArray, NSData, NSError, NSNumber, NSBundle, NSObjectProtocol, NSProcessInfo,
         NSProgressReporting, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-        NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
+        NSPoint, NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
     },
 };
 use objc2_web_kit::{
     WKBackForwardListItem, WKContentRuleList, WKContentRuleListStore, WKDownload,
     WKDownloadDelegate, WKFrameInfo, WKFullscreenState, WKMediaCaptureType, WKMediaPlaybackState,
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKPermissionDecision, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate,
-    WKContentWorld, WKUserContentController, WKWebExtension, WKWebExtensionContext,
+    WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin,
+    WKSnapshotConfiguration, WKUIDelegate, WKContentWorld, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebExtension, WKWebExtensionContext,
     WKWebExtensionContextPermissionStatus, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
@@ -71,9 +73,27 @@ pub async fn bramble_captured() -> Result<String, String> {
     extensions::bramble_captured().await
 }
 
+// The icon view: pure decoration, so its `hitTest:` declines every point
+// and the click lands on the element the icon sits in. Without it the
+// view swallows presses on its own rectangle — a `FrameButton`'s centre
+// is its icon, and the button would never hear the press there.
+define_class!(
+    #[unsafe(super(NSImageView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SurffishSymbolIconView"]
+    pub(super) struct IconView;
+
+    impl IconView {
+        #[unsafe(method_id(hitTest:))]
+        unsafe fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+    }
+);
+
 /// An in-place SF Symbol image view for the frame.
 pub struct SymbolIcon {
-    view: Retained<nsh_platform_macos::objc2_app_kit::NSImageView>,
+    view: Retained<IconView>,
     name: String,
     size: f64,
     color: String,
@@ -83,10 +103,9 @@ pub struct SymbolIcon {
 
 impl SymbolIcon {
     pub fn new() -> Self {
-        use nsh_platform_macos::objc2_app_kit::NSImageView;
         let mtm = MainThreadMarker::new().expect("surffish.icon needs the main thread");
         Self {
-            view: NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::ZERO),
+            view: unsafe { msg_send![IconView::alloc(mtm), initWithFrame: NSRect::ZERO] },
             name: String::new(),
             size: 16.0,
             color: "#ffffff".to_owned(),
@@ -144,7 +163,13 @@ impl SymbolIcon {
 }
 
 impl NativeComponent for SymbolIcon {
-    fn view(&self) -> Retained<NSView> { self.view.clone().into_super().into_super() }
+    fn view(&self) -> Retained<NSView> {
+        self.view
+            .clone()
+            .into_super()
+            .into_super()
+            .into_super()
+    }
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         match name {
             "name" => self.name = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
@@ -214,10 +239,21 @@ unsafe extern "C" {
     fn nw_endpoint_create_host(host: *const c_char, port: *const c_char) -> *mut AnyObject;
     fn nw_proxy_config_create_socksv5(endpoint: &AnyObject) -> *mut AnyObject;
     fn nw_proxy_config_set_failover_allowed(config: &AnyObject, allowed: bool);
+    fn nw_proxy_config_add_excluded_domain(config: &AnyObject, domain: *const c_char);
 }
 
+/// Loopback never leaves the machine: Electron's kill switch exempts it
+/// (`isKillSwitchExemptUrl`), and the native excluded-domain mechanism
+/// carries that exemption here — a loopback page loads even while the
+/// tunnel is down.
+const LOOPBACK_EXCLUSIONS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+
 /// Changes the shared store in place, so existing and newly created tabs agree.
-pub fn apply_proxy(port: Option<u16>) -> Result<(), String> {
+/// `exclusions` are the site routes' Direct hosts (domain suffixes): they
+/// bypass the proxy, as Electron's per-site Direct rules keep working while
+/// the kill switch blocks. Failover stays off, so a request never leaks
+/// direct past a dead proxy.
+pub fn apply_proxy(port: Option<u16>, exclusions: &[String]) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("WebKit proxy changes require the main thread")?;
     let stores = [shared_data_store(mtm), private_data_store(mtm)];
     if stores.iter().any(|store| !store.respondsToSelector(sel!(setProxyConfigurations:))) {
@@ -234,6 +270,18 @@ pub fn apply_proxy(port: Option<u16>) -> Result<(), String> {
             let config = Retained::from_raw(nw_proxy_config_create_socksv5(&endpoint))
                 .ok_or("Could not create the WebKit SOCKS5 configuration")?;
             nw_proxy_config_set_failover_allowed(&config, false);
+            for domain in LOOPBACK_EXCLUSIONS {
+                let domain = CString::new(domain).expect("a constant has no NUL");
+                nw_proxy_config_add_excluded_domain(&config, domain.as_ptr());
+            }
+            for host in exclusions {
+                if host.is_empty() {
+                    continue;
+                }
+                if let Ok(domain) = CString::new(host.as_str()) {
+                    nw_proxy_config_add_excluded_domain(&config, domain.as_ptr());
+                }
+            }
             NSArray::from_retained_slice(&[config])
         } else {
             NSArray::<AnyObject>::new()
@@ -1205,6 +1253,8 @@ struct Page {
     _delegate: Retained<TabNavDelegate>,
     ui_delegate: Retained<TabUIDelegate>,
     _fullscreen_observer: Retained<TabFSObserver>,
+    /// The tab's getDisplayMedia bridge, kept alive for the page's life.
+    _screen_bridge: Retained<ScreenShareBridge>,
     /// The tab's read-aloud synthesizer, kept alive across speaks.
     speech: Arc<RefCell<Option<Retained<AnyObject>>>>,
 }
@@ -1267,6 +1317,10 @@ impl TabWebView {
                     (configuration, Some(rules_controller))
                 };
             let is_popup = pending.is_some();
+            // The getDisplayMedia wrapper and its message handler ride the
+            // tab's user content controller, whatever branch built it.
+            let screen_bridge =
+                attach_screen_sharing(&configuration.userContentController(), &self.context);
             let web_view = pending.unwrap_or_else(|| WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm), self.container.bounds(), &configuration,
             ));
@@ -1345,6 +1399,7 @@ impl TabWebView {
                 _delegate: delegate,
                 ui_delegate,
                 _fullscreen_observer: fullscreen_observer,
+                _screen_bridge: screen_bridge,
                 speech: Arc::new(RefCell::new(None)),
             });
         }
@@ -1699,6 +1754,152 @@ impl TabUIDelegate {
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+// ---- screen sharing (getDisplayMedia) ---------------------------------------
+//
+// WebKit carries no UI-delegate hook for getDisplayMedia: the page's request
+// goes straight to ScreenCaptureKit's system picker (the picker is the
+// consent, as in Electron on macOS 15+). A document-start script wraps
+// `navigator.mediaDevices.getDisplayMedia` so the frame can apply its half of
+// Electron's flow — the secure-origin site policy (`screenShareAllowedFor`)
+// and a per-prompt Allow/Deny bar — and report when sharing starts and ends.
+// The frame's answer comes back as a `screenShareDecision` command, which
+// evaluates `window.__surffishScreenAnswer` on the page.
+
+const SCREEN_SHARE_JS: &str = r#"(() => {
+  const handlers = window.webkit && window.webkit.messageHandlers;
+  if (!handlers || !handlers.surffishScreen) return;
+  const post = (payload) => {
+    try { handlers.surffishScreen.postMessage(JSON.stringify(payload)); } catch {}
+  };
+  const pending = new Map();
+  let nextId = 1;
+  window.__surffishScreenAnswer = (id, allow) => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    entry.resolve(allow);
+  };
+  const media = navigator.mediaDevices;
+  if (!media || typeof media.getDisplayMedia !== "function") return;
+  const original = media.getDisplayMedia.bind(media);
+  media.getDisplayMedia = (constraints) => {
+    const host = location.hostname;
+    // Electron's screenShareAllowedFor: secure origins only.
+    const secure =
+      location.protocol === "https:" ||
+      (location.protocol === "http:" &&
+        (host === "localhost" || host === "127.0.0.1" || host === "[::1]" ||
+          host.endsWith(".localhost")));
+    if (!secure) {
+      return Promise.reject(
+        new DOMException("Screen capture needs a secure origin.", "NotAllowedError"),
+      );
+    }
+    const id = nextId++;
+    return new Promise((resolve) => {
+      pending.set(id, { resolve: resolve });
+      post({ phase: "ask", host: host, id: id });
+    }).then((allow) => {
+      if (!allow) {
+        throw new DOMException("Screen sharing was denied.", "NotAllowedError");
+      }
+      return original(constraints).then((stream) => {
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          track.addEventListener("ended", () => post({ phase: "ended", host: host }));
+        }
+        post({ phase: "sharing", host: host });
+        return stream;
+      });
+    });
+  };
+})();
+"#;
+
+#[derive(Clone)]
+struct ScreenBridgeIvars {
+    context: ComponentContext,
+}
+
+define_class!(
+    /// The page's `surffishScreen` messages: the getDisplayMedia wrapper's
+    /// asks and capture state, relayed to the frame as `screenShare` events.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ScreenBridgeIvars]
+    struct ScreenShareBridge;
+
+    unsafe impl NSObjectProtocol for ScreenShareBridge {}
+
+    unsafe impl WKScriptMessageHandler for ScreenShareBridge {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        unsafe fn did_receive_script_message(
+            &self,
+            _controller: &WKUserContentController,
+            message: &WKScriptMessage,
+        ) {
+            // SAFETY: the message's body is the wrapper's JSON string.
+            let body = unsafe { message.body() };
+            let Some(text) = body
+                .downcast_ref::<NSString>()
+                .map(|string| string.to_string())
+            else {
+                return;
+            };
+            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
+                return;
+            };
+            let phase = parsed
+                .get("phase")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let host = parsed
+                .get("host")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let id = parsed.get("id").and_then(|value| value.as_u64()).unwrap_or(0);
+            self.ivars()
+                .context
+                .emit("screenShare", json!({ "host": host, "phase": phase, "id": id }));
+        }
+    }
+);
+
+impl ScreenShareBridge {
+    fn new(mtm: MainThreadMarker, context: ComponentContext) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ScreenBridgeIvars { context });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Puts the getDisplayMedia wrapper and its message handler on a tab's user
+/// content controller. The bridge is retained by the caller (WebKit keeps
+/// the handler, the page outlives neither reliably).
+fn attach_screen_sharing(
+    controller: &WKUserContentController,
+    context: &ComponentContext,
+) -> Retained<ScreenShareBridge> {
+    let mtm = MainThreadMarker::new().expect("WebKit runs on the main thread");
+    let bridge = ScreenShareBridge::new(mtm, context.clone());
+    // SAFETY: the controller, the script's source and the handler outlive
+    // the call; WebKit keeps the script and the handler.
+    unsafe {
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(SCREEN_SHARE_JS),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+        );
+        controller.addUserScript(&script);
+        controller.addScriptMessageHandler_name(
+            &ProtocolObject::from_ref(&*bridge),
+            &NSString::from_str("surffishScreen"),
+        );
+    }
+    bridge
 }
 
 impl NativeComponent for TabWebView {
@@ -2057,6 +2258,21 @@ impl NativeComponent for TabWebView {
                                 WKPermissionDecision::Deny
                             },));
                         }
+                    }
+                }
+                "screenShareDecision" => {
+                    // The frame's answer to the tab's getDisplayMedia ask:
+                    // the page's wrapper resolves and the system picker
+                    // takes over (its choice is the consent).
+                    if let (Some(id), Some(allow)) = (
+                        args.get("id").and_then(JsonValue::as_u64),
+                        args.get("allow").and_then(JsonValue::as_bool),
+                    ) {
+                        let script = NSString::from_str(&format!(
+                            "if (window.__surffishScreenAnswer) window.__surffishScreenAnswer({id}, {allow});"
+                        ));
+                        page.web_view
+                            .evaluateJavaScript_completionHandler(&script, None);
                     }
                 }
                 "certificate" => {

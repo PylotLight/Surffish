@@ -25,14 +25,16 @@ against each — the build order and the parity scorecard.
   native component, made with the app's shared `WKWebExtensionController`
   and a shared `WKWebsiteDataStore` (the SSH proxy's route) on its
   configuration, plus a compiled `WKContentRuleList` ad block on its user
-  content controller. Navigation, downloads, failures, find results,
-  media-playback state, permission requests, back/forward lists,
-  certificate chains, speech state, screenshots, `tabs.create` requests,
-  external-app link requests, fullscreen flips, trackpad swipes and the
-  page's own storage estimate flow to the frame as events;
+  content controller. A document-start wrapper gates pages'
+  `getDisplayMedia` asks on a secure origin and reports them to the frame.
+  Navigation, downloads, failures, find results, media-playback state,
+  permission requests, screen-share asks, back/forward lists, certificate
+  chains, speech state, screenshots, `tabs.create` requests, external-app
+  link requests, fullscreen flips, trackpad swipes and the page's own
+  storage estimate flow to the frame as events;
   load/back/forward/reload/stop/bramble/setBlocking/find/zoom/reader/
-  speak/screenshot/certificate/permission decisions/storage estimates
-  drive it.
+  speak/screenshot/certificate/permission decisions/screen-share answers/
+  storage estimates drive it.
 - **`WebExtensions` (Rust module):** loads an unpacked WebExtension from a
   directory into the shared controller. The frame reports the permissions
   and host patterns granted at load; AppKit prompts answer optional
@@ -40,7 +42,11 @@ against each — the build order and the parity scorecard.
 - **`SshProxy` (Rust module):** starts and stops a system OpenSSH SOCKS5
   forward and sends status events to the frame. All tabs use the same
   `WKWebsiteDataStore`; the proxy applies to existing tabs and newly opened
-  tabs.
+  tabs. The kill switch (`setKillSwitch`) and the site routes' Direct
+  exclusions (`setRouteExclusions`) re-settle WebKit's proxy configuration
+  live: while the switch is held, a tunnel that drops keeps its proxy in
+  force (fail-closed — no direct leak past a dead proxy), and Direct-rule
+  hosts bypass it.
 
 ## Run it
 
@@ -69,19 +75,22 @@ In the app:
   bookmark bar; **⌘F** find-in-page; **⌘+/⌘−/⌘0** per-origin zoom;
   **Shift+Esc** the diagnostics section.
 - Per-tab tooling: reader mode (📖), read aloud (🔈), screenshots (📸),
-  a certificate panel, and camera/mic permission prompts.
+  a certificate panel, camera/mic permission prompts, and a page's
+  screen-share ask ("… wants to share your screen", Share / Don't share —
+  the sharing tab is marked ⧉).
 - A two-finger horizontal **trackpad swipe** over a page navigates its
   history (an edge card shows the direction and progress); a page's
   **fullscreen** video clears the rail and shelf out of its way;
   `mailto:`/`tel:` links open in the OS, and other app links ask once per
   site (Settings → Privacy resets the choices).
 - Settings (⚙) has a search box and General / Appearance / Privacy /
-  Extensions / Connection / Diagnostics / About sections; Appearance's
-  Toolbar row — and right-clicking a toolbar button — shows, hides and
-  reorders the toolbar's buttons; tabs, library stores, theme, zoom, the
-  toolbar layout and the session itself — with non-private tabs' wake
-  snapshots (scroll and form state restored when a slept tab wakes) —
-  persist.
+  Extensions / Connection / Diagnostics / About sections; Connection's
+  kill switch and Site Routes control what the SSH proxy routes (below);
+  Appearance's Toolbar row — and right-clicking a toolbar button — shows,
+  hides and reorders the toolbar's buttons; tabs, library stores, theme,
+  zoom, the toolbar layout, the kill switch, the site routes and the
+  session itself — with non-private tabs' wake snapshots (scroll and form
+  state restored when a slept tab wakes) — persist.
 
 ### SSH SOCKS5 proxy
 
@@ -104,9 +113,23 @@ mode, so the key and trusted host must already be set up. Connection drops
 retry with backoff up to 30 seconds; authentication, host-key and bind
 errors require Start again after correcting the configuration. **Stop**
 cancels any retry and closes the listener. WebKit SOCKS failover is disabled
-while the proxy is configured; the browser uses its normal route when
-stopped, connecting, or retrying. There is no system-wide proxy or kill
-switch.
+while the proxy is configured, so a request never leaks direct past a dead
+proxy.
+
+**Kill switch** (Settings → Connection, persisted): while it is on, a
+tunnel that is down or coming up keeps its SOCKS configuration in force —
+pages fail instead of leaking direct — and a "Proxy down – traffic blocked"
+banner names the unreachable endpoint. **Retry** restarts the tunnel; a
+reconnected supervisor resumes traffic the way Electron's first good probe
+does. With the switch off, the browser uses its normal route while stopped,
+connecting, or retrying.
+
+**Site Routes** (Settings → Connection, persisted): Direct rules (a
+pattern and a Proxy/Direct picker, validated and removable) make their
+hosts proxy exclusions — they keep loading while the kill switch blocks
+everything else. The native match is a domain suffix, so a rule also covers
+its subdomains; WebKit's proxy configuration is store-global, so there are
+no named extra proxies.
 
 ### Bramble and ad blocking
 
@@ -180,6 +203,18 @@ request fails with or without the blocker. The login form does not submit.
   and the request completed.
 - WebKit and `curl` through the SSH tunnel reported the same NAS exit IP;
   the app reconnected after the SSH child was killed.
+- The kill switch failed closed live: with the NAS tunnel connected and
+  OpenSSH hard-killed, the banner read "Proxy down – traffic blocked.
+  Can't reach socks5h://127.0.0.1:1081…" while the kill-switch row's state
+  line said "Proxy unreachable: traffic is blocked now."; a Direct-rule
+  site (duckduckgo.com) loaded its page while the proxied one (example.org)
+  fell to the recovery surface. Switching the kill switch off cleared the
+  banner with the tunnel still down, switching it on brought it back, and
+  Retry reconnected the tunnel and cleared it.
+- The screen-share ask reached the frame: the fixture's `getDisplayMedia`
+  raised "localhost:8371 wants to share your screen" with Share / Don't
+  share; denying hid the bar, and a `data:` origin's ask was refused by
+  the secure-origin policy (no bar at all).
 - Settings → Privacy's site-data row listed the real WebKit store's six
   sites (duckduckgo.com "2 cookies · cache, cookies, storage"; youtube.com
   "11 cookies · cache, cookies, indexeddb, storage"), the page behind
@@ -197,22 +232,28 @@ request fails with or without the blocker. The login form does not submit.
 - The PoC is ~15.7k lines against the Electron product's ~180k lines of
   TS/TSX: it is a working shell with core browsing, not parity.
   Whole Electron areas are absent — spellcheck, network rules/mocks/HAR,
-  scrolling screenshots, preconnect/prerender, a proxy kill switch, and
-  the full Bramble vault/host bridge. Toolbar customization, diagnostics,
+  scrolling screenshots, preconnect/prerender, and the full Bramble
+  vault/host bridge. Toolbar customization, diagnostics,
   external-protocol routing, page-fullscreen management, trackpad swipes,
-  site-data inspection & clearing and the Chrome/Firefox/Safari import are
-  in too, some shallower than Electron's (reorder via Settings buttons, no
-  drag; no per-process metrics; the fullscreen hook reads the fullscreen
-  API only — no DOM "theater" polling; swipes carry a hint card rather
-  than a page slide and do not yield to a scrollable page edge; site-data
-  clearing is all-time and the listing lives in Privacy, the PoC having no
-  Sites panel; the import has no Brave/Edge/Arc sources and no HTML-file
-  path). Tab crash recovery and wake snapshots are in too, both shallower
-  than Electron's (no crash reason codes from WebKit; state snapshots, not
-  the bitmap "last picture" overlay, and a tab-leave trigger rather than a
-  system hook). FEATURES.md Tier 4 lists each absent area with its Electron
-  source module; the headline counts there (66 done / 13 partial /
-  11 missing / 4 native-alternative) are the honest score.
+  site-data inspection & clearing, the Chrome/Firefox/Safari import and
+  the proxy trio — kill switch, site routes and the screen-share ask —
+  are in too, some shallower than Electron's (reorder via Settings
+  buttons, no drag; no per-process metrics; the fullscreen hook reads the
+  fullscreen API only — no DOM "theater" polling; swipes carry a hint card
+  rather than a page slide and do not yield to a scrollable page edge;
+  site-data clearing is all-time and the listing lives in Privacy, the
+  PoC having no Sites panel; the import has no Brave/Edge/Arc sources and
+  no HTML-file path; the kill switch's Retry restarts the tunnel rather
+  than probing immediately and watches the one SSH endpoint; site routes
+  collapse to domain-suffix exclusions — WebKit's proxy configuration is
+  store-global, with no named extra proxies; the screen-share wrapper is
+  injected script and WebKit's own chooser, not a delegate hook with a
+  fallback picker). Tab crash recovery and wake snapshots are in too, both
+  shallower than Electron's (no crash reason codes from WebKit; state
+  snapshots, not the bitmap "last picture" overlay, and a tab-leave
+  trigger rather than a system hook). FEATURES.md Tier 4 lists each absent
+  area with its Electron source module; the headline counts there (68 done
+  / 14 partial / 8 missing / 4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).
@@ -243,7 +284,8 @@ request fails with or without the blocker. The login form does not submit.
   A forced host exit can leave OpenSSH running.
 - One profile; web data, history, bookmarks, notes, the reading list,
   downloads-in-session, theme, search engine, search keywords, zoom,
-  retention, https-only mode, the toolbar layout, the external-app site
+  retention, https-only mode, the toolbar layout, the proxy kill switch,
+  the site routes, the external-app site
   choices, the session and the bookmark bar persist. The library
   exports/imports as one JSON file, and Chrome/Firefox/Safari's bookmarks
   and history import into it (Settings → General → Import from a browser;
@@ -258,10 +300,11 @@ request fails with or without the blocker. The login form does not submit.
 App.tsx              the frame: toolbar, tab strip, omnibox, sidebar, pages
 App.test.tsx         headless check (`nsh test`)
 get-bramble.sh       stages Bramble into extensions/bramble
-fixtures/            local ad-block and login form check
+fixtures/            local ad-block, login form and screen-share checks
 ext/surffish-nsh-native/
   src/lib.rs         the nshm: module and component registry
-  src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings
+  src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings,
+                     the screen-share bridge
   src/macos/extensions.rs  extension controller delegate and window/tab adapters
   src/site_data.rs   the SiteData module: the website data store's records
   src/browser_import.rs  the BrowserImport module: other browsers' profiles,

@@ -40,6 +40,8 @@ import {
   WebExtensions,
   BrowserImport,
   SiteData,
+  type ProxyPhase,
+  type ProxyStatus,
 } from "surffish-nsh-native";
 import adblockRules from "./ext/surffish-nsh-native/adblock.json";
 
@@ -92,6 +94,9 @@ interface Tab extends Navigation {
   /** The page's declared icon URL (the native side reads it on finish);
    *  absent until a page with an icon loads. */
   favicon?: string;
+  /** The page is sharing the screen: getDisplayMedia's capture track is
+   *  live (the native side's screen-share bridge reports it). */
+  screenShare?: boolean;
 }
 
 // The tab-group palette: a colour per group, named for the context menu.
@@ -281,6 +286,13 @@ const TabWeb = nativeComponent<
     /** The page's own navigator.storage.estimate usage, in bytes (the
      *  site-data row's storage figure for the page behind Settings). */
     storageEstimate: { usage: number | null };
+    /** The page's getDisplayMedia wrapper: the frame's ask (an id the
+     *  decision answers), the share starting and ending. */
+    screenShare: {
+      host: string;
+      phase: "ask" | "sharing" | "ended";
+      id: number;
+    };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -308,6 +320,7 @@ const TabWeb = nativeComponent<
     "fullscreen",
     "swipe",
     "storageEstimate",
+    "screenShare",
   ],
 });
 
@@ -784,6 +797,20 @@ const clearExternalAsk = (tabId: number): void => {
   if (externalAsk()?.tabId === tabId) externalAsk.set(null);
 };
 
+// The pending screen-share ask: a page's getDisplayMedia request waiting
+// for the frame's Allow/Deny (Electron's per-prompt consent — the native
+// side's wrapper reports the ask, and the system picker, not this bar,
+// picks the source, as Electron's does on macOS 15+).
+const screenShareAsk = signal<{
+  tabId: number;
+  id: number;
+  host: string;
+} | null>(null);
+
+const clearScreenShareAsk = (tabId: number): void => {
+  if (screenShareAsk()?.tabId === tabId) screenShareAsk.set(null);
+};
+
 // The swipe hint: the edge badge shown while a trackpad swipe runs
 // (src/preload/mac-trackpad-swipe.ts's presentation half), and the count
 // of committed swipe navigations (the diagnostics line).
@@ -1214,6 +1241,211 @@ const checkUpdates = () => {
     );
 };
 
+// ---- the SSH tunnel's state, the kill switch and the site routes ------------
+//
+// The frame owns these; the native side holds the tunnel (Electron's
+// proxy-kill-switch.ts's job: while the kill switch is on, a tunnel that
+// drops keeps its proxy configuration in force, so requests fail instead of
+// leaking direct — and a site route's Direct host bypasses the proxy, as
+// Electron's per-site Direct rules keep working while it blocks).
+const sshTarget = signal(SshProxy.defaultTarget());
+const sshPort = signal("1080");
+const sshLan = signal(false);
+const sshStatus = signal<ProxyStatus>(SshProxy.status());
+const proxyKill = signal(false);
+
+/** Phases in which the tunnel is down or coming up. With the kill switch
+ *  on, traffic is blocked through them (Electron's blocking states); a
+ *  stopped tunnel is the proxy switched off, not down. */
+const PROXY_DOWN_PHASES: ProxyPhase[] = ["connecting", "retrying", "failed"];
+
+const proxyBlocked = (): boolean =>
+  proxyKill() && PROXY_DOWN_PHASES.includes(sshStatus().phase);
+
+/** The kill switch row's state line, as Electron's settings row shows it. */
+const proxyKillStateHint = (): string => {
+  if (!proxyKill()) return "";
+  const phase = sshStatus().phase;
+  if (phase === "stopped") return " Turns on when the SSH proxy is running.";
+  if (proxyBlocked()) return " Proxy unreachable: traffic is blocked now.";
+  if (phase === "connected") return " Watching: proxy reachable.";
+  return " Checking the proxy…";
+};
+
+const setProxyKillEnabled = (enabled: boolean): void => {
+  proxyKill.set(enabled);
+  persist("surffish.proxykill", enabled);
+  SshProxy.setKillSwitch(enabled);
+};
+
+// The banner's Retry: bring the tunnel up now. Electron's Retry probes
+// immediately; the PoC's supervisor already retries on its own, so Retry
+// restarts the tunnel instead — a reconnected supervisor resumes traffic
+// the same way Electron's first good probe does.
+const proxyRetryPending = signal(false);
+
+const startSshTunnel = (): void => {
+  SshProxy.start(sshTarget(), sshPort(), sshLan());
+  sshStatus.set(SshProxy.status());
+};
+
+const retrySshTunnel = (): void => {
+  const phase = sshStatus().phase;
+  if (phase === "stopped" || phase === "failed") {
+    try {
+      startSshTunnel();
+    } catch {
+      // The Settings row shows the input's error.
+    }
+    return;
+  }
+  proxyRetryPending.set(true);
+  SshProxy.stop();
+};
+
+// ---- site routes (Electron's per-site proxy routing) ------------------------
+//
+// Host → route rules. A Direct site loads without the proxy — the native
+// side excludes it from the SOCKS configuration, so it keeps working while
+// the kill switch blocks — and everything else uses the SSH proxy. WebKit's
+// proxy is store-global and its match is a domain suffix, so an exact-host
+// rule also covers its subdomains: Electron's exact/wildcard distinction
+// collapses here (the honest ◐ of this port).
+interface SiteRoute {
+  pattern: string;
+  route: "proxy" | "direct";
+}
+
+const siteRoutes = signal<SiteRoute[]>([]);
+
+/** Lower-case, no trailing dot, brackets off an IPv6 literal (Electron's
+ *  normalizeHost). */
+function normalizeRouteHost(host: string): string {
+  let value = host.trim().toLowerCase();
+  if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);
+  while (value.endsWith(".")) value = value.slice(0, -1);
+  return value;
+}
+
+function isLoopbackRouteHost(host: string): boolean {
+  const value = normalizeRouteHost(host);
+  return (
+    value === "localhost" ||
+    value.endsWith(".localhost") ||
+    value === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value)
+  );
+}
+
+/** Normalise a typed rule pattern: `example.com`, `*.example.com`,
+ *  `.example.com` or a pasted URL (Electron's normalizeRulePattern). Null
+ *  when it isn't a usable host pattern. */
+function normalizeSiteRoutePattern(raw: string): string | null {
+  let value = raw.trim();
+  let wildcard = false;
+  if (value.startsWith("*.")) {
+    wildcard = true;
+    value = value.slice(2);
+  } else if (value.startsWith(".")) {
+    wildcard = true;
+    value = value.slice(1);
+  }
+  if (value.includes("*")) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try {
+      value = new URL(value).hostname;
+    } catch {
+      return null;
+    }
+  } else {
+    value = value.replace(/[/?#].*$/, "");
+  }
+  const host = normalizeRouteHost(value);
+  if (!host) return null;
+  if (host.includes(":"))
+    return wildcard || !/^[0-9a-f:.]+$/.test(host) ? null : host;
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host)) return null;
+  return wildcard ? `*.${host}` : host;
+}
+
+/** The domain suffix the native side matches against (Electron's wildcard
+ *  collapses onto the suffix: `*.example.com` and `example.com` both match
+ *  example.com and its subdomains natively). */
+function siteRouteSuffix(pattern: string): string {
+  return pattern.startsWith("*.") ? pattern.slice(2) : pattern;
+}
+
+/** Set (or with null, remove) the rule for one pattern, keeping order. */
+function withSiteRouteForPattern(
+  rules: SiteRoute[],
+  pattern: string,
+  route: "proxy" | "direct" | null,
+): SiteRoute[] {
+  const next = rules.filter((rule) => rule.pattern !== pattern);
+  if (route) next.push({ pattern, route });
+  return next;
+}
+
+/** A lenient parse of the persisted rules (bad entries drop, as Electron's
+ *  parse does — a rule's route can only fail towards the proxy). */
+function parseSiteRoutes(raw: unknown): SiteRoute[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const routes: SiteRoute[] = [];
+  for (const entry of raw) {
+    const record = entry as { pattern?: unknown; route?: unknown } | null;
+    if (!record || typeof record.pattern !== "string") continue;
+    const pattern = normalizeSiteRoutePattern(record.pattern);
+    if (
+      !pattern ||
+      seen.has(pattern) ||
+      isLoopbackRouteHost(pattern.replace(/^\*\./, ""))
+    )
+      continue;
+    seen.add(pattern);
+    routes.push({
+      pattern,
+      route: record.route === "direct" ? "direct" : "proxy",
+    });
+  }
+  return routes;
+}
+
+/** The Direct hosts to the native side: they bypass the proxy. */
+const applySiteRouteExclusions = (): void => {
+  const hosts = [
+    ...new Set(
+      siteRoutes()
+        .filter((rule) => rule.route === "direct")
+        .map((rule) => siteRouteSuffix(rule.pattern)),
+    ),
+  ];
+  SshProxy.setRouteExclusions(JSON.stringify(hosts));
+};
+
+const setSiteRoutes = (rules: SiteRoute[]): void => {
+  siteRoutes.set(rules);
+  persist("surffish.siteroutes", rules);
+  applySiteRouteExclusions();
+};
+
+/** Add one rule from the row's input; the message is the row's error, or
+ *  null when the rule landed. */
+const addSiteRouteFrom = (
+  raw: string,
+  route: "proxy" | "direct",
+): string | null => {
+  const pattern = normalizeSiteRoutePattern(raw);
+  if (!pattern)
+    return `“${raw.trim() || "(blank)"}” isn't a site pattern. Use example.com or *.example.com.`;
+  if (isLoopbackRouteHost(pattern.replace(/^\*\./, "")))
+    return `${pattern}: local addresses always connect directly.`;
+  if (siteRoutes().some((rule) => rule.pattern === pattern))
+    return `${pattern} already has a rule.`;
+  setSiteRoutes(withSiteRouteForPattern(siteRoutes(), pattern, route));
+  return null;
+};
+
 function pruneHistory(entries: HistoryEntry[]): HistoryEntry[] {
   const ms = RETENTIONS[retention()];
   if (!ms) return entries;
@@ -1264,6 +1496,8 @@ async function hydrate(): Promise<void> {
     httpsExceptionsRaw,
     toolbarRaw,
     externalAppsRaw,
+    proxyKillRaw,
+    siteRoutesRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -1302,6 +1536,8 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.httpsexceptions"),
     Storage.getItem("surffish.toolbar"),
     Storage.getItem("surffish.externalapps"),
+    Storage.getItem("surffish.proxykill"),
+    Storage.getItem("surffish.siteroutes"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -1412,6 +1648,13 @@ async function hydrate(): Promise<void> {
     model: loadedAi.model || "",
   });
   zoomByOrigin.set(parse<Record<string, number>>(zoomRaw, {}));
+  // The kill switch and the site routes go to the native side too: the
+  // persisted state holds the proxy configuration in force (or excludes the
+  // Direct hosts from it) before any tunnel runs.
+  proxyKill.set(parse(proxyKillRaw, false));
+  SshProxy.setKillSwitch(proxyKill());
+  siteRoutes.set(parseSiteRoutes(parse(siteRoutesRaw, [])));
+  applySiteRouteExclusions();
   void Notifications.permission()
     .then((permission) => notificationPermission.set(permission))
     .catch(() => notificationPermission.set("unavailable"));
@@ -2619,6 +2862,10 @@ function FrameButton(props: {
           style={{
             width: props.compact ? 13 : 16,
             height: props.compact ? 13 : 16,
+            // Decorative: the press belongs to the button around it, and
+            // a native component's view would otherwise take the click on
+            // its own rectangle (the icon sits at the button's centre).
+            pointerEvents: "none",
           }}
         />
       ) : (
@@ -2814,14 +3061,23 @@ function TabRow(props: {
             }}
           />
         ) : null}
-        {props.tab.loading || props.tab.audio || props.tab.private ? (
+        {props.tab.loading ||
+        props.tab.audio ||
+        props.tab.private ||
+        props.tab.screenShare ? (
           <Text
             style={{
               fontSize: 12,
               color: props.selected ? pal().accent : pal().muted,
             }}
           >
-            {props.tab.loading ? "◌" : props.tab.audio ? "♪" : "○"}
+            {props.tab.loading
+              ? "◌"
+              : props.tab.screenShare
+                ? "⧉"
+                : props.tab.audio
+                  ? "♪"
+                  : "○"}
           </Text>
         ) : props.tab.favicon &&
           /\.(png|jpe?g|webp|gif|avif)$/i.test(
@@ -3053,7 +3309,7 @@ function ToolbarSettingsRow(props: {
           size={14}
           color={hidden() ? pal().muted : pal().ink}
           weight="medium"
-          style={{ width: 14, height: 14 }}
+          style={{ width: 14, height: 14, pointerEvents: "none" }}
         />
       ) : (
         <Text
@@ -3144,6 +3400,7 @@ function DiagnosticsTabRow(props: {
     if (tab.id === props.activeId()) marks.push("active");
     if (tab.loading) marks.push("loading");
     if (tab.audio) marks.push("♪");
+    if (tab.screenShare) marks.push("sharing screen");
     if (tab.pinned) marks.push("pinned");
     if (tab.sleeping) marks.push("slept");
     if (tab.crashed) marks.push("crashed");
@@ -3968,6 +4225,44 @@ function SiteDataRowView(props: {
   );
 }
 
+/** One site route's row (same `Each` rule): the pattern and its route,
+ *  with a remove. */
+function SiteRouteRowView(props: {
+  rule: SiteRoute;
+  onRemove: (pattern: string) => void;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingVertical: 2,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 11,
+          color: pal().ink,
+          flex: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+        }}
+      >
+        {`${props.rule.pattern} · ${
+          props.rule.route === "direct" ? "Direct" : "Proxy (SSH)"
+        }`}
+      </Text>
+      <FrameButton
+        glyph="×"
+        icon="xmark"
+        label={`Remove route ${props.rule.pattern}`}
+        onPress={() => props.onRemove(props.rule.pattern)}
+      />
+    </View>
+  );
+}
+
 /** One browser profile's row of the import panel (same `Each` rule). */
 function ImportSourceRowView(props: {
   label: string;
@@ -4032,7 +4327,6 @@ let settingsJumpSeq = 0;
 
 function SettingsPanel(props: {
   onClose: () => void;
-  reloadTabs: () => void;
   extensionStatus: () => string;
   brambleState: () => "unloaded" | "loading" | "loaded";
   loadBramble: () => void;
@@ -4055,11 +4349,24 @@ function SettingsPanel(props: {
   tabs: () => Tab[];
   activeTabId: () => number;
 }) {
-  const target = signal(SshProxy.defaultTarget());
-  const port = signal("1080");
-  const lan = signal(false);
-  const status = signal(SshProxy.status());
+  const target = sshTarget;
+  const port = sshPort;
+  const lan = sshLan;
+  const status = sshStatus;
   const inputError = signal("");
+  // The site routes row's editing state.
+  const routePattern = signal("");
+  const routeChoice = signal<"proxy" | "direct">("direct");
+  const routeMessage = signal("");
+  const addRoute = () => {
+    const message = addSiteRouteFrom(routePattern(), routeChoice());
+    routeMessage.set(message ?? "");
+    if (message === null) routePattern.set("");
+  };
+  const removeRoute = (pattern: string) => {
+    routeMessage.set("");
+    setSiteRoutes(withSiteRouteForPattern(siteRoutes(), pattern, null));
+  };
   const adRulesOpen = signal(false);
   const refreshSiteData = () => {
     void SiteData.list()
@@ -4298,13 +4605,8 @@ function SettingsPanel(props: {
     queueMicrotask(() => jumpToSection(jump.section));
   });
 
-  effect(() =>
-    SshProxy.onStatus((next) => {
-      status.set(next);
-      if (next.phase === "connected") props.reloadTabs();
-    }),
-  );
-
+  // The SSH row's status stream lives app-wide (the root subscribes): the
+  // kill switch's banner and the diagnostics read the same signal.
   const start = () => {
     inputError.set("");
     try {
@@ -4336,6 +4638,8 @@ function SettingsPanel(props: {
   const diagnosticsConnectionLine = (): string => {
     const state = status();
     const parts = [`SSH proxy ${state.phase}`];
+    if (proxyKill())
+      parts.push(proxyBlocked() ? "kill switch blocking" : "kill switch on");
     if (state.endpoint) parts.push(state.endpoint);
     if (state.message) parts.push(state.message);
     return `Connection · ${parts.join(" · ")}`;
@@ -5995,6 +6299,135 @@ function SettingsPanel(props: {
             </SettingRow>
           ) : null}
 
+          {shows("kill switch", "kill", "blocked", "traffic", "proxy down") ? (
+            <SettingRow
+              label="Kill switch"
+              hint={`Blocks proxied traffic if the proxy stops answering.${proxyKillStateHint()}${
+                siteRoutes().some((rule) => rule.route === "direct")
+                  ? " Sites with a Direct rule still load."
+                  : ""
+              }`}
+            >
+              <Switch
+                checked={proxyKill()}
+                onChange={(event) => setProxyKillEnabled(event.checked)}
+                accessibilityLabel="Proxy kill switch"
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: proxyKill() ? pal().accent : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: proxyKill() ? 12 : 0 }],
+                }}
+              />
+            </SettingRow>
+          ) : null}
+
+          {shows(
+            "site routes",
+            "routes",
+            "routing",
+            "direct",
+            "per-site proxy",
+          ) ? (
+            <SettingRow
+              label="Site routes"
+              hint="Sites with a Direct rule load without the SSH proxy — they keep working while the kill switch blocks; everything else uses it. The native match is a domain suffix, so a rule also covers its subdomains."
+            >
+              <View style={{ gap: 6, flex: 1, minWidth: 0 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <Input
+                    testID="site-route-input"
+                    value={routePattern()}
+                    onChange={(event) => routePattern.set(event.value)}
+                    accessibilityLabel="Site route pattern"
+                    placeholder="example.com or *.example.com"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={{
+                      backgroundColor: pal().field,
+                      borderRadius: 6,
+                      color: pal().ink,
+                      fontSize: 13,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      width: 180,
+                    }}
+                  />
+                  <View
+                    role="button"
+                    accessibilityLabel="Site route choice"
+                    onPress={() =>
+                      void Menu.popup([
+                        {
+                          label:
+                            routeChoice() === "direct" ? "Direct ✓" : "Direct",
+                          onSelect: () => routeChoice.set("direct"),
+                        },
+                        {
+                          label:
+                            routeChoice() === "proxy" ? "Proxy ✓" : "Proxy",
+                          onSelect: () => routeChoice.set("proxy"),
+                        },
+                      ])
+                    }
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().field,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().ink }}>
+                      {routeChoice() === "direct" ? "Direct" : "Proxy (SSH)"}
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    accessibilityLabel="Add site route"
+                    onPress={addRoute}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      Add route
+                    </Text>
+                  </View>
+                </View>
+                <Each of={siteRoutes()} key={(rule) => rule.pattern}>
+                  {(rule) => (
+                    <SiteRouteRowView rule={rule()} onRemove={removeRoute} />
+                  )}
+                </Each>
+                {routeMessage() ? (
+                  <Text style={{ fontSize: 11, color: pal().accent }}>
+                    {routeMessage()}
+                  </Text>
+                ) : null}
+              </View>
+            </SettingRow>
+          ) : null}
+
           {shows("diagnostics", "health", "status", "task manager") ? (
             <View
               ref={(node) => {
@@ -6569,7 +7002,11 @@ function App() {
                 // A navigation commits into a fresh page: any crash ends.
                 // (The wake snapshot waits for the tab's return to the
                 // browser — the mini window's web view takes no commands.)
-                if (navigation.loading) clearCrashed(id);
+                if (navigation.loading) {
+                  clearCrashed(id);
+                  clearScreenShareAsk(id);
+                  updateTab(id, { screenShare: false });
+                }
               }}
               onFavicon={(event) =>
                 updateTab(id, { favicon: event.url || undefined })
@@ -6590,6 +7027,7 @@ function App() {
                 updateTab(id, { progress: event.progress })
               }
               onPermission={(event) => queuePermission(id, event)}
+              onScreenShare={(event) => handleScreenShare(id, event)}
               onHistory={(event) =>
                 backForward.update((current) => ({
                   ...current,
@@ -7879,6 +8317,29 @@ function App() {
     }));
   };
 
+  // ---- screen sharing ------------------------------------------------------
+  // The page's getDisplayMedia wrapper reports its ask, the share starting
+  // and ending; the bar's answer goes back as the tab's decision command.
+  // Electron's semantics: the ask is per-prompt (nothing is remembered),
+  // and the picker — not the bar — chooses what is shared.
+  const answerScreenShare = (allow: boolean) => {
+    const ask = screenShareAsk();
+    if (!ask) return;
+    screenShareAsk.set(null);
+    command("screenShareDecision", { id: ask.id, allow });
+  };
+  const handleScreenShare = (
+    tabId: number,
+    event: { host: string; phase: string; id: number },
+  ) => {
+    if (event.phase === "ask") {
+      screenShareAsk.set({ tabId, id: event.id, host: event.host });
+      return;
+    }
+    if (screenShareAsk()?.tabId === tabId) screenShareAsk.set(null);
+    updateTab(tabId, { screenShare: event.phase === "sharing" });
+  };
+
   // ---- external-protocol routing -------------------------------------------
   // The native side cancels a navigation whose scheme is not a page scheme
   // and reports it; the frame applies the per-scheme policy (Electron's
@@ -8188,6 +8649,23 @@ function App() {
     });
     Application.on("quit", () => SshProxy.stop());
   });
+  // The SSH tunnel's status stream: the kill switch's banner, the retry
+  // and the diagnostics all read it. A reconnected tunnel reloads the
+  // tabs, and a pending Retry restarts it once the stop lands.
+  effect(() =>
+    SshProxy.onStatus((next) => {
+      sshStatus.set(next);
+      if (next.phase === "connected") reloadTabs();
+      if (next.phase === "stopped" && proxyRetryPending()) {
+        proxyRetryPending.set(false);
+        try {
+          startSshTunnel();
+        } catch {
+          // The Settings row shows the input's error.
+        }
+      }
+    }),
+  );
   effect(() => {
     Menu.setApplicationMenu(menuItems());
   });
@@ -8784,6 +9262,36 @@ function App() {
         </View>
       ) : null}
 
+      {/* The kill switch's banner: while the tunnel is down with the
+          switch on, traffic is blocked (Electron's ProxyDownBanner). Sites
+          with a Direct rule still load — the native side excludes them from
+          the proxy — and Retry brings the tunnel up now. */}
+      {proxyBlocked() ? (
+        <View
+          testID="proxy-down-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 12, color: pal().ink }}>
+            {`Proxy down – traffic blocked. Can't reach ${
+              sshStatus().endpoint ?? `socks5h://127.0.0.1:${sshPort()}`
+            }. Sites routed through it stay offline until it's back (kill switch); sites with a Direct rule still load.`}
+          </Text>
+          <FrameButton
+            glyph="⟳"
+            icon="arrow.clockwise"
+            testID="proxy-retry"
+            label="Retry proxy"
+            onPress={retrySshTunnel}
+          />
+        </View>
+      ) : null}
+
       {findOpen() && (
         <View
           testID="find-bar"
@@ -8866,6 +9374,38 @@ function App() {
             icon="xmark"
             label="Deny"
             onPress={() => decidePermission(false)}
+          />
+        </View>
+      ) : null}
+
+      {/* The screen-share ask: the page's getDisplayMedia request waiting
+          for the frame's decision (Electron's per-prompt consent — the
+          system picker, shown after Allow, chooses what is shared). */}
+      {screenShareAsk() !== null && screenShareAsk()!.tabId === activeId() ? (
+        <View
+          testID="screen-share-bar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingBottom: 8,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 12, color: pal().ink }}>
+            {`${screenShareAsk()!.host} wants to share your screen`}
+          </Text>
+          <FrameButton
+            glyph="✓"
+            icon="checkmark"
+            label="Share screen"
+            onPress={() => answerScreenShare(true)}
+          />
+          <FrameButton
+            glyph="✕"
+            icon="xmark"
+            label="Don't share"
+            onPress={() => answerScreenShare(false)}
           />
         </View>
       ) : null}
@@ -9303,11 +9843,13 @@ function App() {
                         >
                           {tab().loading
                             ? "◌"
-                            : tab().audio
-                              ? "♪"
-                              : tab().private
-                                ? "○"
-                                : "◎"}
+                            : tab().screenShare
+                              ? "⧉"
+                              : tab().audio
+                                ? "♪"
+                                : tab().private
+                                  ? "○"
+                                  : "◎"}
                         </Text>
                       </View>
                     )}
@@ -9507,6 +10049,9 @@ function App() {
                         onPermission={(event) =>
                           queuePermission(tab().id, event)
                         }
+                        onScreenShare={(event) =>
+                          handleScreenShare(tab().id, event)
+                        }
                         onHistory={(event) =>
                           backForward.update((current) => ({
                             ...current,
@@ -9556,6 +10101,8 @@ function App() {
                             clearPermissions(tab().id);
                             clearCrashed(tab().id);
                             clearExternalAsk(tab().id);
+                            clearScreenShareAsk(tab().id);
+                            updateTab(tab().id, { screenShare: false });
                             mutedTabs.update((current) => ({
                               ...current,
                               [tab().id]: false,
@@ -9834,7 +10381,6 @@ function App() {
             >
               <SettingsPanel
                 onClose={() => settingsOpen.set(false)}
-                reloadTabs={reloadTabs}
                 extensionStatus={extensionStatus}
                 brambleState={brambleState}
                 loadBramble={loadBramble}

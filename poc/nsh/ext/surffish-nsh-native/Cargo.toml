@@ -51,6 +51,8 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKContentWorld",
   "WKUserContentController",
   "WKUserScript",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
   "WKNavigationDelegate",
   "WKNavigationAction",
   "WKNavigationResponse",

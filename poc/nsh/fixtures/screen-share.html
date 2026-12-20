@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Screen share check</title>
+<body>
+  <h1>Screen share check</h1>
+  <p>
+    This page asks for <code>getDisplayMedia</code> on load: Surffish's wrapper
+    reports the ask to the frame (the ask bar shows), and after the frame's
+    answer WebKit's system picker chooses what to share.
+  </p>
+  <script>
+    navigator.mediaDevices
+      .getDisplayMedia({ video: true })
+      .then((stream) => {
+        document.title = "sharing";
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          track.addEventListener("ended", () => {
+            document.title = "ended";
+          });
+        }
+      })
+      .catch((error) => {
+        document.title = "denied: " + error.name;
+      });
+  </script>
+</body>
