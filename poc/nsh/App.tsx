@@ -1448,12 +1448,43 @@ function TabRow(props: {
           >
             {props.tab.loading ? "◌" : props.tab.audio ? "♪" : "○"}
           </Text>
-        ) : props.tab.favicon ? (
-          <Image
-            src={props.tab.favicon}
-            fadeDuration={120}
-            style={{ width: 16, height: 16 }}
-          />
+        ) : props.tab.favicon &&
+          /\.(png|jpe?g|webp|gif|avif)$/i.test(
+            props.tab.favicon.split(/[?#]/)[0],
+          ) ? (
+          // The monogram sits behind the image: formats NSH cannot decode
+          // (.ico/.svg) never reach <Image> (its failures retry on every
+          // render), and a failed decode still shows the letter.
+          <View
+            style={{
+              position: "relative",
+              width: 16,
+              height: 16,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "700",
+                color: props.selected ? pal().accent : pal().muted,
+              }}
+            >
+              {hostInitial(props.tab.url)}
+            </Text>
+            <Image
+              src={props.tab.favicon}
+              fadeDuration={120}
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 16,
+                height: 16,
+              }}
+            />
+          </View>
         ) : (
           <Text
             style={{
@@ -1917,12 +1948,42 @@ function NewTabView(props: {
                     backgroundColor: pal().rowSelected,
                   }}
                 >
-                  {props.favicons?.[host(link().url)] ? (
-                    <Image
-                      src={props.favicons[host(link().url)]}
-                      fadeDuration={120}
-                      style={{ width: 20, height: 20 }}
-                    />
+                  {props.favicons?.[host(link().url)] &&
+                  /\.(png|jpe?g|webp|gif|avif)$/i.test(
+                    props.favicons[host(link().url)].split(/[?#]/)[0],
+                  ) ? (
+                    <View
+                      style={{
+                        position: "relative",
+                        width: 20,
+                        height: 20,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: "bold",
+                          color: pal().accent,
+                        }}
+                      >
+                        {(link().title || host(link().url) || "?")
+                          .slice(0, 1)
+                          .toUpperCase()}
+                      </Text>
+                      <Image
+                        src={props.favicons[host(link().url)]}
+                        fadeDuration={120}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          top: 0,
+                          width: 20,
+                          height: 20,
+                        }}
+                      />
+                    </View>
                   ) : (
                     <Text
                       style={{
