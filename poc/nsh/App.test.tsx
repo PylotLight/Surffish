@@ -939,3 +939,138 @@ test("quick unlock arms a keychain PIN behind Touch ID", async () => {
   expect(app.texts()).toContain("Quick unlock armed.");
   await app.press("id:quick-unlock");
 });
+
+test("omnibox keywords route to their engine", async () => {
+  const app = await open("./App.tsx", desktop);
+  const input = "id:omnibox";
+
+  // A default keyword routes the query to its engine.
+  await app.clear(input);
+  await app.type(input, "gh surffish");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://github.com/search?q=surffish");
+
+  // A !bang works anywhere in the query; a bare bang opens the engine's home.
+  await app.clear(input);
+  await app.type(input, "surffish !gh");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://github.com/search?q=surffish");
+  await app.clear(input);
+  await app.type(input, "!gh");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://github.com/");
+
+  // Settings adds a keyword; it routes, and removing it stops routing.
+  await app.press("label:Settings");
+  await app.type("id:keyword-input", "sf");
+  await app.type("id:keyword-name-input", "Surffish");
+  await app.type(
+    "id:keyword-template-input",
+    "https://surffish.test/search?q=%s",
+  );
+  await app.press("id:keyword-add");
+  await app.press("label:Close settings");
+  await app.clear(input);
+  await app.type(input, "sf tabs");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://surffish.test/search?q=tabs");
+
+  // The form validates: a template without %s is refused.
+  await app.press("label:Settings");
+  await app.type("id:keyword-input", "bad");
+  await app.type("id:keyword-name-input", "Bad");
+  await app.type("id:keyword-template-input", "https://example.com/search");
+  await app.press("id:keyword-add");
+  expect(app.texts()).toContain(
+    "The URL must contain %s where the search terms go.",
+  );
+  await app.press("label:Close settings");
+  await app.clear(input);
+  await app.type(input, "bad tabs");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://duckduckgo.com/?q=bad%20tabs");
+
+  // Removing a keyword drops it from the list.
+  await app.press("label:Settings");
+  await app.press("label:Remove keyword sf");
+  await app.press("label:Close settings");
+  await app.clear(input);
+  await app.type(input, "sf tabs");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://duckduckgo.com/?q=sf%20tabs");
+});
+
+test("https-only mode upgrades http navigations", async () => {
+  const app = await open("./App.tsx", desktop);
+  const input = "id:omnibox";
+
+  // The Settings row toggles the mode.
+  await app.press("label:Settings");
+  await app.press("label:HTTPS-only setting");
+  await app.press("label:Close settings");
+
+  // An http:// navigation loads its https:// twin.
+  await app.clear(input);
+  await app.type(input, "http://example.com");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://example.com");
+
+  // Local hosts and explicit ports stay http.
+  await app.clear(input);
+  await app.type(input, "http://localhost:8371");
+  await app.submit(input);
+  expect(app.value(input)).toBe("http://localhost:8371");
+
+  // A failed https site opts out per site: Continue to HTTP remembers it.
+  await app.nativeEvent("id:page-1", "failed", {
+    url: "https://example.org",
+    message: "The server could not be reached.",
+  });
+  expect(app.shows("id:recovery-1")).toBe(true);
+  await app.press("label:Continue to HTTP");
+  expect(app.value(input)).toBe("http://example.org");
+
+  // The exception sticks: later http navigations to that host stay http,
+  // while a host without an exception still upgrades.
+  await app.clear(input);
+  await app.type(input, "http://example.org");
+  await app.submit(input);
+  expect(app.value(input)).toBe("http://example.org");
+  await app.clear(input);
+  await app.type(input, "http://example.net");
+  await app.submit(input);
+  expect(app.value(input)).toBe("https://example.net");
+});
+
+test("tracking parameters are stripped from stored links", async () => {
+  const app = await open("./App.tsx", desktop);
+  const input = "id:omnibox";
+
+  // A tracked navigation: the omnibox shows the clean link.
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/a?utm_source=x&fbclid=1&q=keep",
+    title: "Tracked",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  expect(app.value(input)).toBe("https://example.org/a?q=keep");
+
+  // History stores the clean link: opening the entry loads it.
+  await app.press("id:shelf-toggle");
+  await app.press("label:Segment history");
+  await app.press("label:Open Tracked");
+  expect(app.value(input)).toBe("https://example.org/a?q=keep");
+  await app.press("label:Close shelf");
+
+  // The bookmark stores the clean link too: the bar's chip opens it.
+  await app.press("label:Bookmark this tab");
+  await app.keyboard.press("mod+shift+b");
+  expect(app.shows("label:Bookmark Tracked")).toBe(true);
+  await app.press("label:Bookmark Tracked");
+  expect(app.value(input)).toBe("https://example.org/a?q=keep");
+
+  // The tab overview shows the clean link.
+  await app.keyboard.press("mod+shift+a");
+  expect(app.texts()).toContain("https://example.org/a?q=keep");
+});

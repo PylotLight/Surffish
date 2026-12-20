@@ -8,10 +8,10 @@ Status is against this branch (`poc/nsh-app`).
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
 PoC is ~12.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (28 headless NSH tests), but the inventory below previously omitted
+tested (31 headless NSH tests), but the inventory below previously omitted
 whole Electron feature areas — they are now listed in Tier 4. Of the items
-below: 58 ✅, 9 ◐, 23 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
-real; anything a daily driver touches beyond that (spellcheck, https-only,
+below: 61 ✅, 9 ◐, 20 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
+real; anything a daily driver touches beyond that (spellcheck,
 site-data control, toolbar customization, network tooling, tab-crash and
 wake-snapshot recovery, preconnect/prerender, external-protocol routing,
 the full Bramble vault/PRF flow) is partial or absent. Read a ✅ as "the
@@ -102,6 +102,11 @@ A settings surface with section navigation and search (Electron has
 - ✅ Omnibox: URL-vs-search routing, ⌘L, Escape, DDG search
 - ✅ **Omnibox suggestions** across tabs/history/bookmarks/search with a
   kind glyph and keyboard flow (arrows pick, Return opens)
+- ✅ **Search keywords** — custom omnibox keywords routing to engines:
+  `gh surffish` or a `!gh` bang opens the engine's search URL (a bare
+  `!gh` opens its home). The defaults mirror the Electron module, and
+  Settings → General adds/removes keywords (name, keyword and a `%s` URL
+  template, validated). (`src/shared/search-keywords.ts`)
 - ✅ Back / forward / reload / stop; loading state
 - ✅ Load **progress bar** — a determinate accent fill driven by WebKit's
   estimatedProgress, refreshed on navigation events and the media poll
@@ -131,6 +136,10 @@ A settings surface with section navigation and search (Electron has
   bookmarks as a menu)
 - ✅ **History** — record visits + shelf panel with search/clear and a
   per-host grouping (hosts ordered by their most recent visit)
+- ✅ **Clean-link stripping** — tracking parameters (utm_*, fbclid, gclid,
+  per-site trackers) are dropped from the links the frame stores and
+  shows: history and bookmark entries, the omnibox and the tab overview.
+  (`src/shared/clean-link.ts`)
 - ✅ **Reading list** — add/read/remove + shelf panel
 - ✅ **Downloads** — WebKit download delegate, shelf panel, reveal in
   Finder, cancel for in-flight downloads (id-keyed WKDownload registry),
@@ -145,6 +154,11 @@ A settings surface with section navigation and search (Electron has
   persisted and re-applied on navigation); list management (a Settings
   row toggles individual rules, recompiling the list) and diagnostics
   (active-rule and exception counts)
+- ✅ **HTTPS-only mode** — a Settings → Privacy toggle upgrades top-level
+  http:// navigations to https://; local/private hosts and explicit ports
+  stay http, and a failed https site opts out per host ("Continue to
+  HTTP" adds the exception). (`src/shared/https-only.ts`,
+  `src/main/https-only-mode.ts`)
 - ✅ Keyboard shortcuts + menu wiring (⌘T/⌘W/⌘⇧T/⌘F/⌘R/⌘L/⌘+/⌘−/⌘0/…)
 - ✅ Certificate inspection UI (SecTrust chain → a panel via the palette
   / View menu; trusted state + subject chain per tab)
@@ -246,10 +260,6 @@ Electron locations are the modules that would need porting.
 
 - ☐ **Spellcheck** — language packs, dictionary management
   (`src/shared/spellcheck.ts`, `src/main/spellcheck-settings.ts`)
-- ☐ **HTTPS-only mode** — upgrade http→https with per-site exceptions
-  (`src/shared/https-only.ts`, `src/main/https-only-mode.ts`)
-- ☐ **Search keywords** — custom omnibox keywords routing to engines
-  (`src/shared/search-keywords.ts`)
 - ☐ **Site-data inspection & clearing** — per-site cookies/storage/cache
   beyond clearing history (`src/shared/browsing-data.ts`,
   `src/main/browsing-data-clear.ts`, Settings → Site Data)
@@ -274,7 +284,6 @@ Electron locations are the modules that would need porting.
 - ☐ **External-protocol routing** — handing `mailto:`/app links to the OS
   with per-scheme policy (`src/shared/external-links.ts`,
   `src/main/external-protocol.ts`)
-- ☐ **Clean-link stripping** of tracking parameters (`src/shared/clean-link.ts`)
 - ☐ **Cloudflare challenge handling** (`src/shared/cloudflare-challenge.ts`)
 - ☐ **Google/WebKit sign-in fixes** (`src/main/google-webkit-sign-in.ts`)
 - ☐ **Proxy kill switch** — block traffic if the SSH proxy drops

@@ -403,7 +403,9 @@ const sendAiMessage = () => {
     })
     .catch(() => reply("(the local AI server did not answer)"));
 };
-const failedLoads = signal<Record<number, string>>({});
+const failedLoads = signal<Record<number, { url: string; message: string }>>(
+  {},
+);
 const readerTabs = signal<Record<number, boolean>>({});
 const permissionPrompts = signal<
   Record<number, { id: number; host: string; kind: string }[]>
@@ -995,6 +997,9 @@ async function hydrate(): Promise<void> {
     watchersRaw,
     feedsRaw,
     feedReadRaw,
+    keywordsRaw,
+    httpsOnlyRaw,
+    httpsExceptionsRaw,
   ] = await Promise.all([
     Storage.getItem("surffish.theme"),
     Storage.getItem("surffish.search"),
@@ -1028,6 +1033,9 @@ async function hydrate(): Promise<void> {
     Storage.getItem("surffish.watchers"),
     Storage.getItem("surffish.feeds"),
     Storage.getItem("surffish.feedread"),
+    Storage.getItem("surffish.keywords"),
+    Storage.getItem("surffish.httpsonly"),
+    Storage.getItem("surffish.httpsexceptions"),
   ]);
   const parse = <T,>(raw: string | null, fallback: T): T => {
     if (raw === null) return fallback;
@@ -1039,6 +1047,9 @@ async function hydrate(): Promise<void> {
   };
   theme.set(parse(themeRaw, "dark"));
   searchEngine.set(parse(searchRaw, "duckduckgo"));
+  searchKeywords.set(parseCustomSearchEngines(parse(keywordsRaw, null)));
+  httpsOnly.set(parse(httpsOnlyRaw, false));
+  httpsExceptions.set(normalizeHttpsExceptions(parse(httpsExceptionsRaw, [])));
   retention.set(parse<RetentionId>(retentionRaw, "never"));
   bookmarkBar.set(parse(bookmarkBarRaw, false));
   railPinned.set(parse(railRaw, false));
@@ -1145,6 +1156,626 @@ const SEARCH_URLS: Record<SearchEngineId, (query: string) => string> = {
   brave: (q) => `https://search.brave.com/search?q=${encodeURIComponent(q)}`,
 };
 
+// ---- clean links (Electron's shared/clean-link.ts) -------------------------
+//
+// Clean links: drop click-tracking and share-attribution query parameters so
+// a link carries only what the page needs. Unknown parameters are kept; the
+// raw encoding of whatever survives is left exactly as it was.
+
+// Tracking parameters removed on every site (compared lowercased).
+const GLOBAL_TRACKING_PARAMS = new Set([
+  // ad click ids
+  "fbclid",
+  "gclid",
+  "gclsrc",
+  "dclid",
+  "gbraid",
+  "wbraid",
+  "msclkid",
+  "yclid",
+  "twclid",
+  "ttclid",
+  "li_fat_id",
+  "epik",
+  "rdt_cid",
+  "scclid",
+  "irclickid",
+  "srsltid",
+  // email / marketing platforms
+  "mc_eid",
+  "mc_cid",
+  "_hsenc",
+  "_hsmi",
+  "__hssc",
+  "__hstc",
+  "__hsfp",
+  "hsctatracking",
+  "mkt_tok",
+  "oly_anon_id",
+  "oly_enc_id",
+  "vero_id",
+  "vero_conv",
+  "wickedid",
+  "rb_clickid",
+  "s_cid",
+  "ml_subscriber",
+  "ml_subscriber_hash",
+  // analytics cross-domain linkers
+  "_ga",
+  "_gl",
+  "_ke",
+  "_kx",
+  // social share attribution
+  "igshid",
+  "igsh",
+  "ref_src",
+  "ref_url",
+]);
+
+// Prefixes removed everywhere (utm_source, utm_medium, ... and Piwik/Matomo's pk_ / mtm_).
+const GLOBAL_TRACKING_PREFIXES = ["utm_", "pk_", "mtm_"];
+
+// Parameters that are only tracking on particular sites (elsewhere `si` or
+// `t` can be real state).
+const SITE_TRACKING_PARAMS: ReadonlyArray<{
+  hosts: readonly string[];
+  params: ReadonlySet<string>;
+}> = [
+  {
+    hosts: ["youtube.com", "youtu.be", "youtube-nocookie.com"],
+    params: new Set(["si", "feature", "pp"]),
+  },
+  {
+    hosts: ["spotify.com", "spotify.link"],
+    params: new Set(["si", "context", "nd"]),
+  },
+  { hosts: ["twitter.com", "x.com"], params: new Set(["s", "t"]) },
+  { hosts: ["instagram.com"], params: new Set(["igsh", "img_index"]) },
+  {
+    hosts: ["tiktok.com"],
+    params: new Set([
+      "_r",
+      "_t",
+      "is_from_webapp",
+      "sender_device",
+      "is_copy_url",
+      "share_app_id",
+      "share_link_id",
+    ]),
+  },
+  {
+    hosts: ["linkedin.com"],
+    params: new Set(["trk", "trkinfo", "lipi", "licu", "rcm"]),
+  },
+  { hosts: ["reddit.com"], params: new Set(["share_id", "rdt"]) },
+  { hosts: ["facebook.com"], params: new Set(["mibextid", "sfnsn"]) },
+  {
+    hosts: [
+      "amazon.com",
+      "amazon.co.uk",
+      "amazon.com.au",
+      "amazon.de",
+      "amazon.ca",
+    ],
+    params: new Set([
+      "pd_rd_r",
+      "pd_rd_w",
+      "pd_rd_wg",
+      "pf_rd_p",
+      "pf_rd_r",
+      "pd_rd_i",
+      "content-id",
+      "ref",
+      "qid",
+      "sr",
+      "crid",
+      "sprefix",
+      "dib",
+      "dib_tag",
+    ]),
+  },
+];
+
+function hostMatches(hostname: string, host: string): boolean {
+  return hostname === host || hostname.endsWith(`.${host}`);
+}
+
+function isTrackingParam(name: string, hostname = ""): boolean {
+  const key = name.toLowerCase();
+  if (GLOBAL_TRACKING_PARAMS.has(key)) return true;
+  if (GLOBAL_TRACKING_PREFIXES.some((prefix) => key.startsWith(prefix)))
+    return true;
+  const host = hostname.toLowerCase();
+  return SITE_TRACKING_PARAMS.some(
+    (site) =>
+      site.params.has(key) &&
+      site.hosts.some((candidate) => hostMatches(host, candidate)),
+  );
+}
+
+function decodeParamName(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replaceAll("+", " "));
+  } catch {
+    return raw;
+  }
+}
+
+/** Returns the link without tracking parameters; non-http(s) or unparsable input comes back unchanged. */
+function cleanLinkUrl(input: string): string {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return input;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return input;
+  const query = url.search.startsWith("?") ? url.search.slice(1) : url.search;
+  const kept = query
+    ? query.split("&").filter((part) => {
+        if (!part) return false;
+        const name = decodeParamName(part.split("=", 1)[0] ?? "");
+        return !isTrackingParam(name, url.hostname);
+      })
+    : [];
+  const nextQuery = kept.join("&");
+  // Some sites put utm params in the fragment (#utm_source=...); drop a
+  // fragment made only of them.
+  let stripFragment = false;
+  if (url.hash.length > 1 && url.hash.includes("=")) {
+    const parts = url.hash.slice(1).split("&");
+    stripFragment = parts.every((part) =>
+      isTrackingParam(
+        decodeParamName(part.split("=", 1)[0] ?? ""),
+        url.hostname,
+      ),
+    );
+  }
+  // Nothing to strip: keep the URL exactly as it was (no normalising an
+  // untouched link into a different string, e.g. adding a trailing slash).
+  if (nextQuery === query && !stripFragment) return input;
+  url.search = nextQuery ? `?${nextQuery}` : "";
+  if (stripFragment) url.hash = "";
+  return url.toString();
+}
+
+// ---- search keywords (Electron's shared/search-keywords.ts) ----------------
+//
+// Custom omnibox keywords / search engines (Chrome's "site search" plus
+// DuckDuckGo-style !bangs): `gh surffish` or `surffish !gh` routes to the
+// engine's search URL with the query encoded; a bare `!gh` opens its home.
+
+interface CustomSearchEngine {
+  id: string;
+  name: string;
+  /** Lower-case, no spaces: typed as `keyword query` or `!keyword` anywhere in the query. */
+  keyword: string;
+  /** https URL with `%s` where the (URL-encoded) query goes. */
+  urlTemplate: string;
+}
+
+interface KeywordSearchMatch {
+  engine: CustomSearchEngine;
+  query: string;
+  via: "keyword" | "bang";
+  /** Where to go: the template with the query, or the engine's home page for a bare `!bang`. */
+  url: string;
+}
+
+const MAX_CUSTOM_SEARCH_ENGINES = 50;
+const MAX_NAME_LENGTH = 60;
+const MAX_KEYWORD_LENGTH = 24;
+const MAX_TEMPLATE_LENGTH = 2048;
+const KEYWORD_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+const DEFAULT_CUSTOM_SEARCH_ENGINES: readonly CustomSearchEngine[] = [
+  {
+    id: "google",
+    name: "Google",
+    keyword: "g",
+    urlTemplate: "https://www.google.com/search?q=%s",
+  },
+  {
+    id: "duckduckgo",
+    name: "DuckDuckGo",
+    keyword: "d",
+    urlTemplate: "https://duckduckgo.com/?q=%s",
+  },
+  {
+    id: "brave",
+    name: "Brave Search",
+    keyword: "b",
+    urlTemplate: "https://search.brave.com/search?q=%s",
+  },
+  {
+    id: "youtube",
+    name: "YouTube",
+    keyword: "yt",
+    urlTemplate: "https://www.youtube.com/results?search_query=%s",
+  },
+  {
+    id: "wikipedia",
+    name: "Wikipedia",
+    keyword: "w",
+    urlTemplate: "https://en.wikipedia.org/wiki/Special:Search?search=%s",
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    keyword: "gh",
+    urlTemplate: "https://github.com/search?q=%s",
+  },
+  {
+    id: "npm",
+    name: "npm",
+    keyword: "npm",
+    urlTemplate: "https://www.npmjs.com/search?q=%s",
+  },
+];
+
+function normalizeSearchKeyword(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().replace(/^!+/, "").toLowerCase()
+    : "";
+}
+
+/** Null when valid, otherwise a short message for the settings form. */
+function validateSearchTemplate(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return "Enter a URL.";
+  const template = value.trim();
+  if (template.length > MAX_TEMPLATE_LENGTH) return "That URL is too long.";
+  if (!template.includes("%s"))
+    return "The URL must contain %s where the search terms go.";
+  let url: URL;
+  try {
+    url = new URL(template.replaceAll("%s", "surffish"));
+  } catch {
+    return "That isn’t a valid URL.";
+  }
+  if (url.protocol !== "https:") return "Only https:// URLs are allowed.";
+  if (!url.hostname || !url.hostname.includes("."))
+    return "The URL needs a real host name.";
+  if (url.username || url.password)
+    return "The URL can’t contain a username or password.";
+  return null;
+}
+
+function validateSearchKeyword(
+  value: unknown,
+  others: readonly CustomSearchEngine[],
+  selfId?: string,
+): string | null {
+  const keyword = normalizeSearchKeyword(value);
+  if (!keyword) return "Enter a keyword.";
+  if (keyword.length > MAX_KEYWORD_LENGTH)
+    return `Keywords are at most ${MAX_KEYWORD_LENGTH} characters.`;
+  if (!KEYWORD_PATTERN.test(keyword))
+    return "Use letters, numbers, - or _ (no spaces or dots).";
+  if (
+    others.some((engine) => engine.id !== selfId && engine.keyword === keyword)
+  )
+    return `“${keyword}” is already used by another engine.`;
+  return null;
+}
+
+/** Null when the whole engine is valid against the rest of the list. */
+function validateCustomSearchEngine(
+  engine: Pick<CustomSearchEngine, "name" | "keyword" | "urlTemplate"> & {
+    id?: string;
+  },
+  others: readonly CustomSearchEngine[],
+): string | null {
+  if (!engine.name.trim()) return "Enter a name.";
+  if (engine.name.trim().length > MAX_NAME_LENGTH)
+    return `Names are at most ${MAX_NAME_LENGTH} characters.`;
+  return (
+    validateSearchKeyword(engine.keyword, others, engine.id) ??
+    validateSearchTemplate(engine.urlTemplate)
+  );
+}
+
+/** Drop anything invalid or duplicated; a missing/garbled list falls back to the defaults. */
+function parseCustomSearchEngines(value: unknown): CustomSearchEngine[] {
+  if (!Array.isArray(value))
+    return DEFAULT_CUSTOM_SEARCH_ENGINES.map((engine) => ({ ...engine }));
+  const engines: CustomSearchEngine[] = [];
+  const ids = new Set<string>();
+  for (const candidate of value) {
+    if (engines.length >= MAX_CUSTOM_SEARCH_ENGINES) break;
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const record = candidate as Record<string, unknown>;
+    if (
+      typeof record.id !== "string" ||
+      !record.id.trim() ||
+      ids.has(record.id)
+    )
+      continue;
+    if (
+      typeof record.name !== "string" ||
+      typeof record.urlTemplate !== "string"
+    )
+      continue;
+    const engine: CustomSearchEngine = {
+      id: record.id.trim().slice(0, 64),
+      name: record.name.trim(),
+      keyword: normalizeSearchKeyword(record.keyword),
+      urlTemplate: record.urlTemplate.trim(),
+    };
+    if (validateCustomSearchEngine(engine, engines)) continue;
+    ids.add(engine.id);
+    engines.push(engine);
+  }
+  return engines;
+}
+
+/** Fill `%s` with the encoded query. */
+function buildKeywordSearchUrl(template: string, query: string): string {
+  return template.replaceAll("%s", encodeURIComponent(query));
+}
+
+function engineHomeUrl(template: string): string {
+  try {
+    return `${new URL(template.replaceAll("%s", "")).origin}/`;
+  } catch {
+    return template.replaceAll("%s", "");
+  }
+}
+
+function findEngine(
+  keyword: string,
+  engines: readonly CustomSearchEngine[],
+): CustomSearchEngine | undefined {
+  const normalized = keyword.toLowerCase();
+  return engines.find((engine) => engine.keyword === normalized);
+}
+
+/**
+ * `yt cats` (keyword then a space) or `cats !yt` / `!yt cats` (a bang token
+ * anywhere). Explicit URLs are never rewritten, so `https://x.test/#!g`
+ * stays a URL.
+ */
+function parseKeywordSearch(
+  input: string,
+  engines: readonly CustomSearchEngine[],
+): KeywordSearchMatch | null {
+  const value = input.trim();
+  if (!value || engines.length === 0) return null;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/\s/.test(value)) return null;
+
+  // Bang first: `!yt` wins even when the first word happens to be another keyword.
+  const tokens = value.split(/\s+/);
+  const bangIndex = tokens.findIndex(
+    (token) =>
+      /^![a-z0-9][a-z0-9_-]*$/i.test(token) &&
+      findEngine(token.slice(1), engines),
+  );
+  if (bangIndex >= 0) {
+    const engine = findEngine(tokens[bangIndex]!.slice(1), engines)!;
+    const query = tokens
+      .filter((_token, index) => index !== bangIndex)
+      .join(" ")
+      .trim();
+    return {
+      engine,
+      query,
+      via: "bang",
+      url: query
+        ? buildKeywordSearchUrl(engine.urlTemplate, query)
+        : engineHomeUrl(engine.urlTemplate),
+    };
+  }
+
+  const match = /^(\S+)\s+(\S[\s\S]*)$/.exec(value);
+  if (!match) return null;
+  const engine = findEngine(match[1]!, engines);
+  if (!engine) return null;
+  const query = match[2]!.trim();
+  return {
+    engine,
+    query,
+    via: "keyword",
+    url: buildKeywordSearchUrl(engine.urlTemplate, query),
+  };
+}
+
+/** New engine id from its name, unique within the list. */
+function makeSearchEngineId(
+  name: string,
+  existing: readonly CustomSearchEngine[],
+): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "engine";
+  let id = base;
+  for (let n = 2; existing.some((engine) => engine.id === id); n += 1)
+    id = `${base}-${n}`;
+  return id;
+}
+
+const searchKeywords = signal<CustomSearchEngine[]>(
+  DEFAULT_CUSTOM_SEARCH_ENGINES.map((engine) => ({ ...engine })),
+);
+
+/** Null on success, otherwise the settings form's error message. */
+function addSearchKeyword(
+  name: string,
+  keyword: string,
+  urlTemplate: string,
+): string | null {
+  const current = searchKeywords();
+  if (current.length >= MAX_CUSTOM_SEARCH_ENGINES)
+    return `Up to ${MAX_CUSTOM_SEARCH_ENGINES} search engines.`;
+  const id = makeSearchEngineId(name, current);
+  const error = validateCustomSearchEngine(
+    { id, name, keyword, urlTemplate },
+    current,
+  );
+  if (error) return error;
+  const next = [
+    ...current,
+    {
+      id,
+      name: name.trim(),
+      keyword: normalizeSearchKeyword(keyword),
+      urlTemplate: urlTemplate.trim(),
+    },
+  ];
+  searchKeywords.set(next);
+  persist("surffish.keywords", next);
+  return null;
+}
+
+function removeSearchKeyword(id: string): void {
+  const next = searchKeywords().filter((engine) => engine.id !== id);
+  searchKeywords.set(next);
+  persist("surffish.keywords", next);
+}
+
+// ---- HTTPS-only mode (Electron's shared/https-only.ts) --------------------
+//
+// When on, top-level http:// navigations load their https:// twin. Local
+// and private hosts are never upgraded, explicit ports are left alone, and
+// a per-site exception (a "Continue to HTTP" choice) opts a host out.
+
+const MAX_HTTPS_EXCEPTIONS = 500;
+
+function ipv4Parts(host: string): number[] | null {
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return null;
+  const parts = host.split(".").map(Number);
+  return parts.every((part) => part >= 0 && part <= 255) ? parts : null;
+}
+
+/** Hosts that never get upgraded: loopback, LAN names, private and link-local addresses, single-label intranet names. */
+function isLocalOrPrivateHost(hostnameInput: string): boolean {
+  const host = hostnameInput
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home.arpa")
+  )
+    return true;
+  const v4 = ipv4Parts(host);
+  if (v4) {
+    const [a, b] = v4 as [number, number, number, number];
+    return (
+      a === 127 ||
+      a === 10 ||
+      a === 0 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (host.includes(":")) {
+    return (
+      host === "::1" ||
+      host === "::" ||
+      /^f[cd][0-9a-f]{2}:/.test(host) ||
+      /^fe[89ab][0-9a-f]:/.test(host) ||
+      host.startsWith("::ffff:127.") ||
+      host.startsWith("::ffff:10.") ||
+      host.startsWith("::ffff:192.168.")
+    );
+  }
+  // Single-label names ("nas", "router") are intranet hosts with no public certificate.
+  return !host.includes(".");
+}
+
+function normalizeHttpsExceptions(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const hosts: string[] = [];
+  for (const value of input) {
+    if (typeof value !== "string") continue;
+    const host = value.trim().toLowerCase();
+    if (
+      !host ||
+      host.length > 253 ||
+      /[\s/:@]/.test(host) ||
+      hosts.includes(host)
+    )
+      continue;
+    hosts.push(host);
+  }
+  return hosts.slice(-MAX_HTTPS_EXCEPTIONS);
+}
+
+/**
+ * The https:// URL to load instead of `url`, or null to leave it alone.
+ * Like Chrome's HTTPS upgrades, only default-port http URLs are upgraded,
+ * and never local or excepted hosts.
+ */
+function httpsUpgradeTarget(
+  url: string,
+  exceptions: ReadonlySet<string>,
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "http:" ||
+    parsed.port !== "" ||
+    parsed.username ||
+    parsed.password
+  )
+    return null;
+  const host = parsed.hostname.toLowerCase();
+  if (isLocalOrPrivateHost(host) || exceptions.has(host)) return null;
+  // Swap only the scheme, preserving the rest of the URL exactly: an
+  // upgraded link should not be normalised into a different string (e.g.
+  // gaining a trailing slash), matching how the frame shows typed URLs.
+  return url.trim().replace(/^http:/i, "https:");
+}
+
+/** The http:// URL an upgraded https:// URL came from. */
+function httpFallbackUrl(httpsUrl: string): string | null {
+  try {
+    const parsed = new URL(httpsUrl);
+    if (parsed.protocol !== "https:") return null;
+    return httpsUrl.trim().replace(/^https:/i, "http:");
+  } catch {
+    return null;
+  }
+}
+
+const httpsOnly = signal(false);
+const httpsExceptions = signal<string[]>([]);
+
+function setHttpsOnly(enabled: boolean): void {
+  httpsOnly.set(enabled);
+  persist("surffish.httpsonly", enabled);
+}
+
+function addHttpsException(host: string): void {
+  const next = normalizeHttpsExceptions([...httpsExceptions(), host]);
+  httpsExceptions.set(next);
+  persist("surffish.httpsexceptions", next);
+}
+
+/** The https:// twin of an http:// navigation when the mode upgrades it; otherwise the URL itself. */
+function upgradeForHttpsOnly(url: string): string {
+  return httpsUpgradeTarget(url, new Set(httpsExceptions())) ?? url;
+}
+
+// The http:// URL a tab's last upgrade came from: a site that bounces
+// straight back to http is a redirect loop, not a site with HTTPS (the
+// request gate in Electron does the same within a short window).
+const httpsUpgrades = new Map<number, { httpUrl: string; at: number }>();
+
 // ---- frame primitives -----------------------------------------------------
 
 function addressTarget(text: string): string | null {
@@ -1152,6 +1783,9 @@ function addressTarget(text: string): string | null {
   if (!value) return null;
   if (value.toLowerCase() === "about:blank") return "about:blank";
   if (/^(?:https?|file):\/\//i.test(value)) return value;
+  // A keyword search routes to the engine: `gh surffish` or a `!gh` bang.
+  const keyword = parseKeywordSearch(value, searchKeywords());
+  if (keyword) return keyword.url;
   // A dotted host (or a local dev host) can include a port, path or query.
   if (
     !/\s/.test(value) &&
@@ -2085,6 +2719,24 @@ function SettingsPanel(props: {
   const status = signal(SshProxy.status());
   const inputError = signal("");
   const adRulesOpen = signal(false);
+  // The search-keyword form: a name, a keyword and a %s URL template.
+  const keywordDraft = signal("");
+  const keywordNameDraft = signal("");
+  const keywordTemplateDraft = signal("");
+  const keywordError = signal("");
+  const addKeywordFromForm = () => {
+    const error = addSearchKeyword(
+      keywordNameDraft(),
+      keywordDraft(),
+      keywordTemplateDraft(),
+    );
+    keywordError.set(error ?? "");
+    if (error === null) {
+      keywordDraft.set("");
+      keywordNameDraft.set("");
+      keywordTemplateDraft.set("");
+    }
+  };
   // Ask the native side whether Surffish opens http/https links.
   effect(() => {
     props.checkDefaultBrowser();
@@ -2234,6 +2886,135 @@ function SettingsPanel(props: {
                     </View>
                   )}
                 </Each>
+              </View>
+            </SettingRow>
+          ) : null}
+          {shows("search keywords", "keyword", "bang", "omnibox", "engine") ? (
+            <SettingRow
+              label="Search keywords"
+              hint="Type a keyword before a query in the address bar (e.g. gh surffish), or a !keyword anywhere (e.g. surffish !gh); a bare !keyword opens the engine."
+            >
+              <View style={{ gap: 6 }}>
+                <View
+                  style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}
+                >
+                  <Each of={searchKeywords()} key={(engine) => engine.id}>
+                    {(engine) => (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                          borderRadius: 6,
+                          backgroundColor: pal().field,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, color: pal().ink }}>
+                          {`${engine().keyword} — ${engine().name}`}
+                        </Text>
+                        <View
+                          role="button"
+                          testID={`keyword-remove-${engine().id}`}
+                          accessibilityLabel={`Remove keyword ${engine().keyword}`}
+                          onPress={() => removeSearchKeyword(engine().id)}
+                          hoverStyle={{ backgroundColor: pal().rowHover }}
+                          style={{
+                            width: 16,
+                            height: 16,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            borderRadius: 8,
+                            backgroundColor: pal().rowSelected,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10, color: pal().muted }}>
+                            ×
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+                <View style={{ flexDirection: "row", gap: 6 }}>
+                  <Input
+                    value={keywordDraft()}
+                    onChange={(event) => keywordDraft.set(event.value)}
+                    testID="keyword-input"
+                    accessibilityLabel="New keyword"
+                    placeholder="keyword"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={{
+                      width: 72,
+                      backgroundColor: pal().field,
+                      borderRadius: 6,
+                      color: pal().ink,
+                      fontSize: 12,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                    }}
+                  />
+                  <Input
+                    value={keywordNameDraft()}
+                    onChange={(event) => keywordNameDraft.set(event.value)}
+                    testID="keyword-name-input"
+                    accessibilityLabel="New keyword name"
+                    placeholder="name"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={{
+                      width: 90,
+                      backgroundColor: pal().field,
+                      borderRadius: 6,
+                      color: pal().ink,
+                      fontSize: 12,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                    }}
+                  />
+                  <Input
+                    value={keywordTemplateDraft()}
+                    onChange={(event) => keywordTemplateDraft.set(event.value)}
+                    testID="keyword-template-input"
+                    accessibilityLabel="New keyword URL"
+                    placeholder="https://…%s"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={{
+                      width: 180,
+                      backgroundColor: pal().field,
+                      borderRadius: 6,
+                      color: pal().ink,
+                      fontSize: 12,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                    }}
+                  />
+                  <View
+                    role="button"
+                    testID="keyword-add"
+                    accessibilityLabel="Add search keyword"
+                    onPress={addKeywordFromForm}
+                    hoverStyle={{ backgroundColor: pal().rowHover }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: pal().rowSelected,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: pal().accent }}>
+                      Add
+                    </Text>
+                  </View>
+                </View>
+                {keywordError() !== "" ? (
+                  <Text style={{ fontSize: 11, color: pal().muted }}>
+                    {keywordError()}
+                  </Text>
+                ) : null}
               </View>
             </SettingRow>
           ) : null}
@@ -2923,6 +3704,9 @@ function SettingsPanel(props: {
             "data",
             "cookies",
             "clear",
+            "https",
+            "secure",
+            "upgrade",
           ) ? (
             <View
               ref={(node) => {
@@ -2936,6 +3720,32 @@ function SettingsPanel(props: {
                 PRIVACY
               </Text>
             </View>
+          ) : null}
+          {shows("https", "https-only", "upgrade", "secure", "encryption") ? (
+            <SettingRow
+              label="HTTPS-only mode"
+              hint="http:// pages load as https://; local hosts stay http, and a failed https site can opt out per site (Continue to HTTP)."
+            >
+              <Switch
+                checked={httpsOnly()}
+                accessibilityLabel="HTTPS-only setting"
+                onChange={(event) => setHttpsOnly(event.checked)}
+                trackStyle={{
+                  width: 28,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: httpsOnly() ? pal().accent : pal().field,
+                }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  margin: 2,
+                  borderRadius: 6,
+                  backgroundColor: pal().ink,
+                  transform: [{ translateX: httpsOnly() ? 12 : 0 }],
+                }}
+              />
+            </SettingRow>
           ) : null}
           {shows("history", "retention", "never", "30d", "90d", "1y") ? (
             <SettingRow
@@ -3347,7 +4157,8 @@ function App() {
   const shelfOpen = (): boolean => shelfOpenSig() || shelfHoverSig();
 
   const activeTab = () => tabs().find((tab) => tab.id === activeId());
-  const address = () => draft() ?? activeTab()?.url ?? "";
+  // The omnibox shows the clean link: no tracking parameters.
+  const address = () => draft() ?? cleanLinkUrl(activeTab()?.url ?? "");
   const command = (name: string, args?: Record<string, unknown>) =>
     tabRefs.get(activeId())?.command(name, args);
   const updateTab = (id: number, changes: Partial<Tab>) => {
@@ -3361,11 +4172,13 @@ function App() {
 
   const recordHistory = (url: string, title: string) => {
     if (!/^https?:/.test(url)) return;
+    // History stores the clean link: no tracking parameters.
+    const clean = cleanLinkUrl(url);
     history.update((current) => {
       const next = pruneHistory(
         [
-          { url, title, at: Date.now() },
-          ...current.filter((entry) => entry.url !== url),
+          { url: clean, title, at: Date.now() },
+          ...current.filter((entry) => entry.url !== clean),
         ].slice(0, HISTORY_LIMIT),
       );
       persist("surffish.history", next);
@@ -3418,12 +4231,23 @@ function App() {
         url: direct,
       });
     }
-    out.push({
-      kind: "search",
-      label: `Search ${searchEngine()} for "${query}"`,
-      detail: searchEngine(),
-      url: SEARCH_URLS[searchEngine()](query),
-    });
+    // A keyword or !bang match routes the search row to its engine.
+    const keyword = parseKeywordSearch(query, searchKeywords());
+    out.push(
+      keyword
+        ? {
+            kind: "search",
+            label: `Search ${keyword.engine.name} for "${keyword.query}"`,
+            detail: `!${keyword.engine.keyword}`,
+            url: keyword.url,
+          }
+        : {
+            kind: "search",
+            label: `Search ${searchEngine()} for "${query}"`,
+            detail: searchEngine(),
+            url: SEARCH_URLS[searchEngine()](query),
+          },
+    );
     const matches = (url: string, title: string) =>
       url.toLowerCase().includes(q) || title.toLowerCase().includes(q);
     const seen = new Set<string>();
@@ -3478,8 +4302,10 @@ function App() {
     ) {
       selectTab(suggestion.tabId);
     } else {
-      updateTab(activeId(), { url: suggestion.url, page: "web" });
-      command("load", { url: suggestion.url });
+      // HTTPS-only mode: an http:// suggestion loads its https:// twin.
+      const url = upgradeForHttpsOnly(suggestion.url);
+      updateTab(activeId(), { url, page: "web" });
+      command("load", { url });
     }
     cancelAddress();
   };
@@ -3654,7 +4480,10 @@ function App() {
               }
               active={true}
               style={{ flex: 1, width: "100%", height: "100%" }}
-              onNavigation={(navigation) => updateTab(id, navigation)}
+              onNavigation={(navigation) => {
+                const url = upgradeNavigation(id, navigation.url);
+                updateTab(id, { ...navigation, url });
+              }}
               onFavicon={(event) =>
                 updateTab(id, { favicon: event.url || undefined })
               }
@@ -3663,7 +4492,7 @@ function App() {
               onDownloadProgress={(event) =>
                 recordDownloadProgress(event.id, event.progress)
               }
-              onFailed={(event) => failTab(id, event.message)}
+              onFailed={(event) => failTab(id, event.url, event.message)}
               onAudio={(event) => updateTab(id, { audio: event.playing })}
               onProgress={(event) =>
                 updateTab(id, { progress: event.progress })
@@ -3725,7 +4554,14 @@ function App() {
     request?: number,
     pinned = false,
   ) => {
-    const tab = newTab(url, request, isPrivate, "web", pinned);
+    // HTTPS-only mode: a new tab loads its https:// twin.
+    const tab = newTab(
+      upgradeForHttpsOnly(url),
+      request,
+      isPrivate,
+      "web",
+      pinned,
+    );
     tabs.update((current) => [...current, tab]);
     selectTab(tab.id);
   };
@@ -3935,18 +4771,19 @@ function App() {
 
   const bookmarked = (): boolean => {
     const url = activeTab()?.url;
-    return !!url && bookmarks().some((entry) => entry.url === url);
+    // Bookmarks store the clean link: no tracking parameters.
+    return (
+      !!url && bookmarks().some((entry) => entry.url === cleanLinkUrl(url))
+    );
   };
   const toggleBookmark = () => {
     const tab = activeTab();
     if (!tab) return;
+    const url = cleanLinkUrl(tab.url);
     bookmarks.update((current) => {
-      const next = current.some((entry) => entry.url === tab.url)
-        ? current.filter((entry) => entry.url !== tab.url)
-        : [
-            ...current,
-            { url: tab.url, title: tab.title || tab.url, pinned: false },
-          ];
+      const next = current.some((entry) => entry.url === url)
+        ? current.filter((entry) => entry.url !== url)
+        : [...current, { url, title: tab.title || url, pinned: false }];
       persist("surffish.bookmarks", next);
       return next;
     });
@@ -3970,12 +4807,14 @@ function App() {
   };
 
   const sitePinned = (url: string): boolean =>
-    pinnedSites().some((site) => site.url === url);
+    pinnedSites().some((site) => site.url === cleanLinkUrl(url));
   const togglePinnedSite = (url: string, title: string) => {
+    // Pinned sites store the clean link: no tracking parameters.
+    const clean = cleanLinkUrl(url);
     pinnedSites.update((current) => {
-      const next = current.some((site) => site.url === url)
-        ? current.filter((site) => site.url !== url)
-        : [...current, { url, title: title || url }];
+      const next = current.some((site) => site.url === clean)
+        ? current.filter((site) => site.url !== clean)
+        : [...current, { url: clean, title: title || clean }];
       persist("surffish.pinnedsites", next);
       return next;
     });
@@ -4057,11 +4896,31 @@ function App() {
     return order.map((host) => ({ host, entries: map.get(host) ?? [] }));
   };
 
+  // HTTPS-only: a committed http:// navigation loads (and is recorded as)
+  // its https:// twin. A bounce back to the same http URL within a short
+  // window is a redirect loop, so the http page stays (Electron's request
+  // gate does the same).
+  const upgradeNavigation = (id: number, url: string): string => {
+    const target = upgradeForHttpsOnly(url);
+    if (target === url) return url;
+    const previous = httpsUpgrades.get(id);
+    if (
+      previous &&
+      previous.httpUrl === url &&
+      Date.now() - previous.at < 10_000
+    )
+      return url;
+    httpsUpgrades.set(id, { httpUrl: url, at: Date.now() });
+    tabRefs.get(id)?.command("load", { url: target });
+    return target;
+  };
   const navigateTo = (url: string) => {
     const tab = activeTab();
     if (!tab) return;
-    updateTab(tab.id, { url, page: "web" });
-    command("load", { url });
+    // HTTPS-only mode: the navigation loads its https:// twin.
+    const target = upgradeForHttpsOnly(url);
+    updateTab(tab.id, { url: target, page: "web" });
+    command("load", { url: target });
   };
   // Opening a feed item marks its link read and opens it in a new tab.
   const openFeedItem = (item: FeedItem) => {
@@ -4076,8 +4935,14 @@ function App() {
     // as its creation URL; a mounted one loads it as a command.
     const tab = tabs().find((entry) => entry.id === id);
     if (!tab) return;
-    updateTab(id, { url, page: "web", initial: { ...tab.initial, url } });
-    tabRefs.get(id)?.command("load", { url });
+    // HTTPS-only mode: the navigation loads its https:// twin.
+    const target = upgradeForHttpsOnly(url);
+    updateTab(id, {
+      url: target,
+      page: "web",
+      initial: { ...tab.initial, url: target },
+    });
+    tabRefs.get(id)?.command("load", { url: target });
   };
   const translatePage = () => {
     const tab = activeTab();
@@ -4168,15 +5033,17 @@ function App() {
   const addCurrentToReading = () => {
     const tab = activeTab();
     if (!tab || !/^https?:/.test(tab.url)) return;
+    // The reading list stores the clean link: no tracking parameters.
+    const url = cleanLinkUrl(tab.url);
     reading.update((current) => {
       const next = [
         {
-          url: tab.url,
-          title: tab.title || tab.url,
+          url,
+          title: tab.title || url,
           read: false,
           at: Date.now(),
         },
-        ...current.filter((entry) => entry.url !== tab.url),
+        ...current.filter((entry) => entry.url !== url),
       ].slice(0, 200);
       persist("surffish.reading", next);
       return next;
@@ -4443,8 +5310,11 @@ function App() {
     command("cancelDownload", { id: item.id });
     recordDownload({ ...item, state: "failed", path: "cancelled" });
   };
-  const failTab = (id: number, message: string) => {
-    failedLoads.update((current) => ({ ...current, [id]: message }));
+  const failTab = (id: number, url: string, message: string) => {
+    failedLoads.update((current) => ({
+      ...current,
+      [id]: { url, message },
+    }));
   };
   const clearFailed = (id: number) => {
     failedLoads.update((current) => {
@@ -4456,10 +5326,35 @@ function App() {
   };
   const retryTab = (id: number, url?: string) => {
     const tab = tabs().find((entry) => entry.id === id);
-    const target = url ?? tab?.url ?? HOME;
+    const target = upgradeForHttpsOnly(url ?? tab?.url ?? HOME);
     clearFailed(id);
     updateTab(id, { url: target, page: "web" });
     tabRefs.get(id)?.command("load", { url: target });
+  };
+  // The http:// twin a failed https:// load offers ("Continue to HTTP"); the
+  // host joins the exceptions so the mode stops upgrading it, exactly like
+  // Electron's. Local hosts and explicit ports have no http twin to offer.
+  const continueToHttpUrl = (url: string): string | null => {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "https:" || parsed.port !== "") return null;
+    if (isLocalOrPrivateHost(parsed.hostname)) return null;
+    return httpFallbackUrl(url);
+  };
+  const continueToHttp = (id: number) => {
+    const url = failedLoads()[id]?.url ?? "";
+    const httpUrl = continueToHttpUrl(url);
+    if (!httpUrl) return;
+    try {
+      if (httpsOnly()) addHttpsException(new URL(url).hostname.toLowerCase());
+    } catch {
+      // The load itself is what matters.
+    }
+    retryTab(id, httpUrl);
   };
   const toggleReader = () => {
     const tab = activeTab();
@@ -4799,24 +5694,28 @@ function App() {
           }[];
           activeIndex: number;
         };
-        const restored = session.tabs.map((entry) => ({
-          id: nextTabId++,
-          initial: { url: entry.url, private: entry.isPrivate },
-          url: entry.url,
-          title: entry.title,
-          loading: false,
-          canGoBack: false,
-          canGoForward: false,
-          private: entry.isPrivate,
-          page: entry.page,
-          pinned: entry.pinned ?? false,
-          audio: false,
-          groupColor: entry.groupColor,
-          sleeping: false,
-          lastActiveAt: Date.now(),
-          spaceId: activeSpaceId(),
-          mini: false,
-        }));
+        const restored = session.tabs.map((entry) => {
+          // HTTPS-only mode: a restored http:// tab loads its https:// twin.
+          const url = upgradeForHttpsOnly(entry.url);
+          return {
+            id: nextTabId++,
+            initial: { url, private: entry.isPrivate },
+            url,
+            title: entry.title,
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            private: entry.isPrivate,
+            page: entry.page,
+            pinned: entry.pinned ?? false,
+            audio: false,
+            groupColor: entry.groupColor,
+            sleeping: false,
+            lastActiveAt: Date.now(),
+            spaceId: activeSpaceId(),
+            mini: false,
+          };
+        });
         if (restored.length > 0) {
           tabs.set(restored);
           const index = Math.min(
@@ -5745,7 +6644,7 @@ function App() {
                           color: pal().muted,
                         }}
                       >
-                        {`${tab().private ? "Private · " : ""}${tab().pinned ? "Pinned · " : ""}${tab().url}`}
+                        {`${tab().private ? "Private · " : ""}${tab().pinned ? "Pinned · " : ""}${cleanLinkUrl(tab().url)}`}
                       </Text>
                     </View>
                   )}
@@ -6121,7 +7020,9 @@ function App() {
                         onPageDigest={(event) =>
                           recordDigest(tab().url, event.digest)
                         }
-                        onFailed={(event) => failTab(tab().id, event.message)}
+                        onFailed={(event) =>
+                          failTab(tab().id, event.url, event.message)
+                        }
                         onAudio={(event) =>
                           updateTab(tab().id, { audio: event.playing })
                         }
@@ -6167,7 +7068,13 @@ function App() {
                         }
                         onNavigation={(navigation) => {
                           const previous = tab().url;
-                          updateTab(tab().id, navigation);
+                          // HTTPS-only: an upgradable http:// commit loads
+                          // (and is recorded as) its https:// twin.
+                          const url = upgradeNavigation(
+                            tab().id,
+                            navigation.url,
+                          );
+                          updateTab(tab().id, { ...navigation, url });
                           if (navigation.loading) {
                             clearFailed(tab().id);
                             clearReader(tab().id);
@@ -6179,13 +7086,13 @@ function App() {
                           } else {
                             tabRefs.get(tab().id)?.command("certificate");
                           }
-                          if (navigation.url !== previous) {
-                            applyZoom(navigation.url);
-                            applySiteBlocking(tab().id, navigation.url);
+                          if (url !== previous) {
+                            applyZoom(url);
+                            applySiteBlocking(tab().id, url);
                           }
                           // Private browsing leaves no history entry.
                           if (tab().id === activeId() && !tab().private)
-                            recordHistory(navigation.url, navigation.title);
+                            recordHistory(url, navigation.title);
                         }}
                         style={{ flex: 1 }}
                       />
@@ -6220,7 +7127,7 @@ function App() {
                               textAlign: "center",
                             }}
                           >
-                            {failedLoads()[tab().id]}
+                            {failedLoads()[tab().id]?.message}
                           </Text>
                           <View style={{ flexDirection: "row", gap: 8 }}>
                             <FrameButton
@@ -6229,6 +7136,16 @@ function App() {
                               label="Retry"
                               onPress={() => retryTab(tab().id)}
                             />
+                            {continueToHttpUrl(
+                              failedLoads()[tab().id]?.url ?? "",
+                            ) !== null ? (
+                              <FrameButton
+                                glyph="⇥"
+                                icon="globe"
+                                label="Continue to HTTP"
+                                onPress={() => continueToHttp(tab().id)}
+                              />
+                            ) : null}
                             <FrameButton
                               glyph="⌂"
                               icon="house"

@@ -53,7 +53,8 @@ SURFFISH_SSH_TARGET=nas nsh run
 In the app:
 
 - Click the address field or press **⌘L** to select its contents. **Return**
-  loads a URL or searches the chosen engine; **Escape** discards the edit.
+  loads a URL, searches the chosen engine, or routes a keyword to its
+  engine (`gh surffish`, `surffish !gh`); **Escape** discards the edit.
   While typing, the omnibox suggests matching open tabs, bookmarks and
   history plus an open/search row — arrow keys pick, Return opens.
 - The button to the right of the address field switches between horizontal
@@ -172,14 +173,14 @@ request fails with or without the blocker. The login form does not submit.
 
 - The PoC is ~12.7k lines against the Electron product's ~180k lines of
   TS/TSX: it is a working shell with core browsing, not parity.
-  Whole Electron areas are absent — spellcheck, https-only mode, search
-  keywords, per-site data inspection/clearing, toolbar customization,
-  network rules/mocks/HAR, diagnostics, scrolling screenshots, tab-crash
-  and wake-snapshot recovery, preconnect/prerender, external-protocol
-  routing, a proxy kill switch, Chrome/Firefox/Safari import, and the
-  full Bramble vault/host bridge. FEATURES.md Tier 4 lists each with
-  its Electron source module; the headline counts there (58 done /
-  9 partial / 23 missing / 4 native-alternative) are the honest score.
+  Whole Electron areas are absent — spellcheck, per-site data
+  inspection/clearing, toolbar customization, network rules/mocks/HAR,
+  diagnostics, scrolling screenshots, tab-crash and wake-snapshot
+  recovery, preconnect/prerender, external-protocol routing, a proxy
+  kill switch, Chrome/Firefox/Safari import, and the full Bramble
+  vault/host bridge. FEATURES.md Tier 4 lists each with its Electron
+  source module; the headline counts there (61 done / 9 partial / 20
+  missing / 4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).
@@ -208,9 +209,9 @@ request fails with or without the blocker. The login form does not submit.
   prompts, SSH settings persistence, or Local Network permission preflight.
   A forced host exit can leave OpenSSH running.
 - One profile; web data, history, bookmarks, notes, the reading list,
-  downloads-in-session, theme, search engine, zoom, retention, the session
-  and the bookmark bar persist. The library exports/imports as one JSON
-  file.
+  downloads-in-session, theme, search engine, search keywords, zoom,
+  retention, https-only mode, the session and the bookmark bar persist.
+  The library exports/imports as one JSON file.
 - macOS only: the `ext/` crate's Apple side is `cfg`-gated; other targets
   render an empty component and the module answers "not here".
 
