@@ -1,0 +1,258 @@
+# Stack map — the Electron product and the NSH PoC
+
+A single map of what both stacks are made of, how they connect, what the PoC
+still misses, and which languages could replace pieces of the native layer as
+their tooling matures. Written 2026-12-20 from a full-repo inventory; revisit
+on the cadence at the bottom.
+
+## 1. Why this document exists
+
+The PoC (`poc/nsh/`) is a frame and a shell, not a clone: it ports the
+Electron product's _pure logic_ module by module and re-implements its native
+half on NSH + WebKit instead of Chromium + Node. Two questions kept getting
+re-answered from memory in chat instead of from the repo:
+
+1. What is each stack actually made of, and how do the pieces correspond?
+2. Where could the native layer stop being Rust (or stop being ours) as
+   tooling improves — blood, rattle, or the NSH runtime itself?
+
+This is the answer, with numbers, so the next session does not re-derive it.
+
+## 2. Stack A — the Electron product
+
+### Layers (LOC, measured 2026-12-20)
+
+| Layer          | Files |  Lines | What lives there                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------- | ----: | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/main`     |   244 | 87,436 | The process: adblock compiler/policy/scriptlets/stats, app menu & shortcuts, atomic file IO, background network, bookmark import (+ SQLite DB), bookmarks/bar/IPC, boot, the whole Bramble family (biometrics, camera, host discovery, native messaging, quick-unlock crypto/vault/overlay, releases), `browser/` (window + webview management), shelf, sidebar, proxy/SSH, diagnostics, network tools |
+| `src/shared`   |   226 | 56,876 | Pure logic both processes import: shelf geometry, sidebar morph & motion, rail pin clusters, clean-link, https-only, search keywords, toolbar layout, diagnostics shapes, HAR, wake snapshots, tab crash, spellcheck, site routes, screenshot scrolling, external links, …                                                                                                                             |
+| `src/renderer` |   121 | 34,288 | React views: `Browser.tsx` (the chrome orchestrator), sidebar/rail/shelf components, settings sections, panels (downloads, bookmarks, network), palette, reader                                                                                                                                                                                                                                        |
+| `src/preload`  |    22 |  1,856 | The bridge: typed IPC surface, trackpad swipe preload, extension preload shims                                                                                                                                                                                                                                                                                                                         |
+
+Total ≈ 613 files / 180k lines of TS/TSX.
+
+### Tooling
+
+- **Run/build**: `bun scripts/dev.ts` (dev), `electron-vite` builds,
+  `electron-builder` for `dist:mac` / `dist:win`, `bun start` runs the built
+  app.
+- **Gates**: `bun fmt` / `format:check`, `bun lint` (oxlint, react rules),
+  `bun typecheck` (tsc), `bun run test` (bun test, explicit file list),
+  `check:dead` (unused exports), `check:bramble-quick-unlock`.
+- **Tests**: ~85 `test:electron-*` scripts (one surface each: sidebar,
+  multi-window, mini-window family, split view, spaces, tab groups, glance,
+  extensions DNR/SW, adblock sites, certificates, reader watchers, feeds,
+  safety, sqlite store/session, updates, perf …) plus `test:cli`,
+  `test:electron-security`.
+- **Perf**: `perf`, `perf:compare`, `test:perf`, `bench:dnr`,
+  `screenshots:readme` (README screenshots in CI).
+- **CI**: `ci.yml`, `release.yml`, `screenshots.yml`, `windows-build.yml`,
+  `mac-uuid-test.yml`.
+
+### Systems worth naming
+
+Chromium webviews behind a window manager (`src/main/browser/`); a SQLite
+store for sessions/bookmarks; an SSH tunnel proxy with a kill switch; a
+filter-list compiler for ad blocking (with scriptlets and stats); the
+extension surface (DNR, service-worker preload); Bramble (password manager)
+with native messaging, quick-unlock crypto and camera permissions; the shelf
+and sidebar as _native_ card chrome (`src/main/shelf*.ts`, `shelf-page.ts`)
+with morph/motion in `src/shared`.
+
+## 3. Stack B — the NSH PoC
+
+### Files (LOC, measured 2026-12-20)
+
+| File                                   |  Lines | What lives there                                                                                                                                                                                                                                                                                 |
+| -------------------------------------- | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `poc/nsh/App.tsx`                      | 11,506 | The whole frame: signals + persist/hydrate, rail/shelf/panels/toolbar/settings/diagnostics, omnibox, tabs/spaces/split, adblock UI, feeds/watchers, reader/read-aloud hooks, the menu spec, the ported pure logic (clean-link, https-only, search keywords, shelf geometry, swipe thresholds, …) |
+| `poc/nsh/App.test.tsx`                 |  2,087 | 46 headless frame tests (`nsh test`)                                                                                                                                                                                                                                                             |
+| `ext/.../src/macos.rs`                 |  2,734 | The native half: WKWebView delegate (favicons, popups, crashes, fullscreen KVO, swipe monitor, decide-policy, screen-share bridge), `surffish.icon`, keychain/Touch ID, storage                                                                                                                  |
+| `ext/.../src/browser_import.rs`        |  1,054 | Chrome JSON / Firefox `places.sqlite` (via `/usr/bin/sqlite3 -json`) / Safari plist import                                                                                                                                                                                                       |
+| `ext/.../src/site_data.rs`             |    305 | `WKWebsiteDataStore` record listing, cookie counts, per-site and global clear                                                                                                                                                                                                                    |
+| `ext/.../src/ssh_proxy.rs` (+macos.rs) |   155+ | The SSH tunnel + the kill-switch `desired_config` decision                                                                                                                                                                                                                                       |
+| `ext/.../src/keychain.rs`              |    149 | Quick-unlock master password / PRF device-owner policy                                                                                                                                                                                                                                           |
+| `ext/.../src/lib.rs`                   |    128 | Component registration, commands                                                                                                                                                                                                                                                                 |
+
+Crate total ≈ 4.5k Rust lines; PoC total ≈ 18.1k. Runtime: **nsh 0.10.1**
+(`b799cb0`), AppKit host; the crate talks to it through `nsh-core` +
+`nsh-platform-macos` + objc2 (`block2`, `objc2-app-kit`, `msg_send!`), plus
+`security-framework`, `plist`, `serde`.
+
+### Tooling
+
+- **Gates**: `nsh check` (TS typecheck), `nsh test` (frame + crate tests,
+  55 total today), `cargo check --offline` / `cargo test --offline` in the
+  crate (the cache is offline: no new deps unless pre-cached), root
+  `bun fmt` / `bun lint` / `bun check` / `bun run test`.
+- **Run**: `bun run poc:app` → `poc/nsh/run-app.sh` (dev server + bundled
+  host) ; `poc/nsh/app-bundle.sh` regenerates `Surffish.app` (Dock identity:
+  wrapper bundle + runtime `applicationIconImage`).
+- **No** perf harness, no screenshot CI, no per-surface test scripts — the
+  55 tests are the whole safety net.
+
+### Systems
+
+One AppKit process hosts WebKit views; the crate is the only native code
+(delegate, keychain, proxy, import, site data); storage is NSH's `Storage`
+with the app's own `persist("surffish.*")` keys; ad blocking is a compiled
+`WKContentRuleList`; the menu is built frame-side and gated behind a stable
+spec projection (the per-frame menu-rebuild storm fix).
+
+## 4. Correspondence map
+
+Electron module → PoC counterpart (what a port means here):
+
+| Electron                                    | PoC counterpart                                            |
+| ------------------------------------------- | ---------------------------------------------------------- |
+| `src/shared/clean-link.ts` etc.             | Same function, inlined in `App.tsx`                        |
+| `src/shared/shelf.ts` / `sidebar-morph.ts`  | Ported geometry; morph is a single-surface swap (◐)        |
+| `src/main/shelf*.ts` (native card chrome)   | Frame-side right-edge shelf (7a, in flight)                |
+| `src/main/adblock-*`                        | Crate `RULES` + frame rows/toolbar shield                  |
+| `src/main/ssh-tunnel*`, `proxy-kill-switch` | Crate `ssh_proxy` + frame banner/retry                     |
+| `src/main/bookmark-import*`                 | Crate `browser_import.rs`                                  |
+| `src/main/bramble-quick-unlock*`            | Crate `keychain.rs` + frame Settings rows (◐ bridge)       |
+| `src/renderer` sidebar/shelf components     | Frame-side panels (rail panel, shelf panel)                |
+| `src/main/browser/` window management       | One window; mini windows + spaces frame-side (◐)           |
+| Chromium webview lifecycle                  | `TabWebView` in `macos.rs` (crash, wake, fullscreen hooks) |
+
+Rule of thumb: **pure logic ports verbatim-ish; native halves are
+re-implemented on WebKit primitives; Chromium-only mechanisms (DNR parity,
+service workers, cast/DIAL) are ⊘ or ◐ forever.**
+
+## 5. How the two connect going forward
+
+- The Electron product is the **feature reservoir**: every PoC chunk starts
+  from an Electron module and its tests.
+- The PoC is the **future frame**: when it reaches daily-driver parity, the
+  Electron renderer shrinks to the reservoir and the PoC owns the chrome.
+- Shared conventions that make ports cheap: the `persist("surffish.*")`
+  key space, the gate order (cargo → nsh check/test → bun fmt/lint/check/
+  test), FEATURES.md as the single inventory, and the correspondence table
+  above.
+- The PoC does **not** import from `src/` today (it is standalone); ports
+  are manual. If the divergence hurts, the first refactor is a shared
+  pure-logic package both consume — `src/shared` is already written that
+  way.
+
+## 6. Gap map (what the PoC still misses)
+
+Counts as of 2026-12-20: **68 ✅ / 14 ◐ / 8 ☐ / 4 ⊘** (FEATURES.md).
+
+Absent (☐, Tier 4): spellcheck; network rules/overrides/mocks & HAR;
+scrolling screenshots; preconnect & prerender; Cloudflare challenge
+handling; Google/WebKit sign-in fixes; the Bramble host bridge; weather
+forecasts.
+
+Partial (◐, the honest ones): rail/tabs panel seamlessness (morph is a swap,
+not a fly); toolbar customization (buttons, not drag); site routes
+(suffix-exclusion collapse); trackpad swipe (no scroll-edge yielding); page
+fullscreen (API only, no theater polling); site permissions (location rides
+WebKit's prompt); read aloud (no voice/queue/PDF); PDF (viewer only); cast
+(mute only); tab groups & split view (no pane/ratio management); wake
+snapshots (no bitmap overlay); weather/clock (current conditions only);
+Bramble (quick unlock only); library import/export (no other-browser
+sources beyond the import chunk).
+
+UI-quality debt (the user's complaints, tracked):
+
+1. **The right-side shelf** — still unimplemented; two agent runs produced
+   nothing; the brief now carries 7a's handover plan (reveal zone,
+   floating/docked + pin, width clamp, header, panel specs, AI + Bramble
+   panels). Third run or solo.
+2. **Sidebar modes (7b)** — the segment panel dissolves into the original's
+   `BrowserSidebarMode` surfaces (history/downloads/bookmarks as sidebar
+   modes, extensions manager as its own surface).
+3. **Rail marks** — favicon/monogram marks, state badges, active ring and
+   the `+N` pin cluster landed in terra's pass; the cluster and fly-morph
+   remain.
+4. **Per-frame relayout** — ~33% idle CPU is the runtime relaying out the
+   subtree every display cycle (engine and graph idle); menu + symbol
+   storms are fixed (`7adc78c`). This is the PoC's one real perf debt vs
+   Electron's 0.3% idle.
+
+Perf comparison (2026-12-20, both dev-running, idle, one 3s sample):
+
+| Stack          | Processes |     RSS | CPU idle |
+| -------------- | --------: | ------: | -------: |
+| NSH PoC        |         2 |  162 MB |     ~33% |
+| Electron (dev) |        10 | 1108 MB |    ~0.3% |
+
+The PoC is ~7× lighter on memory (one process, WebKit, no Chromium); the
+CPU column is the debt above. Caveats: different sessions and pages,
+dev-vs-dev, single sample.
+
+Tooling debt: no perf harness or screenshot CI in the PoC; the offline cargo
+cache blocks new crate deps; `App.tsx` at 11.5k lines is the refactor
+candidate once it passes ~15k (split into modules the way `src/renderer`
+already is).
+
+## 7. Language watchlist
+
+### blood (anomalyco/blood, 2.6k★)
+
+A safe systems language: **zero `unsafe`**, typed effects and capabilities
+(`needs`/`fails`: `Fs`, `Net`, `Tasks`, `Arena`), value semantics with
+lexical ownership, incremental definition-addressed compiler, self-hosting.
+The compiler source drops "next week" — the repo is two commits with no
+source yet. Live pure-blood CLI tools already benchmark hard: `bgrep`
+(faster than ripgrep multi-core), `bfd` (1.88× fd at 3.58× less RAM), `bdu`,
+`bjq` (7.28× jaq), `bawk`.
+
+**What it could replace here**: the crate's FFI glue is our unsafe surface
+(`msg_send!`, objc2 lifetimes) — blood's whole pitch is that surface without
+`unsafe`. Its capability model also maps onto what the crate does by hand:
+thread-local globals (`DATA_STORE`, `RULES`, `LIVE_CONTROLLERS`), the
+kill-switch state machine, the proxy's Net/Fs split.
+
+**Triggers to revisit**: compiler open-sourced; a macOS arm64 target; a C/
+ObjC interop example (our crate is all ObjC FFI); otherwise its CLI tools
+are a free win for scripts and agent tooling regardless of the language.
+
+### rattle (anthropics/rattle, 22.9k★)
+
+A research-preview, dependently-typed Rust-like language: `requires`/
+`ensures` contracts proved in AnTT (a cubical type theory with 230k
+translated Mathlib theorems), verified self-hosted O3 backends, verified
+zlib and ray tracer, a formal x86+Linux model, <100ms incremental builds.
+Explicitly **not maintained, not accepting contributions**, x86-64 Linux
+only, trusted-base holes listed.
+
+**What it could replace here**: the _pure_ core — the browser-import parsers,
+site-data attribution, the ssh state machine, `desired_config`,
+`clampShelfWidth`, swipe thresholds — code we test by hand today and could
+prove with contracts. Its incremental-build story also targets the compile
+pain (host rebuilds, not cargo check).
+
+**Triggers to revisit**: an arm64/macOS target (our host is arm64 — nothing
+embeds until then); resumed maintenance; or stealing just the idea (write
+contracts for the pure modules first in tests, prove later).
+
+### the nsh runtime itself
+
+Every native primitive the runtime grows (menu gating, shelf/sidebar card
+chrome, window management, storage) is crate surface that disappears
+_without another language_. On each nsh minor bump, read the release notes
+and delete what it now owns. This is the cheapest "replacement" on the list
+and the one to check first.
+
+## 8. Where Rust could stop being Rust — the spaces, ranked
+
+1. **Tooling/CLI** (no Rust change): blood's `bgrep`/`bjq`/`bfd` in scripts
+   and the agent workflow. Trigger: none — install when useful.
+2. **The runtime absorbing native primitives** (delete, not replace):
+   trigger: each nsh minor bump.
+3. **Pure logic proofs** (rattle): port the pure modules, prove contracts.
+   Trigger: arm64 target or maintained rattle.
+4. **FFI glue** (blood): rewrite `macos.rs`'s unsafe surface in zero-unsafe
+   blood. Trigger: open-sourced compiler + ObjC interop demo.
+5. **A headless service layer** (if the PoC ever needs one): crate today;
+   node or a blood service only if the frame outgrows it. Trigger: a second
+   consumer of the native services appears.
+
+## 9. Review cadence
+
+Revisit this doc when: the blood compiler drops; rattle grows a target or
+maintenance; nsh has a minor bump; 7a/7b land; `App.tsx` passes ~15k lines
+(split it); or the perf table changes materially (add a perf harness to the
+PoC when it does).
