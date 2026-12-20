@@ -72,7 +72,9 @@ In the app:
   Extensions / Connection / Diagnostics / About sections; Appearance's
   Toolbar row — and right-clicking a toolbar button — shows, hides and
   reorders the toolbar's buttons; tabs, library stores, theme, zoom, the
-  toolbar layout and the session itself persist.
+  toolbar layout and the session itself — with non-private tabs' wake
+  snapshots (scroll and form state restored when a slept tab wakes) —
+  persist.
 
 ### SSH SOCKS5 proxy
 
@@ -178,13 +180,17 @@ request fails with or without the blocker. The login form does not submit.
   TS/TSX: it is a working shell with core browsing, not parity.
   Whole Electron areas are absent — spellcheck, per-site data
   inspection/clearing, network rules/mocks/HAR, scrolling screenshots,
-  tab-crash and wake-snapshot recovery, preconnect/prerender,
+  preconnect/prerender,
   external-protocol routing, a proxy kill switch, Chrome/Firefox/Safari
   import, and the full Bramble vault/host bridge. Toolbar customization
   and a diagnostics section are in, both shallower than Electron's
-  (reorder via Settings buttons, no drag; no per-process metrics).
+  (reorder via Settings buttons, no drag; no per-process metrics). Tab
+  crash recovery and wake snapshots are in too, both shallower than
+  Electron's (no crash reason codes from WebKit; state snapshots, not
+  the bitmap "last picture" overlay, and a tab-leave trigger rather than
+  a system hook).
   FEATURES.md Tier 4 lists each absent area with its Electron source
-  module; the headline counts there (62 done / 10 partial / 18 missing /
+  module; the headline counts there (63 done / 11 partial / 16 missing /
   4 native-alternative) are the honest score.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule

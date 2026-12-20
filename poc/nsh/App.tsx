@@ -67,6 +67,15 @@ interface Tab extends Navigation {
   groupColor?: string;
   /** Memory saver: an idle tab has unloaded its page. */
   sleeping: boolean;
+  /** The page process died: the recovery surface covers the tab's page
+   *  until it reloads (tab-crash.ts). The bookkeeping behind the auto-reload
+   *  cap rides `crashRecords`, which outlives this flag. */
+  crashed: boolean;
+  /** The wake snapshot: the tab's scroll position and edited form fields
+   *  taken when it left the screen, applied on its first finished load
+   *  after waking (wake-snapshot.ts's page state). Private tabs' snapshots
+   *  stay in memory; the others persist with the session. */
+  wakeState?: WakeState;
   /** When the tab was last active (the memory saver's idle clock). */
   lastActiveAt: number;
   /** The space this tab belongs to. */
@@ -87,6 +96,129 @@ const TAB_GROUP_COLORS: { color: string; name: string }[] = [
   { color: "#ec4899", name: "Pink" },
   { color: "#8b5cf6", name: "Purple" },
 ];
+
+// ---- tab crash bookkeeping (src/shared/tab-crash.ts) ------------------------
+
+/** One tab's crash record: its recent crashes and the frame's own reloads
+ *  after them, both pruned to the loop window. */
+interface CrashRecord {
+  crashes: number[];
+  autoReloads: number[];
+}
+
+/** Auto-reloads allowed inside the window before the frame stops and leaves
+ *  the crash screen up. */
+const MAX_AUTO_RELOADS = 2;
+const CRASH_LOOP_WINDOW_MS = 60_000;
+
+const emptyCrashRecord = (): CrashRecord => ({ crashes: [], autoReloads: [] });
+
+function recentTimes(times: readonly number[], now: number): number[] {
+  return times.filter(
+    (time) => now - time < CRASH_LOOP_WINDOW_MS && time <= now,
+  );
+}
+
+function recordCrash(record: CrashRecord, now: number): CrashRecord {
+  return {
+    crashes: [...recentTimes(record.crashes, now), now],
+    autoReloads: recentTimes(record.autoReloads, now),
+  };
+}
+
+function recordAutoReload(record: CrashRecord, now: number): CrashRecord {
+  return {
+    crashes: recentTimes(record.crashes, now),
+    autoReloads: [...recentTimes(record.autoReloads, now), now],
+  };
+}
+
+/** A page that crashes on load would loop forever; stop after a couple of
+ *  tries per minute. */
+function canAutoReload(record: CrashRecord, now: number): boolean {
+  return recentTimes(record.autoReloads, now).length < MAX_AUTO_RELOADS;
+}
+
+/** Electron's crash reasons; WebKit reports none with the process
+ *  termination, so the bare "crashed" is the only one the PoC reaches. */
+const CRASH_REASONS: Record<string, string> = {
+  crashed: "the page crashed",
+  oom: "it ran out of memory",
+  killed: "the page process was stopped",
+  "abnormal-exit": "the page process exited unexpectedly",
+  "launch-failed": "the page process could not start",
+  "integrity-failure": "a code integrity check failed",
+  "memory-eviction": "the system reclaimed its memory",
+  "clean-exit": "the page process exited",
+};
+
+function crashReasonLabel(reason: string): string {
+  return CRASH_REASONS[reason] ?? "the page process stopped";
+}
+
+// ---- wake snapshots (src/shared/wake-snapshot.ts's page state) --------------
+
+/** One edited form field of a wake snapshot, keyed by its name or id. */
+interface WakeField {
+  key: string;
+  value?: string;
+  checked?: boolean;
+}
+
+/** A tab's last picture as state: where its page was scrolled and what its
+ *  forms held. Taken when the tab leaves the screen, applied on its first
+ *  finished load after waking, then dropped. */
+interface WakeState {
+  url: string;
+  x: number;
+  y: number;
+  fields: WakeField[];
+}
+
+/** The native side's captured state → a validated snapshot on `url`. */
+function parseWakeState(value: unknown, url: string): WakeState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const finite = (n: unknown): n is number =>
+    typeof n === "number" && Number.isFinite(n);
+  if (!finite(record.x) || !finite(record.y)) return null;
+  const fields: WakeField[] = [];
+  if (Array.isArray(record.fields)) {
+    for (const item of record.fields) {
+      if (typeof item !== "object" || item === null) continue;
+      const field = item as Record<string, unknown>;
+      if (typeof field.key !== "string" || field.key === "") continue;
+      const entry: WakeField = { key: field.key };
+      if (typeof field.value === "string") entry.value = field.value;
+      if (typeof field.checked === "boolean") entry.checked = field.checked;
+      fields.push(entry);
+    }
+  }
+  return { url, x: record.x, y: record.y, fields };
+}
+
+/** A stored snapshot (the session store's) → the tab's wake state. */
+function parseStoredWakeState(value: unknown): WakeState | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.url !== "string") return undefined;
+  return parseWakeState(record, record.url) ?? undefined;
+}
+
+/** The page a snapshot shows is the one about to load (fragments aside). */
+function sameWakePage(snapshotUrl: string, targetUrl: string): boolean {
+  const strip = (value: string): string | null => {
+    try {
+      const url = new URL(value);
+      url.hash = "";
+      return url.toString();
+    } catch {
+      return null;
+    }
+  };
+  const captured = strip(snapshotUrl);
+  return captured !== null && captured === strip(targetUrl);
+}
 
 const TabWeb = nativeComponent<
   {
@@ -116,6 +248,8 @@ const TabWeb = nativeComponent<
     favicon: { url: string };
     speech: { speaking: boolean };
     screenshot: { saved: boolean; path: string };
+    crashed: { reason: string };
+    wakeState: { url: string; state: unknown };
   }
 >("surffish.tab", {
   props: ["initial", "active"],
@@ -137,6 +271,8 @@ const TabWeb = nativeComponent<
     "favicon",
     "speech",
     "screenshot",
+    "crashed",
+    "wakeState",
   ],
 });
 
@@ -407,6 +543,10 @@ const sendAiMessage = () => {
 const failedLoads = signal<Record<number, { url: string; message: string }>>(
   {},
 );
+/** The crash bookkeeping behind the auto-reload cap (tab-crash.ts): it
+ *  outlives a tab's `crashed` flag, so a tab that keeps crashing stops being
+ *  reloaded on its own once the window fills. */
+const crashRecords = signal<Record<number, CrashRecord>>({});
 const readerTabs = signal<Record<number, boolean>>({});
 const permissionPrompts = signal<
   Record<number, { id: number; host: string; kind: string }[]>
@@ -2746,8 +2886,8 @@ function ToolbarSettingsRow(props: {
 }
 
 /** One tab's row in Settings → Diagnostics: its title, then the frame's
- *  marks for it (active, loading, playing, pinned, slept, private, popped
- *  out, its space). Electron's task manager adds per-process CPU and
+ *  marks for it (active, loading, playing, pinned, slept, crashed, private,
+ *  popped out, its space). Electron's task manager adds per-process CPU and
  *  memory here; WebKit exposes none to the frame. */
 function DiagnosticsTabRow(props: {
   tab: () => Tab;
@@ -2764,6 +2904,7 @@ function DiagnosticsTabRow(props: {
     if (tab.audio) marks.push("♪");
     if (tab.pinned) marks.push("pinned");
     if (tab.sleeping) marks.push("slept");
+    if (tab.crashed) marks.push("crashed");
     if (tab.private) marks.push("private");
     if (tab.mini) marks.push("mini window");
     if (tab.page === "newtab") marks.push("new tab");
@@ -3321,7 +3462,8 @@ function SettingsPanel(props: {
     const playing = list.filter((tab) => tab.audio).length;
     const pinned = list.filter((tab) => tab.pinned).length;
     const slept = list.filter((tab) => tab.sleeping).length;
-    return `Tabs · ${list.length} ${list.length === 1 ? "tab" : "tabs"} · ${loading} loading · ${playing} playing · ${pinned} pinned · ${slept} slept`;
+    const crashed = list.filter((tab) => tab.crashed).length;
+    return `Tabs · ${list.length} ${list.length === 1 ? "tab" : "tabs"} · ${loading} loading · ${playing} playing · ${pinned} pinned · ${slept} slept · ${crashed} crashed`;
   };
   const diagnosticsConnectionLine = (): string => {
     const state = status();
@@ -4825,6 +4967,7 @@ function App() {
     pinned,
     audio: false,
     sleeping: false,
+    crashed: false,
     lastActiveAt: Date.now(),
     spaceId: activeSpaceId(),
     mini: false,
@@ -5078,9 +5221,35 @@ function App() {
   };
 
   const selectTab = (id: number) => {
+    const leaving = activeTab();
+    if (leaving && leaving.id !== id && leaving.page === "web") {
+      // Wake snapshot: capture the leaving page's scroll and form state
+      // before it can sleep or unmount — Electron snapshots a tab when it
+      // leaves the screen, and the NSH frame gets no system-sleep hook it
+      // could use instead (WebKit's tabs survive system sleep).
+      tabRefs.get(leaving.id)?.command("captureState");
+    }
+    const entering = tabs().find((tab) => tab.id === id);
     activeId.set(id);
     // Waking a slept tab remounts its page; the active tab never sleeps.
     updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+    // A crashed tab selected again is auto-reloaded — capped so a page that
+    // crashes on load cannot loop (tab-crash.ts). A crashed tab woken from
+    // sleep reloads on its own through the remount, so it only clears.
+    if (entering?.crashed && !entering.sleeping) {
+      const record = crashRecords()[entering.id] ?? emptyCrashRecord();
+      const now = Date.now();
+      if (canAutoReload(record, now)) {
+        crashRecords.update((current) => ({
+          ...current,
+          [entering.id]: recordAutoReload(record, now),
+        }));
+        updateTab(entering.id, { crashed: false });
+        tabRefs.get(entering.id)?.command("reload");
+      }
+      // Over the cap: the crash screen stays, now saying the frame stopped
+      // retrying on its own.
+    }
     cancelAddress();
   };
   // The strips show the active space's tabs (minus popped-out ones).
@@ -5191,6 +5360,10 @@ function App() {
               onNavigation={(navigation) => {
                 const url = upgradeNavigation(id, navigation.url);
                 updateTab(id, { ...navigation, url });
+                // A navigation commits into a fresh page: any crash ends.
+                // (The wake snapshot waits for the tab's return to the
+                // browser — the mini window's web view takes no commands.)
+                if (navigation.loading) clearCrashed(id);
               }}
               onFavicon={(event) =>
                 updateTab(id, { favicon: event.url || undefined })
@@ -5201,6 +5374,11 @@ function App() {
                 recordDownloadProgress(event.id, event.progress)
               }
               onFailed={(event) => failTab(id, event.url, event.message)}
+              onCrashed={() => crashTab(id)}
+              onWakeState={(event) => {
+                const state = parseWakeState(event.state, event.url);
+                if (state) updateTab(id, { wakeState: state });
+              }}
               onAudio={(event) => updateTab(id, { audio: event.playing })}
               onProgress={(event) =>
                 updateTab(id, { progress: event.progress })
@@ -5248,6 +5426,11 @@ function App() {
   const popOutTab = (id: number) => {
     const tab = tabs().find((entry) => entry.id === id);
     if (!tab || tab.mini) return;
+    // Wake snapshot: the popped-out tab's page area unmounts (the mini
+    // window mounts its own), so capture what it holds while it still does.
+    // The mini window's own browsing does not re-snapshot — a documented
+    // shallowness.
+    if (tab.page === "web") tabRefs.get(id)?.command("captureState");
     updateTab(id, { mini: true, sleeping: false });
     if (splitWith() === id) splitWith.set(null);
     if (activeId() === id) {
@@ -6297,6 +6480,44 @@ function App() {
     updateTab(id, { url: target, page: "web" });
     tabRefs.get(id)?.command("load", { url: target });
   };
+  // The crash screen's actions (tab-crash.ts): a reload or a jump back into
+  // the tab's own history both end the crash. A new navigation commits clear
+  // the flag on their own.
+  const clearCrashed = (id: number) => {
+    const tab = tabs().find((entry) => entry.id === id);
+    if (!tab?.crashed) return;
+    updateTab(id, { crashed: false });
+  };
+  const reloadCrashedTab = (id: number) => {
+    clearCrashed(id);
+    tabRefs.get(id)?.command("reload");
+  };
+  const goBackFromCrash = (id: number) => {
+    clearCrashed(id);
+    tabRefs.get(id)?.command("back");
+  };
+  /** The crash event: record the crash (pruned to the loop window) and mark
+   *  the tab crashed. The record survives the flag — the auto-reload cap
+   *  counts across the tab's crashes. WebKit reports no reason with the
+   *  termination, so the screen's label is the bare "crashed" one. */
+  const crashTab = (id: number) => {
+    const record = crashRecords()[id] ?? emptyCrashRecord();
+    crashRecords.update((current) => ({
+      ...current,
+      [id]: recordCrash(record, Date.now()),
+    }));
+    updateTab(id, { crashed: true });
+  };
+  /** The wake snapshot: apply the tab's captured scroll and form state to
+   *  its freshly loaded page, then drop it (a snapshot is shown once). */
+  const applyWakeState = (id: number) => {
+    const state = tabs().find((entry) => entry.id === id)?.wakeState;
+    if (!state) return;
+    const current = tabs().find((entry) => entry.id === id)?.url ?? "";
+    if (!sameWakePage(state.url, current)) return;
+    tabRefs.get(id)?.command("restoreState", { state });
+    updateTab(id, { wakeState: undefined });
+  };
   // The http:// twin a failed https:// load offers ("Continue to HTTP"); the
   // host joins the exceptions so the mode stops upgrading it, exactly like
   // Electron's. Local hosts and explicit ports have no http twin to offer.
@@ -6657,6 +6878,7 @@ function App() {
             pinned: boolean;
             title: string;
             groupColor?: string;
+            wakeState?: unknown;
           }[];
           activeIndex: number;
         };
@@ -6677,6 +6899,10 @@ function App() {
             audio: false,
             groupColor: entry.groupColor,
             sleeping: false,
+            crashed: false,
+            // A restart restores the tab's wake snapshot too: its first
+            // finished load puts the scroll and form state back.
+            wakeState: parseStoredWakeState(entry.wakeState),
             lastActiveAt: Date.now(),
             spaceId: activeSpaceId(),
             mini: false,
@@ -6709,6 +6935,10 @@ function App() {
         pinned: tab.pinned,
         title: tab.title,
         groupColor: tab.groupColor,
+        // The wake snapshot rides the session (Electron keeps non-private
+        // tabs' snapshots on disk across restarts); private tabs' stay in
+        // memory only, as the filter below already keeps them out.
+        wakeState: tab.wakeState,
       })),
       activeIndex: Math.max(
         0,
@@ -7933,12 +8163,16 @@ function App() {
                             clearFailed(tab().id);
                             clearReader(tab().id);
                             clearPermissions(tab().id);
+                            clearCrashed(tab().id);
                             mutedTabs.update((current) => ({
                               ...current,
                               [tab().id]: false,
                             }));
                           } else {
                             tabRefs.get(tab().id)?.command("certificate");
+                            // The wake snapshot lands on the first finished
+                            // load after a wake, then drops.
+                            applyWakeState(tab().id);
                           }
                           if (url !== previous) {
                             applyZoom(url);
@@ -7948,9 +8182,92 @@ function App() {
                           if (tab().id === activeId() && !tab().private)
                             recordHistory(url, navigation.title);
                         }}
+                        onCrashed={() => crashTab(tab().id)}
+                        onWakeState={(event) => {
+                          const state = parseWakeState(event.state, event.url);
+                          if (state) updateTab(tab().id, { wakeState: state });
+                        }}
                         style={{ flex: 1 }}
                       />
-                      {failedLoads()[tab().id] ? (
+                      {tab().crashed ? (
+                        <View
+                          testID={`crash-${tab().id}`}
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 10,
+                            padding: 24,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 16,
+                              fontWeight: "700",
+                              color: pal().ink,
+                            }}
+                          >
+                            This page crashed
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              color: pal().muted,
+                              textAlign: "center",
+                            }}
+                          >
+                            {`It stopped because ${crashReasonLabel("crashed")}.`}
+                            {!canAutoReload(
+                              crashRecords()[tab().id] ?? emptyCrashRecord(),
+                              Date.now(),
+                            )
+                              ? " It kept crashing when it reloaded, so Surffish stopped retrying on its own."
+                              : ""}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              color: pal().ink,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {tab().title || tab().url}
+                          </Text>
+                          {tab().title && tab().title !== tab().url ? (
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                color: pal().muted,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {tab().url}
+                            </Text>
+                          ) : null}
+                          <View style={{ flexDirection: "row", gap: 8 }}>
+                            {tab().canGoBack ? (
+                              <FrameButton
+                                glyph="‹"
+                                icon="chevron.backward"
+                                testID={`crash-back-${tab().id}`}
+                                label="Go back"
+                                onPress={() => goBackFromCrash(tab().id)}
+                              />
+                            ) : null}
+                            <FrameButton
+                              glyph="⟳"
+                              icon="arrow.clockwise"
+                              testID={`crash-reload-${tab().id}`}
+                              label="Reload"
+                              onPress={() => reloadCrashedTab(tab().id)}
+                            />
+                          </View>
+                        </View>
+                      ) : failedLoads()[tab().id] ? (
                         <View
                           testID={`recovery-${tab().id}`}
                           style={{

@@ -1266,3 +1266,216 @@ test("the diagnostics section reports the frame's state", async () => {
   await app.keyboard.press("shift+escape");
   expect(app.shows("id:settings")).toBe(true);
 });
+
+test("a crashed tab shows its recovery surface and reloads", async () => {
+  const app = await open("./App.tsx", { ...desktop, clock: {} });
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+
+  // The content process dies: the tab is marked crashed and the recovery
+  // surface covers its page area — the page's title, the reason, Reload,
+  // and Go back while the tab has a history to go back to.
+  await app.nativeEvent("id:page-1", "crashed", { reason: "crashed" });
+  expect(app.shows("id:crash-1")).toBe(true);
+  const texts = app.texts();
+  expect(texts).toContain("This page crashed");
+  expect(texts).toContain("It stopped because the page crashed.");
+  expect(texts).toContain("Org");
+  expect(app.shows("id:crash-back-1")).toBe(true);
+  expect(app.shows("id:crash-reload-1")).toBe(true);
+
+  // Go back ends the crash: the tab jumps into its own history.
+  await app.press("id:crash-back-1");
+  expect(app.shows("id:crash-1")).toBe(false);
+
+  // So does the crash screen's Reload.
+  await app.nativeEvent("id:page-1", "crashed", { reason: "crashed" });
+  expect(app.shows("id:crash-1")).toBe(true);
+  await app.press("id:crash-reload-1");
+  expect(app.shows("id:crash-1")).toBe(false);
+
+  // A navigation commit clears the crash on its own — a reload's first act.
+  await app.nativeEvent("id:page-1", "crashed", { reason: "crashed" });
+  expect(app.shows("id:crash-1")).toBe(true);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: true,
+    canGoBack: true,
+    canGoForward: false,
+  });
+  expect(app.shows("id:crash-1")).toBe(false);
+
+  // The diagnostics summary counts the crashed tab, and its row is marked.
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+  });
+  await app.nativeEvent("id:page-1", "crashed", { reason: "crashed" });
+  await app.keyboard.press("shift+escape");
+  await app.type("id:settings-search", "diagnostics");
+  const diagnosticTexts = app.texts();
+  expect(
+    diagnosticTexts.some((text) =>
+      text.startsWith(
+        "Tabs · 1 tab · 0 loading · 0 playing · 0 pinned · 0 slept · 1 crashed",
+      ),
+    ),
+  ).toBe(true);
+  expect(
+    diagnosticTexts.some((text) => text.includes("active · crashed")),
+  ).toBe(true);
+});
+
+test("a crashed tab reloaded on activation is capped", async () => {
+  const app = await open("./App.tsx", { ...desktop, clock: {} });
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  // A second web tab to switch between (the cap's auto-reloads fire on
+  // activation, so the tab must be selectable twice).
+  await app.press("label:New tab");
+  await app.keyboard.press("mod+l");
+  await app.type("id:omnibox", "example.net");
+  await app.submit("id:omnibox");
+  await app.nativeEvent("id:page-2", "navigation", {
+    url: "https://example.net/",
+    title: "Two",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app.press("label:Org");
+
+  const crashAndActivate = async (): Promise<boolean> => {
+    await app.nativeEvent("id:page-1", "crashed", { reason: "crashed" });
+    await app.press("label:Two");
+    await app.press("label:Org");
+    return app.shows("id:crash-1");
+  };
+
+  // Reactivating a crashed tab auto-reloads it — twice inside the window…
+  expect(await crashAndActivate()).toBe(false);
+  expect(await crashAndActivate()).toBe(false);
+  // …then the cap holds: the crash screen stays, saying the frame stopped
+  // retrying on its own.
+  expect(await crashAndActivate()).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) =>
+        text.includes("It kept crashing when it reloaded, so Surffish"),
+      ),
+  ).toBe(true);
+
+  // Past the window, the auto-reload is allowed again.
+  await app.clock?.runFor(61_000);
+  expect(await crashAndActivate()).toBe(false);
+});
+
+test("a slept tab's wake snapshot restores on waking", async () => {
+  const app = await open("./App.tsx", { ...desktop, clock: {} });
+  const session = (): string => app.storage()["surffish.session"] ?? "";
+
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+
+  // Leaving the tab asks the native side for its scroll and form state;
+  // the answer is a wakeState event, and it rides the session store.
+  await app.nativeEvent("id:page-1", "wakeState", {
+    url: "https://example.org/",
+    state: { x: 0, y: 640, fields: [{ key: "q", value: "surffish" }] },
+  });
+  expect(session()).toContain("640");
+  expect(session()).toContain("surffish");
+
+  // A snapshot whose page is not the one loading is kept for later…
+  await app.nativeEvent("id:page-1", "wakeState", {
+    url: "https://other.example/",
+    state: { x: 0, y: 320, fields: [] },
+  });
+  expect(session()).toContain("320");
+  expect(session()).not.toContain("640");
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  expect(session()).toContain("320");
+
+  // …and the matching one applies on the finished load, then drops (a
+  // snapshot is shown once).
+  await app.nativeEvent("id:page-1", "wakeState", {
+    url: "https://example.org/",
+    state: { x: 0, y: 640, fields: [{ key: "q", value: "surffish" }] },
+  });
+
+  // A second tab sends page-1 off screen (its capture is native-side); the
+  // split shows both panes, so the slept tab's placeholder stays visible.
+  await app.press("label:New tab");
+  await app.press("id:split-toggle");
+  await app.press("label:Settings");
+  await app.press("label:Sleep tabs 5 minutes");
+  await app.press("label:Close settings");
+  await app.clock?.runFor(6 * 60_000);
+  expect(app.texts()).toContain("Tab slept — select it to wake");
+
+  // Selecting the slept tab wakes it; its first finished load restores the
+  // snapshot and consumes it.
+  await app.press("label:Org");
+  expect(app.shows("id:page-1")).toBe(true);
+  await app.nativeEvent("id:page-1", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  expect(session()).not.toContain("640");
+
+  // The snapshot survives a restart through the session store: another app
+  // instance restores it — under a fresh tab id, since the restored list
+  // replaces the default tab — and its first finished load consumes it too.
+  await app.nativeEvent("id:page-1", "wakeState", {
+    url: "https://example.org/",
+    state: { x: 0, y: 1280, fields: [] },
+  });
+  expect(session()).toContain("1280");
+  const app2 = await open("./App.tsx", {
+    ...desktop,
+    storage: { "surffish.session": session() },
+  });
+  await app2.waitUntil(() => app2.shows("id:page-2"), { timeout: 6000 });
+  await app2.nativeEvent("id:page-2", "navigation", {
+    url: "https://example.org/",
+    title: "Org",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  await app2.waitUntil(
+    () => !(app2.storage()["surffish.session"] ?? "").includes("1280"),
+    { timeout: 6000 },
+  );
+});

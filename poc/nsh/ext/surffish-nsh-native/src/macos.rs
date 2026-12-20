@@ -534,6 +534,61 @@ const FAVICON_JS: &str = r##"(function(){
   return null;
 })()"##;
 
+/// The wake snapshot's capture (src/shared/wake-snapshot.ts's page state:
+/// Chromium's pageState is the scroll position plus the form data): the
+/// window's scroll position and the form fields the user edited away from
+/// their defaults, keyed by each field's name or id. Answers a JSON string,
+/// or null when the page cannot answer (a dead process, a PDF).
+const CAPTURE_STATE_JS: &str = r##"(function(){
+  try {
+    var fields = [];
+    var els = document.querySelectorAll("input, textarea, select");
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var key = el.name || el.id;
+      if (!key) continue;
+      var type = (el.type || "").toLowerCase();
+      if (type === "checkbox" || type === "radio") {
+        if (el.checked !== el.defaultChecked)
+          fields.push({ key: key, checked: el.checked ? true : false });
+        continue;
+      }
+      if (type === "file" || type === "hidden") continue;
+      if (el.value !== el.defaultValue && el.value !== "")
+        fields.push({ key: key, value: el.value });
+    }
+    return JSON.stringify({
+      x: window.scrollX || 0,
+      y: window.scrollY || 0,
+      fields: fields
+    });
+  } catch (e) { return null; }
+})()"##;
+
+/// The wake snapshot's restore: put the captured fields back (matched by
+/// name or id) and scroll the page back to where it was. The frame sends
+/// the captured JSON as the `restoreState` command's `state` arg, and it is
+/// appended to this script as its argument (JSON is a valid JS literal).
+const RESTORE_STATE_JS: &str = r##"(function(s){
+  try {
+    if (!s) return false;
+    var els = document.querySelectorAll("input, textarea, select");
+    var fields = s.fields || [];
+    for (var f = 0; f < fields.length; f++) {
+      var field = fields[f];
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if ((el.name || el.id) !== field.key) continue;
+        if (typeof field.checked === "boolean") el.checked = field.checked;
+        else if (typeof field.value === "string") el.value = field.value;
+        break;
+      }
+    }
+    window.scrollTo(s.x || 0, s.y || 0);
+    return true;
+  } catch (e) { return false; }
+})"##;
+
 /// What one tab's navigation delegate carries: the frame's event sink,
 /// and the generation counter the tab's in-flight favicon reads guard
 /// against.
@@ -712,6 +767,13 @@ define_class!(
             self.ivars()
                 .context
                 .emit("navigation", navigation_json(web_view, false, None));
+            // The content process is gone: the frame marks the tab crashed
+            // and draws its recovery surface (src/shared/tab-crash.ts).
+            // WebKit reports no reason with the termination, so every crash
+            // carries the bare "crashed" reason.
+            self.ivars()
+                .context
+                .emit("crashed", json!({ "reason": "crashed" }));
         }
     }
 );
@@ -1414,6 +1476,52 @@ impl NativeComponent for TabWebView {
                             if on { "true" } else { "false" },
                         );
                         let js = NSString::from_str(&script);
+                        // The web view outlives the call.
+                        page.web_view
+                            .evaluateJavaScript_completionHandler(&js, None);
+                    }
+                }
+                "captureState" => {
+                    // The wake snapshot (src/shared/wake-snapshot.ts's page
+                    // state): read the page's scroll position and edited form
+                    // fields before it sleeps or unmounts, and report them to
+                    // the frame as a `wakeState` event.
+                    let context = self.context.clone();
+                    let kept_web_view = page.web_view.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |value: *mut AnyObject, _error: *mut NSError| {
+                                // SAFETY: the web view is alive for the call.
+                                let url = kept_web_view
+                                    .URL()
+                                    .and_then(|url| url.absoluteString())
+                                    .map(|url| url.to_string())
+                                    .unwrap_or_default();
+                                let state = value
+                                    .as_ref()
+                                    .and_then(|value| value.downcast_ref::<NSString>())
+                                    .map(|text| text.to_string())
+                                    .and_then(|text| {
+                                        serde_json::from_str::<JsonValue>(&text).ok()
+                                    });
+                                context.emit(
+                                    "wakeState",
+                                    json!({ "url": url, "state": state }),
+                                );
+                            },
+                        );
+                    let script = NSString::from_str(CAPTURE_STATE_JS);
+                    // The web view outlives the call; WebKit keeps the
+                    // block until it answers.
+                    page.web_view
+                        .evaluateJavaScript_completionHandler(&script, Some(&*block));
+                }
+                "restoreState" => {
+                    // The wake snapshot's other half: put the captured scroll
+                    // position and form fields back after the page reloads.
+                    if let Some(state) = args.get("state") {
+                        let js =
+                            NSString::from_str(&format!("{}({})", RESTORE_STATE_JS, state));
                         // The web view outlives the call.
                         page.web_view
                             .evaluateJavaScript_completionHandler(&js, None);

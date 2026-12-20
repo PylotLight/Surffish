@@ -8,12 +8,12 @@ Status is against this branch (`poc/nsh-app`).
 **Honest headline (audited 2026-12-20): this is not parity.** The Electron
 tree is ~317k lines (180k of it TS/TSX product code, the rest tests); the
 PoC is ~12.7k lines (App.tsx + the Rust crate). What is ported works and is
-tested (34 headless NSH tests), but the inventory below previously omitted
+tested (37 headless NSH tests), but the inventory below previously omitted
 whole Electron feature areas — they are now listed in Tier 4. Of the items
-below: 62 ✅, 10 ◐, 18 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
+below: 63 ✅, 11 ◐, 16 ☐ (incl. Tier 4), 4 ⊘. The frame and core browsing are
 real; anything a daily driver touches beyond that (spellcheck,
-site-data control, toolbar customization, network tooling, tab-crash and
-wake-snapshot recovery, preconnect/prerender, external-protocol routing,
+site-data control, toolbar customization, network tooling,
+preconnect/prerender, external-protocol routing,
 the full Bramble vault/PRF flow) is partial or absent. Read a ✅ as "the
 PoC has this feature", not "this matches the Electron product feature for
 feature" — known shallowness is called out inline on the ◐ rows.
@@ -138,6 +138,17 @@ A settings surface with section navigation and search (Electron has
   button: the WebKit back/forward list becomes a popup menu; choosing an
   item jumps to it)
 - ✅ **Navigation recovery** page for failed loads
+- ✅ **Tab crash detection & recovery** — WebKit's
+  `webViewWebContentProcessDidTerminate` marks the tab crashed and a
+  recovery surface covers its page area: the page's title/URL, the reason,
+  Reload, and Go back while the tab has history. Reactivating a crashed
+  tab auto-reloads it, capped at two auto-reloads per minute (the record
+  survives the crash screen, as Electron's does), after which the screen
+  says the frame stopped retrying on its own. A navigation commit clears
+  the crash. (`src/shared/tab-crash.ts` + `src/main/tab-health.ts`'s crash
+  half; WebKit reports no reason code with the termination, so every crash
+  reads "the page crashed", and a crashed background tab stays mounted
+  until the memory saver unloads it rather than hibernating at once)
 - ✅ **Find in page** (match count, next/prev, Escape-to-close)
 - ✅ **Page zoom** per origin (⌘+/⌘−/0, persisted, re-applied on nav)
 - ✅ **Tab favicons** — the native side reads the page's declared
@@ -253,7 +264,21 @@ A settings surface with section navigation and search (Electron has
 - ✅ Memory saver / tab sleep — Settings → General's "Sleep tabs"
   unloads idle tabs' pages after 5/15/30/60 minutes (off by default); a
   slept tab shows a placeholder and wakes — reloading — when selected;
-  there are no state snapshots
+  waking restores its scroll and form state (see the wake-snapshots row)
+- ◐ **Wake snapshots** — a tab's scroll position and edited form fields
+  are captured by injected JS (the favicon read's pattern) when the tab
+  leaves the screen — switched away from, space-switched, popped out —
+  and restored on its first finished load after waking (a slept tab's
+  reload or a session restore), then dropped; a snapshot whose page is no
+  longer the one loading is kept for later. Non-private tabs' snapshots
+  persist with the session store (Electron keeps them on disk across
+  restarts; private ones stay in memory). The trigger is tab-leave rather
+  than a system hook — NSH exposes `wakeCount`/`lifecycle`, but WebKit's
+  tabs survive system sleep, so nothing is lost there — and Electron's
+  bitmap "last picture" overlay with its cross-fade is not ported: the
+  PoC restores state directly. (`src/shared/wake-snapshot.ts`'s page
+  state; the capture is best-effort — a page that cannot answer, e.g. a
+  dead process, loses its snapshot)
 - ◐ Weather + world clock on New Tab (Open-Meteo **current conditions
   only** for a persisted preset city with city chips — no multi-day
   forecast popover, see Tier 4; a London/New York/Tokyo clock row via
@@ -294,10 +319,6 @@ Electron locations are the modules that would need porting.
   the PoC takes viewport snapshots only
 - ☐ **Page fullscreen management** (`src/shared/page-fullscreen.ts`)
 - ☐ **Trackpad swipe navigation** (`src/preload/mac-trackpad-swipe.ts`)
-- ☐ **Tab crash detection & recovery** (`src/shared/tab-crash.ts`);
-  a dead WebKit process currently just looks like a hung tab
-- ☐ **Wake snapshots** — slept tabs restore scroll/form state from disk
-  (`src/shared/wake-snapshot.ts`); the PoC reloads from the URL
 - ☐ **Preconnect & omnibox prerender/preload pages**
   (`src/shared/preconnect.ts`, `src/shared/omnibox-prerender.ts`)
 - ☐ **External-protocol routing** — handing `mailto:`/app links to the OS
