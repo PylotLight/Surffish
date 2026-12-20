@@ -8468,6 +8468,27 @@ function App() {
   };
 
   // Persisted-library hydration + the SSH quit hook + the menu bar.
+  /** The stable projection of a menu spec: everything a built bar shows. */
+  const menuSpecKey = (
+    items: readonly (MenuItem | null | undefined | false)[],
+  ): string =>
+    JSON.stringify(
+      items.map((item) =>
+        item && "type" in item
+          ? ["separator"]
+          : item
+            ? [
+                item.label ?? null,
+                item.shortcut ?? null,
+                item.checked ?? null,
+                item.disabled ?? null,
+                item.role ?? null,
+                item.submenu ? menuSpecKey(item.submenu) : null,
+              ]
+            : null,
+      ),
+    );
+
   const menuItems = (): MenuItem[] => [
     {
       label: "Surffish",
@@ -8673,8 +8694,19 @@ function App() {
       }
     }),
   );
+  // Rebuilding the menu bar is the most expensive command the host runs —
+  // every item resolves its hotkey through SkyLight — and this effect
+  // re-runs with every render, so the send is gated: the spec is projected
+  // to a stable key and only a real change reaches the host. Without the
+  // gate the main queue drains menu rebuilds back-to-back and the window
+  // beaches while idle.
+  let lastMenuKey = "";
   effect(() => {
-    Menu.setApplicationMenu(menuItems());
+    const items = menuItems();
+    const key = menuSpecKey(items);
+    if (key === lastMenuKey) return;
+    lastMenuKey = key;
+    Menu.setApplicationMenu(items);
   });
   // Session restore: rebuild the tab list from the last run's snapshot.
   effect(() => {
@@ -9863,7 +9895,7 @@ function App() {
                 : 8,
             paddingRight:
               shelfOpenSig() && !pageFullscreen() ? shelfWidth() + 8 : 0,
-            transitionProperty: "all",
+            transitionProperty: "opacity, transform",
             transitionDuration: 180,
             transitionTimingFunction: "ease-out",
           }}
@@ -10390,7 +10422,7 @@ function App() {
               zIndex: 30,
               opacity: shelfVisible() ? 1 : 0,
               pointerEvents: shelfVisible() ? "auto" : "none",
-              transitionProperty: "all",
+              transitionProperty: "opacity, transform",
               transitionDuration: 180,
               transitionTimingFunction: "ease-out",
             }}

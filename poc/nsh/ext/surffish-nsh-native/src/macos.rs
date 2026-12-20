@@ -235,15 +235,43 @@ impl NativeComponent for SymbolIcon {
             .into_super()
     }
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        // The host re-applies props on every surface tick; without the
+        // change check every icon re-resolves its symbol configuration
+        // per frame and the main queue never catches up (the window
+        // beaches while idle).
+        let mut changed = false;
         match name {
-            "name" => self.name = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
-            "size" => self.size = value.and_then(JsonValue::as_f64).filter(|v| *v > 0.0).unwrap_or(16.0),
-            "color" => self.color = value.and_then(JsonValue::as_str).unwrap_or("#ffffff").to_owned(),
-            "weight" => self.weight = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
-            "scale" => self.scale = value.and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+            "name" => {
+                let next = value.and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                changed = next != self.name;
+                self.name = next;
+            }
+            "size" => {
+                let next =
+                    value.and_then(JsonValue::as_f64).filter(|v| *v > 0.0).unwrap_or(16.0);
+                changed = (next - self.size).abs() > f64::EPSILON;
+                self.size = next;
+            }
+            "color" => {
+                let next = value.and_then(JsonValue::as_str).unwrap_or("#ffffff").to_owned();
+                changed = next != self.color;
+                self.color = next;
+            }
+            "weight" => {
+                let next = value.and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                changed = next != self.weight;
+                self.weight = next;
+            }
+            "scale" => {
+                let next = value.and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                changed = next != self.scale;
+                self.scale = next;
+            }
             _ => return,
         }
-        self.update();
+        if changed {
+            self.update();
+        }
     }
 }
 
