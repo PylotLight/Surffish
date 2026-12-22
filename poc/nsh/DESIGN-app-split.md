@@ -1,9 +1,13 @@
 # Design: split the `App.tsx` monolith
 
-Status: **design only — not yet implemented.** This document is the handoff
-for the refactor. It is written so a fresh agent can execute it without
-re-discovering the structure. Do not change behaviour, testIDs, signal
-keys, or persistence formats in any stage; this is a pure move of code.
+Status: **implemented.** The original proposal and baseline are preserved below.
+The split keeps `App.tsx` as the only mount entry point. The store owns the
+shared signals and includes the feed refresh, proxy startup and route-exclusion
+operations used by hydration. Store actions encapsulate mutations of the space
+ID counter, resize drags and settings jump sequence. Helpers that read
+preferences, including address resolution and clock formatting, live in
+`helpers.ts`. The AI message sequence stays private to its send helper.
+Test IDs, signal keys and persistence formats are preserved.
 
 ## 1. Current state (verified 2026-12-22)
 
