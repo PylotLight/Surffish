@@ -1522,6 +1522,10 @@ export function NewTabView(props: {
                       fontWeight: newTabClockWeight() as "200" | "400" | "600",
                       letterSpacing: -2,
                       color: pal().ink,
+                      textShadow: [
+                        { x: 0, y: 2, blur: 18, color: "rgba(0,0,0,0.58)" },
+                        { x: 0, y: 1, blur: 4, color: "rgba(0,0,0,0.45)" },
+                      ],
                       fontFamily: newTabMonoDigits() ? "SF Mono" : newTabFont(),
                     }}
                   >
@@ -1590,6 +1594,10 @@ export function NewTabView(props: {
                           "200" | "400" | "600",
                         letterSpacing: -2,
                         color: pal().ink,
+                        textShadow: [
+                          { x: 0, y: 2, blur: 18, color: "rgba(0,0,0,0.58)" },
+                          { x: 0, y: 1, blur: 4, color: "rgba(0,0,0,0.45)" },
+                        ],
                         fontFamily: newTabMonoDigits()
                           ? "SF Mono"
                           : newTabFont(),
@@ -1675,13 +1683,22 @@ export function NewTabView(props: {
                 width: 132,
                 paddingHorizontal: 14,
                 paddingVertical: 10,
-                borderRadius: 12,
+                borderRadius: 14,
                 borderWidth: 1,
                 borderColor: pal().hairline,
                 backgroundColor:
                   theme() === "dark"
-                    ? "rgba(23,35,49,0.55)"
+                    ? "rgba(18,28,44,0.46)"
                     : "rgba(255,255,255,0.55)",
+                backgroundImage:
+                  theme() === "dark"
+                    ? "linear-gradient(160deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03))"
+                    : "linear-gradient(160deg, rgba(255,255,255,0.65), rgba(255,255,255,0.28))",
+                backdropFilter: "blur(22px) saturate(1.45)",
+                boxShadow:
+                  theme() === "dark"
+                    ? "0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.2)"
+                    : "0 8px 24px rgba(27,39,51,0.12), inset 0 1px 0 rgba(255,255,255,0.7)",
                 alignItems: "center",
                 gap: 4,
               }}
@@ -1740,13 +1757,22 @@ export function NewTabView(props: {
                     width: 132,
                     paddingHorizontal: 14,
                     paddingVertical: 10,
-                    borderRadius: 12,
+                    borderRadius: 14,
                     borderWidth: 1,
                     borderColor: pal().hairline,
                     backgroundColor:
                       theme() === "dark"
-                        ? "rgba(23,35,49,0.55)"
+                        ? "rgba(18,28,44,0.46)"
                         : "rgba(255,255,255,0.55)",
+                    backgroundImage:
+                      theme() === "dark"
+                        ? "linear-gradient(160deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03))"
+                        : "linear-gradient(160deg, rgba(255,255,255,0.65), rgba(255,255,255,0.28))",
+                    backdropFilter: "blur(22px) saturate(1.45)",
+                    boxShadow:
+                      theme() === "dark"
+                        ? "0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.2)"
+                        : "0 8px 24px rgba(27,39,51,0.12), inset 0 1px 0 rgba(255,255,255,0.7)",
                     alignItems: "center",
                     gap: 4,
                   }}

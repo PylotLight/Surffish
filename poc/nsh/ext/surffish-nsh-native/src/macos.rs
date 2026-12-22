@@ -1948,7 +1948,7 @@ define_class!(
 
     unsafe impl NSURLSessionDataDelegate for PreconnectDelegate {
         #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
-        unsafe fn URLSession_dataTask_didReceiveResponse_completionHandler(
+        unsafe fn urlsession_data_task_did_receive_response_completion_handler(
             &self,
             _session: &NSURLSession,
             data_task: &NSURLSessionDataTask,

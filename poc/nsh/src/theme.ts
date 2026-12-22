@@ -14,21 +14,21 @@ export const brambleIcon = () =>
 
 const PALETTES: Record<Theme, Palette> = {
   dark: {
-    ink: "#ecf3fa",
-    muted: "#a4b5c8",
-    accent: "#a1e3da",
-    rowHover: "#e1f0ff1c",
-    rowSelected: "#7ee8d62a",
-    frame: "#101b2d79",
-    field: "#0b152b52",
-    panel: "#c0dcff0d",
-    card: "#111e31c4",
-    hairline: "#e1f0ff21",
-    chromeField: "#10192c46",
-    chromeSelection: "#e1efff1c",
-    flyout: "#202d3a",
-    glassTint: "#9fc8ff12",
-    shadow: "#00000045",
+    ink: "#f2f7fc",
+    muted: "#b2c3d6",
+    accent: "#7ee8da",
+    rowHover: "#ffffff18",
+    rowSelected: "#7ee8da2c",
+    frame: "#0e172638",
+    field: "#ffffff12",
+    panel: "#c8e0ff10",
+    card: "#101c2d8f",
+    hairline: "#ffffff24",
+    chromeField: "#ffffff14",
+    chromeSelection: "#e8f3ff24",
+    flyout: "#182433d8",
+    glassTint: "#b8d6ff16",
+    shadow: "#00000052",
   },
   light: {
     ink: "#1b2733",
@@ -100,14 +100,15 @@ export const glassSurface = (
   return {
     glassEffect: "regular",
     glassTintColor: p.glassTint,
-    backdropFilter: "blur(28px) saturate(1.5)",
-    backgroundImage: "linear-gradient(155deg, #ffffff16, #ffffff03)",
+    backdropFilter: "blur(28px) saturate(1.55)",
+    backgroundImage:
+      "linear-gradient(160deg, #ffffff22, #ffffff08 45%, #ffffff03)",
     borderWidth: 1,
     borderColor: p.hairline,
     borderRadius: radius,
     boxShadow: floating
-      ? `0 12px 32px ${p.shadow}, inset 0 1px 0 #ffffff16`
-      : "inset 0 1px 0 #ffffff10",
+      ? `0 14px 36px ${p.shadow}, inset 0 1px 0 #ffffff24`
+      : "inset 0 1px 0 #ffffff18",
   };
 };
 
@@ -138,13 +139,13 @@ export const newTabGlow = (): string => {
   const dark = theme() === "dark";
   if (newTabTheme() === "tint")
     return dark
-      ? "radial-gradient(circle at 50% 10%, #799aff55, #17233100 75%)"
+      ? "linear-gradient(180deg, rgba(10,18,30,0.42) 0%, rgba(10,18,30,0.12) 48%, rgba(8,14,24,0.46) 100%)"
       : "radial-gradient(circle at 50% 10%, #849cff55, #ffffff00 75%)";
   if (newTabTheme() === "dim")
     return dark
-      ? "radial-gradient(circle at 50% 5%, #7288a42b, #17233100 70%)"
+      ? "linear-gradient(180deg, rgba(8,14,24,0.48) 0%, rgba(8,14,24,0.14) 50%, rgba(8,14,24,0.52) 100%)"
       : "radial-gradient(circle at 50% 5%, #a8b8d04a, #ffffff00 70%)";
   return dark
-    ? "radial-gradient(circle at 50% 10%, #769dd93a, #17233100 70%)"
+    ? "linear-gradient(180deg, rgba(10,18,30,0.40) 0%, rgba(10,18,30,0.10) 46%, rgba(8,14,24,0.44) 100%)"
     : "radial-gradient(circle at 50% 10%, #a9c5ff55, #ffffff00 70%)";
 };

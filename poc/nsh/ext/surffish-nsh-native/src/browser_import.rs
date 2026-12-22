@@ -45,7 +45,7 @@ impl BrowserImport {
 
     /// The Electron Surffish profile's own `surffish.db` (bookmarks,
     /// history, reading list and spaces) as one JSON object.
-    pub async fn electronProfile() -> Result<String, String> {
+    pub async fn electron_profile() -> Result<String, String> {
         macos::electron_profile().await
     }
 }
@@ -69,7 +69,7 @@ impl BrowserImport {
     }
 
     /// As above; unavailable off macOS.
-    pub async fn electronProfile() -> Result<String, String> {
+    pub async fn electron_profile() -> Result<String, String> {
         Err("Browser import needs macOS".to_owned())
     }
 }

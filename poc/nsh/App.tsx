@@ -4500,7 +4500,15 @@ function App() {
         flex: 1,
         position: "relative",
         backgroundColor: pal().frame,
-        backgroundImage: "linear-gradient(155deg, #ffffff14, #ffffff00 70%)",
+        backgroundImage:
+          "linear-gradient(145deg, #ffffff22, #ffffff08 32%, #00000014 100%)",
+        // The frame is one continuous Liquid Glass slab: the system draws
+        // the material (NSGlassEffectView on macOS 26+), tinted by the
+        // palette, so band, rail panel and page inset all sit on the same
+        // glass and the junctions stay seamless. The sheen gradient above
+        // draws over it as before.
+        glassEffect: "regular",
+        glassTintColor: pal().glassTint,
       }}
     >
       {/* The top band: static at TOOLBAR_HEIGHT, the midpoint between
@@ -4542,17 +4550,21 @@ function App() {
           testID="address-wrap"
           style={{
             width: addressPillWidth(),
-            height: 22 + 8 * toolbarProgress(),
-            borderRadius: 9,
+            height: 24 + 6 * toolbarProgress(),
+            borderRadius: 10,
             borderWidth: 1,
             borderColor:
               addressFocused() || toolbarProgress() > 0.35
                 ? pal().accent
-                : "transparent",
+                : pal().hairline,
             backgroundColor:
               toolbarProgress() > 0.35 || addressExpanded()
                 ? pal().chromeField
-                : "transparent",
+                : "#ffffff0e",
+            boxShadow:
+              addressFocused() || toolbarProgress() > 0.35
+                ? `0 2px 12px ${pal().shadow}, inset 0 1px 0 #ffffff24`
+                : "inset 0 1px 0 #ffffff1a",
             paddingHorizontal: 10,
             flexDirection: "row",
             alignItems: "center",
@@ -4722,9 +4734,14 @@ function App() {
             marginBottom: 6,
             paddingHorizontal: 12,
             paddingVertical: 6,
-            borderRadius: 10,
+            borderRadius: 11,
+            borderWidth: 1,
+            borderColor: pal().hairline,
             gap: 10,
             backgroundColor: pal().card,
+            backgroundImage: "linear-gradient(160deg, #ffffff18, #ffffff04)",
+            backdropFilter: "blur(24px) saturate(1.45)",
+            boxShadow: `0 6px 20px ${pal().shadow}, inset 0 1px 0 #ffffff1c`,
           }}
         >
           <SymbolIcon name="arrow.down.circle" size={16} color={pal().accent} />
@@ -4795,9 +4812,14 @@ function App() {
             marginBottom: 6,
             paddingHorizontal: 12,
             paddingVertical: 6,
-            borderRadius: 10,
+            borderRadius: 11,
+            borderWidth: 1,
+            borderColor: pal().hairline,
             gap: 10,
             backgroundColor: pal().card,
+            backgroundImage: "linear-gradient(160deg, #ffffff18, #ffffff04)",
+            backdropFilter: "blur(24px) saturate(1.45)",
+            boxShadow: `0 6px 20px ${pal().shadow}, inset 0 1px 0 #ffffff1c`,
           }}
         >
           <SymbolIcon
@@ -5942,11 +5964,20 @@ function App() {
                           height: 32,
                           alignItems: "center",
                           justifyContent: "center",
-                          borderRadius: 8,
+                          borderRadius: 9,
+                          borderWidth: 1,
+                          borderColor:
+                            tab().id === activeId()
+                              ? pal().hairline
+                              : "transparent",
                           backgroundColor:
                             tab().id === activeId()
                               ? pal().chromeSelection
                               : "transparent",
+                          boxShadow:
+                            tab().id === activeId()
+                              ? "inset 0 1px 0 #ffffff22, 0 2px 8px #00000028"
+                              : undefined,
                         }}
                       >
                         <TabMark
@@ -6044,13 +6075,11 @@ function App() {
                   paddingBottom: 8,
                   paddingLeft: 10,
                   paddingRight: 12,
-                  // No painted background, glass or blur: the surface shows
-                  // the root view's frame colour through the window's single
-                  // native backdrop, exactly as the band above it does.
-                  // Only the right hairline separates it from the page.
+                  // No painted background, glass, blur, or vertical divider:
+                  // the surface shows the root view's frame colour through
+                  // the window's single native backdrop, exactly as the band
+                  // above it does. The rounded page inset defines the edge.
                   borderWidth: 0,
-                  borderRightWidth: 1,
-                  borderRightColor: pal().hairline,
                 }}
               >
                 <View
@@ -6487,10 +6516,13 @@ function App() {
                 minWidth: 0,
                 overflow: "hidden",
                 flexDirection: splitActive() ? "row" : "column",
-                // The frame provides the material. The page is a quiet
-                // inset, not another elevated sheet of glass.
+                // The frame provides the material. The page is a clean
+                // rounded sheet framed inside the continuous glass shell.
                 borderRadius: 12,
+                borderWidth: 1,
+                borderColor: pal().hairline,
                 backgroundColor: pal().card,
+                boxShadow: `0 10px 30px ${pal().shadow}, inset 0 1px 0 #ffffff16`,
               }}
             >
               {awaitingStartupProxy() && activeTab()?.page === "web" ? (

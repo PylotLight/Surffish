@@ -102,7 +102,8 @@ test("hovering the rail opens the panel and docks the page against it", async ()
   // band does, so the junction is one material, not two tones.
   const surface = app.viewStyle("id:rail-panel-surface")!;
   expect(surface.backgroundColor ?? null).toBeNull();
-  expect(surface.borderWidths).toEqual([0, 1, 0, 0]);
+  expect(surface.borderWidths ?? [0, 0, 0, 0]).toEqual([0, 0, 0, 0]);
+  expect(app.viewStyle("id:page-inset")!.borderWidths).toEqual([1, 1, 1, 1]);
   // Hovering docks the page against the panel: it shifts right and
   // narrows, its right edge and top staying put.
   const hoveredPage = app.layout("id:page-inset")!;

@@ -1,9 +1,0 @@
-{
-  "manifest_version": 3,
-  "name": "WebAuthn probe",
-  "description": "Compare platform passkey registration in a WebKit toolbar popup and options tab.",
-  "version": "1.1",
-  "action": { "default_popup": "options.html" },
-  "host_permissions": ["https://bramble.sh/*"],
-  "options_ui": { "page": "options.html", "open_in_tab": true }
-}

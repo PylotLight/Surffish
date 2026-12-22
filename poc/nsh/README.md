@@ -200,14 +200,16 @@ second install, including when disabled. Names can differ between stores.
 The installed list shows each source, site access and WebKit compatibility
 notes. An extension may rely on APIs that WebKit lacks.
 
-### Experimental Bramble Touch ID
+### Bramble Touch ID
 
-Start from the repository root with the already staged Firefox 1.47.0
-directory. Use a disposable vault for the first test. Keep the master
+The daily development launcher enables the adapter for the pinned Firefox
+1.47.0 directory. Set `SURFFISH_BRAMBLE_TOUCH_ID=0` before
+`bun run poc:app` to disable it. The local key was enrolled and used to
+unlock Bramble after multiple Surffish restarts. Keep Bramble's master
 password and recovery method enabled.
 
 ```sh
-SURFFISH_BRAMBLE_TOUCH_ID=1 bun run poc:app
+bun run poc:app
 ```
 
 1. Under Settings → Extensions, look for **Surffish local Touch ID enabled**
@@ -217,9 +219,9 @@ SURFFISH_BRAMBLE_TOUCH_ID=1 bun run poc:app
 2. Open Bramble's options tab and unlock normally. In Bramble's **Tap to
    unlock** settings, add **This device**. Approve the local Touch ID prompt.
    This path does not require setting up Surffish's session quick unlock.
-3. Lock the vault. Cancel one attempt and verify that it stays locked.
-   Retry with Touch ID, then relaunch with the same flag and test again.
-   Verify manual password recovery before relying on the result.
+3. Lock the vault and unlock with Touch ID. The same enrolled key was
+   confirmed working after repeated app restarts. Keep the master password
+   available for recovery.
 4. To stop using the key, remove it in Bramble while unlocked and relaunch
    without the flag. Removing the vault slot does not delete the separate
    macOS right. Do not turn off master-password recovery.
@@ -229,12 +231,15 @@ temporary copy. In that copy it adapts the vault key backend in the popup
 and options page. The original extension files and website WebAuthn APIs
 are unchanged. Only this loaded extension context can use the dedicated
 native message handler. Bramble still handles its own vault encryption.
-The adapter creates a new local key and uses macOS `LARightStore` with
-`biometryCurrentSet` to protect a random per-slot secret. It stores no
-master password. This key is local to this integration and cannot open
+The adapter creates a new local key and asks macOS `LARightStore` with
+`biometryCurrentSet` to protect a random per-slot secret. When the right
+cannot be created or retrieved in the current ad hoc build, it falls back
+to an explicit LocalAuthentication Touch ID check and the login Keychain.
+It stores no master password. This key is local to this integration and cannot open
 an existing Apple passkey or Electron slot. Changes to enrolled fingers,
 app signing, a different Bramble release or unavailable macOS services can
-prevent access. Live biometric operation is unverified on the ad hoc host.
+prevent access. The local unlock path has been confirmed across restarts;
+cancellation behavior and recovery have not been separately verified.
 
 ### Bramble and ad blocking
 

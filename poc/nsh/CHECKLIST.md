@@ -427,13 +427,21 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   in the popup and native Touch ID with optional Mac password fallback.
   Settings → Extensions starts enrollment. The toolbar key unlocks after
   relocking. Headless and native unit tests cover the flow separately.
-  Live biometric enrollment, relock and unlock still need verification.
+  Session quick unlock and its native Touch ID prompt are separate from the
+  Bramble local key below.
+- ✅ **Bramble local Touch ID key** — Bramble 1.47.0's local key enrollment
+  and unlock work through the native adapter; the user confirmed unlock
+  after multiple Surffish restarts. The adapter uses `LARightStore` where
+  available and otherwise checks Touch ID before retrieving the secret
+  from the login Keychain. Cancellation and recovery behavior remain to be
+  checked separately.
 - ◐ **Bramble host bridge** — the [Electron implementation](../../src/main/bramble-biometrics.ts)
   has a separate Touch ID adapter for local unlock keys alongside password
   filling. It uses an app-managed secret and does not create an Apple
-  passkey. NSH has an [opt-in adapter](README.md#experimental-bramble-touch-id)
-  for local keys on a pinned build with OS-enforced biometric access.
-  Live enrollment, cancellation, relock, restart and recovery need testing.
+  passkey. NSH has a [local adapter](README.md#bramble-touch-id) for local
+  keys on a pinned build with OS-enforced biometric access. The local key
+  flow is confirmed across restarts; cancellation and recovery still need
+  separate checks.
   A separate option is porting [native messaging](../../docs/bramble-desktop-link.md)
   for desktop Quick Access fills. Bramble's [desktop design](https://github.com/bramble-sh/bramble/blob/main/docs/desktop-port.md#deferred-extension-unlock-delegation)
   defers full extension unlock delegation.
@@ -457,21 +465,11 @@ origin of the document is not authorized for the relying party` on
   [Bramble #196](https://github.com/bramble-sh/bramble/issues/196)
   describes a similar platform failure in LibreWolf. The explicit RP ID
   authorization failure is a separate check.
-- ✅ **Toolbar popup comparison** — [Bramble #364](https://github.com/bramble-sh/bramble/issues/364)
-  reports different popup and tab behavior in Search. Surffish reproduced
-  the same registration errors in both views. To retest, load or reload
-  `fixtures/webauthn-probe` v1.1 under Settings → Extensions → Load unpacked
-  extension. Select WebAuthn probe from the puzzle menu for the popup.
-  For the options tab, right-click the pinned probe and choose Open WebAuthn
-  probe options. Check the view reported by the probe. Compare the two
-  Bramble settings buttons under optional controls in both views.
-  Choose Register with PRF, then run both checks on the same page.
-  A matching 32-byte result tests repeatability within that session.
-  Verify origin stability across launches separately. Use the optional
-  controls to compare basic registration and the explicit Bramble domain.
-  Cancel system prompts for an origin-only check. Approving registration
-  saves a real passkey that may sync. Copy results before closing and
-  remove the surffish-test entry from the chosen passkey provider.
+- ✅ **Toolbar popup comparison** — Bramble's WebAuthn Touch ID registration
+  was tested in both the options tab and toolbar popup. Both returned the
+  same origin/platform-authenticator failures, so the working local unlock
+  uses the native adapter documented above. Temporary WebAuthn probes are
+  no longer needed.
 - ☐ **Native or hosted PRF** — macOS 15+ AuthenticationServices exposes
   registration and assertion PRF inputs. [Bramble's published domain
   association](https://github.com/bramble-sh/bramble/blob/main/website/public/.well-known/apple-app-site-association)

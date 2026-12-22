@@ -531,10 +531,11 @@ A settings surface with section navigation and search (Electron has
   via `Intl`; both degrade gracefully offline)
 - ✅ Local AI — an OpenAI-compatible server (echo stub by default) backs
   the shelf's AI chat; settings persist
-- ◐ Bramble bridge — opt-in session unlock via Touch ID with optional Mac
+- ◐ Bramble bridge — session unlock via Touch ID with optional Mac
   password fallback. The toolbar key submits Bramble's master-password
-  form after authentication. A separate [experimental local key](README.md#experimental-bramble-touch-id)
-  uses a Touch ID protected secret for Bramble 1.47.0.
+  form after authentication. The [local Touch ID key](README.md#bramble-touch-id)
+  is enabled by the development launcher and has been confirmed across app
+  restarts on Bramble 1.47.0.
   The native-messaging host bridge for
   `app.bramble.desktop` (persistent message ports) ☐
 - ☐ Easter eggs — the brand mark and the fish easter egg were removed

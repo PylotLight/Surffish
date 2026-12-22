@@ -717,12 +717,20 @@ function TabRow(props: {
         width: props.horizontal ? (props.tab.pinned ? 46 : 178) : undefined,
         paddingRight: 4,
         minHeight: 34,
+        borderWidth: 1,
+        borderColor:
+          props.selected || props.multiSelected
+            ? pal().hairline
+            : "transparent",
         backgroundColor: props.multiSelected
           ? pal().chromeField
           : props.selected
             ? pal().chromeSelection
             : "transparent",
-        borderRadius: 8,
+        borderRadius: 9,
+        boxShadow: props.selected
+          ? "inset 0 1px 0 #ffffff20, 0 2px 10px #00000024"
+          : undefined,
         transitionProperty: "colors",
         transitionDuration: 120,
       }}

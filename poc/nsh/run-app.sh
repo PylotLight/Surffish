@@ -67,7 +67,8 @@ done
 
 # 5. The host, from the bundle, detached — the argv `nsh run` gives its own
 #    dev host, so the app behaves the same either way.
-SURFFISH_SSH_TARGET=nas nohup "Surffish.app/Contents/MacOS/$EXE" \
+SURFFISH_BRAMBLE_TOUCH_ID="${SURFFISH_BRAMBLE_TOUCH_ID:-1}" \
+    SURFFISH_SSH_TARGET=nas nohup "Surffish.app/Contents/MacOS/$EXE" \
     --dev-server "ws://127.0.0.1:$PORT/ws" \
     --name "Surffish NSH Frame" \
     --app-id com.pylotlight.surffish-nsh-frame \
