@@ -9,14 +9,14 @@ Electron on `main` stays the product.
 
 This branch merges three parallel workstreams built off the same base: the
 browser **frame**, the **SSH/SOCKS proxy** port, and **extension support**
-(Bramble + ad blocking). [FEATURES.md](FEATURES.md) is the long, sorted
-inventory of the Electron product's features with this PoC's status
-against each — the build order and the parity scorecard.
+(Bramble + ad blocking). The [behavior checklist](FEATURES.md#behavior-checklist)
+compares Electron source paths with the PoC and identifies missing and
+unverified behavior.
 
 ## What it is
 
 - **Frame (TSX, `App.tsx`):** a continuous, tinted AppKit surface with a
-  hidden title bar, native window controls, a draggable toolbar, and a left
+  hidden title bar, native window controls, a drag grip after the fish, and a left
   tab rail that swaps into a flush sidebar. One `surffish.tab` page per
   tab stays mounted as the frame changes layout. Floating surfaces use glass
   materials, gradients and shadows with native SF Symbol icons; the New Tab
@@ -125,7 +125,11 @@ In the app:
   **fullscreen** video clears the rail and shelf out of its way;
   `mailto:`/`tel:` links open in the OS, and other app links ask once per
   site (Settings → Privacy resets the choices).
-- Settings (⚙) has a search box and General / Appearance / Privacy /
+- The **⋯ menu** groups library and page actions with toolbar controls.
+  **⌘Y** opens History and **⇧⌘J** opens Downloads. **Pin to toolbar**
+  adds or removes buttons. **Customize toolbar…** opens Appearance.
+- **⌘,** opens or selects the Settings tab. **⌘W** closes it and returns
+  to the tab it was opened from. Settings has a search box and General / Appearance / Privacy /
   Extensions / Connection / Diagnostics / About sections; Connection's
   kill switch and Site Routes control what the SSH proxy routes (below);
   Appearance's Toolbar row — and right-clicking a toolbar button — shows,
@@ -138,7 +142,13 @@ In the app:
 
 Enter an alias from `~/.ssh/config` or `user@host`, choose a port (default
 `1080`) and press **Start**. `SURFFISH_SSH_TARGET` can prefill the alias when
-launching `nsh run`. Once connected, the browser reloads its tabs through
+launching `nsh run`. **Start** enables **Settings → Connection → Reconnect
+on launch** and **Stop** disables it. Quitting preserves the preference.
+The switch changes the next launch without interrupting the current tunnel.
+Older profiles with a launcher-provided target, a saved valid port and LAN
+sharing off default to reconnecting on the first upgrade.
+
+Once connected, the browser reloads its tabs through
 the tunnel and other local applications can use the displayed address:
 
 ```sh
@@ -173,10 +183,30 @@ everything else. The native match is a domain suffix, so a rule also covers
 its subdomains; WebKit's proxy configuration is store-global, so there are
 no named extra proxies.
 
+### Extension stores
+
+Open **Firefox Add-ons** or **Chrome Web Store** from the puzzle piece or
+**Settings → Extensions**. Each store opens in a regular tab. Use the
+store's search, open an extension listing and choose **Add to Surffish**
+above the page. The store's own install button targets its original browser.
+Installed listings offer **Manage extension**. Settings also accepts listing
+links, 32-character Chrome IDs and local folders or ZIPs.
+
+Firefox installs use Mozilla's Add-ons API v5 and keep the add-on GUID for
+updates. The installer checks the XPI size and SHA-256 against Mozilla's
+metadata before passing the ZIP to WebKit. Chrome installs keep their store
+ID. An existing extension with a matching name and a different ID blocks a
+second install, including when disabled. Names can differ between stores.
+The installed list shows each source, site access and WebKit compatibility
+notes. An extension may rely on APIs that WebKit lacks.
+
 ### Bramble and ad blocking
 
-Press **Load Bramble** in the Extensions panel, then **Bramble** to perform
-the extension's action for the active tab. The Rust delegate presents
+Bundled Bramble checks stable Firefox releases on GitHub. The puzzle piece
+opens **Extensions**. Choose **Bramble** there or press
+its pinned icon to open the vault for the active tab. The menu also lets
+people show or hide toolbar icons and open **Manage extensions…** in
+Settings. The Rust delegate presents
 WebKit's native popover and closes it when the active tab changes. The
 delegate also forwards `tabs.create` and options-page requests to the TSX
 frame and returns the native tab after it mounts. Extension pages use the
@@ -271,9 +301,7 @@ request fails with or without the blocker. The login form does not submit.
 
 ## Known gaps (the PoC's edges)
 
-- The PoC is ~15.7k lines against the Electron product's ~180k lines of
-  TS/TSX: it is a working shell with core browsing, not parity.
-  Whole Electron areas are absent — spellcheck, network rules/mocks/HAR,
+- Whole Electron areas are absent — spellcheck, network rules/mocks/HAR,
   scrolling screenshots, preconnect/prerender, and the full Bramble
   vault/host bridge. Toolbar customization, diagnostics,
   external-protocol routing, page-fullscreen management, trackpad swipes,
@@ -293,9 +321,26 @@ request fails with or without the blocker. The login form does not submit.
   fallback picker). Tab crash recovery and wake snapshots are in too, both
   shallower than Electron's (no crash reason codes from WebKit; state
   snapshots, not the bitmap "last picture" overlay, and a tab-leave
-  trigger rather than a system hook). FEATURES.md Tier 4 lists each absent
-  area with its Electron source module; the headline counts there (68 done
-  / 14 partial / 8 missing / 4 native-alternative) are the honest score.
+  trigger rather than a system hook). FEATURES.md identifies known gaps,
+  but its broad rows are not an exhaustive feature-by-feature audit.
+- The reported build could not drag the window. The rebuilt window moved
+  by 72×36 points in a macOS mouse-input check on the blank area between
+  the fish and navigation buttons. Whole-band dragging and native snapping
+  are not established by this check. With the host and `nsh build` output
+  present, `swift fixtures/check-window-drag.swift` repeats the check in
+  a separate foreground window on macOS.
+- New Tab bundles the same two CC0 photos under `assets/`: **Forest lake**
+  (Pixel.la Free Stock Photos) and **Tranquil mountain lake** (Andrew
+  Spencer). NSH requires imported media to be inside the app directory.
+  The app imports Electron's credit/source metadata and 15-minute slot
+  calculation from `src/shared/quick-links-backgrounds.ts`; clicking the
+  credit opens the source. There is no downloaded Wikimedia photo cache.
+- Favicons use the tab's WebKit decoder and network policy. Google and
+  YouTube icons rendered in the rebuilt frame. A page with no decodable
+  declared image or `/favicon.ico` shows its initial. Cross-origin icons
+  require CORS; dynamic post-load changes are not observed. On macOS,
+  `swift fixtures/check-favicon.swift` checks invalid, SVG and missing
+  cases against the same decoder script.
 - Ad blocking uses a curated subset. There is no filter subscription or
   EasyList/uBO conversion (per-site control, a global toggle, rule
   management and diagnostics are in).
@@ -305,12 +350,26 @@ request fails with or without the blocker. The login form does not submit.
   tabs via the extension delegate and WKUIDelegate.
 - Native messaging callbacks return an unsupported-host error. Bramble's
   desktop link needs a host bridge for `app.bramble.desktop` (including
-  persistent message ports); Electron implements this separately. The NSH
-  PoC's quick unlock (keychain master password fill + Touch ID/passcode,
-  using the corrected Touch ID selector) is in; the Chrome
-  password-manager privacy setting integration is not. Vault storage worked
+  persistent message ports); Electron implements this separately. The Chrome
+  password-manager privacy setting is unsupported. Vault storage worked
   within the running app; persistence across app relaunches was not
   checked, and the extension still has to be loaded manually.
+- **Bramble quick unlock** uses native macOS authentication. Lock the vault,
+  choose Settings → Extensions → Bramble quick unlock → Set up for this
+  session, authenticate, then enter the master password in Bramble within
+  one minute. After locking again, use the toolbar key to authenticate and
+  submit the password. The regular Bramble button still opens the popup
+  manually. Touch ID only defaults on for new settings. Turning it off
+  allows the Mac login password.
+- Surffish holds the encrypted password and its random key in the same
+  process. LocalAuthentication gates the fill in app code. This provides
+  no hardware isolation against a process memory compromise. Quit, disable
+  quick unlock, change its authentication policy or unload Bramble to
+  forget the session. Earlier experimental Keychain PINs are ignored.
+  The integration assumes a trusted Bramble install and recognizes the
+  1.47 popup's master-password submit labels. Changed labels may require
+  manual unlock. Bramble's own WebAuthn PRF unlock key remains unavailable
+  from the tested WebKit extension origin.
 - Address detection is intentionally simple: explicit HTTP(S), file URLs and
   `about:blank` are passed to WebKit; dotted hosts and `localhost` default
   to HTTPS. Suggestions cover tabs/bookmarks/history; external protocol
@@ -347,7 +406,8 @@ app-bundle.sh        generates Surffish.app — the dev host's wrapper bundle
 run-app.sh           the daily run: dev server + bundled host, detached
                      (`bun run poc:app`); logs to /tmp/nsh-run.log
 Surffish.app/        generated — the wrapper bundle (gitignored)
-fixtures/            local ad-block, login form and screen-share checks
+assets/              bundled CC0 New Tab photos (credits in the shared catalog)
+fixtures/            ad-block, login form, favicon and screen-share checks
 ext/surffish-nsh-native/
   src/lib.rs         the nshm: module and component registry
   src/macos.rs       WebKit: tabs, extensions, content rules, SOCKS settings,

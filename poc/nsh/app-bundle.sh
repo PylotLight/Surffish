@@ -28,6 +28,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # goes stale: relaunching it always runs the current host binary.
 ln -s "../../../$HOST_BIN" "$APP/Contents/MacOS/$EXE"
 cp "$ICON" "$APP/Contents/Resources/Surffish.icns"
+# The bundled extension folder (Bramble), resolved at runtime against
+# the bundle's Resources so a Dock/Finder launch finds it too.
+cp -R extensions "$APP/Contents/Resources/extensions"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

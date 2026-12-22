@@ -23,20 +23,24 @@ use nsh_core::prelude::*;
 use nsh_platform_macos::{
     ComponentContext, NativeComponent,
     objc2::{
-        DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
-        rc::Retained,
+        AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, class,
+        define_class, msg_send, rc::Retained,
         runtime::{AnyObject, Bool, NSObject, ProtocolObject},
         sel,
     },
     objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions, NSEvent,
-        NSEventMask, NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView,
-        NSRunningApplication, NSView, NSWorkspace, NSTextField,
+        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+        NSBitmapImageFileType, NSBitmapImageRep, NSGraphicsContext, NSEvent, NSEventMask,
+        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView, NSOpenPanel,
+        NSBitmapImageRepPropertyKey, NSRunningApplication, NSView, NSWorkspace, NSTextField,
     },
     objc2_foundation::{
-        NSArray, NSData, NSError, NSNumber, NSBundle, NSObjectProtocol, NSProcessInfo,
+        NSArray, NSData, NSDictionary, NSError, NSNumber, NSBundle, NSFileManager, NSObjectProtocol, NSProcessInfo,
         NSProgressReporting, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-        NSPoint, NSRect, NSString, NSURL, NSURLRequest, NSURLResponse,
+        NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession,
+        NSURLSessionConfiguration, NSURLSessionDataDelegate, NSURLSessionDataTask,
+        NSDataBase64EncodingOptions, NSURLSessionDelegate, NSURLSessionResponseDisposition,
+        NSURLSessionTaskDelegate,
     },
 };
 use objc2_web_kit::{
@@ -59,19 +63,19 @@ use security_framework_sys::trust::{
     __SecTrust,
 };
 
+mod bramble_release;
 mod extensions;
+mod firefox_store;
 
-pub async fn bramble_fill(secret: String) -> Result<String, String> {
-    extensions::bramble_fill(secret).await
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-pub async fn bramble_capture() -> Result<String, String> {
-    extensions::bramble_capture().await
-}
-
-pub async fn bramble_captured() -> Result<String, String> {
-    extensions::bramble_captured().await
-}
+pub use extensions::{bramble_unlock, forget_bramble};
 
 /// The product's icon (`src/resources/icons/surffish-256.png`), embedded so
 /// a host built from a bare executable — the development host, which has no
@@ -137,10 +141,6 @@ fn ns_string(value: &NSString) -> String {
         .into_owned()
 }
 
-// The icon view: pure decoration, so its `hitTest:` declines every point
-// and the click lands on the element the icon sits in. Without it the
-// view swallows presses on its own rectangle — a `FrameButton`'s centre
-// is its icon, and the button would never hear the press there.
 define_class!(
     #[unsafe(super(NSImageView))]
     #[thread_kind = MainThreadOnly]
@@ -168,8 +168,13 @@ pub struct SymbolIcon {
 impl SymbolIcon {
     pub fn new() -> Self {
         let mtm = MainThreadMarker::new().expect("surffish.icon needs the main thread");
+        let view: Retained<IconView> =
+            unsafe { msg_send![IconView::alloc(mtm), initWithFrame: NSRect::ZERO] };
+        // Frame icons are static: without this, every image assignment
+        // restarts AppKit's symbol animation and re-rasterizes the glyph.
+        view.setAnimates(false);
         Self {
-            view: unsafe { msg_send![IconView::alloc(mtm), initWithFrame: NSRect::ZERO] },
+            view,
             name: String::new(),
             size: 16.0,
             color: "#ffffff".to_owned(),
@@ -211,17 +216,34 @@ impl SymbolIcon {
             ((rgb >> 8) & 255) as f64 / 255.0,
             (rgb & 255) as f64 / 255.0, 1.0,
         );
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(&self.name), None,
-        );
-        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
-            self.size, weight, scale,
-        );
-        let config = config.configurationByApplyingConfiguration(
-            &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
-        );
-        self.view.setImage(image.as_deref());
-        self.view.setSymbolConfiguration(Some(&config));
+        // The frame re-applies icon props often; resolving the same
+        // symbol + configuration again re-runs AppKit's rendition
+        // lookup. Cache the built pair per (name, size, weight, scale);
+        // icons are main-thread only, so a thread-local cache suffices.
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        thread_local! {
+            static CACHE: RefCell<HashMap<(String, u64, u64, NSImageSymbolScale), (Option<Retained<NSImage>>, Retained<NSImageSymbolConfiguration>)>> =
+                RefCell::new(HashMap::new());
+        }
+        let key = (self.name.clone(), self.size.to_bits(), weight.to_bits(), scale);
+        let entry = CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.entry(key).or_insert_with(|| {
+                let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str(&self.name), None,
+                );
+                let config = NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(
+                    self.size, weight, scale,
+                );
+                let config = config.configurationByApplyingConfiguration(
+                    &NSImageSymbolConfiguration::configurationPreferringMonochrome(),
+                );
+                (image, config)
+            }).clone()
+        });
+        self.view.setImage(entry.0.as_deref());
+        self.view.setSymbolConfiguration(Some(&entry.1));
         self.view.setContentTintColor(Some(&color));
     }
 }
@@ -239,7 +261,7 @@ impl NativeComponent for SymbolIcon {
         // change check every icon re-resolves its symbol configuration
         // per frame and the main queue never catches up (the window
         // beaches while idle).
-        let mut changed = false;
+        let changed;
         match name {
             "name" => {
                 let next = value.and_then(JsonValue::as_str).unwrap_or("").to_owned();
@@ -278,13 +300,45 @@ impl NativeComponent for SymbolIcon {
 /// An extension the app loaded; `WebExtensions.list` reports these.
 #[derive(Clone, Serialize)]
 struct ExtensionInfo {
+    /// The context's stable identifier (its storage origin).
+    identifier: String,
     name: String,
     version: String,
     permissions: Vec<String>,
     hosts: Vec<String>,
+    /// The manifest's `update_url`, when declared.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    update_url: String,
+    /// The action icon as a PNG data URI, when the manifest has one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    icon: String,
+    /// The manifest version (2 or 3), when WebKit parsed one.
+    #[serde(skip_serializing_if = "is_zero_f64")]
+    manifest_version: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_options_page: bool,
+    /// The action declares a popup page (`action.default_popup`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_popup: bool,
+    /// Honest compatibility notes: permissions or manifest features
+    /// WKWebExtension does not support, so the frame can warn instead
+    /// of silently loading a half-working extension.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
 }
 
 static LOADED: Mutex<Vec<ExtensionInfo>> = Mutex::new(Vec::new());
+
+/// The loopback SOCKS port `apply_proxy` last installed on the web
+/// views (0 = no proxy). `fetch_bytes` routes through the same tunnel
+/// so store installs and update checks go through the proxy instead
+/// of leaking direct past the kill switch.
+static ACTIVE_PROXY_PORT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
 
 // WebKit's classes are main-thread only (not `Send`), and everything here
 // runs on the main thread, so the shared state is thread-local.
@@ -295,8 +349,10 @@ thread_local! {
     /// PoC has one profile.)
     static DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
         const { RefCell::new(None) };
-    static PRIVATE_DATA_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> =
-        const { RefCell::new(None) };
+    /// One non-persistent store per private tab, so private tabs do not
+    /// share cookies or cache with each other (or with the shared store).
+    static PRIVATE_DATA_STORES: RefCell<Vec<Retained<WKWebsiteDataStore>>> =
+        const { RefCell::new(Vec::new()) };
     static POPUP_VIEWS: RefCell<HashMap<u64, Retained<WKWebView>>> = RefCell::new(HashMap::new());
     /// The compiled ad-block rules, once they are.
     static RULES: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
@@ -316,12 +372,16 @@ fn shared_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     })
 }
 
-fn private_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
-    PRIVATE_DATA_STORE.with(|store| {
-        store.borrow_mut()
-            .get_or_insert_with(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) })
-            .clone()
-    })
+/// A fresh non-persistent store for one private tab, registered so
+/// `apply_proxy` can route it through the tunnel like every other store.
+fn new_private_data_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
+    PRIVATE_DATA_STORES.with(|stores| stores.borrow_mut().push(store.clone()));
+    store
+}
+
+fn private_data_stores() -> Vec<Retained<WKWebsiteDataStore>> {
+    PRIVATE_DATA_STORES.with(|stores| stores.borrow().clone())
 }
 
 // Network.framework's nw_*_t types are Objective-C objects on macOS.
@@ -347,7 +407,9 @@ const LOOPBACK_EXCLUSIONS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 /// direct past a dead proxy.
 pub fn apply_proxy(port: Option<u16>, exclusions: &[String]) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("WebKit proxy changes require the main thread")?;
-    let stores = [shared_data_store(mtm), private_data_store(mtm)];
+    ACTIVE_PROXY_PORT.store(port.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+    let mut stores = vec![shared_data_store(mtm)];
+    stores.extend(private_data_stores());
     if stores.iter().any(|store| !store.respondsToSelector(sel!(setProxyConfigurations:))) {
         return Err("WebKit SOCKS configuration requires macOS 14 or later".to_owned());
     }
@@ -662,21 +724,10 @@ const SPEAK_JS: &str = r##"(function(){
   return JSON.stringify(text);
 })()"##;
 
-/// The page's icon URL: the icon `<link>` the page declares, the largest
-/// declared one first (the pick the Electron product's tab strip makes).
-/// Reading `.href` resolves it against the document; `null` when the page
-/// declares none.
-const FAVICON_JS: &str = r##"(function(){
-  var links = Array.prototype.slice.call(
-    document.querySelectorAll('link[rel~="icon"], link[rel~="apple-touch-icon"]'));
-  links.sort(function(a, b){
-    return (b.getAttribute("sizes") || "").length - (a.getAttribute("sizes") || "").length;
-  });
-  for (var i = 0; i < links.length; i++) {
-    if (links[i].href) return links[i].href;
-  }
-  return null;
-})()"##;
+const FAVICON_JS: &str = concat!(
+    include_str!("favicon.js"),
+    "\nconst value = await readFavicon();\ninstallFaviconWatcher();\nif (value) document.documentElement.dataset.surffishFavicon = value;\nreturn value;"
+);
 
 /// The wake snapshot's capture (src/shared/wake-snapshot.ts's page state:
 /// Chromium's pageState is the scroll position plus the form data): the
@@ -753,12 +804,8 @@ impl TabNavDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Reads the finished page's icon URL and reports it to the app as the
-    /// tab's `favicon` event — the empty string when the page declares no
-    /// icon, so a tab navigating from icon to icon clears its favicon.
-    /// The read is async, so an answer whose navigation has been
-    /// superseded — a newer one started, or the page moved on — is
-    /// discarded.
+    /// Rasterize the finished page's icon inside WebKit. Discard the result
+    /// if another navigation committed or the URL changed while decoding.
     fn emit_favicon(&self, web_view: &WKWebView) {
         let delegate = self.retain();
         let generation = delegate.ivars().favicon_generation.get();
@@ -798,7 +845,10 @@ impl TabNavDelegate {
         let script = NSString::from_str(FAVICON_JS);
         // SAFETY: the web view outlives the call; WebKit keeps the block.
         unsafe {
-            web_view.evaluateJavaScript_completionHandler(&*script, Some(&*block));
+            let world = WKContentWorld::defaultClientWorld(web_view.mtm());
+            web_view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &script, None, None, &world, Some(&*block),
+            );
         }
     }
 }
@@ -823,7 +873,9 @@ define_class!(
             decision_handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
             // The page schemes load in the tab (WebKit also loads data:,
-            // blob: and javascript: itself). Every other scheme is an
+            // blob: and javascript: itself). `webkit-extension:` is an
+            // extension's own page — its options page, for instance —
+            // which only loads inside a tab. Every other scheme is an
             // external-app candidate — mailto:, tel:, magnet:, a chat or
             // meeting deep link: report it to the frame, which applies the
             // per-scheme policy (src/shared/navigation.ts's external
@@ -838,6 +890,7 @@ define_class!(
             if matches!(
                 scheme.as_str(),
                 "http" | "https" | "file" | "about" | "data" | "blob" | "javascript"
+                    | "webkit-extension"
             ) {
                 decision_handler.call((WKNavigationActionPolicy::Allow,));
                 return;
@@ -859,6 +912,7 @@ define_class!(
             // flight for the previous page.
             let generation = self.ivars().favicon_generation.get();
             self.ivars().favicon_generation.set(generation + 1);
+            self.ivars().context.emit("favicon", json!({ "url": "" }));
             self.ivars()
                 .context
                 .emit("navigation", navigation_json(web_view, true, None));
@@ -965,7 +1019,7 @@ struct TabFSIvars {
 }
 
 define_class!(
-    /// Hears one tab's HTML5 fullscreen flips: the web view's own
+    /// Observes a tab's URL and HTML5 fullscreen flips: the web view's own
     /// `fullscreenState` property is the documented observation point (the
     /// SDK carries no `WKFullScreenDelegate`), and WebKit flips it when the
     /// page's video goes fullscreen — WebKit then replaces the web view
@@ -985,7 +1039,7 @@ define_class!(
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         unsafe fn observe(
             &self,
-            _key_path: Option<&NSString>,
+            key_path: Option<&NSString>,
             object: Option<&AnyObject>,
             _change: Option<&AnyObject>,
             _context: *mut std::ffi::c_void,
@@ -998,6 +1052,15 @@ define_class!(
             else {
                 return;
             };
+            // Store search results often navigate with history.pushState.
+            // Read WebKit's URL directly, including Back and Forward changes.
+            if key_path.is_some_and(|key| key.to_string() == "URL") {
+                let url = unsafe { web_view.URL() }.and_then(|url| url.absoluteString());
+                if let Some(url) = url {
+                    self.ivars().context.emit("locationChange", json!({ "url": url.to_string() }));
+                }
+                return;
+            }
             let state = unsafe { web_view.fullscreenState() };
             let entering = state == WKFullscreenState::EnteringFullscreen
                 || state == WKFullscreenState::InFullscreen;
@@ -1349,6 +1412,10 @@ struct Page {
     _screen_bridge: Retained<ScreenShareBridge>,
     /// The tab's read-aloud synthesizer, kept alive across speaks.
     speech: Arc<RefCell<Option<Retained<AnyObject>>>>,
+    /// Last audio/progress states reported by the playbackState poll, so
+    /// an unchanged tick emits nothing and the frame does not re-render.
+    last_audio: Arc<Cell<bool>>,
+    last_progress: Cell<f64>,
 }
 
 pub struct TabWebView {
@@ -1382,10 +1449,11 @@ impl TabWebView {
         // outlive the web view.
         unsafe {
             let controller = extensions::controller();
-            // Private tabs get a non-persistent store; normal tabs share the
+            // Private tabs each get their own non-persistent store, so
+            // they share nothing with each other; normal tabs share the
             // app's store (the one the SSH proxy routes).
             let store = if private {
-                private_data_store(mtm)
+                new_private_data_store(mtm)
             } else {
                 shared_data_store(mtm)
             };
@@ -1413,6 +1481,7 @@ impl TabWebView {
             // tab's user content controller, whatever branch built it.
             let screen_bridge =
                 attach_screen_sharing(&configuration.userContentController(), &self.context);
+            attach_tab_volume(&configuration.userContentController());
             let web_view = pending.unwrap_or_else(|| WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm), self.container.bounds(), &configuration,
             ));
@@ -1446,12 +1515,14 @@ impl TabWebView {
             // fullscreen): the web view's `fullscreenState` property is the
             // documented observation point, and the frame hears every flip.
             let fullscreen_observer = TabFSObserver::new(mtm, self.context.clone());
-            web_view.addObserver_forKeyPath_options_context(
-                &fullscreen_observer,
-                &NSString::from_str("fullscreenState"),
-                NSKeyValueObservingOptions::New,
-                std::ptr::null_mut(),
-            );
+            for key in ["fullscreenState", "URL"] {
+                web_view.addObserver_forKeyPath_options_context(
+                    &fullscreen_observer,
+                    &NSString::from_str(key),
+                    NSKeyValueObservingOptions::New,
+                    std::ptr::null_mut(),
+                );
+            }
             // The trackpad swipe: a scroll monitor over the app's windows
             // watches this tab's page (src/preload/mac-trackpad-swipe.ts's
             // gesture half). The gesture's state is shared with the block.
@@ -1493,6 +1564,8 @@ impl TabWebView {
                 _fullscreen_observer: fullscreen_observer,
                 _screen_bridge: screen_bridge,
                 speech: Arc::new(RefCell::new(None)),
+                last_audio: Arc::new(Cell::new(false)),
+                last_progress: Cell::new(-1.0),
             });
         }
     }
@@ -1677,6 +1750,245 @@ fn unique_download_path(name: &str) -> String {
         }
     }
     base
+}
+
+/// Takes one viewport snapshot at `width` device pixels, handing the
+/// `NSImage` (or the error) to `on_done` on the main thread.
+fn take_snapshot(
+    web_view: &WKWebView,
+    width: f64,
+    on_done: block2::RcBlock<dyn Fn(*mut NSImage, *mut NSError)>,
+) {
+    unsafe {
+        let mtm = MainThreadMarker::new().expect("surffish.tab is updated on the main thread");
+        let config = WKSnapshotConfiguration::new(mtm);
+        config.setAfterScreenUpdates(true);
+        config.setSnapshotWidth(Some(&NSNumber::new_cgfloat(width)));
+        web_view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &*on_done);
+    }
+}
+
+/// The scroll-and-stitch state for one full-page screenshot: the page is
+/// scrolled tile by tile (instant scrolls, one snapshot per tile) and the
+/// tiles are composited into a single PNG. `WKSnapshotConfiguration`
+/// has no capture rect, so this tiling is the WKWebView equivalent of
+/// Electron's `captureBeyondViewport` clip.
+struct ScrollStitch {
+    web_view: Retained<WKWebView>,
+    context: ComponentContext,
+    /// Snapshot width in device pixels (2× the view's width, as the
+    /// viewport shot).
+    width: f64,
+    /// CSS `scrollTop` for each tile, top to bottom.
+    positions: Vec<f64>,
+    index: usize,
+    tiles: Vec<Retained<NSImage>>,
+    /// The page was taller than the 16,384-device-pixel side limit.
+    truncated: bool,
+}
+
+fn stitch_fail(context: &ComponentContext, message: impl Into<String>) {
+    context.emit("screenshot", json!({ "saved": false, "path": message.into() }));
+}
+
+fn finish_stitch(state: &Rc<RefCell<ScrollStitch>>) {
+    let (context, tiles, truncated) = {
+        let state = state.borrow();
+        (state.context.clone(), state.tiles.clone(), state.truncated)
+    };
+    let Some(png) = stitch_tiles_png(&tiles) else {
+        stitch_fail(&context, "stitching the tiles failed");
+        return;
+    };
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let path = unique_download_path(&format!("surffish-shot-{millis}.png"));
+    let saved = std::fs::write(&path, &png).is_ok();
+    context.emit(
+        "screenshot",
+        json!({ "saved": saved, "path": path, "truncated": truncated }),
+    );
+}
+
+/// One tile: scroll the page to the next position, snapshot it, and
+/// continue (or finish) on the snapshot's completion.
+fn stitch_step(state: &Rc<RefCell<ScrollStitch>>) {
+    let (web_view, width, position) = {
+        let guard = state.borrow();
+        if guard.index >= guard.positions.len() {
+            drop(guard);
+            finish_stitch(state);
+            return;
+        }
+        (
+            guard.web_view.clone(),
+            guard.width,
+            guard.positions[guard.index],
+        )
+    };
+    let script = NSString::from_str(&format!(
+        "document.scrollingElement?.scrollTo({{ top: {position}, left: 0, behavior: 'instant' }});"
+    ));
+    let step = state.clone();
+    let scroll_target = web_view.clone();
+    let scroll_block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+        block2::RcBlock::new(
+            move |_value: *mut AnyObject, _error: *mut NSError| {
+                let next = step.clone();
+                let snapshot_block: block2::RcBlock<dyn Fn(*mut NSImage, *mut NSError)> =
+                    block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+                        if image.is_null() {
+                            let message = if error.is_null() {
+                                "snapshot failed".to_owned()
+                            } else {
+                                unsafe { (&*error).localizedDescription().to_string() }
+                            };
+                            let context = next.borrow().context.clone();
+                            stitch_fail(&context, message);
+                            return;
+                        }
+                        // The handler hands over a retained image.
+                        {
+                            let mut guard = next.borrow_mut();
+                            let retained = unsafe { Retained::from_raw(image) }
+                                .expect("snapshot image was retained");
+                            guard.tiles.push(retained);
+                            guard.index += 1;
+                        }
+                        stitch_step(&next);
+                    });
+                take_snapshot(&web_view, width, snapshot_block);
+            },
+        );
+    unsafe {
+        scroll_target.evaluateJavaScript_completionHandler(&script, Some(&*scroll_block));
+    }
+}
+
+/// Composites the tiles top-to-bottom into one PNG byte string.
+fn stitch_tiles_png(tiles: &[Retained<NSImage>]) -> Option<Vec<u8>> {
+    if tiles.is_empty() {
+        return None;
+    }
+    let width = tiles[0].size().width.round() as usize;
+    let heights: Vec<usize> = tiles
+        .iter()
+        .map(|tile| tile.size().height.round() as usize)
+        .collect();
+    let total: usize = heights.iter().sum();
+    if width == 0 || total == 0 {
+        return None;
+    }
+    // A data-backed bitmap rep to draw the tiles into. A null planes
+    // pointer lets AppKit allocate the backing store.
+    let planes: *mut *mut std::ffi::c_uchar = std::ptr::null_mut();
+    let color_space = NSString::from_str("NSCalibratedRGBColorSpace");
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            planes,
+            width as isize,
+            total as isize,
+            8,
+            4,
+            true,
+            false,
+            &color_space,
+            width as isize * 4,
+            32,
+        )
+    }?;
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    // The context's origin is bottom-left, so the first (top) tile is
+    // drawn highest.
+    let mut drawn = 0usize;
+    for (tile, height) in tiles.iter().zip(&heights) {
+        let rect = NSRect::new(
+            NSPoint::new(0.0, (total - drawn - height) as f64),
+            NSSize::new(width as f64, *height as f64),
+        );
+        tile.drawInRect(rect);
+        drawn += height;
+    }
+    NSGraphicsContext::setCurrentContext(None);
+    let properties = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::new();
+    let png = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+    }?;
+    // `bytes` returns a `const void*`: annotating it as `*const u8`
+    // makes the runtime reject the send on inline data.
+    let (len, bytes): (usize, *const std::ffi::c_void) = unsafe {
+        (msg_send![&*png, length], msg_send![&*png, bytes])
+    };
+    if bytes.is_null() || len == 0 {
+        return None;
+    }
+    Some(unsafe {
+        std::slice::from_raw_parts(bytes as *const u8, len).to_vec()
+    })
+}
+
+define_class!(
+    /// A preconnect's session delegate: the connection (DNS + TCP + TLS)
+    /// is made, then the task is cancelled at the first response, so no
+    /// page content is fetched — the socket is simply warm.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = AnyThread]
+    struct PreconnectDelegate;
+
+    unsafe impl NSObjectProtocol for PreconnectDelegate {}
+
+    unsafe impl NSURLSessionDelegate for PreconnectDelegate {}
+
+    unsafe impl NSURLSessionTaskDelegate for PreconnectDelegate {}
+
+    unsafe impl NSURLSessionDataDelegate for PreconnectDelegate {
+        #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
+        unsafe fn URLSession_dataTask_didReceiveResponse_completionHandler(
+            &self,
+            _session: &NSURLSession,
+            data_task: &NSURLSessionDataTask,
+            _response: &NSURLResponse,
+            completion_handler: &block2::DynBlock<dyn Fn(NSURLSessionResponseDisposition)>,
+        ) {
+            data_task.cancel();
+            completion_handler.call((NSURLSessionResponseDisposition::Cancel,));
+        }
+    }
+);
+
+fn preconnect(origin: &str) {
+    use nsh_platform_macos::objc2::AnyThread as _;
+    let Some(url) = NSURL::initWithString(NSURL::alloc(), &NSString::from_str(origin)) else {
+        return;
+    };
+    let delegate: Retained<PreconnectDelegate> =
+        unsafe { msg_send![<PreconnectDelegate as AnyThread>::alloc(), init] };
+    let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+    let session = unsafe {
+        NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
+            &config,
+            Some(&ProtocolObject::from_ref(&*delegate)),
+            None,
+        )
+    };
+    let task = session.dataTaskWithURL(&url);
+    // Keep the delegate alive until the task answers or is cancelled.
+    let _keep = delegate;
+    task.resume();
+    // A fallback: never let a stalled warm-up linger.
+    let fallback: block2::RcBlock<dyn Fn(std::ptr::NonNull<nsh_platform_macos::objc2_foundation::NSTimer>)> =
+        block2::RcBlock::new(move |_| {
+            task.cancel();
+        });
+    unsafe {
+        nsh_platform_macos::objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+            3.0, false, &fallback,
+        )
+    };
 }
 
 define_class!(
@@ -1967,6 +2279,78 @@ impl ScreenShareBridge {
     }
 }
 
+/// Per-tab volume (Electron's `preload/tab-volume-frame.cjs`, in the page's
+/// own world): wraps `HTMLMediaElement.prototype.volume` so each element
+/// plays at page volume × tab factor while the page still reads and sets
+/// its own value. The native `setTabVolume` command moves the factor by
+/// dispatching `surffish:tab-volume`; every frame of the tab carries the
+/// script, so iframe media is turned down too.
+const TAB_VOLUME_JS: &str = r#"(() => {
+  if (window.__surffishTabVolumeInstalled) return;
+  window.__surffishTabVolumeInstalled = true;
+  let factor = 1;
+  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume");
+  if (!desc || !desc.get || !desc.set) return;
+  const rawGet = desc.get;
+  const rawSet = desc.set;
+  const stored = new WeakMap();
+  const apply = (el) => {
+    const page = stored.has(el) ? stored.get(el) : rawGet.call(el);
+    rawSet.call(el, Math.min(1, Math.max(0, page * factor)));
+  };
+  const applyAll = () => {
+    if (document.querySelectorAll) {
+      document.querySelectorAll("video, audio").forEach(apply);
+    }
+  };
+  Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get() {
+      return stored.has(this) ? stored.get(this) : rawGet.call(this);
+    },
+    set(value) {
+      stored.set(this, value);
+      apply(this);
+    },
+  });
+  window.addEventListener("surffish:tab-volume", (event) => {
+    if (typeof event.detail === "number" && Number.isFinite(event.detail)) {
+      factor = Math.min(1, Math.max(0, event.detail));
+      applyAll();
+    }
+  });
+  const initial = parseFloat(document.documentElement?.dataset?.surffishTabVolume || "");
+  if (Number.isFinite(initial)) factor = Math.min(1, Math.max(0, initial));
+  const startWatching = () => {
+    if (document.documentElement) {
+      new MutationObserver(applyAll).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+      applyAll();
+    }
+  };
+  if (document.documentElement) startWatching();
+  else document.addEventListener("DOMContentLoaded", startWatching, { once: true });
+})();"#;
+
+/// Puts the per-tab volume script on a tab's user content controller.
+fn attach_tab_volume(controller: &WKUserContentController) {
+    let mtm = MainThreadMarker::new().expect("WebKit runs on the main thread");
+    // SAFETY: the controller and the script's source outlive the call;
+    // WebKit keeps the script.
+    unsafe {
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(TAB_VOLUME_JS),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        controller.addUserScript(&script);
+    }
+}
+
 /// Puts the getDisplayMedia wrapper and its message handler on a tab's user
 /// content controller. The bridge is retained by the caller (WebKit keeps
 /// the handler, the page outlives neither reliably).
@@ -2038,6 +2422,7 @@ impl NativeComponent for TabWebView {
         }
     }
 
+    #[allow(unused_unsafe)] // one outer unsafe block covers the handler
     fn command(&mut self, name: &str, args: &JsonValue) {
         let Some(page) = &self.page else { return };
         // SAFETY: the web view outlives the call.
@@ -2060,7 +2445,24 @@ impl NativeComponent for TabWebView {
                 "stop" => {
                     page.web_view.stopLoading();
                 }
-                "bramble" => extensions::perform_bramble_action(&page.extension_tab),
+                "extensionAction" => {
+                    if let Some(identifier) = args.get("identifier").and_then(JsonValue::as_str) {
+                        extensions::perform_action(identifier, None);
+                    }
+                }
+                "extensionOptions" => {
+                    if let Some(identifier) = args.get("identifier").and_then(JsonValue::as_str)
+                    {
+                        if let Some(url) = extensions::options_page_url(identifier) {
+                            // Extension pages only load in a web view
+                            // built from the context's own configuration
+                            // (create_page's extension branch), so open
+                            // a fresh tab for it instead of loading into
+                            // this web view.
+                            self.context.emit("openExtensionPage", json!({ "url": url }));
+                        }
+                    }
+                }
                 "setBlocking" => {
                     if let Some(enabled) = args.get("enabled").and_then(JsonValue::as_bool) {
                         set_blocking(enabled);
@@ -2121,6 +2523,19 @@ impl NativeComponent for TabWebView {
                             .evaluateJavaScript_completionHandler(&script, None);
                     }
                 }
+                "setTabVolume" => {
+                    // Per-tab volume: move the factor the volume script
+                    // applies (page volume × factor) in every frame.
+                    if let Some(volume) = args.get("volume").and_then(JsonValue::as_f64) {
+                        let clamped = volume.clamp(0.0, 1.0);
+                        let script = NSString::from_str(&format!(
+                            "document.documentElement.dataset.surffishTabVolume = \"{clamped:.2}\"; \
+                             window.dispatchEvent(new CustomEvent(\"surffish:tab-volume\", {{ detail: {clamped:.2} }}));"
+                        ));
+                        page.web_view
+                            .evaluateJavaScript_completionHandler(&script, None);
+                    }
+                }
                 "pageDigest" => {
                     // The watcher's tiny digest of the page: its text
                     // length plus its title.
@@ -2141,6 +2556,29 @@ impl NativeComponent for TabWebView {
                     );
                     // The web view outlives the call; WebKit keeps the
                     // block until it answers.
+                    page.web_view
+                        .evaluateJavaScript_completionHandler(&*script, Some(&*block));
+                }
+                "pageExpanded" => {
+                    // DOM "theater" expansion (X-style videos stretched to
+                    // cover the viewport): no fullscreen event fires, so the
+                    // frame polls this on the active tab and steps the rail
+                    // aside exactly like HTML5 fullscreen.
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |value: *mut AnyObject, _error: *mut NSError| {
+                                let expanded = value
+                                    .as_ref()
+                                    .and_then(|value| value.downcast_ref::<NSNumber>())
+                                    .is_some_and(|number| number.boolValue());
+                                context.emit("pageExpanded", json!({ "expanded": expanded }));
+                            },
+                        );
+                    let script = NSString::from_str(
+                        "(() => { if (document.fullscreenElement) return 1; const w = innerWidth, h = innerHeight; if (!w || !h) return 0; for (const v of document.querySelectorAll('video')) { const r = v.getBoundingClientRect(); if (r.x <= 16 && r.y <= 16 && r.x + r.width >= w - 16 && r.y + r.height >= h - 16) return 1; } return 0; })()",
+                    );
+                    // The web view outlives the call; WebKit keeps the block.
                     page.web_view
                         .evaluateJavaScript_completionHandler(&*script, Some(&*block));
                 }
@@ -2190,6 +2628,31 @@ impl NativeComponent for TabWebView {
                             .emit("libraryExported", json!({ "path": path }));
                     }
                 }
+                "exportBookmarksHtml" => {
+                    // A Netscape bookmark file in ~/Downloads, for other
+                    // browsers' importers.
+                    if let Some(payload) = args.get("html").and_then(JsonValue::as_str) {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                        let dir = format!("{home}/Downloads");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let path = format!("{dir}/surffish-bookmarks.html");
+                        let _ = std::fs::write(&path, payload);
+                        self.context
+                            .emit("libraryExported", json!({ "path": path }));
+                    }
+                }
+                "exportHar" => {
+                    // The navigation log as a HAR 1.2 file in ~/Downloads.
+                    if let Some(payload) = args.get("har").and_then(JsonValue::as_str) {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                        let dir = format!("{home}/Downloads");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let path = format!("{dir}/surffish.har");
+                        let _ = std::fs::write(&path, payload);
+                        self.context
+                            .emit("libraryExported", json!({ "path": path }));
+                    }
+                }
                 "makeDefaultBrowser" => {
                     // macOS 14's workspace API: register this app for the
                     // web schemes; the system confirms via LaunchServices.
@@ -2225,20 +2688,42 @@ impl NativeComponent for TabWebView {
                         page.web_view.setPageZoom(factor);
                     }
                 }
+                "preconnect" => {
+                    // Warm the origin's connection only (see PreconnectDelegate).
+                    if let Some(origin) = args.get("origin").and_then(JsonValue::as_str) {
+                        preconnect(origin);
+                    }
+                }
                 "openPath" => {
                     if let Some(path) = args.get("path").and_then(JsonValue::as_str) {
                         let url = NSURL::fileURLWithPath(&NSString::from_str(path));
                         let _ = NSWorkspace::sharedWorkspace().openURL(&url);
                     }
                 }
+                "openDownloadsFolder" => {
+                    let home = NSFileManager::defaultManager()
+                        .homeDirectoryForCurrentUser()
+                        .path()
+                        .map(|path| path.to_string())
+                        .unwrap_or_default();
+                    let path = format!("{home}/Downloads");
+                    let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+                    let _ = NSWorkspace::sharedWorkspace().openURL(&url);
+                }
                 "playbackState" => {
                     let context = self.context.clone();
+                    let last_audio = page.last_audio.clone();
                     let block: block2::RcBlock<dyn Fn(WKMediaPlaybackState)> =
                         block2::RcBlock::new(move |state: WKMediaPlaybackState| {
-                            context.emit(
-                                "audio",
-                                json!({ "playing": state == WKMediaPlaybackState::Playing }),
-                            );
+                            let playing = state == WKMediaPlaybackState::Playing;
+                            // Only a change is worth a frame re-render.
+                            if playing != last_audio.get() {
+                                last_audio.set(playing);
+                                context.emit(
+                                    "audio",
+                                    json!({ "playing": playing }),
+                                );
+                            }
                         });
                     // The web view outlives the call; WebKit keeps the
                     // block until it answers.
@@ -2246,9 +2731,16 @@ impl NativeComponent for TabWebView {
                         .requestMediaPlaybackStateWithCompletionHandler(&*block);
                     // Report the load progress too, so the frame's bar keeps
                     // tracking while a page loads between navigation events.
+                    // Only meaningful steps (or the finish) are emitted.
                     let progress = page.web_view.estimatedProgress();
-                    self.context
-                        .emit("progress", json!({ "progress": progress }));
+                    let previous = page.last_progress.get();
+                    if (progress - previous).abs() >= 0.02
+                        || (previous < 1.0 && progress >= 1.0)
+                    {
+                        page.last_progress.set(progress);
+                        self.context
+                            .emit("progress", json!({ "progress": progress }));
+                    }
                     // Report live downloads' progress too, so the downloads
                     // panel's percentage tracks while files download.
                     let reports: Vec<(u64, f64)> = ACTIVE_DOWNLOADS.with(|active| {
@@ -2421,9 +2913,53 @@ impl NativeComponent for TabWebView {
                         );
                     }
                 }
+                "speechVoices" => {
+                    // The system's voices for the read-aloud picker.
+                    let voices_ptr: Option<Retained<NSArray>> = unsafe {
+                        msg_send![class!(AVSpeechSynthesisVoice), speechVoices]
+                    };
+                    let mut voices = Vec::new();
+                    if let Some(array) = voices_ptr {
+                        for i in 0..array.count() {
+                            let voice: Retained<AnyObject> =
+                                unsafe { msg_send![&*array, objectAtIndex: i] };
+                            let get_str = |value: Option<Retained<NSString>>| -> String {
+                                value.as_deref().map(ns_string).unwrap_or_default()
+                            };
+                            let identifier: Option<Retained<NSString>> =
+                                unsafe { msg_send![&*voice, identifier] };
+                            let name: Option<Retained<NSString>> =
+                                unsafe { msg_send![&*voice, name] };
+                            let language: Option<Retained<NSString>> =
+                                unsafe { msg_send![&*voice, language] };
+                            voices.push(json!({
+                                "identifier": get_str(identifier),
+                                "name": get_str(name),
+                                "language": get_str(language),
+                            }));
+                        }
+                    }
+                    self.context.emit("speechVoices", json!({ "voices": voices }));
+                }
+                "reduceTransparency" => {
+                    // The system's Reduce Transparency accessibility
+                    // setting: the frame renders its translucent
+                    // surfaces opaque while it is on.
+                    let enabled =
+                        unsafe { nsh_platform_macos::objc2_app_kit::NSWorkspace::sharedWorkspace() }
+                            .accessibilityDisplayShouldReduceTransparency();
+                    self.context
+                        .emit("reduceTransparency", json!({ "enabled": enabled }));
+                }
                 "speak" => {
                     let context = self.context.clone();
                     let speech = page.speech.clone();
+                    let voice_id = args
+                        .get("voice")
+                        .and_then(JsonValue::as_str)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned);
+                    let rate = args.get("rate").and_then(JsonValue::as_f64);
                     let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
                         block2::RcBlock::new(
                             move |result: *mut AnyObject, _error: *mut NSError| {
@@ -2441,6 +2977,29 @@ impl NativeComponent for TabWebView {
                                     msg_send![alloc, initWithString: &*ns_text];
                                 let utterance = Retained::from_raw(utterance_ptr)
                                     .expect("AVSpeechUtterance init returned null");
+                                // Voice + rate (Electron's read-aloud
+                                // settings): an explicit voice identifier
+                                // and a 0.5–2× rate multiplier on the
+                                // 175 wpm default.
+                                if let Some(voice_id) = &voice_id {
+                                    let voice_ptr: *mut AnyObject = unsafe {
+                                        msg_send![
+                                            class!(AVSpeechSynthesisVoice),
+                                            voiceWithIdentifier: &*NSString::from_str(voice_id)
+                                        ]
+                                    };
+                                    if !voice_ptr.is_null() {
+                                        let voice = Retained::from_raw(voice_ptr)
+                                            .expect("AVSpeechSynthesisVoice returned null");
+                                        let _: () =
+                                            unsafe { msg_send![&*utterance, setVoice: &*voice] };
+                                    }
+                                }
+                                if let Some(rate) = rate {
+                                    let clamped = rate.clamp(0.5, 2.0);
+                                    let _: () =
+                                        unsafe { msg_send![&*utterance, setRate: 175.0 * clamped] };
+                                }
                                 let synthesizer_cls = class!(AVSpeechSynthesizer);
                                 let mut slot = speech.borrow_mut();
                                 let synthesizer: Retained<AnyObject> =
@@ -2526,7 +3085,10 @@ impl NativeComponent for TabWebView {
                                     return;
                                 };
                                 let len: usize = msg_send![&*png, length];
-                                let bytes: *const u8 = msg_send![&*png, bytes];
+                                // `bytes` returns a `const void*` (see
+                                // stitch_tiles_png).
+                                let bytes: *const std::ffi::c_void =
+                                    msg_send![&*png, bytes];
                                 let millis = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|duration| duration.as_millis())
@@ -2537,7 +3099,7 @@ impl NativeComponent for TabWebView {
                                 let saved = if !bytes.is_null() {
                                     std::fs::write(
                                         &path,
-                                        std::slice::from_raw_parts(bytes, len),
+                                        std::slice::from_raw_parts(bytes as *const u8, len),
                                     ).is_ok()
                                 } else { false };
                                 context.emit(
@@ -2550,6 +3112,222 @@ impl NativeComponent for TabWebView {
                         Some(&config),
                         &*block,
                     );
+                }
+                "snapshotBitmap" => {
+                    // The wake-snapshot "last picture": a PNG of the
+                    // viewport as a base64 data URI, for the slept tab's
+                    // placeholder (no file is written).
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut NSImage, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |image: *mut NSImage, _error: *mut NSError| {
+                                if image.is_null() {
+                                    return;
+                                }
+                                let representations: *mut AnyObject =
+                                    msg_send![image, representations];
+                                let count: usize = msg_send![representations, count];
+                                if count == 0 {
+                                    return;
+                                }
+                                let rep: *mut AnyObject =
+                                    msg_send![representations, objectAtIndex: 0];
+                                let is_bitmap: Bool = msg_send![rep, respondsToSelector: sel!(representationUsingType:properties:)];
+                                if !is_bitmap.as_bool() {
+                                    return;
+                                }
+                                let properties = nsh_platform_macos::objc2_foundation::NSDictionary::<NSString, AnyObject>::new();
+                                let png: Option<Retained<NSData>> = msg_send![
+                                    rep,
+                                    representationUsingType: 4usize,
+                                    properties: &*properties
+                                ];
+                                let Some(png) = png else { return };
+                                let data: *mut NSString = msg_send![
+                                    &*png,
+                                    base64EncodedStringWithOptions: 0usize
+                                ];
+                                if !data.is_null() {
+                                    context.emit(
+                                        "bitmap",
+                                        json!({
+                                            "data": format!(
+                                                "data:image/png;base64,{}",
+                                                (&*data).to_string()
+                                            ),
+                                        }),
+                                    );
+                                }
+                            },
+                        );
+                    take_snapshot(
+                        &page.web_view,
+                        page.web_view.bounds().size.width,
+                        block,
+                    );
+                }
+                "faviconCached" => {
+                    // Cheap read of the dataset the favicon watcher's
+                    // MutationObserver maintains; empty means no icon yet.
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+                            let url = unsafe { value.as_ref() }
+                                .and_then(|value| value.downcast_ref::<NSString>())
+                                .map(|url| url.to_string())
+                                .unwrap_or_default();
+                            if !url.is_empty() {
+                                context.emit("favicon", json!({ "url": url }));
+                            }
+                        });
+                    let script = NSString::from_str(
+                        "return document.documentElement?.dataset?.surffishFavicon ?? \"\";",
+                    );
+                    // SAFETY: the web view outlives the call; WebKit keeps the block.
+                    unsafe {
+                        let world = WKContentWorld::defaultClientWorld(page.web_view.mtm());
+                        page.web_view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                            &script, None, None, &world, Some(&*block),
+                        );
+                    }
+                }
+                "selectionText" => {
+                    // The page's current text selection (for translate
+                    // selection); empty when nothing is selected.
+                    let context = self.context.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+                            let text = unsafe { value.as_ref() }
+                                .and_then(|value| value.downcast_ref::<NSString>())
+                                .map(|text| text.to_string())
+                                .unwrap_or_default();
+                            context.emit("selectionText", json!({ "text": text }));
+                        });
+                    let script = NSString::from_str(
+                        "return String(window.getSelection() || \"\");",
+                    );
+                    // SAFETY: the web view outlives the call; WebKit keeps the block.
+                    unsafe {
+                        let world = WKContentWorld::defaultClientWorld(page.web_view.mtm());
+                        page.web_view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                            &script, None, None, &world, Some(&*block),
+                        );
+                    }
+                }
+                "proxyTest" => {
+                    // Probe the local SOCKS listener the SSH proxy
+                    // installs: connect, then exchange a SOCKS5 greeting.
+                    // Verifies the tunnel's entry point speaks SOCKS5
+                    // (a plain NSURLSession fetch would go direct, not
+                    // through the per-store proxy configuration).
+                    let port: u16 = args
+                        .get("port")
+                        .and_then(JsonValue::as_u64)
+                        .and_then(|value| u16::try_from(value).ok())
+                        .unwrap_or(1080);
+                    let context = self.context.clone();
+                    let started = std::time::Instant::now();
+                    let probe = std::net::TcpStream::connect_timeout(
+                        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                        std::time::Duration::from_millis(1500),
+                    );
+                    let (ok, error) = match probe {
+                        Ok(mut stream) => {
+                            let _ = stream.set_read_timeout(Some(
+                                std::time::Duration::from_millis(1000),
+                            ));
+                            let _ = stream.set_write_timeout(Some(
+                                std::time::Duration::from_millis(1000),
+                            ));
+                            use std::io::{Read as _, Write as _};
+                            let greeting: [u8; 3] = [0x05, 0x01, 0x00];
+                            match stream.write_all(&greeting).and_then(|()| {
+                                let mut reply = [0u8; 2];
+                                stream.read_exact(&mut reply)
+                            }) {
+                                Ok(()) => (true, None),
+                                Err(err) => (false, Some(err.to_string())),
+                            }
+                        }
+                        Err(err) => (false, Some(err.to_string())),
+                    };
+                    context.emit(
+                        "proxyTest",
+                        json!({ "ok": ok, "ms": started.elapsed().as_millis() as u64, "error": error }),
+                    );
+                }
+                "scrollingScreenshot" => {
+                    // A full-page shot, stitched from viewport tiles:
+                    // probe the scroller's metrics, then scroll and
+                    // snapshot tile by tile (see ScrollStitch). The
+                    // 16,384-device-pixel side limit (Electron's
+                    // MAX_SCREENSHOT_SIDE_PX) caps the capture at 2×.
+                    let web_view = page.web_view.clone();
+                    let context = self.context.clone();
+                    let metrics_web_view = web_view.clone();
+                    let block: block2::RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> =
+                        block2::RcBlock::new(
+                            move |value: *mut AnyObject, _error: *mut NSError| {
+                                let Some(text) = value
+                                    .as_ref()
+                                    .and_then(|value| value.downcast_ref::<NSString>())
+                                    .map(|text| text.to_string())
+                                else {
+                                    stitch_fail(&context, "scroll metrics unavailable");
+                                    return;
+                                };
+                                let Ok(metrics) = serde_json::from_str::<JsonValue>(&text)
+                                else {
+                                    stitch_fail(&context, "scroll metrics unavailable");
+                                    return;
+                                };
+                                let number = |key: &str| {
+                                    metrics
+                                        .get(key)
+                                        .and_then(JsonValue::as_f64)
+                                        .unwrap_or(0.0)
+                                };
+                                let height = number("h");
+                                let viewport = number("v");
+                                let max_scroll = number("max");
+                                if height <= 0.0 || viewport <= 0.0 {
+                                    stitch_fail(&context, "page has no scrollable height");
+                                    return;
+                                }
+                                let max_css = 16_384.0 / 2.0;
+                                let truncated = height > max_css;
+                                let cap = height.min(max_css);
+                                let step = viewport.max(1.0);
+                                let mut positions = Vec::new();
+                                let mut position = 0.0;
+                                loop {
+                                    positions.push(position);
+                                    if position >= max_scroll
+                                        || position + step >= cap
+                                        || positions.len() >= 64
+                                    {
+                                        break;
+                                    }
+                                    position = (position + step).min(max_scroll);
+                                }
+                                let state = Rc::new(RefCell::new(ScrollStitch {
+                                    web_view: metrics_web_view.clone(),
+                                    context: context.clone(),
+                                    width: metrics_web_view.bounds().size.width * 2.0,
+                                    positions,
+                                    index: 0,
+                                    tiles: Vec::new(),
+                                    truncated,
+                                }));
+                                stitch_step(&state);
+                            },
+                        );
+                    let script = NSString::from_str(
+                        "const el = document.scrollingElement || document.documentElement; \
+                         JSON.stringify({ h: el.scrollHeight, v: el.clientHeight, \
+                         max: Math.max(0, el.scrollHeight - el.clientHeight) });",
+                    );
+                    web_view.evaluateJavaScript_completionHandler(&script, Some(&*block));
                 }
                 _ => {}
             }
@@ -2591,16 +3369,52 @@ impl TabWebView {
 /// through its completion handler on the main thread; this waits for it
 /// without blocking the main thread.
 pub async fn load_extension(path: String) -> Result<String, String> {
+    load_extension_as(path, None).await
+}
+
+/// Load `path`, pinning the context's unique identifier to `identifier`
+/// when given (a Chrome Web Store ID, so storage and update checks key
+/// on the ID the store knows, not a slug of the display name).
+pub async fn load_extension_as(
+    path: String,
+    identifier: Option<String>,
+) -> Result<String, String> {
+    load_checked(path, identifier, Vec::new()).await
+}
+
+#[derive(serde::Deserialize, Clone)]
+struct InstalledName {
+    identifier: String,
+    name: String,
+}
+
+fn check_duplicate(installed: &[InstalledName], id: &str, name: &str) -> Result<(), String> {
+    if installed.iter().any(|entry| {
+        entry.identifier != id && entry.name.trim().to_lowercase() == name.trim().to_lowercase()
+    }) {
+        return Err(format!("{name} is already installed under another ID. Check Installed extensions before switching sources."));
+    }
+    Ok(())
+}
+
+async fn load_checked(
+    path: String,
+    identifier: Option<String>,
+    installed: Vec<InstalledName>,
+) -> Result<String, String> {
     let receiver = run_on_main_thread(move || {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let mtm =
-            MainThreadMarker::new().expect("run_on_main_thread runs on the platform's main thread");
+        let Some(mtm) = MainThreadMarker::new() else {
+            let _ = sender.send(Err("extension load needs the main thread".to_owned()));
+            return receiver;
+        };
         let resolved = resolve_path(&path);
+        eprintln!("[extensions] loading {path} from {resolved}");
         let url = NSURL::fileURLWithPath(&NSString::from_str(&resolved));
         let block: block2::RcBlock<dyn Fn(*mut WKWebExtension, *mut NSError)> =
             block2::RcBlock::new(move |extension: *mut WKWebExtension, error: *mut NSError| {
                 let result = match unsafe { extension.as_ref() } {
-                    Some(extension) => load_context(extension),
+                    Some(extension) => load_context(extension, identifier.as_deref(), &installed),
                     None => Err(unsafe { error.as_ref() }
                         .map(|error| error.localizedDescription().to_string())
                         .unwrap_or_else(|| format!("could not load {resolved}"))),
@@ -2623,7 +3437,28 @@ pub async fn load_extension(path: String) -> Result<String, String> {
     result.map(|info| serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_owned()))
 }
 
-fn load_context(extension: &WKWebExtension) -> Result<ExtensionInfo, String> {
+/// Whether the manifest's `key` object (`action` or `browser_action`)
+/// declares a `default_popup` page.
+fn manifest_has_popup(extension: &WKWebExtension, key: &str) -> bool {
+    unsafe {
+        extension
+            .manifest()
+            .objectForKey(&*NSString::from_str(key))
+            .and_then(|value| value.downcast::<NSDictionary>().ok())
+            .and_then(|object| {
+                object
+                    .objectForKey(&*NSString::from_str("default_popup"))
+                    .map(|value| value.downcast::<NSString>().is_ok())
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn load_context(
+    extension: &WKWebExtension,
+    identifier_override: Option<&str>,
+    installed: &[InstalledName],
+) -> Result<ExtensionInfo, String> {
     // SAFETY: the extension and context are alive for the calls.
     unsafe {
         let controller = extensions::controller();
@@ -2647,14 +3482,21 @@ fn load_context(extension: &WKWebExtension) -> Result<ExtensionInfo, String> {
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
-        let identifier = if name.to_lowercase().contains("bramble") {
-            extensions::BRAMBLE_ID.to_owned()
-        } else if slug.is_empty() {
-            "surffish-extension".to_owned()
-        } else {
-            slug
+        let identifier = match identifier_override {
+            Some(id) if !id.is_empty() => id.to_owned(),
+            _ if name.to_lowercase().contains("bramble") => extensions::BRAMBLE_ID.to_owned(),
+            _ if slug.is_empty() => "surffish-extension".to_owned(),
+            _ => slug,
         };
+        check_duplicate(installed, &identifier, &name)?;
         context.setUniqueIdentifier(&*NSString::from_str(&identifier));
+        let update_url = extension
+            .manifest()
+            .objectForKey(&*NSString::from_str("update_url"))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let icon = extension_icon_png(extension);
         // Bramble is staged explicitly for the PoC. Required grants are
         // reported in the frame; optional requests go to the delegate.
         let mut permissions = Vec::new();
@@ -2673,6 +3515,47 @@ fn load_context(extension: &WKWebExtension) -> Result<ExtensionInfo, String> {
             );
             hosts.push(pattern.string().to_string());
         }
+        // Compatibility notes, from the manifest and permission set.
+        // WKWebExtension supports a large part of the Chrome surface but
+        // not all of it; say so where the manifest asks for the missing
+        // parts instead of loading silently half-broken.
+        let mut warnings = Vec::new();
+        let manifest_version = extension.manifestVersion();
+        if manifest_version != 0.0 && manifest_version < 2.0 {
+            warnings.push(format!(
+                "manifest version {manifest_version} is not supported (2 or 3)"
+            ));
+        }
+        const UNSUPPORTED_PERMISSIONS: &[&str] = &[
+            "debugger",
+            "nativeMessaging",
+            "proxy",
+            "ttsEngine",
+            "readingList",
+            "accessibilityFeatures",
+            // WebKit exposes webRequest events. Blocking is a separate permission.
+            "webRequestBlocking",
+        ];
+        for permission in &permissions {
+            if UNSUPPORTED_PERMISSIONS.contains(&permission.as_str()) {
+                warnings.push(format!(
+                    "permission \"{permission}\" is not supported by WKWebExtension"
+                ));
+            }
+        }
+        let has_popup = ["action", "browser_action"]
+            .iter()
+            .any(|key| manifest_has_popup(extension, key));
+        let has_options_page = extension.hasOptionsPage();
+        // Re-loading an identifier replaces the live context rather
+        // than stacking a second one (unload prunes LOADED too).
+        if extensions::context_exists(&identifier) {
+            extensions::unload_extension(&identifier)?;
+            LOADED
+                .lock()
+                .expect("loaded lock")
+                .retain(|entry| entry.identifier != identifier);
+        }
         controller
             .loadExtensionContext_error(&context)
             .map_err(|error| error.localizedDescription().to_string())?;
@@ -2688,10 +3571,17 @@ fn load_context(extension: &WKWebExtension) -> Result<ExtensionInfo, String> {
         permissions.sort_unstable();
         hosts.sort_unstable();
         let info = ExtensionInfo {
+            identifier,
             name,
             version,
             permissions,
             hosts,
+            update_url,
+            icon,
+            manifest_version,
+            has_options_page,
+            has_popup,
+            warnings,
         };
         LOADED.lock().expect("loaded lock").push(info.clone());
         Ok(info)
@@ -2703,12 +3593,724 @@ pub fn list_extensions() -> String {
     serde_json::to_string(&*loaded).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// Relative paths resolve against the working directory (`nsh run` from the
-/// app's directory); absolute ones are used as they are.
+/// The extension's action icon (falling back to its plain icon) as a PNG
+/// data URI, for the toolbar button. Empty when the manifest has none.
+fn extension_icon_png(extension: &WKWebExtension) -> String {
+    let Some(image) = (unsafe {
+        extension
+            .actionIconForSize(NSSize::new(32.0, 32.0))
+            .or_else(|| extension.iconForSize(NSSize::new(32.0, 32.0)))
+    }) else {
+        return String::new();
+    };
+    // Re-encode the first bitmap representation as PNG. SVG action icons
+    // (Bramble's `icon-themed.svg`) arrive as a vector representation, so
+    // rasterize through TIFF when there is no bitmap rep to reuse.
+    let representations = image.representations();
+    let bitmap_rep = representations
+        .iter()
+        .find(|rep| rep.isKindOfClass(NSBitmapImageRep::class()))
+        .map(|rep| unsafe { &*(&*rep as *const _ as *const NSBitmapImageRep) });
+    let rasterized: Option<Retained<NSBitmapImageRep>> = if bitmap_rep.is_none() {
+        let tiff: Option<Retained<NSData>> =
+            unsafe { msg_send![&*image, TIFFRepresentation] };
+        tiff.and_then(|data| NSBitmapImageRep::imageRepWithData(&data))
+    } else {
+        None
+    };
+    let Some(rep) = bitmap_rep.or_else(|| rasterized.as_deref()) else {
+        return String::new();
+    };
+    let Some(png) = (unsafe {
+        rep.representationUsingType_properties(
+            NSBitmapImageFileType::PNG,
+            &NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::new(),
+        )
+    }) else {
+        return String::new();
+    };
+    format!(
+        "data:image/png;base64,{}",
+        png.base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0))
+    )
+}
+
+/// Unload an extension by identifier and drop it from the loaded list.
+pub async fn unload_extension(identifier: String) -> Result<String, String> {
+    let result = run_on_main_thread({
+        let identifier = identifier.clone();
+        move || {
+            if MainThreadMarker::new().is_none() {
+                return Err("extension unload needs the main thread".to_owned());
+            }
+            extensions::unload_extension(&identifier)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    result?;
+    LOADED
+        .lock()
+        .expect("loaded lock")
+        .retain(|entry| entry.identifier != identifier);
+    Ok("{\"unloaded\":true}".to_owned())
+}
+
+/// Perform an extension's toolbar action (its popup) for the active
+/// tab. Callable directly from JS, so a press works from the New Tab
+/// page too, where no TabWeb exists to carry a command.
+pub async fn perform_action(identifier: String, x: f64, y: f64) -> Result<String, String> {
+    run_on_main_thread(move || {
+        if MainThreadMarker::new().is_some() {
+            let position = (x >= 0.0 && y >= 0.0).then_some((x, y));
+            extensions::perform_action(&identifier, position);
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map(|_| "ok".to_owned())
+    .map_err(|error| error.to_string())
+}
+
+/// Ask the user for an extension folder or ZIP archive with the system
+/// open panel. Resolves with the chosen path, or "" when cancelled.
+pub async fn pick_extension() -> Result<String, String> {
+    run_on_main_thread(|| unsafe {
+        let panel = NSOpenPanel::openPanel(MainThreadMarker::new().expect("main thread"));
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setShowsContentTypes(false);
+        if panel.runModal() != 1 {
+            // NSModalResponseOK is 1.
+            return String::new();
+        }
+        panel
+            .URLs()
+            .firstObject()
+            .map(|url| url.path().map(|path| path.to_string()).unwrap_or_default())
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// The host part of an `https://host[:port][/path]` URL, lower-cased.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    Some(host.to_lowercase())
+}
+
+/// Fetch an HTTPS URL through a local SOCKS5 proxy, resolving the
+/// host remotely (SOCKS5h) and doing TLS over the tunnelled stream.
+/// Blocking; callers run it on a worker thread.
+#[allow(deprecated)] // rustls's ring provider is the offline-cached one
+fn fetch_via_socks(url: &str, proxy_port: u16) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let rest = url.strip_prefix("https://").ok_or("only HTTPS URLs go through the proxy")?;
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, format!("/{path}")),
+        None => (rest, "/".to_owned()),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
+            (host.to_owned(), port.parse().map_err(|_| "bad port in URL")?)
+        }
+        _ => (authority.to_owned(), 443u16),
+    };
+    let mut stream = TcpStream::connect_timeout(
+        &("127.0.0.1", proxy_port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no proxy address")?,
+        Duration::from_secs(10),
+    )
+    .map_err(|e| format!("proxy connect failed: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+    // SOCKS5, no auth.
+    stream.write_all(&[0x05, 0x01, 0x00]).map_err(|e| e.to_string())?;
+    let mut reply = [0u8; 2];
+    stream.read_exact(&mut reply).map_err(|e| e.to_string())?;
+    if reply != [0x05, 0x00] {
+        return Err("proxy refused the SOCKS greeting".to_owned());
+    }
+    // CONNECT, domain form: the proxy resolves the host.
+    let mut request = vec![0x05, 0x01, 0x00, 0x03, host.len() as u8];
+    request.extend_from_slice(host.as_bytes());
+    request.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&request).map_err(|e| e.to_string())?;
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header).map_err(|e| e.to_string())?;
+    if header[0] != 0x05 || header[1] != 0x00 {
+        return Err(format!("proxy refused the connection (reply {})", header[1]));
+    }
+    let addr_len = match header[3] {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => {
+            let mut len = [0u8; 1];
+            stream.read_exact(&mut len).map_err(|e| e.to_string())?;
+            len[0] as usize
+        }
+        _ => return Err("proxy sent an unknown address type".to_owned()),
+    };
+    let mut tail = vec![0u8; addr_len + 2];
+    stream.read_exact(&mut tail).map_err(|e| e.to_string())?;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+        .map_err(|_| "invalid host for TLS".to_string())?;
+    let mut tls = rustls::StreamOwned::new(
+        rustls::client::ClientConnection::new(Arc::new(config), server_name)
+            .map_err(|e| e.to_string())?,
+        stream,
+    );
+    let host_header = if port == 443 { host.clone() } else { format!("{host}:{port}") };
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Surffish\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    );
+    tls.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    // Read in chunks rather than read_to_end: many servers (Google's
+    // update2 endpoint included, via the tunnel) close the TCP connection
+    // after the body without sending a TLS close_notify, and rustls
+    // reports that as an UnexpectedEof error that would discard an
+    // otherwise complete response. Salvage what arrived and let the
+    // header checks below judge completeness.
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        match tls.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => raw.extend_from_slice(&buf[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or("malformed HTTP response from proxy")?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or("malformed HTTP status")?;
+    if (300..400).contains(&status) {
+        if let Some(location) = head.lines().find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("location:")
+                .map(|value| value.to_owned())
+        }) {
+            let location = location.trim().to_owned();
+            if location.starts_with("https://") {
+                return fetch_via_socks(&location, proxy_port);
+            }
+        }
+        return Err(format!("HTTP {status} from {host}"));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status} from {host}"));
+    }
+    let body = &raw[split + 4..];
+    if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        if let Some(length) = head.lines().find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        }) {
+            if body.len() < length {
+                return Err(format!(
+                    "truncated response from {host}: {}/{} bytes",
+                    body.len(),
+                    length
+                ));
+            }
+        }
+    }
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let mut decoded = Vec::new();
+        let mut rest = body;
+        loop {
+            let end = rest
+                .windows(2)
+                .position(|window| window == b"\r\n")
+                .ok_or("truncated chunked response")?;
+            let size = usize::from_str_radix(
+                std::str::from_utf8(&rest[..end]).map_err(|_| "bad chunk size")?.trim(),
+                16,
+            )
+            .map_err(|_| "bad chunk size")?;
+            if size == 0 {
+                break;
+            }
+            decoded.extend_from_slice(&rest[end + 2..end + 2 + size]);
+            rest = &rest[end + 2 + size + 2..];
+        }
+        return Ok(decoded);
+    }
+    Ok(body.to_vec())
+}
+
+/// Fetch a URL's bytes, bounded by a timeout. Used for update metadata
+/// and package downloads.
+///
+/// Through the SSH tunnel, Foundation's `connectionProxyDictionary`
+/// cannot be used: it resolves DNS locally (no SOCKS5h), so on a
+/// machine whose local resolver is broken the request never reaches
+/// the proxy. That path does the SOCKS5 handshake and TLS itself.
+/// Direct fetches use a delegate-free `NSURLSession` task.
+async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let proxy_port = ACTIVE_PROXY_PORT.load(std::sync::atomic::Ordering::Relaxed);
+    let host = url_host(url).unwrap_or_default();
+    if proxy_port != 0 && !LOOPBACK_EXCLUSIONS.contains(&host.as_str()) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let thread_url = url.to_owned();
+        std::thread::spawn(move || {
+            let _ = sender.send(fetch_via_socks(&thread_url, proxy_port));
+        });
+        return receiver
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|_| format!("fetch of {url} timed out"))?;
+    }
+    let result = run_on_main_thread({
+        let url = url.to_owned();
+        move || -> Result<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, String> {
+            let Some(ns_url) = NSURL::initWithString(NSURL::alloc(), &NSString::from_str(&url))
+            else {
+                return Err(format!("invalid URL {url}"));
+            };
+            let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+            let session = unsafe {
+                NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
+                    &config,
+                    None,
+                    None,
+                )
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let block: block2::RcBlock<
+                dyn Fn(*mut NSData, *mut NSURLResponse, *mut NSError),
+            > = block2::RcBlock::new(
+                move |data: *mut NSData, _response: *mut NSURLResponse, error: *mut NSError| {
+                    let result = if let Some(error) = unsafe { error.as_ref() } {
+                        Err(error.localizedDescription().to_string())
+                    } else if let Some(data) = unsafe { data.as_ref() } {
+                        let mut bytes = vec![0u8; data.length()];
+                        // `bytes` is not in the generated bindings, and its
+                        // return type code is `^v` (const void *), not a
+                        // char pointer — annotating it as one makes the
+                        // runtime reject the send.
+                        let ptr: *const std::ffi::c_void =
+                            unsafe { msg_send![&*data, bytes] };
+                        // SAFETY: `bytes` is exactly the data's length.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                ptr as *const u8,
+                                bytes.as_mut_ptr(),
+                                data.length(),
+                            );
+                        }
+                        Ok(bytes)
+                    } else {
+                        Err("empty response".to_owned())
+                    };
+                    let _ = sender.send(result);
+                },
+            );
+            let task = unsafe { session.dataTaskWithURL_completionHandler(&ns_url, &*block) };
+            task.resume();
+            // Return the receiver at once: waiting here would block the
+            // main thread the session's callback needs.
+            Ok(receiver)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    result?
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|_| format!("fetch of {url} timed out"))?
+}
+
+/// Pull the first `version`/`codebase` pair out of an OMSA update
+/// document (`<gupdate><app><target version="…"><package codebase="…"/>`).
+/// Returns None when the document offers no package. Scoped to the
+/// `<app appid="…">` block for `appid` when given
+/// — the Chrome update server answers with one block per requested ID,
+/// and the first is not necessarily ours. The store's current format
+/// carries `version`/`codebase` on one `<updatecheck>` element; older
+/// OMSA documents use a nested `<target>`/`<package>` pair.
+fn parse_omsa_update_for(xml: &str, appid: Option<&str>) -> Option<(String, String)> {
+    let scope = match appid {
+        Some(id) => {
+            let needle = format!("appid=\"{id}\"");
+            let start = xml.find(&needle)?;
+            let end = xml[start..].find("</app>")? + start;
+            &xml[start..end]
+        }
+        None => xml,
+    };
+    if let (Some(version), Some(codebase)) = (
+        attr_after(scope, "<updatecheck", "version"),
+        attr_after(scope, "<updatecheck", "codebase"),
+    ) {
+        return Some((version, codebase));
+    }
+    let version = attr_after(scope, "<target", "version")?;
+    let codebase = attr_after(scope, "<package", "codebase")?;
+    Some((version, codebase))
+}
+
+/// A Chrome Web Store extension's update metadata URL for `identifier`.
+/// The bare `update_url` a store manifest declares needs this query to
+/// answer at all.
+fn store_update_url(identifier: &str, version: &str) -> String {
+    let mut url = format!(
+        "https://clients2.google.com/service/update2/crx?response=xml&prodversion=150.0&acceptformat=crx3&x=id%3D{identifier}%26installsource%3Dchromewebstore%26uc"
+    );
+    if !version.is_empty() {
+        url.push_str(&format!("&version={version}"));
+    }
+    url
+}
+
+/// Whether `update_url` is the Chrome Web Store's update server, whose
+/// query form (and CRX packages) differ from a plain OMSA feed.
+fn is_store_update_url(update_url: &str) -> bool {
+    update_url.contains("clients2.google.com/service/update2/crx")
+}
+
+/// The URL to fetch update metadata from for a loaded extension: the
+/// store's query form when its manifest points at the store server.
+fn update_url_for(entry: &ExtensionInfo) -> String {
+    if is_store_update_url(&entry.update_url) {
+        store_update_url(&entry.identifier, &entry.version)
+    } else {
+        entry.update_url.clone()
+    }
+}
+
+/// Strip a CRX package down to the ZIP WebKit loads. CRX3 carries a
+/// protobuf header after a 12-byte prefix; CRX2 carries a public key
+/// and signature. Anything else is rejected.
+fn strip_crx(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let u32_at = |offset: usize| -> Option<u32> {
+        bytes.get(offset..offset + 4).map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+    };
+    if bytes.len() < 12 || &bytes[0..4] != b"Cr24" {
+        return Err("not a CRX package".to_owned());
+    }
+    let version = u32_at(4).ok_or("truncated CRX header")?;
+    let offset = match version {
+        3 => 12 + u32_at(8).ok_or("truncated CRX header")? as usize,
+        2 => {
+            let key_end = 12 + u32_at(8).ok_or("truncated CRX header")? as usize;
+            let sig_len = u32_at(key_end).ok_or("truncated CRX header")? as usize;
+            key_end + 4 + sig_len
+        }
+        other => return Err(format!("unsupported CRX version {other}")),
+    };
+    let zip = bytes.get(offset..).ok_or("truncated CRX package")?;
+    if !zip.starts_with(b"PK\x03\x04") && !zip.starts_with(b"PK\x05\x06") {
+        return Err("CRX package does not contain a ZIP archive".to_owned());
+    }
+    Ok(zip.to_vec())
+}
+
+fn attr_after(xml: &str, tag: &str, attr: &str) -> Option<String> {
+    let start = xml.find(tag)? + tag.len();
+    let end = xml[start..].find('>')? + start;
+    let tag_text = &xml[start..end];
+    let needle = format!("{attr}=\"");
+    let value_start = tag_text.find(&needle)? + needle.len();
+    let value_end = tag_text[value_start..].find('"')? + value_start;
+    Some(tag_text[value_start..value_end].to_owned())
+}
+
+/// Whether `candidate` is a newer dotted-numeric version than `current`.
+fn version_newer(candidate: &str, current: &str) -> bool {
+    let parts = |value: &str| -> Vec<u64> {
+        value
+            .split('.')
+            .map(|part| {
+                part.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let (a, b) = (parts(candidate), parts(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Whether `identifier` has the Chrome Web Store's 32-char `[a-p]` shape.
+fn is_store_id(identifier: &str) -> bool {
+    identifier.len() == 32 && identifier.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+}
+
+/// The `update_url` declared by a local folder's `manifest.json`, if any.
+fn manifest_update_url(source_path: &str) -> String {
+    let manifest = std::path::Path::new(source_path).join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return String::new();
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| value.get("update_url").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Check Bramble's stable Firefox channel and extension feeds for a newer
+/// version — loaded ones, plus registered-but-disabled ones passed in
+/// `installed` (the registry JSON) — returning a JSON array of
+/// per-extension results.
+pub async fn check_updates(installed: String) -> String {
+    let loaded: Vec<ExtensionInfo> = LOADED.lock().expect("loaded lock").clone();
+    let mut entries = loaded.clone();
+    if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&installed) {
+        for item in list {
+            let Some(identifier) = item.get("identifier").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if loaded.iter().any(|entry| entry.identifier == identifier) {
+                continue;
+            }
+            let version = item.get("version").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let update_url = if is_store_id(identifier) {
+                store_update_url(identifier, version)
+            } else {
+                item.get("sourcePath")
+                    .and_then(serde_json::Value::as_str)
+                    .map(manifest_update_url)
+                    .unwrap_or_default()
+            };
+            if update_url.is_empty() && identifier != extensions::BRAMBLE_ID && !identifier.starts_with("amo:") {
+                continue;
+            }
+            entries.push(ExtensionInfo {
+                identifier: identifier.to_owned(),
+                name: item.get("name").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                version: version.to_owned(),
+                permissions: Vec::new(),
+                hosts: Vec::new(),
+                update_url,
+                icon: String::new(),
+                manifest_version: 0.0,
+                has_options_page: false,
+                has_popup: false,
+                warnings: Vec::new(),
+            });
+        }
+    }
+    let mut results = Vec::new();
+    for mut entry in entries {
+        if is_store_id(&entry.identifier) {
+            entry.update_url = store_update_url(&entry.identifier, &entry.version);
+        }
+        if entry.update_url.is_empty() && entry.identifier != extensions::BRAMBLE_ID && !entry.identifier.starts_with("amo:") {
+            continue;
+        }
+        let mut result = json!({
+            "identifier": entry.identifier,
+            "name": entry.name,
+            "installed": entry.version,
+        });
+        if entry.identifier == extensions::BRAMBLE_ID || entry.identifier.starts_with("amo:") {
+            let latest = if entry.identifier == extensions::BRAMBLE_ID {
+                bramble_release::latest().await.map(|item| item.version)
+            } else {
+                firefox_store::lookup(&entry.identifier).await.map(|item| item.version)
+            };
+            match latest {
+                Ok(version) => {
+                    result["latest"] = json!(version);
+                    result["updateAvailable"] = json!(version_newer(&version, &entry.version));
+                }
+                Err(error) => result["error"] = json!(error),
+            }
+            results.push(result);
+            continue;
+        }
+        match fetch_bytes(&update_url_for(&entry)).await {
+            Ok(bytes) => {
+                let xml = String::from_utf8_lossy(&bytes);
+                let appid = is_store_update_url(&entry.update_url).then_some(entry.identifier.as_str());
+                match parse_omsa_update_for(&xml, appid) {
+                    Some((latest, codebase)) => {
+                        result["latest"] = json!(latest);
+                        result["codebase"] = json!(codebase);
+                        result["updateAvailable"] = json!(version_newer(&latest, &entry.version));
+                    }
+                    None => {
+                        result["error"] = json!("no package offered");
+                    }
+                }
+            }
+            Err(error) => {
+                result["error"] = json!(error);
+            }
+        }
+        results.push(result);
+    }
+    serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// Pull the newest version of one extension: fetch its update metadata,
+/// download the offered ZIP into the app's extension cache, and swap the
+/// loaded context over to it. Resolves with the new load result.
+pub async fn update_extension(identifier: String) -> Result<String, String> {
+    let mut entry = LOADED
+        .lock()
+        .expect("loaded lock")
+        .iter()
+        .find(|entry| entry.identifier == identifier)
+        .cloned()
+        .ok_or_else(|| format!("extension {identifier} is not loaded"))?;
+    if identifier.starts_with("amo:") {
+        let package = firefox_store::lookup(&identifier).await?;
+        if !version_newer(&package.version, &entry.version) {
+            return Err(format!("{} is up to date", entry.name));
+        }
+        return package.install(&[]).await;
+    }
+    if is_store_id(&identifier) {
+        entry.update_url = store_update_url(&identifier, &entry.version);
+    }
+    if identifier == extensions::BRAMBLE_ID {
+        let release = bramble_release::latest().await?;
+        if !version_newer(&release.version, &entry.version) {
+            return Err(format!("Bramble {} is up to date", entry.version));
+        }
+        let bytes = release.download().await?;
+        return install_update(identifier, release.version, bytes).await;
+    }
+    if entry.update_url.is_empty() {
+        return Err("extension declares no update_url".to_owned());
+    }
+    let store = is_store_update_url(&entry.update_url);
+    let xml = String::from_utf8(
+        fetch_bytes(&update_url_for(&entry))
+            .await
+            .map_err(|error| format!("update check failed: {error}"))?,
+    )
+    .map_err(|_| "update document is not UTF-8".to_owned())?;
+    let (latest, codebase) = parse_omsa_update_for(&xml, store.then_some(identifier.as_str()))
+        .ok_or_else(|| "update document offers no package".to_owned())?;
+    if !version_newer(&latest, &entry.version) {
+        return Err(format!("already on the latest version ({})", entry.version));
+    }
+    let bytes = fetch_bytes(&codebase)
+        .await
+        .map_err(|error| format!("package download failed: {error}"))?;
+    // Store packages arrive as CRX; plain feeds ship a ZIP already.
+    let bytes = if bytes.starts_with(b"Cr24") {
+        strip_crx(&bytes)?
+    } else {
+        bytes
+    };
+    install_update(identifier, latest, bytes).await
+}
+
+async fn install_update(identifier: String, latest: String, bytes: Vec<u8>) -> Result<String, String> {
+    let filename = format!("{identifier}-{latest}.zip");
+    load_store_package(identifier, filename, bytes, &[]).await
+}
+
+async fn load_store_package(
+    identifier: String,
+    filename: String,
+    bytes: Vec<u8>,
+    installed: &[InstalledName],
+) -> Result<String, String> {
+    if filename.contains('/') || filename.contains('\\') {
+        return Err("Invalid package filename".to_owned());
+    }
+    let home = std::env::home_dir().ok_or_else(|| "no home directory".to_owned())?;
+    let dir = home.join("Library/Application Support/Surffish/extensions");
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let target = dir.join(filename);
+    std::fs::write(&target, bytes).map_err(|error| error.to_string())?;
+    let result = load_checked(target.to_string_lossy().into_owned(), Some(identifier), installed.to_vec()).await?;
+    // The registry must point at the new package, not the old one.
+    let mut value: serde_json::Value =
+        serde_json::from_str(&result).map_err(|_| "load result was not JSON".to_owned())?;
+    value["sourcePath"] = serde_json::Value::String(target.to_string_lossy().into_owned());
+    Ok(value.to_string())
+}
+
+pub async fn install_from_store(identifier: String, installed: String) -> Result<String, String> {
+    let installed: Vec<InstalledName> = serde_json::from_str(&installed)
+        .map_err(|_| "Could not read installed extensions")?;
+    if identifier.starts_with("amo:") || identifier.starts_with("amo-slug:") {
+        return firefox_store::lookup(&identifier).await?.install(&installed).await;
+    }
+    if !is_store_id(&identifier) {
+        return Err(format!("\"{identifier}\" is not a Chrome Web Store extension ID"));
+    }
+    let xml = String::from_utf8(
+        fetch_bytes(&store_update_url(&identifier, ""))
+            .await
+            .map_err(|error| format!("store lookup failed: {error}"))?,
+    )
+    .map_err(|_| "store response is not UTF-8".to_owned())?;
+    let (_latest, codebase) = parse_omsa_update_for(&xml, Some(&identifier))
+        .ok_or_else(|| format!("no package offered for extension {identifier}"))?;
+    let bytes = fetch_bytes(&codebase)
+        .await
+        .map_err(|error| format!("package download failed: {error}"))?;
+    let filename = format!("{identifier}.zip");
+    load_store_package(identifier, filename, strip_crx(&bytes)?, &installed).await
+}
+
+/// Percent-encode a query for a URL path segment.
+fn url_encode_query(query: &str) -> String {
+    let mut encoded = String::new();
+    for byte in query.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// Relative paths resolve against the app bundle's Resources first
+/// (the bundled extension folder, found however the app was launched),
+/// then the working directory (`nsh run` from the app's directory);
+/// absolute ones are used as they are.
 fn resolve_path(path: &str) -> String {
     let candidate = std::path::Path::new(path);
     if candidate.is_absolute() {
         return path.to_owned();
+    }
+    if let Some(resource_path) = NSBundle::mainBundle().resourcePath() {
+        let joined = std::path::Path::new(&*resource_path.to_string()).join(candidate);
+        if joined.exists() {
+            return joined.to_string_lossy().into_owned();
+        }
     }
     if let Ok(cwd) = std::env::current_dir() {
         let joined = cwd.join(candidate);
@@ -2730,5 +4332,224 @@ mod tests {
     fn the_embedded_app_icon_is_the_products_png() {
         assert_eq!(&APP_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
         assert!(APP_ICON_PNG.len() > 1024, "the icon is too small to be real");
+    }
+
+    #[test]
+    fn omsa_update_parses_the_offered_package() {
+        let xml = r#"<gupdate xmlns="http://www.google.com/update2/protocol">
+  <app appid="bramble"><target version="2.1.0">
+    <package codebase="https://example.com/bramble-2.1.0.zip" />
+  </target></app></gupdate>"#;
+        assert_eq!(
+            parse_omsa_update_for(xml, None),
+            Some(("2.1.0".to_owned(), "https://example.com/bramble-2.1.0.zip".to_owned()))
+        );
+    }
+
+    #[test]
+    fn omsa_update_without_a_package_is_none() {
+        assert_eq!(parse_omsa_update_for("<gupdate><app appid=\"x\"/></gupdate>", None), None);
+        assert_eq!(parse_omsa_update_for("not xml", None), None);
+    }
+
+    #[test]
+    fn omsa_update_for_parses_the_current_updatecheck_format() {
+        let xml = r#"<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0" server="prod">
+  <app appid="ddkjiahejlhfcafbddmgiahcphecmpfh" status="ok">
+    <updatecheck codebase="https://clients2.googleusercontent.com/crx/blobs/x.crx" version="2026.1218.1630" status="ok"/>
+  </app>
+</gupdate>"#;
+        assert_eq!(
+            parse_omsa_update_for(xml, Some("ddkjiahejlhfcafbddmgiahcphecmpfh")),
+            Some((
+                "2026.1218.1630".to_owned(),
+                "https://clients2.googleusercontent.com/crx/blobs/x.crx".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn omsa_update_for_scopes_to_the_requested_appid() {
+        let xml = r#"<gupdate><app appid="other"><updatecheck codebase="https://example.com/other.crx" version="1"/></app>
+<app appid="wanted"><updatecheck codebase="https://example.com/wanted.crx" version="2"/></app></gupdate>"#;
+        assert_eq!(
+            parse_omsa_update_for(xml, Some("wanted")),
+            Some(("2".to_owned(), "https://example.com/wanted.crx".to_owned()))
+        );
+    }
+
+    #[test]
+    fn omsa_update_for_noupdate_is_none() {
+        let xml = r#"<gupdate><app appid="x" status="ok"><updatecheck status="noupdate"/></app></gupdate>"#;
+        assert_eq!(parse_omsa_update_for(xml, Some("x")), None);
+    }
+
+    #[test]
+    fn store_update_url_queries_the_store_for_the_id() {
+        let url = store_update_url("dabkegjlekdcmefifaolmdhnhdcplklo", "1.14");
+        assert!(url.contains("clients2.google.com/service/update2/crx"));
+        assert!(url.contains("id%3Ddabkegjlekdcmefifaolmdhnhdcplklo"));
+        assert!(url.contains("version=1.14"));
+        assert!(!url.contains("prodversion=120.0"));
+    }
+
+    #[test]
+    fn disabled_extension_update_url_derives_from_id_or_manifest() {
+        assert!(is_store_id("dabkegjlekdcmefifaolmdhnhdcplklo"));
+        assert!(!is_store_id("localprobe"));
+        let dir = std::env::temp_dir().join(format!("surffish-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"name":"Local","update_url":"https://example.com/updates.xml"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest_update_url(dir.to_str().unwrap()),
+            "https://example.com/updates.xml"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(manifest_update_url("/nonexistent/dir").is_empty());
+    }
+
+    #[test]
+    fn store_install_checks_other_ids_before_loading() {
+        let entries = [InstalledName {
+            identifier: "amo:reader@example.org".to_owned(),
+            name: "Reader".to_owned(),
+        }];
+        assert!(check_duplicate(&entries, "amo:reader@example.org", "Reader").is_ok());
+        assert!(check_duplicate(&entries, "dabkegjlekdcmefifaolmdhnhdcplklo", " reader ").is_err());
+        assert!(check_duplicate(&entries, "another", "Other").is_ok());
+    }
+
+    #[test]
+    fn omsa_update_reads_the_store_updatecheck_format() {
+        let xml = r#"<gupdate><app appid="mine" status="ok"><updatecheck codebase="https://example.com/mine.crx" version="1.14" status="ok"/></app></gupdate>"#;
+        assert_eq!(
+            parse_omsa_update_for(xml, Some("mine")),
+            Some(("1.14".to_owned(), "https://example.com/mine.crx".to_owned()))
+        );
+    }
+
+    #[test]
+    fn omsa_update_scopes_to_the_requested_appid() {
+        let xml = r#"<gupdate><app appid="other"><target version="9.9"><package codebase="https://example.com/other.zip"/></target></app><app appid="mine"><target version="1.2"><package codebase="https://example.com/mine.zip"/></target></app></gupdate>"#;
+        assert_eq!(
+            parse_omsa_update_for(xml, Some("mine")),
+            Some(("1.2".to_owned(), "https://example.com/mine.zip".to_owned()))
+        );
+        assert_eq!(parse_omsa_update_for(xml, Some("absent")), None);
+    }
+
+    #[test]
+    fn strip_crx3_returns_the_zip() {
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&4u32.to_le_bytes());
+        crx.extend_from_slice(b"hdr!");
+        crx.extend_from_slice(b"PK\x03\x04zip-bytes");
+        assert_eq!(strip_crx(&crx).unwrap(), b"PK\x03\x04zip-bytes".to_vec());
+    }
+
+    #[test]
+    fn strip_crx2_skips_key_and_signature() {
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&2u32.to_le_bytes());
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(b"key");
+        crx.extend_from_slice(&2u32.to_le_bytes());
+        crx.extend_from_slice(b"sg");
+        crx.extend_from_slice(b"PK\x03\x04zip-bytes");
+        assert_eq!(strip_crx(&crx).unwrap(), b"PK\x03\x04zip-bytes".to_vec());
+    }
+
+    #[test]
+    fn strip_crx_rejects_non_packages() {
+        assert!(strip_crx(b"not a crx").is_err());
+        assert!(strip_crx(&[b'C', b'r', b'2', b'4', 9, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        let mut bad_zip = b"Cr24".to_vec();
+        bad_zip.extend_from_slice(&3u32.to_le_bytes());
+        bad_zip.extend_from_slice(&0u32.to_le_bytes());
+        bad_zip.extend_from_slice(b"not a zip");
+        assert!(strip_crx(&bad_zip).is_err());
+    }
+
+    #[test]
+    fn newer_version_compares_dotted_numerics() {
+        assert!(version_newer("2.1.0", "2.0.9"));
+        assert!(version_newer("2.1", "2.0.9"));
+        assert!(!version_newer("2.1.0", "2.1.0"));
+        assert!(!version_newer("1.9.9", "2.0"));
+        assert!(version_newer("3", "2.9.9"));
+    }
+
+    /// A solid-colour `NSImage` of the given size, for stitch tests.
+    fn solid_image(width: usize, height: usize, rgba: [u8; 4]) -> Retained<NSImage> {
+        let planes: *mut *mut std::ffi::c_uchar = std::ptr::null_mut();
+        let color_space = NSString::from_str("NSCalibratedRGBColorSpace");
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                planes,
+                width as isize,
+                height as isize,
+                8,
+                4,
+                true,
+                false,
+                &color_space,
+                width as isize * 4,
+                32,
+            )
+        }
+        .expect("bitmap rep for a solid tile");
+        let data = rep.bitmapData();
+        assert!(!data.is_null());
+        unsafe {
+            for row in 0..height {
+                for col in 0..width {
+                    let offset = (row * width + col) * 4;
+                    std::ptr::copy_nonoverlapping(rgba.as_ptr(), data.add(offset), 4);
+                }
+            }
+        }
+        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(width as f64, height as f64));
+        image.addRepresentation(&rep);
+        image
+    }
+
+    /// Two tiles stitch into one PNG whose height is the sum and whose
+    /// first (top) tile stays on top — the geometry the scroll capture
+    /// depends on.
+    #[test]
+    fn stitch_tiles_stack_top_to_bottom() {
+        let top = solid_image(4, 2, [255, 0, 0, 255]);
+        let bottom = solid_image(4, 3, [0, 0, 255, 255]);
+        let png = stitch_tiles_png(&[top, bottom]).expect("stitching two tiles");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let decoded = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png))
+            .expect("the stitched PNG decodes");
+        assert_eq!(decoded.pixelsWide(), 4);
+        assert_eq!(decoded.pixelsHigh(), 5);
+        // Memory rows run bottom-up: offset 0 is the bottom tile and the
+        // last row is the top tile. The byte order (RGBA vs BGRA) is
+        // unspecified, so compare which channel dominates in each half.
+        let data = decoded.bitmapData();
+        assert!(!data.is_null());
+        let bottom_pixel = unsafe { std::slice::from_raw_parts(data, 4) };
+        let top_pixel = unsafe {
+            std::slice::from_raw_parts(data.add(4 * 4 * 4), 4)
+        };
+        let dominant = |pixel: &[u8]| {
+            pixel[..3]
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, channel)| **channel)
+                .map(|(index, _)| index)
+        };
+        assert_ne!(dominant(bottom_pixel), dominant(top_pixel));
+        assert_eq!(*bottom_pixel.iter().max().unwrap(), 255);
+        assert_eq!(*top_pixel.iter().max().unwrap(), 255);
     }
 }

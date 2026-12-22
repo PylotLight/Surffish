@@ -8,8 +8,7 @@
 //!   `WKContentRuleList` ad block on its user content controller.
 //! - `WebExtensions`: loads and lists WebKit Web Extensions (Bramble & co)
 //!   from a directory.
-//! - `Keychain`: the app's keychain entries (Bramble's quick-unlock PIN)
-//!   and the Touch ID / passcode answer.
+//! - `Keychain`: generic passwords and native owner authentication.
 //! - `SiteData`: the persistent website data store's per-site records and
 //!   their clearing (Settings → Privacy).
 //! - `BrowserImport`: other browsers' profiles, bookmarks and history
@@ -52,24 +51,62 @@ impl WebExtensions {
         macos::load_extension(path).await
     }
 
+    /// Like `load`, but pins the context's unique identifier (a Chrome
+    /// Web Store ID) so storage, updates and the registry keep keying
+    /// on the ID the extension was installed under.
+    pub async fn load_as(path: String, identifier: String) -> Result<String, String> {
+        macos::load_extension_as(path, Some(identifier)).await
+    }
+
     /// The loaded extensions as a JSON array of load results.
     pub fn list() -> String {
         macos::list_extensions()
     }
 
-    /// Fill and submit the open Bramble unlock form.
-    pub async fn bramble_fill(secret: String) -> Result<String, String> {
-        macos::bramble_fill(secret).await
+    /// Unload the extension with `identifier` (its context stops running).
+    pub async fn unload(identifier: String) -> Result<String, String> {
+        macos::unload_extension(identifier).await
     }
 
-    /// Install the submit capture listener in the open popup.
-    pub async fn bramble_capture() -> Result<String, String> {
-        macos::bramble_capture().await
+    /// Ask the user for an extension folder or ZIP archive with the
+    /// system open panel; resolves with the path, or "" when cancelled.
+    pub async fn pick() -> Result<String, String> {
+        macos::pick_extension().await
     }
 
-    /// Take and clear the last captured password, encoded as JSON.
-    pub async fn bramble_captured() -> Result<String, String> {
-        macos::bramble_captured().await
+    /// Check Bramble's stable Firefox releases and extension update feeds —
+    /// loaded ones plus the registered-but-disabled entries in
+    /// `installed` (registry JSON); resolves with a JSON array of results.
+    pub async fn check_updates(installed: String) -> Result<String, String> {
+        Ok(macos::check_updates(installed).await)
+    }
+
+    /// Download and load the newest version of the extension with
+    /// `identifier`, swapping its loaded context over. Resolves with the
+    /// new load result.
+    pub async fn update(identifier: String) -> Result<String, String> {
+        macos::update_extension(identifier).await
+    }
+
+    /// Load a Firefox Add-ons or Chrome Web Store package, checking for duplicates.
+    pub async fn install_from_store(identifier: String, installed: String) -> Result<String, String> {
+        macos::install_from_store(identifier, installed).await
+    }
+
+    /// Perform an extension's toolbar action (its popup), from any
+    /// page — including the New Tab page, which has no TabWeb.
+    pub async fn perform_action(identifier: String, x: f64, y: f64) -> Result<String, String> {
+        macos::perform_action(identifier, x, y).await
+    }
+
+    /// Authenticate locally, then enroll or unlock inside Bramble's own popup.
+    pub async fn bramble_unlock(enroll: bool, biometry_only: bool, x: f64, y: f64) -> Result<String, String> {
+        macos::bramble_unlock(enroll, biometry_only, x, y).await
+    }
+
+    /// Clear the session and invalidate pending enrollment.
+    pub fn forget_bramble() {
+        macos::forget_bramble();
     }
 }
 
@@ -81,22 +118,44 @@ impl WebExtensions {
         Err("Web extensions need macOS 15.4 or later".to_owned())
     }
 
+    pub async fn load_as(_path: String, _identifier: String) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
+    }
+
     /// As above; empty where WebKit has no Web Extensions.
     pub fn list() -> String {
         "[]".to_owned()
     }
 
-    pub async fn bramble_fill(_secret: String) -> Result<String, String> {
-        Ok("{\"filled\":false}".to_owned())
+    pub async fn unload(_identifier: String) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
     }
 
-    pub async fn bramble_capture() -> Result<String, String> {
-        Ok("false".to_owned())
+    pub async fn pick() -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
     }
 
-    pub async fn bramble_captured() -> Result<String, String> {
-        Ok("null".to_owned())
+    pub async fn check_updates(_installed: String) -> Result<String, String> {
+        Ok("[]".to_owned())
     }
+
+    pub async fn update(_identifier: String) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
+    }
+
+    pub async fn install_from_store(_identifier: String, _installed: String) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
+    }
+
+    pub async fn perform_action(_identifier: String, _x: f64, _y: f64) -> Result<String, String> {
+        Err("Web extensions need macOS 15.4 or later".to_owned())
+    }
+
+    pub async fn bramble_unlock(_enroll: bool, _biometry_only: bool, _x: f64, _y: f64) -> Result<String, String> {
+        Err("Bramble quick unlock needs macOS".to_owned())
+    }
+
+    pub fn forget_bramble() {}
 }
 
 #[cfg(target_os = "macos")]

@@ -3,6 +3,9 @@
   "id": "com.pylotlight.surffish-nsh-frame",
   "version": "1.0.0",
   "build": 1,
+  "application": {
+    "quitMode": "lastWindowClosed"
+  },
   "updater": {
     "github": "PylotLight/Surffish"
   },

@@ -1,9 +1,5 @@
-//! The keychain + Touch ID bridge behind Bramble's quick unlock.
-//!
-//! - `Keychain.store` creates or updates a value under a service/account
-//!   (the quick-unlock PIN); `Keychain.read` reads it back.
-//! - `Keychain.touchId` evaluates the device's biometric policy: Touch ID,
-//!   or the passcode when Touch ID isn't enrolled.
+//! Generic Keychain storage and native owner authentication. Bramble
+//! uses only the authentication method and keeps its session in memory.
 //!
 //! The keychain is security-framework's generic-password store; Touch ID is
 //! an `LAContext` reached with the raw runtime (its typed crate isn't in the
@@ -29,8 +25,9 @@ impl Keychain {
     }
 
     /// Touch ID (or the device's passcode): whether the policy passed.
-    pub async fn touch_id() -> Result<bool, String> {
-        macos::touch_id().await
+    /// With `biometry_only`, the passcode fallback is disabled.
+    pub async fn touch_id(biometry_only: bool) -> Result<bool, String> {
+        macos::touch_id(biometry_only).await
     }
 }
 
@@ -48,7 +45,7 @@ impl Keychain {
     }
 
     /// As above; unavailable without Touch ID.
-    pub async fn touch_id() -> Result<bool, String> {
+    pub async fn touch_id(_biometry_only: bool) -> Result<bool, String> {
         Err("Touch ID needs macOS".to_owned())
     }
 }
@@ -99,8 +96,8 @@ mod macos {
     }
 
     // Device-owner authentication permits the device password as a fallback.
-    pub async fn touch_id() -> Result<bool, String> {
-        let receiver = run_on_main_thread(|| {
+    pub async fn touch_id(biometry_only: bool) -> Result<bool, String> {
+        let receiver = run_on_main_thread(move || {
             let (sender, receiver) = std::sync::mpsc::channel();
             let context_cls = class!(LAContext);
             let alloc: *mut AnyObject = unsafe { msg_send![context_cls, alloc] };
@@ -109,9 +106,12 @@ mod macos {
                     .expect("LAContext init returned null")
             };
             let mut error: *mut NSError = std::ptr::null_mut();
+            // LAPolicyDeviceOwnerAuthenticationWithBiometrics = 1.
+            // LAPolicyDeviceOwnerAuthentication = 2 permits password fallback.
+            let policy: i64 = if biometry_only { 1 } else { 2 };
             // SAFETY: LAContext documents this policy and NSError out parameter.
             let available: Bool = unsafe {
-                msg_send![&*context, canEvaluatePolicy: 2i64, error: &mut error]
+                msg_send![&*context, canEvaluatePolicy: policy, error: &mut error]
             };
             if !available.as_bool() {
                 let detail = if error.is_null() {
@@ -136,7 +136,7 @@ mod macos {
             let reason = NSString::from_str("Unlock Bramble");
             // SAFETY: the reply block has LAContext's documented signature.
             let _: () = unsafe {
-                msg_send![&*context, evaluatePolicy: 2i64, localizedReason: &*reason, reply: &*block]
+                msg_send![&*context, evaluatePolicy: policy, localizedReason: &*reason, reply: &*block]
             };
             receiver
         })

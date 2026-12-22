@@ -14,10 +14,12 @@ use nsh_platform_macos::{
         rc::Retained,
         runtime::{AnyObject, NSObject, ProtocolObject},
     },
-    objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSPopover, NSPopoverBehavior, NSView},
+    objc2_app_kit::{
+        NSAlert, NSAlertSecondButtonReturn, NSApplication, NSPopover, NSPopoverBehavior, NSView,
+    },
     objc2_foundation::{
         NSArray, NSDate, NSDictionary, NSError, NSLocalizedDescriptionKey, NSObjectProtocol,
-        NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSTimer, NSURL,
+        NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSTimer, NSURL, NSURLRequest,
     },
 };
 use objc2_web_kit::{
@@ -25,6 +27,7 @@ use objc2_web_kit::{
     WKWebExtensionControllerDelegate, WKWebExtensionMatchPattern, WKWebExtensionMessagePort,
     WKWebExtensionPermission, WKWebExtensionTab, WKWebExtensionTabChangedProperties,
     WKWebExtensionTabConfiguration, WKWebExtensionWindow, WKWebView,
+    WKWebViewConfiguration,
 };
 use serde_json::json;
 
@@ -39,7 +42,10 @@ thread_local! {
     static WINDOW: Retained<BrowserWindow> = BrowserWindow::new(main_thread());
     static TABS: RefCell<Vec<Retained<BrowserTab>>> = const { RefCell::new(Vec::new()) };
     static ACTIVE: RefCell<Option<Retained<BrowserTab>>> = const { RefCell::new(None) };
+    static HOST_TAB: RefCell<Option<Retained<BrowserTab>>> = const { RefCell::new(None) };
     static POPUP: RefCell<Option<Retained<NSPopover>>> = const { RefCell::new(None) };
+    // WebKit asks for the popover asynchronously, after performActionForTab.
+    static BUTTON_POSITIONS: RefCell<HashMap<String, (f64, f64)>> = RefCell::new(HashMap::new());
     static NEXT_REQUEST: Cell<u64> = const { Cell::new(1) };
     static OPEN_REQUESTS: RefCell<HashMap<u64, OpenCompletion>> = RefCell::new(HashMap::new());
 }
@@ -71,7 +77,7 @@ pub fn open_tab(web_view: &WKWebView, frame: ComponentContext) -> Retained<Brows
         main_thread(),
         TabState {
             web_view: web_view.retain(),
-            frame,
+            frame: Some(frame),
         },
     );
     TABS.with(|tabs| tabs.borrow_mut().push(tab.clone()));
@@ -152,17 +158,248 @@ pub fn close_tab(tab: &BrowserTab) {
     unsafe { controller().didCloseTab_windowIsClosing(ProtocolObject::from_ref(tab), false) };
 }
 
-pub fn perform_bramble_action(tab: &BrowserTab) {
-    let controller = controller();
+fn context_for_identifier(identifier: &str) -> Option<Retained<WKWebExtensionContext>> {
     unsafe {
-        if let Some(context) = controller
+        controller()
             .extensionContexts()
             .iter()
-            .find(|context| context.uniqueIdentifier().to_string() == BRAMBLE_ID)
+            .find(|context| context.uniqueIdentifier().to_string() == identifier)
+            .map(|context| context.clone())
+    }
+}
+
+/// The loaded extension context for `identifier`, if any.
+pub fn context_exists(identifier: &str) -> bool {
+    context_for_identifier(identifier).is_some()
+}
+
+/// A tab bound to a hidden WKWebView inside the window, created on
+/// first use. It exists only so extension actions pressed before any
+/// web tab has been mounted (a fresh New Tab launch) still have a
+/// tab to act on and a view to anchor a popup to.
+/// Give the host view real bounds inside the window (full-size but
+/// behind the surface view, so it never draws). A 1×1 or windowless
+/// view sizes extension popovers to nothing, so popups refuse it.
+/// Bring the host view to the front of the window so a popover can
+/// present from it (showRelativeToRect refuses occluded views).
+fn raise_host_view(web_view: &WKWebView) {
+    let Some(window) = NSApplication::sharedApplication(main_thread())
+        .windows()
+        .firstObject()
+    else {
+        return;
+    };
+    let Some(content) = window.contentView() else {
+        return;
+    };
+    // Frame the host view to the surface view's pane (below the
+    // toolbar), not the whole window: its top edge must sit inside
+    // the window or showRelativeToRect places the popover entirely
+    // off-screen and refuses (shown=false).
+    let pane_frame = content
+        .subviews()
+        .iter()
+        .find(|view| !ptr::eq(&**view, web_view as *const WKWebView as *const NSView))
+        .map(|view| view.frame())
+        .unwrap_or_else(|| content.bounds());
+    web_view.setFrame(pane_frame);
+    content.addSubview(web_view);
+}
+
+/// Lower the host view back behind the surface view shortly after a
+/// popover anchored to it has been presented. Only z-order changes;
+/// the popover lives in its own window and stays open.
+fn schedule_lower_host_view(web_view: Retained<WKWebView>) {
+    let timer: RcBlock<dyn Fn(NonNull<NSTimer>)> = RcBlock::new(move |_| {
+        if let Some(window) = NSApplication::sharedApplication(main_thread())
+            .windows()
+            .firstObject()
         {
-            context.performActionForTab(Some(ProtocolObject::from_ref(tab)));
+            if let Some(content) = window.contentView() {
+                content.addSubview_positioned_relativeTo(
+                    &web_view,
+                    objc2_app_kit::NSWindowOrderingMode::Below,
+                    None,
+                );
+            }
+        }
+    });
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, false, &timer) };
+}
+
+fn attach_host_view(web_view: &WKWebView) {
+    let Some(window) = NSApplication::sharedApplication(main_thread())
+        .windows()
+        .firstObject()
+    else {
+        return;
+    };
+    let Some(content) = window.contentView() else {
+        return;
+    };
+    let bounds = content.bounds();
+    unsafe {
+        web_view.setFrame(bounds);
+        let already_child = web_view
+            .superview()
+            .as_deref()
+            .is_some_and(|parent| ptr::eq(parent, &*content));
+        if !already_child {
+            content.addSubview_positioned_relativeTo(
+                web_view,
+                objc2_app_kit::NSWindowOrderingMode::Below,
+                None,
+            );
         }
     }
+}
+
+fn host_tab() -> Retained<BrowserTab> {
+    if let Some(tab) = HOST_TAB.with(|host| host.borrow().clone()) {
+        // A host tab created before any window existed is a cached
+        // 0×0 view no window ever adopted; re-attach it instead of
+        // anchoring popups to a view that can never present one.
+        let view = tab.ivars().web_view.clone();
+        if MainThreadMarker::new().is_some()
+            && (view.window().is_none() || view.bounds().size.width <= 0.0)
+        {
+            attach_host_view(&view);
+        }
+        return tab;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return HOST_TAB.with(|host| host.borrow().clone()).expect("host tab off the main thread");
+    };
+    let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+    let web_view = unsafe {
+        WKWebView::initWithFrame_configuration(
+            WKWebView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+            &configuration,
+        )
+    };
+    // Transparent, so raising it to the front for a popup anchor
+    // does not cover the app with a blank page.
+    let _: () = unsafe { msg_send![&*web_view, setOpaque: false] };
+    attach_host_view(&web_view);
+    // A committed navigation makes the view a first-class anchor
+    // for popovers, where a never-loaded one is refused. Load a real
+    // about:blank request like a TabWeb, not a loadHTMLString.
+    unsafe {
+        if let Some(ns_url) = NSURL::URLWithString(&*NSString::from_str("about:blank")) {
+            let request = NSURLRequest::requestWithURL(&ns_url);
+            web_view.loadRequest(&request);
+        }
+    };
+    let tab = BrowserTab::new(
+        mtm,
+        TabState {
+            web_view,
+            frame: None,
+        },
+    );
+    HOST_TAB.with(|host| host.replace(Some(tab.clone())));
+    // Register with WebKit like a real tab (but never activate it):
+    // unregistered, tabsForWebExtensionContext never reports it, so
+    // a popup's tabs.create() fails on a fresh launch.
+    TABS.with(|tabs| tabs.borrow_mut().push(tab.clone()));
+    unsafe { controller().didOpenTab(ProtocolObject::from_ref(&*tab)) };
+    tab
+}
+
+/// Whether a web view can actually anchor a popover: windowed,
+/// positive-width, and neither the view nor any ancestor hidden
+/// (a background tab's pane is display:none, which leaves its view
+/// windowed and full-size but hidden up the superview chain).
+fn view_is_visible(view: &WKWebView) -> bool {
+    if view.window().is_none() || view.bounds().size.width <= 0.0 || view.isHidden() {
+        return false;
+    }
+    let mut ancestor = unsafe { view.superview() };
+    while let Some(parent) = ancestor {
+        if parent.isHidden() {
+            return false;
+        }
+        ancestor = unsafe { parent.superview() };
+    }
+    true
+}
+
+/// Perform an extension's action (its toolbar-button press), preferring
+/// the active tab and then any known tab, falling back to the host tab,
+/// so a press from a page with no TabWeb of its own (the New Tab page)
+/// still acts on a real tab.
+pub fn perform_action(identifier: &str, position: Option<(f64, f64)>) {
+    // Page commands run on the main thread; without it, WebKit's
+    // controller cannot be touched safely, so the press is a no-op.
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    if let Some(context) = context_for_identifier(identifier) {
+        // Prefer the active tab; on a page with no web view of its own
+        // (the New Tab page), fall back to the first real tab (skipping
+        // the host tab, which may already be registered first), then
+        // to the host tab itself.
+        // A tab whose view is hidden or windowless (e.g. a background
+        // tab while the New Tab page is active) cannot anchor a popup,
+        // so only consider tabs with a real, windowed view; fall back
+        // to the host tab when none qualifies.
+        let is_visible = |entry: &BrowserTab| view_is_visible(&entry.ivars().web_view);
+        let known = ACTIVE
+            .with(|active| active.borrow().clone())
+            .filter(|entry| is_visible(entry));
+        let known = known.or_else(|| {
+            let host = HOST_TAB.with(|host| host.borrow().clone());
+            TABS.with(|tabs| {
+                tabs.borrow()
+                    .iter()
+                    .find(|entry| {
+                        is_visible(entry)
+                            && host
+                                .as_deref()
+                                .is_none_or(|host| !ptr::eq(host, &***entry))
+                    })
+                    .cloned()
+            })
+        });
+        let known = known.unwrap_or_else(|| {
+            // Activate the host tab so WebKit treats it as the active
+            // tab for the action's popup; an unactivated tab's
+            // popupPopover() presents but showRelativeToRect refuses.
+            let host = host_tab();
+            activate_tab(&host);
+            host
+        });
+        BUTTON_POSITIONS.with_borrow_mut(|positions| {
+            positions.remove(identifier);
+            if let Some(point) = position {
+                positions.insert(identifier.to_owned(), point);
+            }
+        });
+        unsafe {
+            context.performActionForTab(Some(ProtocolObject::from_ref(&*known)));
+        }
+    }
+}
+
+/// Unload an extension's context by identifier.
+pub fn unload_extension(identifier: &str) -> Result<(), String> {
+    let Some(context) = context_for_identifier(identifier) else {
+        return Err(format!("extension {identifier} is not loaded"));
+    };
+    if identifier == BRAMBLE_ID {
+        forget_bramble();
+    }
+    unsafe { controller().unloadExtensionContext_error(&context) }
+        .map_err(|error| error.localizedDescription().to_string())
+}
+
+/// The extension's options page URL, if its manifest declares one.
+pub fn options_page_url(identifier: &str) -> Option<String> {
+    context_for_identifier(identifier)
+        .and_then(|context| unsafe { context.optionsPageURL() })
+        .and_then(|url| url.absoluteString())
+        .map(|url| url.to_string())
 }
 
 fn close_popup() {
@@ -180,93 +417,15 @@ fn find_web_view(view: &NSView) -> Option<Retained<WKWebView>> {
     view.subviews().iter().find_map(|child| find_web_view(&child))
 }
 
-async fn popup_script(script: String) -> Result<Option<String>, String> {
-    let receiver = nsh_core::prelude::run_on_main_thread(move || {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let view = POPUP.with(|popup| {
-            popup.borrow().as_ref().filter(|popup| popup.isShown())
-                .and_then(|popup| popup.contentViewController())
-                .and_then(|controller| find_web_view(&controller.view()))
-        });
-        if let Some(view) = view {
-            let sender = RefCell::new(Some(sender));
-            let block: RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                if let Some(sender) = sender.borrow_mut().take() {
-                    let answer = if !error.is_null() { None } else { Some(super::js_string(value)) };
-                    let _ = sender.send(answer);
-                }
-            });
-            unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), Some(&block)) };
-        } else {
-            let _ = sender.send(None);
-        }
-        receiver
-    }).await.map_err(|error| error.to_string())?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), receiver).await
-        .map_err(|_| "Bramble popup evaluation timed out".to_owned())?
-        .map_err(|_| "Bramble popup evaluation was cancelled".to_owned())
-}
-
-pub async fn bramble_fill(secret: String) -> Result<String, String> {
-    let secret = serde_json::to_string(&secret).map_err(|error| error.to_string())?;
-    let script = format!(r#"JSON.stringify((() => {{
-      const secret = {secret};
-      const input = Array.from(document.querySelectorAll('input[name="masterPassword"]')).find(e => e.isConnected && e.form);
-      if (!input || input.disabled || input.readOnly) return {{filled:false}};
-      const form = input.form;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, secret);
-      input.dispatchEvent(new Event('input', {{bubbles:true}}));
-      input.dispatchEvent(new Event('change', {{bubbles:true}}));
-      const submit = form.querySelector('button[type="submit"], input[type="submit"]');
-      if (submit && submit.disabled) return {{filled:false}};
-      if (form.requestSubmit) form.requestSubmit(submit || undefined); else form.submit();
-      return {{filled:true}};
-    }})())"#);
-    for attempt in 0..11 {
-        if let Some(result) = popup_script(script.clone()).await? {
-            if serde_json::from_str::<serde_json::Value>(&result).ok()
-                .and_then(|value| value.get("filled").and_then(|v| v.as_bool())) == Some(true) {
-                return Ok(result);
-            }
-        }
-        if attempt < 10 { tokio::time::sleep(std::time::Duration::from_millis(150)).await; }
-    }
-    Ok("{\"filled\":false}".to_owned())
-}
-
-pub async fn bramble_capture() -> Result<String, String> {
-    let script = r#"JSON.stringify((() => {
-      const state = globalThis.__surffishQuickUnlockCapture || (globalThis.__surffishQuickUnlockCapture = {value:null, active:false, installed:false});
-      state.active = true;
-      if (!state.installed) {
-        state.installed = true;
-        document.addEventListener('submit', event => {
-          if (!state.active) return;
-          const form = event.target;
-          if (!form || typeof form.querySelectorAll !== 'function') return;
-          const fields = form.querySelectorAll('input[type="password"], input[name="masterPassword"]');
-          if (fields.length !== 1 || fields[0].name !== 'masterPassword') return;
-          const value = fields[0].value;
-          if (typeof value === 'string' && value) state.value = value;
-        }, true);
-      }
-      return true;
-    })())"#;
-    Ok(popup_script(script.to_owned()).await?.unwrap_or_else(|| "false".to_owned()))
-}
-
-pub async fn bramble_captured() -> Result<String, String> {
-    let script = r#"JSON.stringify((() => {
-      const state = globalThis.__surffishQuickUnlockCapture;
-      if (!state || typeof state.value !== 'string') return null;
-      const value = state.value; state.value = null; return value;
-    })())"#;
-    Ok(popup_script(script.to_owned()).await?.unwrap_or_else(|| "null".to_owned()))
-}
+#[path = "bramble_unlock.rs"]
+mod quick_unlock;
+pub use quick_unlock::{bramble_unlock, forget_bramble};
 
 pub(super) struct TabState {
     web_view: Retained<WKWebView>,
-    frame: ComponentContext,
+    /// The owning TabWeb's frame, for `openTab` events. The host tab
+    /// has none (it exists only to anchor extension actions).
+    frame: Option<ComponentContext>,
 }
 
 define_class!(
@@ -360,7 +519,8 @@ fn request_tab(
     context: &WKWebExtensionContext,
     completion: OpenCompletion,
 ) {
-    let frame = ACTIVE.with(|tab| tab.borrow().as_ref().map(|tab| tab.ivars().frame.clone()));
+    let frame = ACTIVE
+        .with(|tab| tab.borrow().as_ref().and_then(|tab| tab.ivars().frame.clone()));
     let Some(frame) = frame else {
         let error = extension_error("The browser has no active tab");
         completion(None, Retained::as_ptr(&error).cast_mut());
@@ -454,47 +614,105 @@ define_class!(
             context: &WKWebExtensionContext,
             completion: &DynBlock<dyn Fn(*mut NSError)>,
         ) {
-            let action_tab = unsafe { action.associatedTab() };
-            let anchor = ACTIVE.with(|tab| {
-                tab.borrow()
-                    .as_ref()
-                    .filter(|tab| {
-                        action_tab.as_deref().is_none_or(|action_tab| {
-                            ptr::eq(action_tab, ProtocolObject::from_ref(&***tab))
+            // Anchor to a real WKWebView: popovers refuse to present
+            // from transparent, display:none, occluded, or plain
+            // NSView anchors (verified: shown=false). Scan like
+            // `perform_action`: the active tab, then the first
+            // non-host tab in TABS, then the host tab. The TABS scan
+            // is required because ACTIVE can still point at a
+            // background web tab (0x0 and hidden) while the New Tab
+            // page — which has no TabWeb — is showing. The host tab's
+            // view sits *below* the surface view, so it is raised to
+            // the front for presentation and lowered again shortly
+            // after (it is opaque=false, so it shows through).
+            let anchor: Option<Retained<WKWebView>> = ACTIVE
+                .with(|tab| tab.borrow().as_ref().map(|tab| tab.ivars().web_view.clone()))
+                .filter(|view| view_is_visible(view))
+                .or_else(|| {
+                    let host = HOST_TAB.with(|host| host.borrow().clone());
+                    TABS.with(|tabs| {
+                        tabs.borrow()
+                            .iter()
+                            .find(|entry| {
+                                view_is_visible(&entry.ivars().web_view)
+                                    && host
+                                        .as_deref()
+                                        .is_none_or(|host| !ptr::eq(host, &***entry))
+                            })
+                            .map(|entry| entry.ivars().web_view.clone())
+                    })
+                })
+                .or_else(|| {
+                    let host_view = HOST_TAB
+                        .with(|host| host.borrow().clone())
+                        .and_then(|host| {
+                            let view = host.ivars().web_view.clone();
+                            view_is_visible(&view).then_some(view)
+                        });
+                    host_view.or_else(|| {
+                        MainThreadMarker::new().is_some().then(|| {
+                            let host = host_tab();
+                            activate_tab(&host);
+                            host.ivars().web_view.clone()
                         })
                     })
-                    .map(|tab| tab.ivars().web_view.clone())
-            });
-            let result = anchor
-                .filter(|view| view.window().is_some())
-                .and_then(|anchor| {
-                    close_popup();
-                    unsafe { action.popupPopover() }.map(|popover| (anchor, popover))
                 });
+            let result = anchor.and_then(|view| {
+                close_popup();
+                unsafe { action.popupPopover() }.map(|popover| (view, popover))
+            });
             if let Some((anchor, popover)) = result {
+                // The anchor may be the host view via any branch
+                // (perform_action activates it on fallback), so test
+                // by pointer rather than by which branch picked it.
+                let anchor_is_host = HOST_TAB
+                    .with(|host| host.borrow().clone())
+                    .is_some_and(|host| ptr::eq(&*host.ivars().web_view, &*anchor));
+                if anchor_is_host {
+                    raise_host_view(&anchor);
+                }
                 let bounds = anchor.bounds();
-                let y = if anchor.isFlipped() {
-                    bounds.origin.y
+                let id = unsafe { context.uniqueIdentifier() }.to_string();
+                let button = BUTTON_POSITIONS.with_borrow_mut(|positions| positions.remove(&id));
+                // NSH measures from the surface's top left. Convert the button's
+                // bottom centre into the actual WKWebView, including sidebar offsets.
+                let point = button.and_then(|(x, y)| {
+                    let content = anchor.window()?.contentView()?;
+                    let frame = content.bounds();
+                    let y = if content.isFlipped() { y } else { frame.size.height - y };
+                    let point = NSPoint::new(frame.origin.x + x, frame.origin.y + y);
+                    Some(anchor.convertPoint_fromView(point, Some(&content)))
+                });
+                // A page begins below the toolbar. Keep the anchor inside the
+                // visible view and let AppKit fit the popover to the screen.
+                let width = (bounds.size.width - 1.0).max(0.0);
+                let height = (bounds.size.height - 1.0).max(0.0);
+                let x = point.map_or(width - 90.0, |p| p.x - bounds.origin.x);
+                let inset = if anchor_is_host { 37.0 } else { 0.0 };
+                let (top, edge) = if anchor.isFlipped() {
+                    (inset, NSRectEdge::MaxY)
                 } else {
-                    bounds.origin.y + bounds.size.height
+                    (height - inset, NSRectEdge::MinY)
                 };
+                let y = point.map_or(top, |p| p.y - bounds.origin.y);
                 let rect = NSRect::new(
-                    NSPoint::new(bounds.origin.x + bounds.size.width - 36.0, y),
+                    NSPoint::new(
+                        bounds.origin.x + x.clamp(0.0, width),
+                        bounds.origin.y + y.clamp(0.0, height),
+                    ),
                     NSSize::new(1.0, 1.0),
                 );
-                let edge = if anchor.isFlipped() {
-                    NSRectEdge::MaxY
-                } else {
-                    NSRectEdge::MinY
-                };
                 popover.setBehavior(NSPopoverBehavior::Transient);
                 popover.showRelativeToRect_ofView_preferredEdge(rect, &anchor, edge);
+                if anchor_is_host {
+                    schedule_lower_host_view(anchor.clone());
+                }
                 POPUP.with(|popup| popup.replace(Some(popover)));
                 completion.call((ptr::null_mut(),));
             } else {
                 let error = extension_error("There is no popup or visible tab to anchor it to");
                 eprintln!(
-                    "[extensions] {}: {}",
+                    "[extensions] popup failed for {}: {}",
                     unsafe { context.uniqueIdentifier() },
                     error.localizedDescription()
                 );

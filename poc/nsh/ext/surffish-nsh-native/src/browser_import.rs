@@ -1,8 +1,9 @@
 //! The migration bridge behind Settings → General → Import: the other
 //! browsers' profiles on this machine and their data.
 //!
-//! - Chrome (and any Chromium profile directory): `<profile>/Bookmarks`
-//!   is JSON; `<profile>/History` is a SQLite database.
+//! - Chromium browsers (Chrome, Brave, Microsoft Edge, Arc): each
+//!   `<profile>/Bookmarks` is JSON; `<profile>/History` is a SQLite
+//!   database. `Local State` maps profile directories to display names.
 //! - Firefox: `profiles.ini` names the profile directories; their
 //!   `places.sqlite` holds the bookmarks and the history.
 //! - Safari: `~/Library/Safari/Bookmarks.plist` (a binary plist, read with
@@ -41,6 +42,12 @@ impl BrowserImport {
     pub async fn history(id: String) -> Result<String, String> {
         macos::history(&id).await
     }
+
+    /// The Electron Surffish profile's own `surffish.db` (bookmarks,
+    /// history, reading list and spaces) as one JSON object.
+    pub async fn electronProfile() -> Result<String, String> {
+        macos::electron_profile().await
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -58,6 +65,11 @@ impl BrowserImport {
 
     /// As above; unavailable off macOS.
     pub async fn history(_id: String) -> Result<String, String> {
+        Err("Browser import needs macOS".to_owned())
+    }
+
+    /// As above; unavailable off macOS.
+    pub async fn electronProfile() -> Result<String, String> {
         Err("Browser import needs macOS".to_owned())
     }
 }
@@ -424,8 +436,13 @@ mod macos {
         rank(a).cmp(&rank(b))
     }
 
-    fn scan_chrome(support: &Path) -> Vec<Resolved> {
-        let user_data = support.join("Google/Chrome");
+    fn scan_chromium(
+        support: &Path,
+        subpath: &str,
+        browser: &str,
+        label: &str,
+    ) -> Vec<Resolved> {
+        let user_data = support.join(subpath);
         let Ok(entries) = std::fs::read_dir(&user_data) else {
             return Vec::new();
         };
@@ -449,9 +466,9 @@ mod macos {
                 Some(Resolved {
                     directory: path.clone(),
                     source: Source {
-                        id: format!("chrome:{}", path.display()),
-                        browser: "chrome".to_owned(),
-                        label: "Chrome".to_owned(),
+                        id: format!("{browser}:{}", path.display()),
+                        browser: browser.to_owned(),
+                        label: label.to_owned(),
                         profile: names
                             .get(&directory)
                             .cloned()
@@ -823,7 +840,25 @@ mod macos {
     pub fn sources_json() -> String {
         let home = home();
         let support = home.join("Library/Application Support");
-        let mut sources = scan_chrome(&support);
+        let mut sources = scan_chromium(
+            &support,
+            "Google/Chrome",
+            "chrome",
+            "Chrome",
+        );
+        sources.extend(scan_chromium(
+            &support,
+            "BraveSoftware/Brave-Browser",
+            "brave",
+            "Brave",
+        ));
+        sources.extend(scan_chromium(
+            &support,
+            "Microsoft Edge",
+            "edge",
+            "Microsoft Edge",
+        ));
+        sources.extend(scan_chromium(&support, "Arc/User Data", "arc", "Arc"));
         sources.extend(scan_firefox(&support));
         sources.extend(scan_safari(&home));
         serde_json::to_string(
@@ -838,7 +873,25 @@ mod macos {
     fn find(id: &str) -> Option<Resolved> {
         let home = home();
         let support = home.join("Library/Application Support");
-        let mut sources = scan_chrome(&support);
+        let mut sources = scan_chromium(
+            &support,
+            "Google/Chrome",
+            "chrome",
+            "Chrome",
+        );
+        sources.extend(scan_chromium(
+            &support,
+            "BraveSoftware/Brave-Browser",
+            "brave",
+            "Brave",
+        ));
+        sources.extend(scan_chromium(
+            &support,
+            "Microsoft Edge",
+            "edge",
+            "Microsoft Edge",
+        ));
+        sources.extend(scan_chromium(&support, "Arc/User Data", "arc", "Arc"));
         sources.extend(scan_firefox(&support));
         sources.extend(scan_safari(&home));
         sources
@@ -869,7 +922,7 @@ mod macos {
             .ok_or("That browser profile is no longer available. Refresh the list and try again.")?;
         let source = &resolved.source;
         let nodes = match source.browser.as_str() {
-            "chrome" => {
+            "chrome" | "brave" | "edge" | "arc" => {
                 let path = resolved.directory.join("Bookmarks");
                 let raw = std::fs::read_to_string(&path).map_err(|error| {
                     describe_read_error(source, "bookmarks", &error)
@@ -901,7 +954,7 @@ mod macos {
             .ok_or("That browser profile is no longer available. Refresh the list and try again.")?;
         let source = &resolved.source;
         let entries = match source.browser.as_str() {
-            "chrome" => history_entries(
+            "chrome" | "brave" | "edge" | "arc" => history_entries(
                 &sqlite_json(&resolved.directory.join("History"), CHROMIUM_HISTORY_SQL)
                     .map_err(|error| format!("{}: {error}", source.label))?,
                 chromium_time_to_ms,
@@ -918,6 +971,142 @@ mod macos {
             ),
         };
         serde_json::to_string(&entries).map_err(|error| error.to_string())
+    }
+
+    // ---- the Electron Surffish profile (surffish.db) ------------------------
+
+    const ELECTRON_BOOKMARKS_SQL: &str = "SELECT id, parent_id, kind, title, url, position FROM bookmarks WHERE deleted_at IS NULL ORDER BY position ASC";
+    const ELECTRON_HISTORY_SQL: &str = "SELECT url, title, visited_at AS visited FROM history_visits WHERE (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY visited_at DESC LIMIT 5000";
+    const ELECTRON_READING_SQL: &str = "SELECT url, title, added_at, read_at FROM reading_list WHERE deleted_at IS NULL ORDER BY added_at DESC";
+    const ELECTRON_SPACES_SQL: &str = "SELECT id, name FROM spaces WHERE deleted_at IS NULL ORDER BY position ASC";
+
+    /// Flattens Electron's parent/position bookmark tree into the frame's
+    /// flat bookmarks: a url row's folder is its ancestor folder titles
+    /// joined by " / " (the frame's folder separator). Root folders
+    /// (no parent, or a parent that is not a folder row) stay bare.
+    fn electron_bookmarks(rows: &[Value]) -> (Vec<Value>, Vec<String>) {
+        let mut by_id: HashMap<String, &Value> = HashMap::new();
+        for row in rows {
+            let id = text(row.get("id"));
+            if !id.is_empty() {
+                by_id.insert(id, row);
+            }
+        }
+        let folder_path = |row: &Value| -> Vec<String> {
+            let mut parts = Vec::new();
+            let mut current = row.get("parent_id").and_then(Value::as_str);
+            let mut guard = 0;
+            while let Some(parent_id) = current {
+                guard += 1;
+                if guard > 100 {
+                    break;
+                }
+                let Some(parent) = by_id.get(parent_id) else {
+                    break;
+                };
+                if text(parent.get("kind")) != "folder" {
+                    break;
+                }
+                let title = text(parent.get("title"));
+                if !title.is_empty() {
+                    parts.push(title);
+                }
+                current = parent.get("parent_id").and_then(Value::as_str);
+            }
+            parts.reverse();
+            parts
+        };
+        let mut bookmarks = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
+        for row in rows {
+            if text(row.get("kind")) != "url" {
+                continue;
+            }
+            let url = text(row.get("url"));
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            let path = folder_path(row);
+            let folder = path.join(" / ");
+            if !folder.is_empty() && !folders.contains(&folder) {
+                folders.push(folder.clone());
+            }
+            let mut entry = serde_json::json!({
+                "url": url,
+                "title": text(row.get("title")),
+                "pinned": false,
+            });
+            if !folder.is_empty() {
+                entry["folder"] = Value::String(folder);
+            }
+            bookmarks.push(entry);
+        }
+        (bookmarks, folders)
+    }
+
+    pub async fn electron_profile() -> Result<String, String> {
+        let support = home().join("Library/Application Support");
+        let mut candidates = vec![support.join("Surffish").join("surffish.db")];
+        candidates.push(
+            support
+                .join("Surffish Dev")
+                .join("surffish.db"),
+        );
+        let path = candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .ok_or("No Electron Surffish profile (surffish.db) was found.")?;
+        let bookmark_rows =
+            sqlite_json(&path, ELECTRON_BOOKMARKS_SQL).map_err(|error| error.to_string())?;
+        let history_rows =
+            sqlite_json(&path, ELECTRON_HISTORY_SQL).map_err(|error| error.to_string())?;
+        let reading_rows =
+            sqlite_json(&path, ELECTRON_READING_SQL).map_err(|error| error.to_string())?;
+        let space_rows =
+            sqlite_json(&path, ELECTRON_SPACES_SQL).map_err(|error| error.to_string())?;
+        let (bookmarks, folders) = electron_bookmarks(&bookmark_rows);
+        let history: Vec<Value> = history_rows
+            .iter()
+            .filter_map(|row| {
+                let url = text(row.get("url"));
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return None;
+                }
+                number(row.get("visited")).and_then(reasonable).map(|at| {
+                    serde_json::json!({ "url": url, "title": text(row.get("title")), "at": at })
+                })
+            })
+            .collect();
+        let reading: Vec<Value> = reading_rows
+            .iter()
+            .filter_map(|row| {
+                let url = text(row.get("url"));
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "url": url,
+                    "title": text(row.get("title")),
+                    "read": number(row.get("read_at")).is_some(),
+                    "at": number(row.get("added_at")).unwrap_or(0),
+                }))
+            })
+            .collect();
+        let spaces: Vec<Value> = space_rows
+            .iter()
+            .filter_map(|row| {
+                let id: i64 = text(row.get("id")).parse().ok()?;
+                Some(serde_json::json!({ "id": id, "name": text(row.get("name")) }))
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "bookmarks": bookmarks,
+            "bookmarkFolders": folders,
+            "history": history,
+            "reading": reading,
+            "spaces": spaces,
+        })
+        .to_string())
     }
 
     #[cfg(test)]
@@ -1035,6 +1224,24 @@ mod macos {
                 pr_time_to_ms,
             )
             .is_empty());
+        }
+
+        #[test]
+        fn electron_bookmarks_flatten_folder_paths() {
+            let rows = vec![
+                json!({ "id": "root", "parent_id": null, "kind": "folder", "title": "Bookmarks", "url": null, "position": "a" }),
+                json!({ "id": "dev", "parent_id": "root", "kind": "folder", "title": "Dev", "url": null, "position": "b" }),
+                json!({ "id": "u1", "parent_id": "dev", "kind": "url", "title": "Rust", "url": "https://www.rust-lang.org/", "position": "c" }),
+                json!({ "id": "u2", "parent_id": "root", "kind": "url", "title": "Top", "url": "https://example.com/", "position": "d" }),
+            ];
+            let (bookmarks, folders) = electron_bookmarks(&rows);
+            assert_eq!(
+                folders,
+                vec!["Bookmarks / Dev".to_string(), "Bookmarks".to_string()]
+            );
+            assert_eq!(bookmarks.len(), 2);
+            assert_eq!(bookmarks[0]["folder"], json!("Bookmarks / Dev"));
+            assert_eq!(bookmarks[1]["folder"], json!("Bookmarks"));
         }
 
         #[test]

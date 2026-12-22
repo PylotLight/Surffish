@@ -18,16 +18,38 @@ security-framework-sys = "2.17"
 plist = "1.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sha2 = "0.11"
+ring = "0.17"
+zeroize = "1"
 nsh-platform-macos = { version = "0.10.1", default-features = false }
 block2 = "0.6.2"
 libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSApplication",
+  "NSBitmapImageRep",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSImageRep",
   "NSImageView",
+  "NSOpenPanel",
+  "NSPanel",
+  "NSResponder",
+  "NSSavePanel",
   "NSRunningApplication",
+  "NSWindow",
   "NSViewController",
 ] }
 tokio = { version = "1", features = ["sync", "time"] }
+# fetch_bytes through the SSH tunnel: Foundation's connectionProxyDictionary
+# resolves DNS locally (no SOCKS5h), so the tunnel path does the SOCKS5
+# handshake and TLS itself.
+rustls = { version = "=0.23.49", default-features = false, features = [
+  "std",
+  "ring",
+  "tls12",
+  "logging",
+] }
+webpki-roots = "1"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "block2",

@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Soak page</title>
+    <style>
+      body {
+        font-family: sans-serif;
+        margin: 24px;
+      }
+      .row {
+        padding: 4px 0;
+        border-bottom: 1px solid #ddd;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Soak page</h1>
+    <p>Moderately sized static content, no heavy JavaScript.</p>
+    <div id="rows"></div>
+    <script>
+      const rows = document.getElementById("rows");
+      const fragment = document.createDocumentFragment();
+      for (let i = 0; i < 300; i++) {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.textContent = "Soak row " + i + " — lorem ipsum dolor sit amet";
+        fragment.appendChild(row);
+      }
+      rows.appendChild(fragment);
+    </script>
+  </body>
+</html>
