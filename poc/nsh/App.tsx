@@ -212,7 +212,7 @@ import {
   watchers,
   zoomByOrigin,
 } from "./src/state";
-import { glassSurface, pal, scrimStyle } from "./src/theme";
+import { chromeSurface, glassSurface, pal, scrimStyle } from "./src/theme";
 import type {
   AdRule,
   Bookmark,
@@ -319,14 +319,8 @@ function App() {
   // The address bar is a small host pill until it is used: focused, typed
   // into, or the page is loading. ⌘L (or pressing the pill) expands it.
   const addressExpanded = signal(false);
-  // Static band: the address pill width, button sizes and pill fill
-  // all key off this fixed mid-point progress (0.5 = halfway between
-  // the old slim and expanded modes). The band never expands or
-  // collapses; ⌘L only focuses the address.
-  const toolbarProgress = signal(0.5);
   const toolbarBandHeight = (): number => TOOLBAR_HEIGHT;
-  const toolbarButtonSize = (): number =>
-    TOOLBAR_BUTTON_SIZE + 6 * toolbarProgress();
+  const toolbarButtonSize = (): number => TOOLBAR_BUTTON_SIZE + 3;
   const focusAddress = () => {
     addressExpanded.set(true);
     queueMicrotask(() => {
@@ -2338,33 +2332,45 @@ function App() {
   // the panel opens.
   const pageLeft = (): number => railLaneWidth();
   const frameWidth = signal(1100);
-  // The address pill is centred in the band, so its width and the
-  // suggestions' geometry follow frameWidth and the pill's own width.
-  const addressPillWidth = (): number =>
-    200 +
-    (Math.min(560, Math.max(200, frameWidth() - 460)) - 200) *
-      toolbarProgress();
-  // The pill keeps its filled, bordered look at the static midpoint
-  // progress; focus or typing (⌘L) just selects its contents.
-  // Fit the layout's buttons around the address lane; excess buttons
-  // move into the overflow menu. The address pill itself is centred in
-  // the band (see addressPillWidth), so this only sizes the clusters.
-  const toolbarGeometry = () => {
+  // Reserve room for both menus and any pinned extensions before fitting
+  // optional actions. The flex spacers share the remaining width equally.
+  const toolbarGeometry = computed(() => {
     const nav = toolbarSideButtons("nav");
     const actions = toolbarSideButtons("actions");
-    const available =
-      frameWidth() - WINDOW_CONTROLS_WIDTH - FRAME_INSET - 2 * TOOLBAR_GAP;
-    const slots = Math.max(
-      1,
-      Math.floor((available - ADDRESS_MIN_WIDTH) / TOOLBAR_BUTTON_SIZE),
-    );
-    const direct = nav.length + actions.length > slots ? slots - 1 : slots;
+    const step = toolbarButtonSize() + 2;
+    const fixed = 2 + Number(quickUnlockEnabled() && quickUnlockArmed());
+    const room =
+      frameWidth() -
+      WINDOW_CONTROLS_WIDTH -
+      FRAME_INSET -
+      fixed * step -
+      4 * TOOLBAR_GAP -
+      ADDRESS_MIN_WIDTH;
+    const pins = extensionInfos()
+      .filter(isExtensionPinned)
+      .slice(0, Math.max(0, Math.floor((room - nav.length * step) / 32)));
+    const direct = Math.max(0, Math.floor((room - pins.length * 32) / step));
     const visibleNav = nav.slice(0, direct);
     const visibleActions = actions.slice(
       0,
       Math.max(0, direct - visibleNav.length),
     );
+    const left =
+      WINDOW_CONTROLS_WIDTH + Math.max(0, visibleNav.length * step - 2);
+    const right =
+      FRAME_INSET +
+      (visibleActions.length + fixed) * step +
+      pins.length * 32 -
+      2;
+    const available = frameWidth() - left - right;
+    const width = Math.min(
+      addressExpanded() ? 560 : 380,
+      available - 4 * TOOLBAR_GAP,
+    );
     return {
+      pins,
+      width,
+      x: left + (available - width) / 2,
       nav: visibleNav,
       actions: visibleActions,
       overflow: [
@@ -2372,7 +2378,7 @@ function App() {
         ...actions.slice(visibleActions.length),
       ],
     };
-  };
+  });
   /** Run an extension's toolbar action (its popup). Direct module
    *  call, so it works from the New Tab page. Popups anchor to a real
    *  WKWebView, so on a fresh launch with no web tab yet, materialize
@@ -4471,6 +4477,23 @@ function App() {
     }
     return items;
   });
+  // Only the New Tab photo can extend under browser controls. WebKit,
+  // split panes and any inline prompts keep their full usable viewport.
+  const photoChrome = () =>
+    activeTab()?.page === "newtab" &&
+    !settingsOpen() &&
+    !splitActive() &&
+    !pageFullscreen() &&
+    !shelfVisible() &&
+    !bookmarkBar() &&
+    !currentListing() &&
+    !proxyBlocked() &&
+    !findOpen() &&
+    !permissionPrompts()[activeId()]?.length &&
+    screenShareAsk()?.tabId !== activeId() &&
+    externalAsk()?.tabId !== activeId();
+  const photoHeaderHeight = () =>
+    photoChrome() ? TOOLBAR_HEIGHT + (pendingUpdates().length ? 46 : 0) : 0;
   // The overlays' entrance flip: hidden at mount, visible a frame later.
   effect(() => {
     const open =
@@ -4500,36 +4523,27 @@ function App() {
         flex: 1,
         position: "relative",
         backgroundColor: pal().frame,
-        backgroundImage:
-          "linear-gradient(145deg, #ffffff22, #ffffff08 32%, #00000014 100%)",
-        // The frame is one continuous Liquid Glass slab: the system draws
-        // the material (NSGlassEffectView on macOS 26+), tinted by the
-        // palette, so band, rail panel and page inset all sit on the same
-        // glass and the junctions stay seamless. The sheen gradient above
-        // draws over it as before.
-        glassEffect: "regular",
-        glassTintColor: pal().glassTint,
+        backgroundImage: reduceTransparency()
+          ? undefined
+          : "linear-gradient(155deg, #3a91af55, #24538422 40%, #08112288 100%)",
       }}
     >
-      {/* The top band: static at TOOLBAR_HEIGHT, the midpoint between
-          the old slim and expanded modes. Nav and the site actions sit
-          flat (no containers) beside the address pill. The band is drag
-          space between its buttons. */}
+      {/* A single mounted toolbar keeps the native input and popup anchors
+          alive as the photo gives way to a web page. */}
       <View
         testID="toolbar"
         desktop={{ windowDrag: true }}
         style={{
           height: toolbarBandHeight(),
+          position: photoChrome() ? "absolute" : "relative",
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 31,
           flexDirection: "row",
           alignItems: "center",
           paddingLeft: WINDOW_CONTROLS_WIDTH,
           paddingRight: FRAME_INSET,
-          // No painted background: the band, the collapsed rail and the
-          // expanded panel all show the root view's frame colour through
-          // the window's single native `sidebar` backdrop. Painting the
-          // band (translucent or opaque) made it render in a different
-          // tone from the panel over the page, and the seam showed at
-          // their junction.
         }}
       >
         {/* The nav cluster sits directly after the window-controls
@@ -4537,7 +4551,7 @@ function App() {
             The flex spacer between the nav and the address pill is the
             band's drag space: a plain View press walks up to the band's
             windowDrag flag (a native view there would block the drag). */}
-        <View style={{ flexDirection: "row", gap: 2 }}>
+        <View style={{ ...chromeSurface(13), flexDirection: "row", gap: 2 }}>
           <Each of={toolbarGeometry().nav} key={(id) => id}>
             {(id) => toolbarButtonView(id, "nav")}
           </Each>
@@ -4549,22 +4563,11 @@ function App() {
         <View
           testID="address-wrap"
           style={{
-            width: addressPillWidth(),
-            height: 24 + 6 * toolbarProgress(),
-            borderRadius: 10,
+            ...chromeSurface(15),
+            width: toolbarGeometry().width,
+            height: 31,
             borderWidth: 1,
-            borderColor:
-              addressFocused() || toolbarProgress() > 0.35
-                ? pal().accent
-                : pal().hairline,
-            backgroundColor:
-              toolbarProgress() > 0.35 || addressExpanded()
-                ? pal().chromeField
-                : "#ffffff0e",
-            boxShadow:
-              addressFocused() || toolbarProgress() > 0.35
-                ? `0 2px 12px ${pal().shadow}, inset 0 1px 0 #ffffff24`
-                : "inset 0 1px 0 #ffffff1a",
+            borderColor: addressFocused() ? pal().accent : pal().hairline,
             paddingHorizontal: 10,
             flexDirection: "row",
             alignItems: "center",
@@ -4649,7 +4652,14 @@ function App() {
           ) : null}
         </View>
         <View testID="drag-spacer" style={{ flex: 1, minWidth: 16 }} />
-        <View style={{ flexDirection: "row", gap: 2 }}>
+        <View
+          style={{
+            ...chromeSurface(15),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 2,
+          }}
+        >
           <Each of={toolbarGeometry().actions} key={(id) => id}>
             {(id) => toolbarButtonView(id, "actions")}
           </Each>
@@ -4663,10 +4673,7 @@ function App() {
               onPress={unlockBramble}
             />
           ) : null}
-          <Each
-            of={extensionInfos().filter(isExtensionPinned)}
-            key={(info) => info.identifier}
-          >
+          <Each of={toolbarGeometry().pins} key={(info) => info.identifier}>
             {(info) => (
               <ExtensionButton
                 buttonRef={(node) => {
@@ -4685,7 +4692,7 @@ function App() {
               />
             )}
           </Each>
-          <View style={{ position: "relative" }}>
+          <View style={{ position: "relative", alignSelf: "center" }}>
             <FrameButton
               size={toolbarButtonSize()}
               glyph="✚"
@@ -4727,25 +4734,39 @@ function App() {
         <View
           testID="update-banner"
           style={{
+            ...chromeSurface(16),
+            ...(photoChrome()
+              ? {
+                  position: "absolute" as const,
+                  top: TOOLBAR_HEIGHT + 8,
+                  right: FRAME_INSET + 10,
+                  width: Math.min(390, frameWidth() - pageLeft() - 32),
+                  zIndex: 31,
+                }
+              : {
+                  marginLeft: pageLeft(),
+                  marginRight: FRAME_INSET,
+                  marginBottom: 5,
+                }),
             flexDirection: "row",
             alignItems: "center",
-            marginLeft: pageLeft(),
-            marginRight: FRAME_INSET,
-            marginBottom: 6,
-            paddingHorizontal: 12,
-            paddingVertical: 6,
-            borderRadius: 11,
+            paddingHorizontal: 9,
+            paddingVertical: 3,
             borderWidth: 1,
             borderColor: pal().hairline,
-            gap: 10,
-            backgroundColor: pal().card,
-            backgroundImage: "linear-gradient(160deg, #ffffff18, #ffffff04)",
-            backdropFilter: "blur(24px) saturate(1.45)",
-            boxShadow: `0 6px 20px ${pal().shadow}, inset 0 1px 0 #ffffff1c`,
+            gap: 6,
           }}
         >
           <SymbolIcon name="arrow.down.circle" size={16} color={pal().accent} />
-          <Text style={{ flex: 1, fontSize: 12, color: pal().ink }}>
+          <Text
+            style={{
+              flex: 1,
+              minWidth: 0,
+              numberOfLines: 1,
+              fontSize: 12,
+              color: pal().ink,
+            }}
+          >
             {pendingUpdates().length === 1
               ? `${pendingUpdates()[0].label} available`
               : `${pendingUpdates()
@@ -4995,8 +5016,8 @@ function App() {
           style={{
             position: "absolute",
             top: toolbarBandHeight() - 3,
-            left: Math.round((frameWidth() - addressPillWidth()) / 2),
-            width: addressPillWidth(),
+            left: Math.round(toolbarGeometry().x),
+            width: toolbarGeometry().width,
             zIndex: 35,
             padding: 6,
             gap: 2,
@@ -5793,6 +5814,7 @@ function App() {
           // against it. Only the rail-unavailable state (Settings /
           // page fullscreen) keeps the bare frame inset.
           paddingLeft: railAvailable() ? 0 : FRAME_INSET,
+          paddingTop: photoChrome() ? FRAME_INSET : 0,
           paddingRight: FRAME_INSET,
           paddingBottom: FRAME_INSET,
           position: "relative",
@@ -5831,6 +5853,7 @@ function App() {
                 alignItems: "flex-start",
                 gap: 3,
                 paddingLeft: FRAME_INSET,
+                paddingTop: photoChrome() ? TOOLBAR_HEIGHT : 6,
                 opacity: 1 - railProgress(),
                 display: railProgress() > 0.5 ? "none" : "flex",
               }}
@@ -5964,11 +5987,11 @@ function App() {
                           height: 32,
                           alignItems: "center",
                           justifyContent: "center",
-                          borderRadius: 9,
+                          borderRadius: 11,
                           borderWidth: 1,
                           borderColor:
                             tab().id === activeId()
-                              ? pal().hairline
+                              ? pal().accent
                               : "transparent",
                           backgroundColor:
                             tab().id === activeId()
@@ -5989,6 +6012,14 @@ function App() {
                   </Each>
                 </View>
               </Scroll>
+              <View
+                style={{
+                  width: 30,
+                  height: 1,
+                  marginVertical: 5,
+                  backgroundColor: pal().hairline,
+                }}
+              />
               <FrameButton
                 glyph="+"
                 icon="plus"
@@ -6071,7 +6102,7 @@ function App() {
                   width: railPanelWidth(),
                   flex: 1,
                   gap: 7,
-                  paddingTop: 8,
+                  paddingTop: photoChrome() ? TOOLBAR_HEIGHT : 8,
                   paddingBottom: 8,
                   paddingLeft: 10,
                   paddingRight: 12,
@@ -6101,7 +6132,7 @@ function App() {
                       color: pal().ink,
                     }}
                   >
-                    Tabs
+                    {`Tabs  ·  ${visibleTabs().length}`}
                   </Text>
                   <FrameButton
                     compact
@@ -6199,19 +6230,25 @@ function App() {
                     height: 32,
                     gap: 10,
                     paddingHorizontal: 9,
-                    borderRadius: 8,
+                    borderRadius: 10,
+                    backgroundColor: pal().field,
+                    borderWidth: 1,
+                    borderColor: pal().hairline,
                   }}
                 >
                   <SymbolIcon
                     name="plus"
                     size={13}
                     weight="medium"
-                    color={pal().muted}
+                    color={pal().accent}
                     style={{ width: 20, height: 14, pointerEvents: "none" }}
                   />
-                  <Text style={{ fontSize: 13, color: pal().muted }}>
+                  <Text style={{ flex: 1, fontSize: 13, color: pal().ink }}>
                     New Tab
                   </Text>
+                  {railPanelWidth() >= 172 ? (
+                    <Text style={{ fontSize: 11, color: pal().muted }}>⌘T</Text>
+                  ) : null}
                 </View>
                 {selectedTabIds().length > 1 ? (
                   <View
@@ -6518,7 +6555,7 @@ function App() {
                 flexDirection: splitActive() ? "row" : "column",
                 // The frame provides the material. The page is a clean
                 // rounded sheet framed inside the continuous glass shell.
-                borderRadius: 12,
+                borderRadius: 16,
                 borderWidth: 1,
                 borderColor: pal().hairline,
                 backgroundColor: pal().card,
@@ -6593,6 +6630,7 @@ function App() {
                       }}
                     >
                       <NewTabView
+                        headerInset={photoHeaderHeight()}
                         onSettings={() => openSettings("appearance")}
                         bookmarks={bookmarks()}
                         recent={history()}

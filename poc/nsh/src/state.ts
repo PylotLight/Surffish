@@ -758,7 +758,7 @@ export const setNewTabWeatherUnits = (units: "c" | "f") => {
   persist("surffish.newtab.weatherunits", units);
 };
 
-export const newTabVerticalPosition = signal(50);
+export const newTabVerticalPosition = signal(75);
 
 export const setNewTabHideClock = (enabled: boolean) => {
   newTabHideClock.set(enabled);
@@ -805,7 +805,7 @@ export const setNewTabPage = (id: NewTabPageId) => {
 // Clock vertical position, independent of the search/tiles column:
 // the clock block moves within the free space above the column.
 // Electron's default is 0 (top).
-export const newTabClockVerticalPosition = signal(0);
+export const newTabClockVerticalPosition = signal(25);
 
 export const setNewTabClockVerticalPosition = (percent: number) => {
   newTabClockVerticalPosition.set(Math.min(100, Math.max(0, percent)));

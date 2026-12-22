@@ -273,6 +273,12 @@ export function TabMark(props: {
     >
       {props.tab.page === "settings" ? (
         <SymbolIcon name="gearshape" size={16} color={pal().muted} />
+      ) : props.tab.page === "newtab" ? (
+        <SymbolIcon
+          name="safari"
+          size={17}
+          color={props.selected ? pal().accent : pal().muted}
+        />
       ) : props.tab.favicon?.startsWith("data:image/png;base64,") ? (
         <Image
           testID={`tab-favicon-${props.tab.id}`}
@@ -727,7 +733,10 @@ function TabRow(props: {
           : props.selected
             ? pal().chromeSelection
             : "transparent",
-        borderRadius: 9,
+        borderRadius: 11,
+        backgroundImage: props.selected
+          ? "linear-gradient(115deg, #78f5e826, #65aeff09)"
+          : undefined,
         boxShadow: props.selected
           ? "inset 0 1px 0 #ffffff20, 0 2px 10px #00000024"
           : undefined,

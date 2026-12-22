@@ -19,15 +19,15 @@ const PALETTES: Record<Theme, Palette> = {
     accent: "#7ee8da",
     rowHover: "#ffffff18",
     rowSelected: "#7ee8da2c",
-    frame: "#0e172638",
+    frame: "#08182eb0",
     field: "#ffffff12",
     panel: "#c8e0ff10",
     card: "#101c2d8f",
     hairline: "#ffffff24",
-    chromeField: "#ffffff14",
-    chromeSelection: "#e8f3ff24",
+    chromeField: "#213650b8",
+    chromeSelection: "#77dbff31",
     flyout: "#182433d8",
-    glassTint: "#b8d6ff16",
+    glassTint: "#85c9ff20",
     shadow: "#00000052",
   },
   light: {
@@ -67,8 +67,8 @@ export const pal = (): Palette => {
     return {
       ...base,
       frame: opaque(base.frame),
-      field: opaque(base.field),
-      panel: opaque(base.panel),
+      field: theme() === "dark" ? "#243549" : opaque(base.field),
+      panel: theme() === "dark" ? "#192939" : opaque(base.panel),
       card: opaque(base.card),
       chromeField: opaque(base.chromeField),
       glassTint: opaque(base.glassTint),
@@ -84,6 +84,33 @@ export const pal = (): Palette => {
     card: withAlpha(base.card, factor),
     chromeField: withAlpha(base.chromeField, factor),
     glassTint: withAlpha(base.glassTint, factor),
+  };
+};
+
+// The frame stays translucent. Only controls over the photo need their
+// own material and a minimum contrast against bright skies.
+export const chromeSurface = (radius: number): Partial<ViewStyle> => {
+  const p = pal();
+  const solid = reduceTransparency();
+  return {
+    borderRadius: radius,
+    backgroundColor: solid
+      ? p.chromeField
+      : theme() === "dark"
+        ? "#0a20399e"
+        : "#edf7ffcf",
+    ...(solid
+      ? {}
+      : {
+          glassEffect: "regular" as const,
+          glassTintColor: p.glassTint,
+          backdropFilter: "blur(22px) saturate(1.4)",
+          backgroundImage:
+            "linear-gradient(155deg, #c9eeff1c, #ffffff03 60%, #93beff0c)",
+        }),
+    boxShadow: solid
+      ? undefined
+      : "0 4px 14px #020e222e, inset 0 1px 0 #ffffff30",
   };
 };
 
@@ -146,6 +173,6 @@ export const newTabGlow = (): string => {
       ? "linear-gradient(180deg, rgba(8,14,24,0.48) 0%, rgba(8,14,24,0.14) 50%, rgba(8,14,24,0.52) 100%)"
       : "radial-gradient(circle at 50% 5%, #a8b8d04a, #ffffff00 70%)";
   return dark
-    ? "linear-gradient(180deg, rgba(10,18,30,0.40) 0%, rgba(10,18,30,0.10) 46%, rgba(8,14,24,0.44) 100%)"
+    ? "linear-gradient(180deg, #05183188 0%, #0a203657 35%, #081d3640 55%, #050f23dc 100%)"
     : "radial-gradient(circle at 50% 10%, #a9c5ff55, #ffffff00 70%)";
 };

@@ -31,12 +31,13 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   Remaining: none.
 - ✅ **Glass material system** (glassEffect + blur fallback, gradients,
   inset highlights, elevation shadows; SF Symbols via native component) —
-  `glassSurface()` in `App.tsx`, `SymbolIcon` in `macos.rs` (cached,
+  `chromeSurface()` and `glassSurface()` in `src/theme.ts`, `SymbolIcon` in `macos.rs` (cached,
   `setAnimates(false)`). Remaining: none.
 - ✅ **Static top band** — fixed 37pt (`TOOLBAR_HEIGHT`, midpoint of the
   old 28/46 pair; native `titleBar.height` matches, so the lights center
   in it); nav cluster starts at x=82 directly against the traffic-light
-  inset, address pill stays mounted, ⌘L only focuses it, no animation.
+  inset. The address pill stays mounted and widens on focus. The toolbar
+  floats over the New Tab photo when no shelf or inline bars are open.
   Headless test pins 37pt band / 380pt pill / 27pt buttons, unchanged on
   hover and page-enter. Remaining: visual sign-off pending (human).
 - ✅ **Flush full-height rail** (no card/radius/flyout fill), page as
@@ -205,9 +206,9 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   licence/source shown. Remaining: none.
 - ✅ **Wikimedia Commons photo discovery** — cached, validated
   (upload.wikimedia.org host/type), hourly refresh, manual "Refresh photos".
-- ✅ **Flat design** — bare app icons + labels, plain clock/date/world-clock
-  text; weather as translucent cards under the clock ("below" position),
-  no glass containers around clock or tiles.
+- ✅ **New Tab layout** — primary clock with a smaller world-clock row,
+  a shared forecast panel and compact shortcuts. The content scrolls
+  independently of the photo, attribution and customization controls.
 - ✅ **Clock/date/world clocks** — auto/12h/24h, clock size 50–250% in
   25% steps, font, tint; hide clock/date, seconds toggle; position
   (center/left/right), weight, time-of-day greeting; primary time zone
@@ -221,7 +222,7 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   weather enable toggle and °C/°F units; finer icon-size (28–52),
   links-per-row (3–12), dim (0–70%) and blur (0–12) presets; photo credit
   as plain bottom-left text (Refresh/Next bare buttons bottom-right);
-  world clocks as a large-time row in the clock layer (name + different-
+  world clocks as a compact row in the clock layer (name + different-
   day date/difference/offset under each); weather
   provider picker (Open-Meteo / MET Norway / wttr.in; an OpenWeather
   key still overrides), forecast-days (2/4/5/7), world-clock
@@ -230,7 +231,7 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   migrated), weather position Below/Corner + size, IP locate;
   an on-page Customize gear panel (hide clock/date, seconds, site
   labels, photo dim/blur).
-- ✅ **Quick-link tiles** — two separate one-row groups like Electron:
+- ✅ **Quick-link tiles** — two groups that wrap at narrower widths:
   Pinned (custom tiles + pinned bookmarks) under a "Pinned" label, an
   "+ Add a site" button (URL + label form writing the custom-tile
   store) between, then "Most visited" under its own label. Both groups
@@ -244,9 +245,9 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   a tinted rounded host badge (stable per-host colour) instead of a
   bare letter; tiles have a right-click menu (Open, Open in new tab,
   Copy link address, Pin site / Remove).
-- ✅ **Weather** — Open-Meteo current + 4-day forecast as translucent
-  cards under the clock (current card + one card per forecast day:
-  glyph, hi/lo, precip; city picker on demand); preset cities +
+- ✅ **Weather** — Open-Meteo current + 4-day forecast in one translucent
+  panel under the clock (glyph, hi/lo, precip). Press current conditions
+  to open the city picker. Preset cities +
   geocoding search (custom cities persisted as JSON); OpenWeather API
   key branch (current + 5-day/3-hour collapsed to daily).
 - ✅ **Background treatments** — preset picker; photo dimming (0–60%,

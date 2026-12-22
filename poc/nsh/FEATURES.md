@@ -35,7 +35,7 @@ Electron: `src/renderer/src/views/browser/{Sidebar,SidebarRail}.tsx`, `views/too
 `src/main/sidebar-{native-frame,motion,reveal-guard}.ts`, `src/shared/toolbar-layout.ts`.
 NSH: `App.tsx` (`FrameButton`, `TabMark`, `toolbarGeometry`, `rail-panel`), `App.test.tsx`, `ext/surffish-nsh-native/src/macos.rs`.
 
-- ✅ Move the window using blank chrome: the top band is static at 37pt (`TOOLBAR_HEIGHT`, the midpoint of the old slim/expanded pair; native `titleBar.height` matches, so the traffic lights center in it), in flow, with the nav cluster directly against the traffic-light inset and a flex `drag-spacer` between the nav and the centered address pill. The band is a drag region (`desktop={{ windowDrag: true }}`) with plain spacer `View`s — native `surffish.window-drag` views were removed because NSH's monitor intercepts presses before child `mouseDown` fires and `window_drag()` returns false on native hits, so they blocked dragging. Buttons and the address input keep their presses. The bar defaults to back/forward/reload + ad shield, one icon per loaded extension, and settings, with the bookmark star inside the address pill and the rest in the `⋯` overflow (bookmark and theme buttons were removed entirely; light mode is disabled and coerces to dark). Evidence: a hand drag across the band confirmed on 2026-12-21; the Quartz fixture probes four drag points (grip, centre spacer, right of band, rail) — `window_drag()` returns true and `performWindowDragWithEvent:` is invoked, but synthetic downs never begin a WindowServer drag session, so no synthetic check can move the window.
+- ✅ Move the window using blank chrome. The 37pt band matches the native title bar and keeps plain drag spacers between the controls. Navigation starts at the traffic-light inset. The address field expands on focus, and the suggestions share its position and width. Extra actions remain in the overflow menu and extensions in the puzzle menu. The original band was hand-dragged on 2026-12-21. Dragging over the New Tab photo still needs a device check.
 - ✅ Hover rail to reveal tabs, docking the page against the panel (380 ms ease-in-out slide via the fractional `railProgress` signal); pin keeps it docked; resize the panel and retain its width.
 - ✅ Select an inactive tab, reveal its close control on hover, close it; pinned sites and pinned tabs are separate concepts.
 - ✅ Tab identity: site image or host initial; active, loading, audio and private marks. The collapsed rail shows the first pinned site plus a `+N` chip that reveals the panel; only the fly-morph is missing.
@@ -66,7 +66,7 @@ Electron: `src/renderer/src/views/{Browser.tsx,new-tab/,settings/}`, `src/shared
   - ✅ Choose the primary time zone, show world-clock offsets from local time (Settings → Appearance → New Tab time zone), and show the zone's weekday/date when its calendar day differs from the local day.
   - ✅ Toggle site labels and most-visited tiles, adjust icon size, links per row and vertical position (Settings → Appearance → New Tab tiles).
   - ✅ Pick a preset background treatment, dim the photo (0–60%, persisted `surffish.newtab.photodim`) and blur it (0–12px, persisted `surffish.newtab.photoblur`, applied as a `backdropFilter` on the dim overlay so foreground text stays sharp).
-- ◐ Select a preset weather city, search any city via Open-Meteo geocoding (persisted, custom cities stored as JSON), and show current conditions plus a four-day forecast as translucent cards under the clock (Corner position still renders as a top-right strip).
+- ◐ Select a preset weather city, search any city via Open-Meteo geocoding (persisted, custom cities stored as JSON), and show current conditions and the forecast in one translucent panel under the clock. Corner mode shows a compact strip at the top right.
   - ✅ Configure an OpenWeather API key (Settings → Appearance); when set, weather switches to OpenWeather current + 5-day forecast, otherwise Open-Meteo.
 - ✅ Search settings rows; choose homepage, default search engine, startup behavior and bookmark bar visibility.
 - ◐ Control desktop-through-frame transparency (Settings → Appearance → Frame transparency, 55–100% palette alpha scaling, persisted). The system's Reduce Transparency accessibility setting now renders the frame's translucent surfaces opaque (native `reduceTransparency` query → `pal()`); sidebar blur is unverified and the frame keeps a single shared backdrop with no per-surface blur control yet.
@@ -166,14 +166,10 @@ clean pop-out motion.
 - ✅ **Material system** — glass surfaces (glassEffect with blur fallback),
   gradients, inset highlights and elevation shadows across floating frame
   surfaces; SF Symbol icons via a native component
-- ✅ **Static seamless top band** — toolbar, rail and shelf draw no
-  surfaces of their own over one shared frame ground (Electron's
-  "no seam in any state"); the load bar is a flush hairline, the rail
-  panel is flush with the window's left edge (no card, radius or
-  flyout fill), and the page stays a rounded card inset from the frame.
-  The band is a fixed 37pt (`TOOLBAR_HEIGHT`); the address pill stays
-  mounted and ⌘L only focuses it — no persistent full-size address bar
-  expansion, and the page never jumps
+- ✅ **Floating toolbar** — navigation, search and site actions have individual
+  glass surfaces. The New Tab photo extends behind them and the compact
+  update notice. Web pages, split views and inline prompts keep the band
+  in flow. The input stays mounted through navigation.
 - ✅ **Left rail and tabs panel** — a flush single-surface swap, with hover
   reveal (380 ms slide) or a persisted keep-open pin. Tab marks use
   decodable favicons or host monograms and state badges. The collapsed
@@ -389,8 +385,8 @@ A settings surface with section navigation and search (Electron has
   bookmarks then recent history with real favicons, weather + four-day
   forecast, search; the two bundled photos rotate on 15-minute slots
   and cached Wikimedia Commons photos refresh hourly or on demand
-  ("Refresh photos"). The layout is flat type and bare app icons — no
-  glass cards around the clock, weather or tiles. Custom tile editing
+  ("Refresh photos"). The primary clock leads a smaller world-clock row.
+  The forecast and shortcuts wrap in a scrollable area. Custom tile editing
   remains missing (`src/shared/quick-links-backgrounds.ts`,
   `src/main/new-tab-backgrounds.ts`).
 - ✅ **Session restore** (regular tabs, page kind and selection; private tabs excluded)
@@ -597,7 +593,7 @@ Electron locations are the modules that would need porting.
 - ☐ **Bramble host bridge** — vault/PRF parity and the
   `app.bramble.desktop` native-messaging ports (quick unlock is in;
   the vault itself is not — see the Bramble ◐ row)
-- ✅ **Weather forecast** — four-day forecast cards under the New Tab clock (Open-Meteo, or OpenWeather when a key is configured)
+- ✅ **Weather forecast** — four-day forecast panel under the New Tab clock (Open-Meteo, or OpenWeather when a key is configured)
   (`src/shared/weather-forecast.ts`)
 
 ## Explicit non-ports

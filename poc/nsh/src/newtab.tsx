@@ -1,4 +1,13 @@
-import { Clipboard, effect, Image, signal, Storage, Text, View } from "nsh";
+import {
+  Clipboard,
+  effect,
+  Image,
+  Scroll,
+  signal,
+  Storage,
+  Text,
+  View,
+} from "nsh";
 import { Input } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import {
@@ -64,7 +73,7 @@ import {
   theme,
   worldClocks,
 } from "./state";
-import { newTabBackground, newTabGlow, pal } from "./theme";
+import { chromeSurface, newTabBackground, newTabGlow, pal } from "./theme";
 import type {
   Bookmark,
   CustomQuickLink,
@@ -81,6 +90,7 @@ import {
 const offlinePhotos = [forestLake, mountainLake];
 
 export function NewTabView(props: {
+  headerInset?: number;
   onSettings: () => void;
   bookmarks: Bookmark[];
   recent: HistoryEntry[];
@@ -287,7 +297,7 @@ export function NewTabView(props: {
           newTabVerticalPosition.set(legacyPosition[parsedPosition]!);
         const parsedClockPosition = parse<number | string>(
           clockVerticalPosition,
-          0,
+          25,
         );
         if (
           typeof parsedClockPosition === "number" &&
@@ -457,28 +467,34 @@ export function NewTabView(props: {
     return () => clearInterval(timer);
   });
   const newTabCustomizeOpen = signal(false);
-  // Measured heights for the vertical-position percentage: the column
-  // sits at percent% of the free space between root padding and column.
-  const newTabRootHeight = signal(0);
+  // Keep the clock and shortcuts in document order so a short window can
+  // scroll past a long forecast, more time zones or an open city picker.
+  const viewportHeight = signal(0);
+  const viewportWidth = signal(640);
   const newTabColumnHeight = signal(0);
-  const newTabColumnMarginTop = (): number => {
-    const free = newTabRootHeight() - newTabColumnHeight() - 48;
-    return Math.max(0, (free * newTabVerticalPosition()) / 100);
-  };
   const newTabClockHeight = signal(0);
-  // The clock block floats above the column: its top is the clock
-  // position as a share of the free space, clamped so the block never
-  // overlaps the column (tops are relative to the root's outer edge,
-  // hence the 24pt root padding).
-  const newTabClockTop = (): number => {
-    const free = Math.max(0, newTabRootHeight() - newTabClockHeight() - 48);
-    const desired = 24 + (free * newTabClockVerticalPosition()) / 100;
-    const ceiling = Math.max(
-      24,
-      24 + newTabColumnMarginTop() - newTabClockHeight(),
+  const hasClock = () =>
+    newTabGreeting() ||
+    !newTabHideClock() ||
+    !newTabHideDate() ||
+    worldClocks().length > 0;
+  const clockBlock = () => (hasClock() ? newTabClockHeight() + 24 : 0);
+  const columnTop = () =>
+    Math.max(
+      clockBlock(),
+      ((viewportHeight() - newTabColumnHeight()) * newTabVerticalPosition()) /
+        100,
     );
-    return Math.min(desired, ceiling);
-  };
+  const clockTop = () =>
+    hasClock()
+      ? Math.min(
+          columnTop() - clockBlock(),
+          (Math.max(0, viewportHeight() - newTabClockHeight()) *
+            newTabClockVerticalPosition()) /
+            100,
+        )
+      : 0;
+  const tileWidth = () => (newTabShowLabels() ? 92 : newTabIconSize() + 18);
   // Weather: Open-Meteo current conditions for a persisted preset city.
   const city = signal<WeatherCity>(WEATHER_CITIES[0]);
   const weather = signal<{ temp: number; code: number } | null>(null);
@@ -1070,49 +1086,59 @@ export function NewTabView(props: {
       }
       hoverStyle={{ transform: "translateY(-2px)", opacity: 0.85 }}
       style={{
-        width: Math.max(120, newTabIconSize() + 64),
+        width: tileWidth(),
         alignItems: "center",
         gap: 6,
         transitionProperty: "transform, opacity",
         transitionDuration: 150,
       }}
     >
-      {props.favicons?.[host(tileLink.url)]?.startsWith(
-        "data:image/png;base64,",
-      ) ? (
-        <Image
-          src={props.favicons[host(tileLink.url)]}
-          fadeDuration={120}
-          style={{
-            width: newTabIconSize(),
-            height: newTabIconSize(),
-          }}
-        />
-      ) : (
-        // No rasterized favicon yet: a rounded host badge
-        // (initial on a tinted square), not a bare letter.
-        <View
-          style={{
-            width: newTabIconSize(),
-            height: newTabIconSize(),
-            borderRadius: Math.max(8, newTabIconSize() / 4),
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: monogramTint(tileLink.url),
-          }}
-        >
-          <Text
+      <View
+        style={{
+          ...chromeSurface(15),
+          width: newTabIconSize() + 12,
+          height: newTabIconSize() + 12,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {props.favicons?.[host(tileLink.url)]?.startsWith(
+          "data:image/png;base64,",
+        ) ? (
+          <Image
+            src={props.favicons[host(tileLink.url)]}
+            fadeDuration={120}
             style={{
-              fontSize: Math.max(14, newTabIconSize() / 2.2),
-              fontWeight: "700",
-              color: "#ffffff",
-              fontFamily: newTabFont(),
+              width: newTabIconSize() * 0.75,
+              height: newTabIconSize() * 0.75,
+            }}
+          />
+        ) : (
+          // No rasterized favicon yet: a rounded host badge
+          // (initial on a tinted square), not a bare letter.
+          <View
+            style={{
+              width: newTabIconSize(),
+              height: newTabIconSize(),
+              borderRadius: Math.max(8, newTabIconSize() / 4),
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: monogramTint(tileLink.url),
             }}
           >
-            {(tileLabel(tileLink) || "?").slice(0, 1).toUpperCase()}
-          </Text>
-        </View>
-      )}
+            <Text
+              style={{
+                fontSize: Math.max(14, newTabIconSize() / 2.2),
+                fontWeight: "700",
+                color: "#ffffff",
+                fontFamily: newTabFont(),
+              }}
+            >
+              {(tileLabel(tileLink) || "?").slice(0, 1).toUpperCase()}
+            </Text>
+          </View>
+        )}
+      </View>
       {newTabShowLabels() ? (
         <Text
           style={{
@@ -1130,12 +1156,12 @@ export function NewTabView(props: {
     </View>
   );
   const renderTileGroup = (label: string, tiles: TileLink[]) => (
-    <View style={{ alignItems: "center", gap: 10 }}>
+    <View style={{ alignItems: "center", gap: 8 }}>
       <Text
         style={{
-          fontSize: 13,
+          fontSize: 11,
           fontWeight: "600",
-          letterSpacing: 0.5,
+          letterSpacing: 1,
           color: pal().ink,
           textShadow: [{ x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" }],
           fontFamily: newTabFont(),
@@ -1146,15 +1172,13 @@ export function NewTabView(props: {
       <View
         style={{
           flexDirection: "row",
-          gap: 22,
+          flexWrap: "wrap",
+          gap: 10,
           justifyContent: "center",
-          // Explicit width, not maxWidth: this layout engine ignores
-          // maxWidth, so a maxWidth row stretches edge-to-edge on wide
-          // windows and spreads the tiles out. Sized from the actual
-          // tiles so the row packs and centres at any window width.
-          width:
-            tiles.length * Math.max(120, newTabIconSize() + 64) +
-            Math.max(0, tiles.length - 1) * 22,
+          width: Math.min(
+            viewportWidth(),
+            tiles.length * (tileWidth() + 10) - 10,
+          ),
         }}
       >
         <Each of={tiles} key={(link) => link.url}>
@@ -1166,15 +1190,9 @@ export function NewTabView(props: {
   return (
     <View
       testID="newtab"
-      onLayout={(event) => {
-        if (newTabRootHeight() !== event.bounds.size.height)
-          newTabRootHeight.set(event.bounds.size.height);
-      }}
       style={{
         flex: 1,
-        alignItems: "center",
-        justifyContent: "flex-start",
-        padding: 24,
+        position: "relative",
         backgroundColor: newTabBackground(),
       }}
     >
@@ -1219,7 +1237,7 @@ export function NewTabView(props: {
           position: "absolute",
           left: 16,
           bottom: 12,
-          maxWidth: "60%",
+          width: Math.max(0, viewportWidth() - 220),
           numberOfLines: 1,
           color: "#ffffff",
           fontSize: 11,
@@ -1281,11 +1299,11 @@ export function NewTabView(props: {
         style={{
           position: "absolute",
           right: 16,
-          bottom: 84,
+          bottom: 42,
+          zIndex: 4,
           width: 32,
           height: 32,
-          borderRadius: 8,
-          backgroundColor: "rgba(0,0,0,0.38)",
+          ...chromeSurface(16),
           alignItems: "center",
           justifyContent: "center",
         }}
@@ -1297,7 +1315,8 @@ export function NewTabView(props: {
           style={{
             position: "absolute",
             right: 16,
-            bottom: 54,
+            bottom: 80,
+            zIndex: 5,
             width: 260,
             padding: 14,
             gap: 10,
@@ -1453,72 +1472,85 @@ export function NewTabView(props: {
           </View>
         </View>
       ) : null}
-      {/* Clock row: an absolute layer above the column, moved by
-            its own vertical-position setting. The primary time leads,
-            followed by one column per world clock, each with its name
-            and (date/difference/offset) underneath. */}
-      {newTabGreeting() ||
-      !newTabHideClock() ||
-      !newTabHideDate() ||
-      worldClocks().length > 0 ? (
-        <View
-          onLayout={(event) => {
-            if (newTabClockHeight() !== event.bounds.size.height)
-              newTabClockHeight.set(event.bounds.size.height);
-          }}
-          style={{
-            position: "absolute",
-            top: newTabClockTop(),
-            left: 0,
-            right: 0,
-            alignItems:
-              newTabClockPosition() === "left"
-                ? "flex-start"
-                : newTabClockPosition() === "right"
-                  ? "flex-end"
-                  : "center",
-            gap: 12,
-            paddingHorizontal: 24,
-          }}
-        >
-          {newTabGreeting() ? (
-            <Text
-              style={{
-                fontSize: 18,
-                color: pal().ink,
-                textShadow: [
-                  { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
-                ],
-                fontFamily: newTabFont(),
-              }}
-            >
-              {(() => {
-                // Greeting follows the primary time zone, not local time.
-                const primary = newTabPrimaryTz();
-                const offset =
-                  primary === "local" ? null : manualZoneOffset(primary, now());
-                const hour =
-                  offset === null
-                    ? now().getHours()
-                    : new Date(now().getTime() + offset * 60_000).getUTCHours();
-                return hour < 12
-                  ? "Good morning"
-                  : hour < 18
-                    ? "Good afternoon"
-                    : "Good evening";
-              })()}
-            </Text>
-          ) : null}
+      <Scroll
+        onLayout={({ bounds }) => {
+          if (viewportHeight() !== bounds.size.height)
+            viewportHeight.set(bounds.size.height);
+          if (viewportWidth() !== bounds.size.width)
+            viewportWidth.set(bounds.size.width);
+        }}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          marginHorizontal: 20,
+          marginTop:
+            (props.headerInset ?? 0) +
+            (newTabWeatherEnabled() && newTabWeatherPosition() === "corner"
+              ? 50
+              : 18),
+          marginBottom: 44,
+        }}
+      >
+        {hasClock() ? (
           <View
-            style={{ flexDirection: "row", gap: 40, alignItems: "flex-start" }}
+            onLayout={(event) => {
+              if (newTabClockHeight() !== event.bounds.size.height)
+                newTabClockHeight.set(event.bounds.size.height);
+            }}
+            style={{
+              marginTop: clockTop(),
+              width: "100%",
+              alignItems:
+                newTabClockPosition() === "left"
+                  ? "flex-start"
+                  : newTabClockPosition() === "right"
+                    ? "flex-end"
+                    : "center",
+              gap: 16,
+            }}
           >
+            {newTabGreeting() ? (
+              <Text
+                style={{
+                  fontSize: 18,
+                  color: pal().ink,
+                  textShadow: [
+                    { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
+                  ],
+                  fontFamily: newTabFont(),
+                }}
+              >
+                {(() => {
+                  // Greeting follows the primary time zone, not local time.
+                  const primary = newTabPrimaryTz();
+                  const offset =
+                    primary === "local"
+                      ? null
+                      : manualZoneOffset(primary, now());
+                  const hour =
+                    offset === null
+                      ? now().getHours()
+                      : new Date(
+                          now().getTime() + offset * 60_000,
+                        ).getUTCHours();
+                  return hour < 12
+                    ? "Good morning"
+                    : hour < 18
+                      ? "Good afternoon"
+                      : "Good evening";
+                })()}
+              </Text>
+            ) : null}
             {!newTabHideClock() || !newTabHideDate() ? (
-              <View style={{ alignItems: "center", gap: 6 }}>
+              <View style={{ alignItems: "center", gap: 2 }}>
                 {!newTabHideClock() ? (
                   <Text
                     testID="newtab-clock"
                     style={{
-                      fontSize: 64 * clockScaleOf(),
+                      fontSize: Math.min(
+                        78 * clockScaleOf(),
+                        viewportWidth() / (newTabSeconds() ? 5.8 : 4.5),
+                      ),
                       fontWeight: newTabClockWeight() as "200" | "400" | "600",
                       letterSpacing: -2,
                       color: pal().ink,
@@ -1537,23 +1569,23 @@ export function NewTabView(props: {
                     )}
                   </Text>
                 ) : null}
-                <Text
-                  style={{
-                    fontSize: 13,
-                    letterSpacing: 0.4,
-                    color: pal().ink,
-                    textShadow: [
-                      { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
-                    ],
-                    fontFamily: newTabFont(),
-                  }}
-                >
-                  {newTabPrimaryTz() === "local"
-                    ? "Local"
-                    : (WORLD_CLOCK_OPTIONS.find(
-                        (zone) => zone.tz === newTabPrimaryTz(),
-                      )?.name ?? newTabPrimaryTz())}
-                </Text>
+                {newTabPrimaryTz() !== "local" ? (
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      letterSpacing: 0.4,
+                      color: pal().ink,
+                      textShadow: [
+                        { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
+                      ],
+                      fontFamily: newTabFont(),
+                    }}
+                  >
+                    {WORLD_CLOCK_OPTIONS.find(
+                      (zone) => zone.tz === newTabPrimaryTz(),
+                    )?.name ?? newTabPrimaryTz()}
+                  </Text>
+                ) : null}
                 {!newTabHideDate() ? (
                   <Text
                     style={{
@@ -1571,476 +1603,447 @@ export function NewTabView(props: {
                 ) : null}
               </View>
             ) : null}
-            <Each of={worldClocks()} key={(zone) => zone.tz}>
-              {(zone) => {
-                const current = zone();
-                const detail = [
-                  zoneDayLabel(now(), current.tz).replace(/^ \u00b7 /, ""),
-                  newTabShowDifferences()
-                    ? zoneDifferenceLabel(now(), current.tz).trim()
-                    : "",
-                  newTabShowOffsets()
-                    ? `(${zoneOffsetLabel(now(), current.tz)})`
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" \u00b7 ");
-                return (
-                  <View style={{ alignItems: "center", gap: 6 }}>
-                    <Text
-                      style={{
-                        fontSize: 64 * clockScaleOf(),
-                        fontWeight: newTabClockWeight() as
-                          "200" | "400" | "600",
-                        letterSpacing: -2,
-                        color: pal().ink,
-                        textShadow: [
-                          { x: 0, y: 2, blur: 18, color: "rgba(0,0,0,0.58)" },
-                          { x: 0, y: 1, blur: 4, color: "rgba(0,0,0,0.45)" },
-                        ],
-                        fontFamily: newTabMonoDigits()
-                          ? "SF Mono"
-                          : newTabFont(),
-                      }}
-                    >
-                      {zoneTime(now(), current.tz)}
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        letterSpacing: 0.4,
-                        color: pal().ink,
-                        textShadow: [
-                          { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
-                        ],
-                        fontFamily: newTabFont(),
-                      }}
-                    >
-                      {current.name}
-                    </Text>
-                    {detail ? (
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          letterSpacing: 0.4,
-                          color: pal().ink,
-                          textShadow: [
-                            { x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" },
-                          ],
-                          fontFamily: newTabFont(),
-                        }}
+            {worldClocks().length > 0 ? (
+              <View
+                style={{
+                  width: Math.min(viewportWidth(), worldClocks().length * 136),
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  gap: 12,
+                }}
+              >
+                <Each of={worldClocks()} key={(zone) => zone.tz}>
+                  {(zone) => {
+                    const current = zone();
+                    const detail = [
+                      zoneDayLabel(now(), current.tz).replace(/^ \u00b7 /, ""),
+                      newTabShowDifferences()
+                        ? zoneDifferenceLabel(now(), current.tz).trim()
+                        : "",
+                      newTabShowOffsets()
+                        ? `(${zoneOffsetLabel(now(), current.tz)})`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" \u00b7 ");
+                    return (
+                      <View
+                        style={{ alignItems: "center", gap: 2, width: 124 }}
                       >
-                        {detail}
-                      </Text>
-                    ) : null}
-                  </View>
-                );
-              }}
-            </Each>
+                        <Text
+                          style={{
+                            fontSize: Math.min(28, 21 * clockScaleOf()),
+                            fontWeight: "500",
+                            letterSpacing: -0.4,
+                            color: pal().ink,
+                            textShadow: [
+                              {
+                                x: 0,
+                                y: 2,
+                                blur: 18,
+                                color: "rgba(0,0,0,0.58)",
+                              },
+                              {
+                                x: 0,
+                                y: 1,
+                                blur: 4,
+                                color: "rgba(0,0,0,0.45)",
+                              },
+                            ],
+                            fontFamily: newTabMonoDigits()
+                              ? "SF Mono"
+                              : newTabFont(),
+                          }}
+                        >
+                          {zoneTime(now(), current.tz)}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            letterSpacing: 0.4,
+                            color: pal().ink,
+                            textShadow: [
+                              {
+                                x: 0,
+                                y: 1,
+                                blur: 8,
+                                color: "rgba(0,0,0,0.55)",
+                              },
+                            ],
+                            fontFamily: newTabFont(),
+                          }}
+                        >
+                          {current.name}
+                        </Text>
+                        {detail ? (
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              letterSpacing: 0.4,
+                              color: pal().ink,
+                              textShadow: [
+                                {
+                                  x: 0,
+                                  y: 1,
+                                  blur: 8,
+                                  color: "rgba(0,0,0,0.55)",
+                                },
+                              ],
+                              fontFamily: newTabFont(),
+                            }}
+                          >
+                            {detail}
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            ) : null}
           </View>
-        </View>
-      ) : null}
-      <View
-        onLayout={(event) => {
-          if (newTabColumnHeight() !== event.bounds.size.height)
-            newTabColumnHeight.set(event.bounds.size.height);
-        }}
-        style={{
-          width: "100%",
-          marginTop: newTabColumnMarginTop(),
-          // No maxWidth: this layout engine ignores it, and the
-          // children now carry explicit widths, so alignItems centres
-          // them at any window width.
-          alignItems:
-            newTabClockPosition() === "left"
-              ? "flex-start"
-              : newTabClockPosition() === "right"
-                ? "flex-end"
-                : "center",
-          gap: 18,
-        }}
-      >
-        {/* Weather, "below" position: a translucent card row under
-            the clock — current conditions, then one card per forecast
-            day — instead of footer text strips. */}
-        {newTabWeatherEnabled() && newTabWeatherPosition() === "below" ? (
-          <View
-            style={{
-              flexDirection: "row",
-              gap: 12,
-              justifyContent: "center",
-              alignItems: "stretch",
-              // Explicit width (current card + forecast cards): this
-              // layout engine ignores maxWidth, so an unconstrained
-              // row stretches edge-to-edge on wide windows.
-              width:
-                (1 + forecast().length) * 132 +
-                Math.max(0, forecast().length) * 12,
-            }}
-          >
+        ) : null}
+        <View
+          onLayout={(event) => {
+            if (newTabColumnHeight() !== event.bounds.size.height)
+              newTabColumnHeight.set(event.bounds.size.height);
+          }}
+          style={{
+            width: "100%",
+            marginTop:
+              columnTop() - clockTop() - (hasClock() ? newTabClockHeight() : 0),
+            // No maxWidth: this layout engine ignores it, and the
+            // children now carry explicit widths, so alignItems centres
+            // them at any window width.
+            alignItems:
+              newTabClockPosition() === "left"
+                ? "flex-start"
+                : newTabClockPosition() === "right"
+                  ? "flex-end"
+                  : "center",
+            gap: 14,
+          }}
+        >
+          {newTabWeatherEnabled() && newTabWeatherPosition() === "below" ? (
             <View
               style={{
-                width: 132,
-                paddingHorizontal: 14,
-                paddingVertical: 10,
-                borderRadius: 14,
+                ...chromeSurface(22),
+                width: Math.min(viewportWidth(), 172 + forecast().length * 104),
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "center",
+                alignItems: "center",
+                padding: 10,
+                gap: 8,
                 borderWidth: 1,
                 borderColor: pal().hairline,
-                backgroundColor:
-                  theme() === "dark"
-                    ? "rgba(18,28,44,0.46)"
-                    : "rgba(255,255,255,0.55)",
-                backgroundImage:
-                  theme() === "dark"
-                    ? "linear-gradient(160deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03))"
-                    : "linear-gradient(160deg, rgba(255,255,255,0.65), rgba(255,255,255,0.28))",
-                backdropFilter: "blur(22px) saturate(1.45)",
-                boxShadow:
-                  theme() === "dark"
-                    ? "0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.2)"
-                    : "0 8px 24px rgba(27,39,51,0.12), inset 0 1px 0 rgba(255,255,255,0.7)",
-                alignItems: "center",
-                gap: 4,
               }}
             >
-              <Text style={{ fontSize: 22, fontFamily: newTabFont() }}>
-                {weatherFailed()
-                  ? "—"
-                  : weather()
-                    ? weatherGlyph(weather()!.code)
-                    : "🌡"}
-              </Text>
-              <Text
-                style={{
-                  fontSize: weatherFontSize() + 2,
-                  fontWeight: "600",
-                  color: pal().ink,
-                  fontFamily: newTabFont(),
-                  textShadow: [
-                    { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                  ],
-                }}
-              >
-                {weatherFailed()
-                  ? "Weather unavailable"
-                  : weather()
-                    ? `${weatherTemp(weather()!.temp)} · ${condition(weather()!.code)}`
-                    : "Weather…"}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 11,
-                  color: pal().ink,
-                  fontFamily: newTabFont(),
-                  textShadow: [
-                    { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                  ],
-                }}
-              >
-                {city().name}
-              </Text>
               <View
                 role="button"
                 accessibilityLabel="Change weather city"
                 onPress={() => cityPickerOpen.set(!cityPickerOpen())}
+                hoverStyle={{ backgroundColor: pal().rowHover }}
+                style={{
+                  width: 150,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 5,
+                  paddingVertical: 6,
+                  borderRadius: 14,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: weatherFontSize() + 1,
+                    fontWeight: "600",
+                    color: pal().ink,
+                    fontFamily: newTabFont(),
+                    textAlign: "center",
+                  }}
+                >
+                  {weatherFailed()
+                    ? "Weather unavailable"
+                    : weather()
+                      ? `${weatherGlyph(weather()!.code)}  ${weatherTemp(weather()!.temp)} · ${condition(weather()!.code)}`
+                      : "Weather…"}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: pal().accent,
+                    fontFamily: newTabFont(),
+                    numberOfLines: 1,
+                  }}
+                >
+                  {`${city().name}  ⌄`}
+                </Text>
+              </View>
+              <Each of={forecast()} key={(entry) => entry.day}>
+                {(entry) => (
+                  <View style={{ width: 96, alignItems: "center", gap: 3 }}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "600",
+                        color: pal().ink,
+                        fontFamily: newTabFont(),
+                      }}
+                    >
+                      {`${entry().day}  ${weatherGlyph(entry().code)}`}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: pal().ink,
+                        fontFamily: newTabFont(),
+                      }}
+                    >
+                      {`${weatherTemp(entry().max)} / ${weatherTemp(entry().min)}`}
+                    </Text>
+                    {entry().precip !== undefined ? (
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          color: pal().muted,
+                          fontFamily: newTabFont(),
+                        }}
+                      >
+                        {`${entry().precip}% rain`}
+                      </Text>
+                    ) : null}
+                  </View>
+                )}
+              </Each>
+            </View>
+          ) : null}
+          {newTabWeatherEnabled() && cityPickerOpen() ? (
+            <View
+              style={{
+                ...chromeSurface(18),
+                padding: 14,
+                width: Math.min(viewportWidth(), 520),
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <View
+                role="button"
+                accessibilityLabel="Use my location for weather"
+                onPress={locateWeather}
                 hoverStyle={{ opacity: 0.7 }}
               >
-                <Text style={{ fontSize: 11, color: pal().accent }}>
-                  Change city
+                <Text style={{ fontSize: 12, color: pal().accent }}>
+                  Use my location
+                </Text>
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  gap: 12,
+                }}
+              >
+                <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Weather city ${entry().name}`}
+                      onPress={() => loadWeather(entry())}
+                      hoverStyle={{ opacity: 0.7 }}
+                      style={{
+                        paddingVertical: 2,
+                        opacity: city().id === entry().id ? 1 : 0.55,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          color:
+                            city().id === entry().id ? pal().accent : pal().ink,
+                          fontFamily: newTabFont(),
+                        }}
+                      >
+                        {entry().name}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+                <Input
+                  accessibilityLabel="Search weather city"
+                  placeholder="Search a city…"
+                  value={cityQuery()}
+                  onChange={(event) => searchCities(event.value)}
+                  style={{
+                    width: 180,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: 6,
+                    backgroundColor: pal().field,
+                    color: pal().ink,
+                    fontSize: 11,
+                  }}
+                />
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  gap: 12,
+                }}
+              >
+                <Each of={cityResults()} key={(entry) => entry.id}>
+                  {(entry) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={`Weather city ${entry().name}`}
+                      onPress={() => {
+                        cityQuery.set("");
+                        cityPickerOpen.set(false);
+                        loadWeather(entry());
+                      }}
+                      hoverStyle={{ opacity: 0.7 }}
+                      style={{ paddingVertical: 2 }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          color: pal().accent,
+                          fontFamily: newTabFont(),
+                        }}
+                      >
+                        {entry().name}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          ) : null}
+          {/* Shortcuts wrap when a split pane or the sidebar narrows the page. */}
+          {pinnedTiles().length > 0
+            ? renderTileGroup("Pinned", pinnedTiles())
+            : null}
+          {addSiteOpen() ? (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "center",
+                width: Math.min(viewportWidth(), 480),
+                gap: 8,
+                padding: 10,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: pal().hairline,
+                backgroundColor:
+                  theme() === "dark"
+                    ? "rgba(23,35,49,0.7)"
+                    : "rgba(255,255,255,0.7)",
+                alignItems: "center",
+              }}
+            >
+              <Input
+                testID="newtab-add-site-url"
+                value={addSiteUrl()}
+                placeholder="https://example.org"
+                accessibilityLabel="New site URL"
+                onChange={(event) => addSiteUrl.set(event.value)}
+                onSubmit={() => submitAddSite()}
+                style={{
+                  width: Math.min(220, Math.max(100, viewportWidth() - 30)),
+                  height: 32,
+                  paddingHorizontal: 10,
+                  borderRadius: 8,
+                  backgroundColor: pal().field,
+                  color: pal().ink,
+                  fontSize: 12,
+                }}
+              />
+              <Input
+                testID="newtab-add-site-title"
+                value={addSiteTitle()}
+                placeholder="Label"
+                accessibilityLabel="New site label"
+                onChange={(event) => addSiteTitle.set(event.value)}
+                onSubmit={() => submitAddSite()}
+                style={{
+                  width: 120,
+                  height: 32,
+                  paddingHorizontal: 10,
+                  borderRadius: 8,
+                  backgroundColor: pal().field,
+                  color: pal().ink,
+                  fontSize: 12,
+                }}
+              />
+              <View
+                role="button"
+                testID="newtab-add-site-submit"
+                accessibilityLabel="Add site"
+                onPress={submitAddSite}
+                hoverStyle={{ opacity: 0.85 }}
+                style={{
+                  height: 32,
+                  paddingHorizontal: 14,
+                  borderRadius: 8,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: pal().accent,
+                }}
+              >
+                <Text
+                  style={{ fontSize: 12, fontWeight: "600", color: "#ffffff" }}
+                >
+                  Add
                 </Text>
               </View>
             </View>
-            <Each of={forecast()} key={(entry) => entry.day}>
-              {(entry) => (
-                <View
-                  style={{
-                    width: 132,
-                    paddingHorizontal: 14,
-                    paddingVertical: 10,
-                    borderRadius: 14,
-                    borderWidth: 1,
-                    borderColor: pal().hairline,
-                    backgroundColor:
-                      theme() === "dark"
-                        ? "rgba(18,28,44,0.46)"
-                        : "rgba(255,255,255,0.55)",
-                    backgroundImage:
-                      theme() === "dark"
-                        ? "linear-gradient(160deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03))"
-                        : "linear-gradient(160deg, rgba(255,255,255,0.65), rgba(255,255,255,0.28))",
-                    backdropFilter: "blur(22px) saturate(1.45)",
-                    boxShadow:
-                      theme() === "dark"
-                        ? "0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.2)"
-                        : "0 8px 24px rgba(27,39,51,0.12), inset 0 1px 0 rgba(255,255,255,0.7)",
-                    alignItems: "center",
-                    gap: 4,
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: "600",
-                      color: pal().ink,
-                      fontFamily: newTabFont(),
-                      textShadow: [
-                        { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                      ],
-                    }}
-                  >
-                    {entry().day}
-                  </Text>
-                  <Text style={{ fontSize: 20, fontFamily: newTabFont() }}>
-                    {weatherGlyph(entry().code)}
-                  </Text>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      color: pal().ink,
-                      fontFamily: newTabFont(),
-                      textShadow: [
-                        { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                      ],
-                    }}
-                  >
-                    {`${weatherTemp(entry().max)} / ${weatherTemp(entry().min)}`}
-                  </Text>
-                  {entry().precip !== undefined ? (
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        color: pal().ink,
-                        fontFamily: newTabFont(),
-                        textShadow: [
-                          { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                        ],
-                      }}
-                    >
-                      {`${entry().precip}% rain`}
-                    </Text>
-                  ) : null}
-                </View>
-              )}
-            </Each>
-          </View>
-        ) : null}
-        {newTabWeatherEnabled() && cityPickerOpen() ? (
-          <View style={{ alignItems: "center", gap: 6 }}>
+          ) : (
             <View
               role="button"
-              accessibilityLabel="Use my location for weather"
-              onPress={locateWeather}
-              hoverStyle={{ opacity: 0.7 }}
-            >
-              <Text style={{ fontSize: 12, color: pal().accent }}>
-                Use my location
-              </Text>
-            </View>
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                justifyContent: "center",
-                gap: 12,
-              }}
-            >
-              <Each of={WEATHER_CITIES} key={(entry) => entry.id}>
-                {(entry) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Weather city ${entry().name}`}
-                    onPress={() => loadWeather(entry())}
-                    hoverStyle={{ opacity: 0.7 }}
-                    style={{
-                      paddingVertical: 2,
-                      opacity: city().id === entry().id ? 1 : 0.55,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        color:
-                          city().id === entry().id ? pal().accent : pal().ink,
-                        fontFamily: newTabFont(),
-                      }}
-                    >
-                      {entry().name}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-              <Input
-                accessibilityLabel="Search weather city"
-                placeholder="Search a city…"
-                value={cityQuery()}
-                onChange={(event) => searchCities(event.value)}
-                style={{
-                  width: 180,
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
-                  borderRadius: 6,
-                  backgroundColor: pal().field,
-                  color: pal().ink,
-                  fontSize: 11,
-                }}
-              />
-            </View>
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                justifyContent: "center",
-                gap: 12,
-              }}
-            >
-              <Each of={cityResults()} key={(entry) => entry.id}>
-                {(entry) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={`Weather city ${entry().name}`}
-                    onPress={() => {
-                      cityQuery.set("");
-                      cityPickerOpen.set(false);
-                      loadWeather(entry());
-                    }}
-                    hoverStyle={{ opacity: 0.7 }}
-                    style={{ paddingVertical: 2 }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        color: pal().accent,
-                        fontFamily: newTabFont(),
-                      }}
-                    >
-                      {entry().name}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </View>
-        ) : null}
-        {/* Quick links: bare app icons with a label, no containers,
-            in two separate labelled one-row groups. */}
-        {pinnedTiles().length > 0
-          ? renderTileGroup("Pinned", pinnedTiles())
-          : null}
-        {addSiteOpen() ? (
-          <View
-            style={{
-              flexDirection: "row",
-              gap: 8,
-              padding: 10,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: pal().hairline,
-              backgroundColor:
-                theme() === "dark"
-                  ? "rgba(23,35,49,0.7)"
-                  : "rgba(255,255,255,0.7)",
-              alignItems: "center",
-            }}
-          >
-            <Input
-              testID="newtab-add-site-url"
-              value={addSiteUrl()}
-              placeholder="https://example.org"
-              accessibilityLabel="New site URL"
-              onChange={(event) => addSiteUrl.set(event.value)}
-              onSubmit={() => submitAddSite()}
-              style={{
-                width: 220,
-                height: 32,
-                paddingHorizontal: 10,
-                borderRadius: 8,
-                backgroundColor: pal().field,
-                color: pal().ink,
-                fontSize: 12,
-              }}
-            />
-            <Input
-              testID="newtab-add-site-title"
-              value={addSiteTitle()}
-              placeholder="Label"
-              accessibilityLabel="New site label"
-              onChange={(event) => addSiteTitle.set(event.value)}
-              onSubmit={() => submitAddSite()}
-              style={{
-                width: 120,
-                height: 32,
-                paddingHorizontal: 10,
-                borderRadius: 8,
-                backgroundColor: pal().field,
-                color: pal().ink,
-                fontSize: 12,
-              }}
-            />
-            <View
-              role="button"
-              testID="newtab-add-site-submit"
-              accessibilityLabel="Add site"
-              onPress={submitAddSite}
+              testID="newtab-add-site"
+              accessibilityLabel="Add a site"
+              onPress={() => addSiteOpen.set(true)}
               hoverStyle={{ opacity: 0.85 }}
               style={{
-                height: 32,
-                paddingHorizontal: 14,
-                borderRadius: 8,
+                flexDirection: "row",
                 alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: pal().accent,
+                gap: 6,
+                ...chromeSurface(14),
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderWidth: 1,
+                borderColor: pal().hairline,
               }}
             >
               <Text
-                style={{ fontSize: 12, fontWeight: "600", color: "#ffffff" }}
+                style={{
+                  fontSize: 12,
+                  color: pal().ink,
+                  textShadow: [
+                    { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
+                  ],
+                  fontFamily: newTabFont(),
+                }}
               >
-                Add
+                + Add a site
               </Text>
             </View>
-          </View>
-        ) : (
-          <View
-            role="button"
-            testID="newtab-add-site"
-            accessibilityLabel="Add a site"
-            onPress={() => addSiteOpen.set(true)}
-            hoverStyle={{ opacity: 0.85 }}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 14,
-              paddingVertical: 7,
-              borderRadius: 16,
-              borderWidth: 1,
-              borderColor: pal().hairline,
-              backgroundColor:
-                theme() === "dark"
-                  ? "rgba(23,35,49,0.55)"
-                  : "rgba(255,255,255,0.55)",
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 13,
-                color: pal().ink,
-                textShadow: [{ x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" }],
-                fontFamily: newTabFont(),
-              }}
-            >
-              + Add a site
-            </Text>
-          </View>
-        )}
-        {visitedTiles().length > 0
-          ? renderTileGroup("Most visited", visitedTiles())
-          : null}
-      </View>
+          )}
+          {visitedTiles().length > 0
+            ? renderTileGroup("Most visited", visitedTiles())
+            : null}
+        </View>
+      </Scroll>
       {newTabWeatherEnabled() && newTabWeatherPosition() === "corner" ? (
         <View
           style={{
             position: "absolute",
-            top: 52,
+            top: (props.headerInset ?? 0) + 10,
             right: 16,
             flexDirection: "row",
             alignItems: "center",

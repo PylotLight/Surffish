@@ -15,12 +15,11 @@ unverified behavior.
 
 ## What it is
 
-- **Frame (TSX, `App.tsx`):** a continuous, tinted AppKit surface with a
-  hidden title bar, native window controls, a drag grip after the fish, and a left
-  tab rail that swaps into a flush sidebar. One `surffish.tab` page per
-  tab stays mounted as the frame changes layout. Floating surfaces use glass
-  materials, gradients and shadows with native SF Symbol icons; the New Tab
-  page has a glass search, clock, weather and quick links.
+- **Frame (TSX, `App.tsx`):** a tinted AppKit surface with native window
+  controls and a left tab rail that expands into a sidebar. Glass toolbar
+  controls float over the New Tab photo. Website content starts below
+  the toolbar. The address field expands on focus and each web tab keeps
+  its `surffish.tab` page mounted as the layout changes.
 - **`surffish.tab` (Rust, `ext/surffish-nsh-native`):** a `WKWebView`
   native component, made with the app's shared `WKWebExtensionController`
   and a shared `WKWebsiteDataStore` (the SSH proxy's route) on its
