@@ -391,7 +391,9 @@ pub fn unload_extension(identifier: &str) -> Result<(), String> {
         forget_bramble();
     }
     unsafe { controller().unloadExtensionContext_error(&context) }
-        .map_err(|error| error.localizedDescription().to_string())
+        .map_err(|error| super::extension_error_message(&error, "WebKit could not unload the extension"))?;
+    super::bramble_local::unload(&context);
+    Ok(())
 }
 
 /// The extension's options page URL, if its manifest declares one.
@@ -407,6 +409,20 @@ fn close_popup() {
     if let Some(popover) = popup {
         popover.close();
     }
+}
+
+/// Temporarily prevent the transient extension popover from auto-closing
+/// while a system Touch ID sheet steals focus from the popup.
+pub(super) fn set_popup_pinned(pinned: bool) {
+    POPUP.with(|popup| {
+        if let Some(popover) = popup.borrow().as_ref() {
+            popover.setBehavior(if pinned {
+                NSPopoverBehavior::ApplicationDefined
+            } else {
+                NSPopoverBehavior::Transient
+            });
+        }
+    });
 }
 
 fn find_web_view(view: &NSView) -> Option<Retained<WKWebView>> {
@@ -825,11 +841,14 @@ define_class!(
         fn native_message(
             &self,
             _controller: &WKWebExtensionController,
-            _message: &AnyObject,
-            _application: Option<&NSString>,
-            _context: &WKWebExtensionContext,
+            message: &AnyObject,
+            application: Option<&NSString>,
+            context: &WKWebExtensionContext,
             reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>,
         ) {
+            if super::bramble_local::handle(application, context, message, reply) {
+                return;
+            }
             let error = extension_error("Surffish NSH does not host native messaging applications");
             reply.call((ptr::null_mut(), Retained::as_ptr(&error).cast_mut()));
         }

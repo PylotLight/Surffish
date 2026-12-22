@@ -425,12 +425,18 @@ function App() {
     }
     await refreshExtensionInfos();
   };
+  const extensionLoadStatus = signal("");
   const installExtension = async () => {
     if (extensionBusy()) return;
     extensionBusy.set(true);
+    extensionLoadStatus.set("Choose an extension folder or ZIP…");
     try {
       const path = await WebExtensions.pick();
-      if (!path) return;
+      if (!path) {
+        extensionLoadStatus.set("Selection cancelled.");
+        return;
+      }
+      extensionLoadStatus.set("Loading extension…");
       // Re-picking an installed extension re-points its registry
       // entry at the new folder (same identifier, e.g. Bramble's
       // pinned one) instead of leaving the old path behind.
@@ -467,9 +473,11 @@ function App() {
       }
       persistInstalledExtensions();
       await refreshExtensionInfos();
+      extensionLoadStatus.set(
+        `${result.name} loaded. Open it from the Extensions menu.`,
+      );
     } catch (error) {
-      // The load failed: the panel stays as it was.
-      void error;
+      extensionLoadStatus.set(`Could not load extension. ${String(error)}`);
     } finally {
       extensionBusy.set(false);
     }
@@ -7115,6 +7123,7 @@ function App() {
                 extensionInfos={extensionInfos}
                 extensionUpdates={extensionUpdates}
                 extensionUpdateStatus={extensionUpdateStatus}
+                extensionLoadStatus={extensionLoadStatus}
                 extensionBusy={extensionBusy}
                 installExtension={installExtension}
                 storeDraft={storeDraft}

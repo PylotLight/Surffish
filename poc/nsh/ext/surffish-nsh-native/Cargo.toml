@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 nsh-core = "0.10.1"
 log = "0.4"

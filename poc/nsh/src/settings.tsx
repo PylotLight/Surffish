@@ -322,6 +322,7 @@ export function SettingsPanel(props: {
   extensionInfos: () => ExtensionInfo[];
   extensionUpdates: () => ExtensionUpdateResult[];
   extensionUpdateStatus: () => string;
+  extensionLoadStatus: () => string;
   extensionBusy: () => boolean;
   installExtension: () => void;
   storeDraft: () => string;
@@ -3871,6 +3872,14 @@ export function SettingsPanel(props: {
                       </Text>
                     </View>
                   </View>
+                  {props.extensionLoadStatus() ? (
+                    <Text
+                      testID="extension-load-status"
+                      style={{ fontSize: 13, color: pal().ink }}
+                    >
+                      {props.extensionLoadStatus()}
+                    </Text>
+                  ) : null}
                 </View>
               </SettingRow>
             ) : null}

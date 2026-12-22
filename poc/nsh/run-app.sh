@@ -33,6 +33,7 @@ done
 #    (nsh run/dev build it too; this keeps a fresh clone working.)
 if [ ! -f "$HOST_BIN" ] ||
     find ext/surffish-nsh-native/src ext/surffish-nsh-native/Cargo.toml \
+        ext/surffish-nsh-native/build.rs \
         ext/surffish-nsh-native/adblock.json -type f -newer "$HOST_BIN" \
         2>/dev/null | grep -q .; then
     echo "run-app: building the host binary…"

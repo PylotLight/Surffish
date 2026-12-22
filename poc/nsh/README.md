@@ -200,6 +200,42 @@ second install, including when disabled. Names can differ between stores.
 The installed list shows each source, site access and WebKit compatibility
 notes. An extension may rely on APIs that WebKit lacks.
 
+### Experimental Bramble Touch ID
+
+Start from the repository root with the already staged Firefox 1.47.0
+directory. Use a disposable vault for the first test. Keep the master
+password and recovery method enabled.
+
+```sh
+SURFFISH_BRAMBLE_TOUCH_ID=1 bun run poc:app
+```
+
+1. Under Settings → Extensions, look for **Surffish local Touch ID enabled**
+   on Bramble. If the extension is missing, load the unpacked folder
+   `poc/nsh/extensions/bramble`. ZIPs and other builds do not activate this
+   adapter. The startup log in `/tmp/nsh-run.log` records staging failures.
+2. Open Bramble's options tab and unlock normally. In Bramble's **Tap to
+   unlock** settings, add **This device**. Approve the local Touch ID prompt.
+   This path does not require setting up Surffish's session quick unlock.
+3. Lock the vault. Cancel one attempt and verify that it stays locked.
+   Retry with Touch ID, then relaunch with the same flag and test again.
+   Verify manual password recovery before relying on the result.
+4. To stop using the key, remove it in Bramble while unlocked and relaunch
+   without the flag. Removing the vault slot does not delete the separate
+   macOS right. Do not turn off master-password recovery.
+
+Surffish verifies the complete staged resource digest and loads a private
+temporary copy. In that copy it adapts the vault key backend in the popup
+and options page. The original extension files and website WebAuthn APIs
+are unchanged. Only this loaded extension context can use the dedicated
+native message handler. Bramble still handles its own vault encryption.
+The adapter creates a new local key and uses macOS `LARightStore` with
+`biometryCurrentSet` to protect a random per-slot secret. It stores no
+master password. This key is local to this integration and cannot open
+an existing Apple passkey or Electron slot. Changes to enrolled fingers,
+app signing, a different Bramble release or unavailable macOS services can
+prevent access. Live biometric operation is unverified on the ad hoc host.
+
 ### Bramble and ad blocking
 
 Bundled Bramble checks stable Firefox releases on GitHub. The puzzle piece
@@ -348,7 +384,8 @@ request fails with or without the blocker. The login form does not submit.
   honor the URL and active flag; requested indices and per-tab mute are
   in; extension and website popup requests can open as Glance sheets or
   tabs via the extension delegate and WKUIDelegate.
-- Native messaging callbacks return an unsupported-host error. Bramble's
+- Native messaging outside the opt-in local Touch ID handler returns
+  an unsupported-host error. Bramble's
   desktop link needs a host bridge for `app.bramble.desktop` (including
   persistent message ports); Electron implements this separately. The Chrome
   password-manager privacy setting is unsupported. Vault storage worked

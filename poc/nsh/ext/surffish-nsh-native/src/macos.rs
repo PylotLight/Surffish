@@ -63,6 +63,7 @@ use security_framework_sys::trust::{
     __SecTrust,
 };
 
+mod bramble_local;
 mod bramble_release;
 mod extensions;
 mod firefox_store;
@@ -3397,27 +3398,63 @@ fn check_duplicate(installed: &[InstalledName], id: &str, name: &str) -> Result<
     Ok(())
 }
 
+// WebKit can return a WKNSError proxy. objc2's debug checks panic before
+// Objective-C forwarding if the class has no concrete method for the selector.
+fn extension_error_message(error: &NSError, fallback: &str) -> String {
+    let object: &AnyObject = error;
+    if object.class().instance_method(sel!(localizedDescription)).is_some() {
+        error.localizedDescription().to_string()
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn check_extension_folder(path: &std::path::Path) -> Result<(), String> {
+    // WebKit handles archives itself. An unpacked extension must have a
+    // manifest directly inside the selected folder.
+    if path.is_dir() && !path.join("manifest.json").is_file() {
+        return Err(format!(
+            "No manifest.json in {}. Choose the extension folder containing manifest.json.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 async fn load_checked(
     path: String,
     identifier: Option<String>,
     installed: Vec<InstalledName>,
 ) -> Result<String, String> {
+    let resolved = resolve_path(&path);
+    let stage = bramble_local::prepare(&resolved, identifier.as_deref());
     let receiver = run_on_main_thread(move || {
         let (sender, receiver) = std::sync::mpsc::channel();
         let Some(mtm) = MainThreadMarker::new() else {
             let _ = sender.send(Err("extension load needs the main thread".to_owned()));
             return receiver;
         };
-        let resolved = resolve_path(&path);
+        if let Err(message) = check_extension_folder(std::path::Path::new(&resolved)) {
+            let _ = sender.send(Err(message));
+            return receiver;
+        }
         eprintln!("[extensions] loading {path} from {resolved}");
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&resolved));
+        let Some(resources) = stage.as_ref().map_or(Some(resolved.as_str()), |stage| stage.0.to_str()) else {
+            let _ = sender.send(Err("Invalid Bramble staging path".to_owned()));
+            return receiver;
+        };
+        let url = NSURL::fileURLWithPath(&NSString::from_str(resources));
+        let stage = RefCell::new(stage);
         let block: block2::RcBlock<dyn Fn(*mut WKWebExtension, *mut NSError)> =
             block2::RcBlock::new(move |extension: *mut WKWebExtension, error: *mut NSError| {
                 let result = match unsafe { extension.as_ref() } {
-                    Some(extension) => load_context(extension, identifier.as_deref(), &installed),
-                    None => Err(unsafe { error.as_ref() }
-                        .map(|error| error.localizedDescription().to_string())
-                        .unwrap_or_else(|| format!("could not load {resolved}"))),
+                    Some(extension) => load_context(extension, identifier.as_deref(), &installed, stage.take()),
+                    None => {
+                        let fallback = format!("WebKit rejected {resolved}. Check the manifest and extension files.");
+                        Err(unsafe { error.as_ref() }
+                            .map(|error| extension_error_message(error, &fallback))
+                            .unwrap_or(fallback))
+                    }
                 };
                 let _ = sender.send(result);
             });
@@ -3458,12 +3495,13 @@ fn load_context(
     extension: &WKWebExtension,
     identifier_override: Option<&str>,
     installed: &[InstalledName],
+    stage: Option<bramble_local::Stage>,
 ) -> Result<ExtensionInfo, String> {
     // SAFETY: the extension and context are alive for the calls.
     unsafe {
         let controller = extensions::controller();
         let context = WKWebExtensionContext::contextForExtension(extension);
-        context.setInspectable(true);
+        context.setInspectable(stage.is_none());
         let name = extension
             .displayName()
             .map(|name| name.to_string())
@@ -3537,6 +3575,10 @@ fn load_context(
             "webRequestBlocking",
         ];
         for permission in &permissions {
+            if permission == "nativeMessaging" && stage.is_some() {
+                warnings.push("Surffish local Touch ID enabled for This device. Keep master-password recovery.".to_owned());
+                continue;
+            }
             if UNSUPPORTED_PERMISSIONS.contains(&permission.as_str()) {
                 warnings.push(format!(
                     "permission \"{permission}\" is not supported by WKWebExtension"
@@ -3558,11 +3600,14 @@ fn load_context(
         }
         controller
             .loadExtensionContext_error(&context)
-            .map_err(|error| error.localizedDescription().to_string())?;
+            .map_err(|error| extension_error_message(&error, "WebKit could not load the extension context"))?;
+        if let Some(stage) = stage {
+            bramble_local::register(context.clone(), stage);
+        }
         let background: block2::RcBlock<dyn Fn(*mut NSError)> =
             block2::RcBlock::new(|error: *mut NSError| {
                 if let Some(error) = error.as_ref() {
-                    eprintln!("[extensions] background: {}", error.localizedDescription());
+                    eprintln!("[extensions] background: {}", extension_error_message(error, "WebKit could not start the extension background page"));
                 }
             });
         if extension.hasBackgroundContent() {
@@ -3675,24 +3720,36 @@ pub async fn perform_action(identifier: String, x: f64, y: f64) -> Result<String
 /// Ask the user for an extension folder or ZIP archive with the system
 /// open panel. Resolves with the chosen path, or "" when cancelled.
 pub async fn pick_extension() -> Result<String, String> {
-    run_on_main_thread(|| unsafe {
-        let panel = NSOpenPanel::openPanel(MainThreadMarker::new().expect("main thread"));
+    let receiver = run_on_main_thread(|| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let window = app.mainWindow().or_else(|| app.keyWindow())
+            .ok_or("No browser window available for the extension picker")?;
+        let panel = NSOpenPanel::openPanel(mtm);
         panel.setCanChooseDirectories(true);
         panel.setCanChooseFiles(true);
         panel.setAllowsMultipleSelection(false);
-        panel.setShowsContentTypes(false);
-        if panel.runModal() != 1 {
-            // NSModalResponseOK is 1.
-            return String::new();
-        }
-        panel
-            .URLs()
-            .firstObject()
-            .map(|url| url.path().map(|path| path.to_string()).unwrap_or_default())
-            .unwrap_or_default()
+        // Return control to the NSH event loop while the sheet is visible.
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = RefCell::new(Some(sender));
+        let picker = panel.clone();
+        let reply = block2::RcBlock::new(move |response: isize| {
+            let Some(sender) = sender.borrow_mut().take() else { return };
+            let result = match response {
+                1 => picker.URLs().firstObject().and_then(|url| url.path())
+                    .map(|path| path.to_string())
+                    .ok_or_else(|| "The selection has no local path".to_owned()),
+                0 => Ok(String::new()),
+                _ => Err("macOS could not present the extension picker".to_owned()),
+            };
+            let _ = sender.send(result);
+        });
+        panel.beginSheetModalForWindow_completionHandler(&window, &reply);
+        Ok::<_, String>(receiver)
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())??;
+    receiver.await.map_err(|_| "Extension picker closed unexpectedly".to_owned())?
 }
 
 /// The host part of an `https://host[:port][/path]` URL, lower-cased.
@@ -4324,6 +4381,14 @@ fn resolve_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_folder_requires_a_manifest_at_the_selected_level() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let error = check_extension_folder(&fixtures).unwrap_err();
+        assert!(error.contains("No manifest.json"));
+        assert!(check_extension_folder(&fixtures.join("test-ext")).is_ok());
+    }
 
     /// The embedded Dock icon is the product's PNG — the include path and
     /// the file's identity, so a moved or renamed icon fails here rather

@@ -891,6 +891,40 @@ test("extensions live in the toolbar and Settings, not the shelf", async () => {
   expect(app.shows("id:extension-update-status")).toBe(true);
 });
 
+test("unpacked extension picker reports cancellation, errors and successful retry", async () => {
+  let picks = 0;
+  const app = await open("./App.tsx", {
+    ...desktop,
+    modules: {
+      "surffish-nsh-native": {
+        "WebExtensions.pick": () =>
+          ++picks === 1 ? "" : "fixtures/webauthn-probe",
+        "WebExtensions.load": () => {
+          if (picks === 2) throw new Error("Missing manifest");
+          return JSON.stringify({
+            identifier: "webauthnprobe",
+            name: "WebAuthn probe",
+            version: "1.0",
+            has_options_page: true,
+          });
+        },
+      },
+    },
+  });
+  await app.keyboard.press("mod+,");
+  await app.type("id:settings-search", "extension");
+  for (const message of [
+    "Selection cancelled.",
+    "Missing manifest",
+    "WebAuthn probe loaded.",
+  ]) {
+    await app.press("id:load-extension");
+    await app.waitUntil(() =>
+      app.texts().some((text) => text.includes(message)),
+    );
+  }
+});
+
 test("the store install row rejects non-store input", async () => {
   const app = await open("./App.tsx", desktop);
 

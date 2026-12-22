@@ -428,19 +428,56 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   Settings → Extensions starts enrollment. The toolbar key unlocks after
   relocking. Headless and native unit tests cover the flow separately.
   Live biometric enrollment, relock and unlock still need verification.
-- ☐ **Bramble host bridge** — vault/PRF parity and `app.bramble.desktop`
-  native-messaging ports. The vault lives in the Bramble extension itself
-  and the host bridge talks to a separate Bramble desktop app that is not
-  in this repo; nothing honest to port or test against here.
-- ⊘ **Bramble Touch ID unlock keys** — creating (or using) a platform
-  unlock key from Bramble's popup/options pages calls
-  `navigator.credentials.create` with `rp.id = "bramble.sh"` from a
-  `webkit-extension://` origin. Extension WebAuthn with host-permission
-  RP IDs is a Chrome 122 / Firefox 150 feature; WebKit has no equivalent
-  and no API to relax the check. Live probe (2026-12-22, focused
-  `webkit-extension://` options tab): `SecurityError: The origin of the
-document is not authorized for the relying party` — the error Bramble
-  maps to "needs Chrome 122 or later". Website passkey provisioning via
+- ◐ **Bramble host bridge** — the [Electron implementation](../../src/main/bramble-biometrics.ts)
+  has a separate Touch ID adapter for local unlock keys alongside password
+  filling. It uses an app-managed secret and does not create an Apple
+  passkey. NSH has an [opt-in adapter](README.md#experimental-bramble-touch-id)
+  for local keys on a pinned build with OS-enforced biometric access.
+  Live enrollment, cancellation, relock, restart and recovery need testing.
+  A separate option is porting [native messaging](../../docs/bramble-desktop-link.md)
+  for desktop Quick Access fills. Bramble's [desktop design](https://github.com/bramble-sh/bramble/blob/main/docs/desktop-port.md#deferred-extension-unlock-delegation)
+  defers full extension unlock delegation.
+- ⊘ **Bramble Touch ID unlock keys** — Bramble 1.47 registers platform
+  keys with `navigator.credentials.create` and `rp.id = "bramble.sh"`.
+  The focused WebKit extension options tab returned `SecurityError: The
+origin of the document is not authorized for the relying party` on
+  2026-12-22. Bramble maps this to "needs Chrome 122 or later".
+  Assertions use `navigator.credentials.get` with `rpId`.
+- ⊘ **Extension-scoped PRF in the current build** — [WebKit defaults an omitted RP ID to the
+  caller's domain](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/webauthn/AuthenticatorCoordinator.cpp).
+  On 2026-12-22 the standalone Swift host and Surffish both reported a
+  secure, focused extension page with user activation and advertised PRF
+  support. Both reported the platform authenticator unavailable. Registration
+  without an RP ID returned `NotAllowedError` with and without PRF.
+  Explicit `bramble.sh` returned `SecurityError`. Neither host created a
+  credential, so PRF output remains untested. The results do not identify
+  why the platform authenticator was unavailable.
+  The Surffish host tested was ad hoc signed and had no
+  `com.apple.developer.web-browser.public-key-credential` entitlement.
+  [Bramble #196](https://github.com/bramble-sh/bramble/issues/196)
+  describes a similar platform failure in LibreWolf. The explicit RP ID
+  authorization failure is a separate check.
+- ✅ **Toolbar popup comparison** — [Bramble #364](https://github.com/bramble-sh/bramble/issues/364)
+  reports different popup and tab behavior in Search. Surffish reproduced
+  the same registration errors in both views. To retest, load or reload
+  `fixtures/webauthn-probe` v1.1 under Settings → Extensions → Load unpacked
+  extension. Select WebAuthn probe from the puzzle menu for the popup.
+  For the options tab, right-click the pinned probe and choose Open WebAuthn
+  probe options. Check the view reported by the probe. Compare the two
+  Bramble settings buttons under optional controls in both views.
+  Choose Register with PRF, then run both checks on the same page.
+  A matching 32-byte result tests repeatability within that session.
+  Verify origin stability across launches separately. Use the optional
+  controls to compare basic registration and the explicit Bramble domain.
+  Cancel system prompts for an origin-only check. Approving registration
+  saves a real passkey that may sync. Copy results before closing and
+  remove the surffish-test entry from the chosen passkey provider.
+- ☐ **Native or hosted PRF** — macOS 15+ AuthenticationServices exposes
+  registration and assertion PRF inputs. [Bramble's published domain
+  association](https://github.com/bramble-sh/bramble/blob/main/website/public/.well-known/apple-app-site-association)
+  lists its mobile app only. The ordinary native app route needs a
+  domain association for Surffish. No HTTPS vault-unlock handoff was
+  found in the staged extension. Website passkey provisioning via
   Bramble's offscreen WASM module is separate from vault unlock.
 - ⊘ **Google/WebKit sign-in fixes** — Electron imports cookies from a
   separate WebKit window into Chromium; NSH renders in WKWebView itself,

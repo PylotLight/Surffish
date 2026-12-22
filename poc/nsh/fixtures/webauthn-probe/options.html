@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>WebAuthn probe</title>
+  <link rel="stylesheet" href="probe.css" />
+  <main>
+    <header>Surffish / WebKit</header>
+    <h1>Can this extension use a passkey?</h1>
+    <p>
+      Use Apple Passwords and Touch ID if offered. Approving saves a real
+      <strong>surffish-test</strong> passkey that may sync. Cancel any prompt to
+      check only whether it appears. No Bramble vault or password is needed.
+    </p>
+    <section>
+      <h2>1. Register an extension passkey</h2>
+      <p>
+        The browser picks the relying party. Keep this window open for both
+        checks.
+      </p>
+      <button id="prf" class="primary">Register with PRF</button>
+      <h2>2. Check the same key twice</h2>
+      <p>Each check asks the passkey for a value using the same input.</p>
+      <button id="assert" disabled>Run first check</button>
+      <p id="status" role="status">Waiting for registration.</p>
+    </section>
+    <details>
+      <summary>Optional controls if registration fails</summary>
+      <p>
+        Try without PRF, then compare Bramble’s explicit domain. Cancel any
+        system prompt here to avoid saving another passkey.
+      </p>
+      <button id="implicit">Try without PRF</button>
+      <button id="explicit">Try bramble.sh with PRF</button>
+      <p>
+        Compare Bramble’s platform key settings, which require a discoverable
+        credential and user verification. Cancel any system sheet for an origin
+        check.
+      </p>
+      <button id="platform">Bramble settings, implicit RP</button>
+      <button id="bramble">Bramble settings, bramble.sh</button>
+    </details>
+    <div class="row">
+      <h2>Results</h2>
+      <button id="copy">Copy results</button>
+    </div>
+    <textarea
+      readonly
+      aria-label="Test results"
+      rows="8"
+      spellcheck="false"
+    ></textarea>
+    <p>
+      Only diagnostic text is copied. Include which buttons showed a system
+      prompt and whether you approved or cancelled. After testing, remove only
+      the <strong>surffish-test</strong> passkey in your password manager.
+    </p>
+  </main>
+  <script src="probe.js"></script>
+</html>
