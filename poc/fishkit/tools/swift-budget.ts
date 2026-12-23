@@ -34,6 +34,9 @@ const BACKLOG = new Set([
   // F16: key/secret storage and validation are pure logic; only the
   // injected authorizer and secret-store protocols touch Apple surfaces.
   "BrambleKeys.swift",
+  // F17: the settings store is pure defaults logic with an injected NSH
+  // reader — the strongest blood-backlog candidate so far.
+  "Settings.swift",
 ]);
 const BLOOD_BACKED = new Set(["Model.swift"]);
 

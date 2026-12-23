@@ -261,6 +261,11 @@ case "${1:-}" in
             tests/Bramble.swift -o out/check-bramble
         out/check-bramble "$project/fixtures"
         ;;
+    test-settings)
+        "${swift[@]}" -parse-as-library lab/Settings.swift tests/SettingsProbe.swift \
+            -o out/check-settings
+        out/check-settings
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -273,7 +278,7 @@ case "${1:-}" in
     cost) bun tools/cost.ts ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session test-downloads test-diagnostics test-bramble control build window status audit budget cost report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session test-downloads test-diagnostics test-bramble test-settings control build window status audit budget cost report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -293,6 +298,7 @@ case "${1:-}" in
         dir="$out/FishStatus.app/Contents"
         mkdir -p "$dir/MacOS"
         "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
+            lab/Settings.swift \
             -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
         finish_bundle FishStatus
         ;;
@@ -307,7 +313,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-bramble|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac

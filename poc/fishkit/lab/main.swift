@@ -107,6 +107,11 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // F17: the one-time NSH import runs before any settings read, so
+        // the first launch already honours NSH's rail and shield layout.
+        FishSettings.importNSH(into: .standard,
+                               read: FishNSHStore.read,
+                               hostID: FishHostID)
         window.title = "FishKit Lab"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -118,12 +123,14 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         window.delegate = self
         fill(backdrop, in: root)
         installMenu()
-        let storedWidth = UserDefaults.standard.double(forKey: "railWidth")
-        if (164...350).contains(storedWidth) { preferredRail = storedWidth }
+        if let storedWidth = FishSettings.railWidth(.standard) {
+            preferredRail = CGFloat(storedWidth)
+        }
         // F10: a saved session carries the rail-pinned flag. Without one, keep
         // the legacy railPinned key so today's launch behaviour survives.
         let savedSession = Session.load(profile)
-        if savedSession?.pinned ?? UserDefaults.standard.bool(forKey: "railPinned") { _ = model.send(.toggleRail) }
+        if savedSession?.pinned
+            ?? UserDefaults.standard.bool(forKey: FishSettings.railPinnedKey) { _ = model.send(.toggleRail) }
         leftTools.spacing = 7
         rightTools.spacing = 7
         leftTools.addArrangedSubview(button("sidebar.left", "Pin or unpin sidebar", #selector(toggle)))
@@ -223,7 +230,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         grip.resize = { [weak self] width in
             guard let self else { return }
             self.preferredRail = min(350, max(164, width))
-            UserDefaults.standard.set(Double(self.preferredRail), forKey: "railWidth")
+            UserDefaults.standard.set(Double(self.preferredRail), forKey: FishSettings.railWidthKey)
             self.layout()
         }
         container.wantsLayer = true
@@ -493,7 +500,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         let page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self
         page.uiDelegate = self
-        let storedZoom = UserDefaults.standard.double(forKey: "pageZoom.\(profile.rawValue)")
+        let storedZoom = FishSettings.zoom(profile.rawValue, defaults: .standard)
         if storedZoom > 0 { page.pageZoom = CGFloat(storedZoom) }
         pages[id] = page
         if extensions.isLoaded { extensions.attach(id: id, view: page) }
@@ -727,7 +734,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         guard let page = current else { return }
         let zoom = min(3, max(0.5, Double(page.pageZoom) * factor))
         page.pageZoom = CGFloat(zoom)
-        UserDefaults.standard.set(zoom, forKey: "pageZoom.\(profile.rawValue)")
+        UserDefaults.standard.set(zoom, forKey: FishSettings.zoomPrefix + profile.rawValue)
         refresh()
     }
 
@@ -879,7 +886,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
 
     @objc private func toggle() {
         _ = model.send(.toggleRail)
-        UserDefaults.standard.set(model.expanded, forKey: "railPinned")
+        UserDefaults.standard.set(model.expanded, forKey: FishSettings.railPinnedKey)
         persistSession()
         hovering = false
         render(animated: true)

@@ -155,6 +155,9 @@ still manual pending — none has been run in a real window yet.**
 
 - [ ] **S01** — Launch FishStatus, toggle the popover, dismiss it, relaunch
       and quit. Confirm no browser instance, JS engine or leaked status item.
+      The readout lists the shared settings through the versioned store —
+      including the `Settings schema` line the browser hosts stamp when the
+      NSH import runs (F17).
 
 ## F6 hardening and cost
 

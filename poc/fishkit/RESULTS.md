@@ -491,6 +491,54 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   the unlock body over a synthetic vault form (stored secret unlocks; a
   non-whitelisted submit label gates). Three consecutive runs passed.
 
+## F17 — Versioned settings store and the NSH import
+
+- **`lab/Settings.swift` is the versioned FishKit settings store**: one
+  owner for the defaults keys the browser hosts and FishStatus share
+  (shield bit and exception slots, rail pin/width, per-profile zoom, the
+  FishStatus launch counter), the schema-version key that gates the import,
+  typed accessors with the hosts' real validation windows (rail width only
+  inside the grip's 164–350 pt), and NSH's legacy-shape coercion
+  (`decodeFlag`/`decodeNumber` — `String("true")` flags and numeric strings
+  mean the same as their typed twins, per NSH's own decoders). It stays
+  pure logic — Foundation only, injected readers — and enters the
+  blood-backlog; the hosts pass `FishHostID` in so the file needs no
+  shield header and FishStatus keeps linking no shield object.
+- **The wire format is unchanged**: the import writes the legacy keys the
+  hosts already read, so FishKitLab/FishKitControl read the rail and zoom
+  through the store's typed accessors and FishStatus's readout now resolves
+  shield/rail through it too, plus a `Settings schema` line. Session and
+  history records keep their own versioned-blob accessors.
+- **`FishNSHStore` reads NSH's harness storage** — the survey found
+  `~/Library/Application Support/com.pylotlight.surffish-nsh-frame/storage.json`
+  (a flat map of JSON-encoded strings) plus the `storage.log` change
+  journal that must be replayed on top (`["set", key, value]`,
+  `["remove", key]`, `["clear"]`; compaction is deferred, so the snapshot
+  alone can miss recent settings). Values decode twice — the outer file
+  maps key to string, the inner string is the JSON value, and bare
+  fragments like `false` or `249.78` need `.allowFragments`. The directory
+  is NSH's app id, not FishKit's, and no native NSH call is involved: the
+  app crate exposes no Storage module.
+- **The one-time import maps the keys FishKit has consumers for**:
+  `surffish.rail` → the legacy `railPinned` key, `surffish.railwidth` →
+  `railWidth` (rejected outside the grip window), `surffish.blocking` →
+  the shield bit, and `surffish.adexceptions` — a Record of origin to
+  "blocking off" — → up to four host-ID exception slots, sorted origins,
+  padded to the wire format. FishKit's own values always win; the schema
+  stamps even when nothing was written, so the import never runs twice.
+  Keys without a FishKit consumer (per-origin zoom, toolbar layout,
+  quick-unlock flags, ad subscriptions, spaces/groups) stay on the
+  inventory for their consumer slices. FishWindow defers the import —
+  its binary carries no Swift — like F16's ceremony.
+- **Evidence**: `bash lab.sh test-settings` runs the whole store against
+  injected suites and a fixture `storage.json`/`storage.log`: coercion
+  shapes, once-only semantics, absent-key and out-of-range policies, the
+  journal replay rules, and the shield mapping through an injected host
+  hash. On this machine the real import then produced schema 1,
+  `railWidth` 249.78125, `railPinned` false and the duckduckgo.com FNV
+  hash in exception slot 0 — with the shield key correctly skipped because
+  NSH's current store has no `surffish.blocking`.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

@@ -56,18 +56,23 @@ final class StatusApp: NSObject, NSApplicationDelegate {
     }
 
     private func settingsText() -> String {
-        let shield = defaults.object(forKey: "FishKitShieldEnabled") == nil
-            ? true : defaults.bool(forKey: "FishKitShieldEnabled")
-        let saved = defaults.array(forKey: "FishKitShieldExceptions") as? [NSNumber] ?? []
+        // F17: the shared readouts resolve through the versioned store.
+        let shield = FishSettings.shieldEnabled(defaults)
+        let saved = defaults.array(forKey: FishSettings.shieldExceptionsKey) as? [NSNumber] ?? []
         let exceptions = saved.filter { $0.uint64Value != 0 }.count
-        let pinned = defaults.bool(forKey: "railPinned")
-        let width = defaults.double(forKey: "railWidth")
-        let rail = width > 0 ? String(format: "%.0f pt%@", width, pinned ? " · pinned" : "") : "default"
+        let pinned = defaults.bool(forKey: FishSettings.railPinnedKey)
+        let rail: String
+        if let width = FishSettings.railWidth(defaults) {
+            rail = String(format: "%.0f pt%@", width, pinned ? " · pinned" : "")
+        } else {
+            rail = "default"
+        }
         let persistent = Profile.persistent.identifier?.uuidString ?? "missing"
         return """
         Launches    \(launches)
         Browser     none · no WebKit page or JS
         Material    \(materialName()) (resolved from Auto)
+        Settings    schema \(FishSettings.schema(defaults))
         Shield      \(shield ? "on" : "off") · \(exceptions) exception(s)
         Rail        \(rail)
         Profiles    ephemeral · persistent \(persistent.prefix(8))…

@@ -165,6 +165,7 @@ const SWIFT_SOURCES = [
   "Downloads",
   "ExtensionHost",
   "BrambleKeys",
+  "Settings",
   "main",
 ];
 const NATIVE_MARKERS = [
@@ -185,7 +186,9 @@ function linkInputs(target: string): LinkInputs {
     `${target}: missing arm64 map`,
   );
   const swift = new Set(
-    target === "FishStatus" ? ["Model", "Policy", "main"] : SWIFT_SOURCES,
+    target === "FishStatus"
+      ? ["Model", "Policy", "Settings", "main"]
+      : SWIFT_SOURCES,
   );
   const found = new Set<string>();
   const blood: string[] = [];
