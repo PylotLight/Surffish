@@ -1,0 +1,147 @@
+namespace fishkit_core
+
+// Pure-Blood SSH/SOCKS5 proxy state machine, fail-closed kill-switch policy,
+// per-site direct exclusions, and ~/.ssh/config alias parser.
+
+@derive(Copy, Eq)
+pub enum ProxyPhase { Stopped, Connecting, Connected, Retrying, Stopping, Failed }
+
+@derive(std.Json)
+pub struct ProxyConfig {
+    pub target: str = ""
+    pub port: u32 = 1080u32
+    pub lan_direct: bool = true
+    pub kill_switch: bool = false
+    pub direct_hosts: Vec<str> = []
+}
+
+pub fn ProxyConfig.defaults() -> ProxyConfig {
+    ProxyConfig {}
+}
+
+pub fn valid_proxy_port(port: u32) -> bool {
+    port >= 1024u32 && port <= 65535u32
+}
+
+// Fail-closed kill switch contract:
+// - Connected always routes through the SOCKS5 endpoint.
+// - Connecting / Retrying / Failed hold the (dead) proxy active ONLY while
+//   kill_switch is true so requests fail closed instead of leaking direct.
+// - Stopping / Stopped never route.
+pub fn desired_proxy_config(phase: ProxyPhase, kill_switch: bool) -> bool {
+    match phase {
+        .Connected => true
+        .Connecting | .Retrying | .Failed => kill_switch
+        .Stopping | .Stopped => false
+    }
+}
+
+pub fn proxy_phase_label(phase: ProxyPhase) -> str {
+    match phase {
+        .Stopped => "Stopped"
+        .Connecting => "Connecting…"
+        .Connected => "Connected"
+        .Retrying => "Retrying…"
+        .Stopping => "Stopping…"
+        .Failed => "Failed"
+    }
+}
+
+pub fn proxy_phase_from_u32(code: u32) -> ProxyPhase {
+    match code {
+        1u32 => .Connecting
+        2u32 => .Connected
+        3u32 => .Retrying
+        4u32 => .Stopping
+        5u32 => .Failed
+        _ => .Stopped
+    }
+}
+
+// Computes the full domain exclusion list for WebKit's nw_proxy_config_t:
+// always exempts loopback, optionally exempts .local LAN hosts, plus user
+// per-site Direct rules (deduped, normalized lowercase).
+pub fn effective_proxy_exclusions(cfg: ProxyConfig) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("localhost")
+    out.push("127.0.0.1")
+    out.push("::1")
+    if cfg.lan_direct {
+        out.push("*.local")
+        out.push("192.168.*")
+        out.push("10.*")
+    }
+    for i in 0u64..cfg.direct_hosts.len() {
+        let h = strip_trailing_dots(ascii_lower(cfg.direct_hosts[i].trim()))
+        if !h.is_empty() && !out.contains(h) {
+            out.push(move h)
+        }
+    }
+    move out
+}
+
+pub fn ProxyConfig.toggle_direct_host(mut cfg: ProxyConfig, host: str) -> bool {
+    let norm = strip_trailing_dots(ascii_lower(host.trim()))
+    if norm.is_empty() { return false }
+    let next: Vec<str> = []
+    let removed = false
+    for i in 0u64..cfg.direct_hosts.len() {
+        let cur = strip_trailing_dots(ascii_lower(cfg.direct_hosts[i].trim()))
+        if cur == norm {
+            removed = true
+        } else if !cur.is_empty() {
+            next.push(move cur)
+        }
+    }
+    if !removed {
+        next.push(move norm)
+    }
+    cfg.direct_hosts = move next
+    !removed
+}
+
+pub fn ProxyConfig.is_direct_host(cfg: ProxyConfig, host: str) -> bool {
+    let norm = strip_trailing_dots(ascii_lower(host.trim()))
+    if norm.is_empty() { return false }
+    for i in 0u64..cfg.direct_hosts.len() {
+        if strip_trailing_dots(ascii_lower(cfg.direct_hosts[i].trim())) == norm {
+            return true
+        }
+    }
+    false
+}
+
+// Parses concrete `Host` aliases from OpenSSH ~/.ssh/config text, skipping
+// wildcards (`*`, `?`) and negated patterns (`!host`).
+pub fn parse_ssh_config_hosts(text: str) -> Vec<str> {
+    let hosts: Vec<str> = []
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let lower = ascii_lower(line)
+        if !(lower.starts_with("host ") || lower.starts_with("host\t")) { continue }
+        let rest = line[4u64..line.len()].trim()
+        let parts = rest.split(" ")
+        for j in 0u64..parts.len() {
+            let tok = parts[j].trim()
+            if tok.is_empty() || tok.starts_with("#") { break }
+            if tok.contains("*") || tok.contains("?") || tok.starts_with("!") { continue }
+            if !hosts.contains(tok) {
+                hosts.push(tok.clone())
+            }
+        }
+    }
+    move hosts
+}
+
+pub fn load_ssh_hosts_from_home() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return [] }
+    let cfg_path = std.path.join(home, ".ssh/config")
+    let raw = std.sys.Fs.read_text(cfg_path) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    parse_ssh_config_hosts(raw)
+}

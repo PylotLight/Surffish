@@ -2,8 +2,12 @@
 // A package update must revalidate this seam against the new header.
 #include "../.blood/pkgs/84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f/mac/ui_abi.h"
 #import <AppKit/AppKit.h>
+#import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #import "ShieldRules.h"
 #import "BrambleKeys.h"
 
@@ -126,6 +130,13 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
 @property(nonatomic, copy) NSString *pendingInput;
 @property(nonatomic) uint32_t contextTabID;
+// Stage 3: thin native SOCKS5 proxy + OpenSSH tunnel runner driven by Blood policy.
+@property(nonatomic, strong) NSTask *sshTask;
+@property(nonatomic, strong) NSTimer *sshProbeTimer;
+@property(nonatomic) uint32_t sshPhase;
+@property(nonatomic) uint32_t proxyPort;
+@property(nonatomic) BOOL proxyActive;
+@property(nonatomic, copy) NSString *proxyExclusions;
 @property(nonatomic) BOOL detached;
 @property(nonatomic, strong) FishRuleManager *rules;
 @property(nonatomic, strong) FishShieldSettings *settings;
@@ -825,6 +836,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (switching) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
         _store = persistent ? [WKWebsiteDataStore dataStoreForIdentifier:uuid] : WKWebsiteDataStore.nonPersistentDataStore;
+        [self applyProxyToStore:_store];
         // F12: a real profile switch (a store already existed) reloads the
         // fixture with a fresh identifier; the first store creation keeps
         // whatever load is already in flight.
@@ -1464,8 +1476,111 @@ static NSString *fishSessionKey(BOOL persistent) {
     return 0;
 }
 
+- (void)applyProxyToStore:(WKWebsiteDataStore *)store {
+    if (!store || ![store respondsToSelector:@selector(setProxyConfigurations:)]) return;
+    if (!_proxyActive || _proxyPort < 1024 || _proxyPort > 65535) {
+        store.proxyConfigurations = @[];
+        return;
+    }
+    char portBuf[16];
+    snprintf(portBuf, sizeof(portBuf), "%u", _proxyPort);
+    nw_endpoint_t ep = nw_endpoint_create_host("127.0.0.1", portBuf);
+    if (!ep) return;
+    nw_proxy_config_t cfg = nw_proxy_config_create_socksv5(ep);
+    if (!cfg) return;
+    nw_proxy_config_set_failover_allowed(cfg, false);
+    if (_proxyExclusions.length) {
+        for (NSString *part in [_proxyExclusions componentsSeparatedByString:@","]) {
+            NSString *host = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (host.length) nw_proxy_config_add_excluded_domain(cfg, host.UTF8String);
+        }
+    }
+    store.proxyConfigurations = @[cfg];
+}
+
+static BOOL fishPortListening(uint32_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    BOOL ok = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0;
+    close(fd);
+    return ok;
+}
+
+- (void)stopSSH {
+    [_sshProbeTimer invalidate];
+    _sshProbeTimer = nil;
+    if (_sshTask) {
+        if (_sshTask.isRunning) [_sshTask terminate];
+        _sshTask = nil;
+    }
+    _sshPhase = 0;
+    [self wakeBlood];
+}
+
+- (uint32_t)startSSH:(NSString *)target port:(uint32_t)port {
+    [self stopSSH];
+    if (!target.length || port < 1024 || port > 65535) {
+        _sshPhase = 5;
+        [self wakeBlood];
+        return 0;
+    }
+    _proxyPort = port;
+    _sshPhase = 1; // Connecting
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ssh"];
+    task.arguments = @[
+        @"-N",
+        @"-o", @"ExitOnForwardFailure=yes",
+        @"-o", @"BatchMode=yes",
+        @"-o", @"ConnectTimeout=8",
+        @"-D", [NSString stringWithFormat:@"127.0.0.1:%u", port],
+        target,
+    ];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    __weak FishPages *weakSelf = self;
+    task.terminationHandler = ^(NSTask *ended) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached || owner.sshTask != ended) return;
+            [owner.sshProbeTimer invalidate];
+            owner.sshProbeTimer = nil;
+            owner.sshTask = nil;
+            owner.sshPhase = ended.terminationStatus == 0 ? 0 : 5;
+            [owner wakeBlood];
+        });
+    };
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        _sshPhase = 5;
+        [self wakeBlood];
+        return 0;
+    }
+    _sshTask = task;
+    _sshProbeTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached || !owner.sshTask.isRunning) {
+            [timer invalidate];
+            return;
+        }
+        if (fishPortListening(owner.proxyPort)) {
+            [timer invalidate];
+            owner.sshProbeTimer = nil;
+            owner.sshPhase = 2; // Connected
+            [owner wakeBlood];
+        }
+    }];
+    [self wakeBlood];
+    return 1;
+}
+
 - (void)detach {
     _detached = YES;
+    [self stopSSH];
     [_playbackTimer invalidate];
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
@@ -1926,6 +2041,54 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Close Tab" action:@selector(contextMenuClose:) keyEquivalent:@""].target = active;
         [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+    }
+}
+
+void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        active.proxyActive = enabled != 0;
+        active.proxyPort = port;
+        active.proxyExclusions = (exclusions && len)
+            ? [[NSString alloc] initWithBytes:exclusions length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : @"";
+        [active applyProxyToStore:active.store];
+    }
+}
+
+uint32_t fish_ssh_start(uint64_t host, const uint8_t *target, uint64_t tlen, uint32_t port) {
+    if (![NSThread isMainThread] || !active || active.host != host || !target || !tlen) return 0;
+    @autoreleasepool {
+        NSString *t = [[NSString alloc] initWithBytes:target length:(NSUInteger)tlen encoding:NSUTF8StringEncoding];
+        return [active startSSH:t port:port];
+    }
+}
+
+void fish_ssh_stop(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active stopSSH];
+}
+
+uint32_t fish_ssh_phase(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.sshPhase;
+}
+
+uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !json || !len) return 0;
+    @autoreleasepool {
+        NSString *custom = [[NSString alloc] initWithBytes:json length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!custom.length) return 0;
+        NSString *combined = FishCombinedShieldJSON(custom);
+        __weak FishPages *weakSelf = active;
+        [active.rules compileRulesJSON:combined completion:^(BOOL installed) {
+            (void)installed;
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            [owner applyShield];
+            [owner wakeBlood];
+        }];
+        return 1;
     }
 }
 

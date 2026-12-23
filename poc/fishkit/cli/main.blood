@@ -1,0 +1,85 @@
+namespace fishkit_cli
+
+// Pure-Blood FishKit CLI tool — replaces bash/TS scripting for FishKit
+// settings inspection, NSH import, omnibox resolution, and EasyList->WebKit
+// adblock compilation. Zero Bun/Python/Rust/Swift required at runtime.
+
+fn println_out(s: str) needs { std.sys.Stdio } {
+    let line = "$s\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            println_out("fishkit CLI (pure Blood)")
+            println_out("Usage:")
+            println_out("  fishkit status              Inspect FishKit settings, SSH hosts, library, and extensions")
+            println_out("  fishkit omnibox <input>     Resolve URL/bang/HTTPS-only and clean tracking params")
+            println_out("  fishkit adblock <file>      Compile EasyList/uBlock filter file to WebKit JSON")
+            println_out("  fishkit nsh-import          Run/verify one-time NSH settings import")
+            return 0u8
+        }
+        let cmd = args[0u64]
+        if cmd == "status" {
+            let dir = fishkit_core.default_support_dir()
+            let nsh = fishkit_core.default_nsh_dir()
+            let s = fishkit_core.load_or_import_settings(dir, nsh)
+            let lib = fishkit_core.load_library(dir)
+            let hosts = fishkit_core.load_ssh_hosts_from_home()
+            let inv = fishkit_core.pinned_default_extensions()
+            println_out("FishKit Support : $dir")
+            println_out("Settings Schema : v${s.schema}")
+            println_out("Rail            : pinned=${s.rail_pinned} width=${s.rail_width.to_u32()}pt")
+            println_out("Shield          : enabled=${s.shield_enabled} https_only=${s.https_only} engine=${s.search_engine}")
+            println_out("Library         : ${lib.bookmarks.len()} bookmarks, ${lib.unread_count()} unread reading items")
+            println_out("SSH Aliases     : ${hosts.len()} (${std.text.join(hosts, ", ")})")
+            println_out("Pinned Add-ons  : ${inv.items.len()} (Bramble + uBlock Origin Lite)")
+            return 0u8
+        }
+        if cmd == "omnibox" {
+            if args.len() < 2u64 {
+                println_out("Usage: fishkit omnibox <query>")
+                return 2u8
+            }
+            let parts: Vec<str> = []
+            for i in 1u64..args.len() { parts.push(args[i].clone()) }
+            let raw = std.text.join(parts, " ")
+            let resolved = fishkit_core.resolve_omnibox(raw, "ddg", true)
+            let cleaned = fishkit_core.clean_link(resolved)
+            println_out("resolved: $resolved")
+            println_out("cleaned : $cleaned")
+            return 0u8
+        }
+        if cmd == "adblock" {
+            if args.len() < 2u64 {
+                println_out("Usage: fishkit adblock <filter-list.txt>")
+                return 2u8
+            }
+            let raw = std.sys.Fs.read_text(args[1u64]) catch {
+                std.sys.IoError { .. } => {
+                    println_out("error: could not read ${args[1u64]}")
+                    return 1u8
+                }
+                std.Malformed { .. } => {
+                    println_out("error: invalid utf-8 in ${args[1u64]}")
+                    return 1u8
+                }
+            }
+            let out = fishkit_core.compile_filter_list(raw, 50000u32)
+            println_out("compiled: ${out.stats.compiled_rules} rules (network=${out.stats.network_rules}, cosmetic=${out.stats.cosmetic_rules}, allow=${out.stats.allow_rules}, skipped=${out.stats.skipped_lines})")
+            println_out(out.json)
+            return 0u8
+        }
+        if cmd == "nsh-import" {
+            let dir = fishkit_core.default_support_dir()
+            let nsh = fishkit_core.default_nsh_dir()
+            let s = fishkit_core.load_or_import_settings(dir, nsh)
+            println_out(s.encode())
+            return 0u8
+        }
+        println_out("Unknown command: $cmd")
+        2u8
+    }
+}

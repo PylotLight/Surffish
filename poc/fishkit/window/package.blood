@@ -17,14 +17,16 @@ Package {
             "fish_challenge_count", "fish_permission_count", "fish_geolocation_count",
             "fish_audio_count", "fish_fullscreen_count",
             "fish_open_url", "fish_tab_title", "fish_tab_url", "fish_tab_flags",
-            "fish_pending_input", "fish_copy_text", "fish_bramble_status", "fish_tab_menu"
+            "fish_pending_input", "fish_copy_text", "fish_bramble_status", "fish_tab_menu",
+            "fish_proxy_apply", "fish_ssh_start", "fish_ssh_stop", "fish_ssh_phase",
+            "fish_compile_custom_rules"
         ]
         macos: Link {
             c_sources: ["PageHost.m", "ShieldRules.m", "BrambleKeys.m"]
             // The extension APIs need 15.4; the app minimum is 15.4 but the
             // workspace target triple says 15.0, so silence the false alarm.
             c_flags: ["-std=c23", "-fobjc-arc", "-Wno-unguarded-availability-new"]
-            frameworks: ["AppKit", "QuartzCore", "WebKit", "LocalAuthentication", "Security"]
+            frameworks: ["AppKit", "Network", "QuartzCore", "WebKit", "LocalAuthentication", "Security"]
         }
     }
 }

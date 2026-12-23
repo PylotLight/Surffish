@@ -1,0 +1,80 @@
+namespace fishkit_core
+
+test "proxy kill switch fails closed only when armed and never when stopped" {
+    assert desired_proxy_config(.Connected, false)
+    assert desired_proxy_config(.Connected, true)
+    for phase in [ProxyPhase.Connecting, ProxyPhase.Retrying, ProxyPhase.Failed] {
+        assert !desired_proxy_config(phase, false)
+        assert desired_proxy_config(phase, true)
+    }
+    assert !desired_proxy_config(.Stopping, true)
+    assert !desired_proxy_config(.Stopped, true)
+}
+
+test "proxy exclusions include loopback, LAN, and per-site direct hosts" {
+    let cfg = ProxyConfig.defaults()
+    assert cfg.toggle_direct_host("Internal.Corp.COM.")
+    assert cfg.is_direct_host("internal.corp.com")
+    let ex = effective_proxy_exclusions(cfg)
+    assert ex.contains("localhost") && ex.contains("127.0.0.1") && ex.contains("*.local")
+    assert ex.contains("internal.corp.com")
+    assert !cfg.toggle_direct_host("internal.corp.com")
+    assert !cfg.is_direct_host("internal.corp.com")
+}
+
+test "ssh config parser extracts concrete host aliases and skips wildcards" {
+    let cfg = "# comment\nHost nas home-box\n  User lochy\nHost *.internal *\n  Port 22\nHost !bad prod-edge\n"
+    let hosts = parse_ssh_config_hosts(cfg)
+    assert hosts.len() == 3u64
+    assert hosts[0u64] == "nas" && hosts[1u64] == "home-box" && hosts[2u64] == "prod-edge"
+}
+
+test "adblock filter compiler emits WebKit content rules for network, cosmetic, and allow rules" {
+    let list = "! EasyList sample\n[Adblock Plus 2.0]\n||ads.example.com^$$third-party,script\n@@||safe.example.com^\nexample.com##.ad-banner\n##.global-promo\n||skip.me^$$redirect=noopjs\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.stats.network_rules == 1u32
+    assert out.stats.allow_rules == 1u32
+    assert out.stats.cosmetic_rules == 2u32
+    assert out.stats.compiled_rules == 4u32
+    assert out.json.contains("ads\\\\.example\\\\.com")
+    assert out.json.contains("third-party")
+    assert out.json.contains("ignore-previous-rules")
+    assert out.json.contains("css-display-none")
+    assert out.json.contains(".ad-banner")
+    assert !out.json.contains("skip\\\\.me")
+}
+
+test "extension store feed parses AMO GUIDs, compares versions, and verifies SHA-256" {
+    assert parse_amo_guid("amo:firefox@bramble.app") is .Some(g) && g == "firefox@bramble.app"
+    assert parse_amo_guid("https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/") is .Some(s) && s == "ublock-origin"
+    assert needs_extension_update("1.47.0", "1.48.1")
+    assert needs_extension_update("2026.1223.9", "2026.1223.54")
+    assert !needs_extension_update("1.48.1", "1.48.1")
+
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert verify_sha256_hex(hash, "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")
+    assert !verify_sha256_hex(hash, "short")
+
+    let inv = pinned_default_extensions()
+    assert inv.items.len() == 2u64
+    let round = ExtensionInventory.decode(inv.encode())
+    assert round.items.len() == 2u64
+}
+
+test "library store manages bookmarks, reading list, and Netscape HTML round-trip" {
+    let lib = LibraryStore.new()
+    assert lib.toggle_bookmark("Blood Lang", "https://github.com/anomalyco/blood")
+    assert lib.is_bookmarked("https://github.com/anomalyco/blood")
+    let r1 = lib.add_reading("Surffish", "https://github.com/PylotLight/Surffish")
+    assert lib.unread_count() == 1u32
+    assert lib.toggle_reading_done(r1)
+    assert lib.unread_count() == 0u32
+
+    let html = lib.export_netscape_html()
+    let lib2 = LibraryStore.new()
+    let imported = lib2.import_netscape_html(html)
+    assert imported == 1u32
+    assert lib2.is_bookmarked("https://github.com/anomalyco/blood")
+    // Re-importing skips duplicates
+    assert lib2.import_netscape_html(html) == 0u32
+}

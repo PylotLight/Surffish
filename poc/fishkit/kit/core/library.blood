@@ -1,0 +1,207 @@
+namespace fishkit_core
+
+// Pure-Blood Library store: foldered bookmarks, reading list, Netscape HTML
+// bookmark import/export, and JSON persistence. Zero UI or OS deps.
+
+@derive(std.Json)
+pub struct Bookmark {
+    pub id: u32
+    pub title: str
+    pub url: str
+    pub folder: str = "Bookmarks Bar"
+    pub pinned: bool = false
+}
+
+@derive(std.Json)
+pub struct ReadingItem {
+    pub id: u32
+    pub title: str
+    pub url: str
+    pub read: bool = false
+}
+
+@derive(std.Json)
+pub struct LibraryStore {
+    pub schema: u32 = 1u32
+    pub next_id: u32 = 0u32
+    pub bookmarks: Vec<Bookmark> = []
+    pub reading_list: Vec<ReadingItem> = []
+}
+
+pub fn LibraryStore.new() -> LibraryStore {
+    LibraryStore {}
+}
+
+pub fn LibraryStore.is_bookmarked(lib: LibraryStore, url: str) -> bool {
+    if url.is_empty() { return false }
+    for i in 0u64..lib.bookmarks.len() {
+        if lib.bookmarks[i].url == url { return true }
+    }
+    false
+}
+
+pub fn LibraryStore.add_bookmark(mut lib: LibraryStore, title: str, url: str, folder: str, pinned: bool) -> u32 {
+    if url.is_empty() { return 0u32 }
+    for i in 0u64..lib.bookmarks.len() {
+        if lib.bookmarks[i].url == url { return lib.bookmarks[i].id }
+    }
+    lib.next_id += 1u32
+    let id = lib.next_id
+    let label = if title.is_empty() { url_host(url) } else { title.clone() }
+    let fld = if folder.is_empty() { "Bookmarks Bar" } else { folder.clone() }
+    lib.bookmarks.push(Bookmark { id, title: move label, url: url.clone(), folder: move fld, pinned })
+    id
+}
+
+pub fn LibraryStore.remove_bookmark_url(mut lib: LibraryStore, url: str) -> bool {
+    let next: Vec<Bookmark> = []
+    let removed = false
+    for i in 0u64..lib.bookmarks.len() {
+        if lib.bookmarks[i].url == url {
+            removed = true
+        } else {
+            next.push(Bookmark {
+                id: lib.bookmarks[i].id,
+                title: lib.bookmarks[i].title.clone(),
+                url: lib.bookmarks[i].url.clone(),
+                folder: lib.bookmarks[i].folder.clone(),
+                pinned: lib.bookmarks[i].pinned,
+            })
+        }
+    }
+    lib.bookmarks = move next
+    removed
+}
+
+pub fn LibraryStore.toggle_bookmark(mut lib: LibraryStore, title: str, url: str) -> bool {
+    if lib.is_bookmarked(url) {
+        let _ = lib.remove_bookmark_url(url)
+        false
+    } else {
+        lib.add_bookmark(title, url, "Bookmarks Bar", false) != 0u32
+    }
+}
+
+pub fn LibraryStore.search_bookmarks(lib: LibraryStore, query: str, limit: u64) -> Vec<Bookmark> {
+    let out: Vec<Bookmark> = []
+    let q = ascii_lower(query.trim())
+    for i in 0u64..lib.bookmarks.len() {
+        if out.len() >= limit { break }
+        let hit = q.is_empty()
+            || ascii_lower(lib.bookmarks[i].title).contains(q)
+            || ascii_lower(lib.bookmarks[i].url).contains(q)
+        if hit {
+            out.push(Bookmark {
+                id: lib.bookmarks[i].id,
+                title: lib.bookmarks[i].title.clone(),
+                url: lib.bookmarks[i].url.clone(),
+                folder: lib.bookmarks[i].folder.clone(),
+                pinned: lib.bookmarks[i].pinned,
+            })
+        }
+    }
+    move out
+}
+
+pub fn LibraryStore.add_reading(mut lib: LibraryStore, title: str, url: str) -> u32 {
+    if url.is_empty() { return 0u32 }
+    for i in 0u64..lib.reading_list.len() {
+        if lib.reading_list[i].url == url { return lib.reading_list[i].id }
+    }
+    lib.next_id += 1u32
+    let id = lib.next_id
+    let label = if title.is_empty() { url_host(url) } else { title.clone() }
+    lib.reading_list.push(ReadingItem { id, title: move label, url: url.clone(), read: false })
+    id
+}
+
+pub fn LibraryStore.toggle_reading_done(mut lib: LibraryStore, id: u32) -> bool {
+    for i in 0u64..lib.reading_list.len() {
+        if lib.reading_list[i].id == id {
+            lib.reading_list[i].read = !lib.reading_list[i].read
+            return true
+        }
+    }
+    false
+}
+
+pub fn LibraryStore.unread_count(lib: LibraryStore) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..lib.reading_list.len() {
+        if !lib.reading_list[i].read { n += 1u32 }
+    }
+    n
+}
+
+priv fn escape_html_attr(s: str) -> str {
+    s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+pub fn LibraryStore.export_netscape_html(lib: LibraryStore) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<TITLE>Surffish Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n")
+    for i in 0u64..lib.bookmarks.len() {
+        let u = escape_html_attr(lib.bookmarks[i].url)
+        let t = escape_html_attr(lib.bookmarks[i].title)
+        out.push_str("    <DT><A HREF=\"$u\">$t</A>\n")
+    }
+    out.push_str("</DL><p>\n")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+// Imports bookmarks from a Netscape HTML export, skipping duplicate URLs.
+pub fn LibraryStore.import_netscape_html(mut lib: LibraryStore, html: str) -> u32 {
+    let added: u32 = 0u32
+    let lines = html.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        let lower = ascii_lower(line)
+        let href_ix = lower.find("href=\"") catch { std.NotFound {} => continue }
+        let u_start = href_ix + 6u64
+        if u_start >= line.len() { continue }
+        let after_u = line[u_start..line.len()].clone()
+        let u_end = after_u.find("\"") catch { std.NotFound {} => continue }
+        let url = after_u[0u64..u_end].clone()
+        if !(ascii_lower(url).starts_with("http://") || ascii_lower(url).starts_with("https://")) {
+            continue
+        }
+        let gt = after_u.find(">") catch { std.NotFound {} => continue }
+        let after_gt = after_u[(gt + 1u64)..after_u.len()].clone()
+        let lt = after_gt.find("<") catch { std.NotFound {} => after_gt.len() }
+        let title = after_gt[0u64..lt].trim().clone()
+        if !lib.is_bookmarked(url) {
+            if lib.add_bookmark(title, url, "Imported", false) != 0u32 {
+                added += 1u32
+            }
+        }
+    }
+    added
+}
+
+pub fn LibraryStore.encode(lib: LibraryStore) -> str {
+    std.json.encode(lib)
+}
+
+pub fn LibraryStore.decode(raw: str) -> LibraryStore {
+    std.json.decode<LibraryStore>(raw) catch { std.json.Bad { .. } => LibraryStore.new() }
+}
+
+pub fn load_library(dir: str) -> LibraryStore needs { std.sys.Fs } {
+    if dir.is_empty() { return LibraryStore.new() }
+    let raw = std.sys.Fs.read_text(std.path.join(dir, "library.json")) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if raw.is_empty() { LibraryStore.new() } else { LibraryStore.decode(raw) }
+}
+
+pub fn save_library(dir: str, lib: LibraryStore) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    try {
+        std.sys.write_text(std.path.join(dir, "library.json"), lib.encode())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

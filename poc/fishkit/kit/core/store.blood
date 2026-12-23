@@ -1,0 +1,121 @@
+namespace fishkit_core
+
+// Pure-Blood extension store feed & update policy over pinned `amo:{guid}` IDs.
+// Handles GUID normalization, dotted numeric version comparison, SHA-256 hex
+// verification, and manifest persistence.
+
+@derive(std.Json)
+pub struct StoreExtension {
+    pub store_key: str
+    pub guid: str
+    pub name: str
+    pub version: str
+    pub sha256: str = ""
+    pub download_url: str = ""
+    pub enabled: bool = true
+}
+
+@derive(std.Json)
+pub struct ExtensionInventory {
+    pub schema: u32 = 1u32
+    pub items: Vec<StoreExtension> = []
+}
+
+pub fn amo_store_key(guid: str) -> str {
+    let trimmed = guid.trim()
+    if trimmed.starts_with("amo:") { trimmed.clone() } else { "amo:$trimmed" }
+}
+
+pub fn parse_amo_guid(input: str) -> Option<str> {
+    let s = input.trim()
+    if s.is_empty() { return .None }
+    if s.starts_with("amo:") && s.len() > 4u64 {
+        return .Some(s[4u64..s.len()].trim().clone())
+    }
+    // Accept AMO listing URLs: https://addons.mozilla.org/.../addon/<slug>/
+    let lower = ascii_lower(s)
+    if lower.contains("addons.mozilla.org/") {
+        let marker = lower.find("/addon/") catch { std.NotFound {} => return .None }
+        let rest = s[(marker + 7u64)..s.len()]
+        let slash = rest.find("/") catch { std.NotFound {} => rest.len() }
+        let slug = rest[0u64..slash].trim()
+        if !slug.is_empty() { return .Some(slug.clone()) }
+        return .None
+    }
+    // Raw gecko GUID (`firefox@bramble.app`, `uBOLiteRedux@raymondhill.net`, `{uuid}`)
+    if s.contains("@") || (s.starts_with("{") && s.ends_with("}")) {
+        return .Some(s.clone())
+    }
+    .None
+}
+
+// Compares dotted version strings numerically segment-by-segment (e.g.
+// 1.48.1 > 1.47.0, 2026.1223.54 > 2026.1223.9).
+pub fn compare_versions(a: str, b: str) -> Ordering {
+    let pa = a.trim().split(".")
+    let pb = b.trim().split(".")
+    let n = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    for i in 0u64..n {
+        let sa = if i < pa.len() { pa[i] } else { "0" }
+        let sb = if i < pb.len() { pb[i] } else { "0" }
+        let na = std.num.parse_u64(sa) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+        let nb = std.num.parse_u64(sb) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+        if na < nb { return .Less }
+        if na > nb { return .Greater }
+    }
+    .Equal
+}
+
+pub fn needs_extension_update(installed: str, available: str) -> bool {
+    compare_versions(installed, available) == .Less
+}
+
+pub fn verify_sha256_hex(expected: str, actual: str) -> bool {
+    let e = ascii_lower(expected.trim())
+    let a = ascii_lower(actual.trim())
+    if e.len() != 64u64 || a.len() != 64u64 { return false }
+    for i in 0u64..64u64 {
+        let be = e.byte(i)
+        let ba = a.byte(i)
+        let hex_ok = (be >= 48u8 && be <= 57u8) || (be >= 97u8 && be <= 102u8)
+        if !hex_ok || be != ba { return false }
+    }
+    true
+}
+
+pub fn pinned_default_extensions() -> ExtensionInventory {
+    let items: Vec<StoreExtension> = []
+    items.push(StoreExtension {
+        store_key: amo_store_key("firefox@bramble.app")
+        guid: "firefox@bramble.app"
+        name: "Bramble Password Manager"
+        version: "1.48.1"
+        enabled: true
+    })
+    items.push(StoreExtension {
+        store_key: amo_store_key("uBOLiteRedux@raymondhill.net")
+        guid: "uBOLiteRedux@raymondhill.net"
+        name: "uBlock Origin Lite"
+        version: "2026.1223.54"
+        enabled: false
+    })
+    ExtensionInventory { schema: 1u32, items: move items }
+}
+
+pub fn ExtensionInventory.upsert(mut inv: ExtensionInventory, move ext: StoreExtension) {
+    for i in 0u64..inv.items.len() {
+        if inv.items[i].store_key == ext.store_key {
+            inv.items[i] = move ext
+            return
+        }
+    }
+    inv.items.push(move ext)
+}
+
+pub fn ExtensionInventory.encode(inv: ExtensionInventory) -> str {
+    std.json.encode(inv)
+}
+
+pub fn ExtensionInventory.decode(raw: str) -> ExtensionInventory {
+    std.json.decode<ExtensionInventory>(raw) catch { std.json.Bad { .. } => pinned_default_extensions() }
+}

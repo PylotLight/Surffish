@@ -1,0 +1,7 @@
+Package {
+    name: "fishkit_cli"
+    entry: "fishkit_cli.main"
+    deps: [
+        Dep { name: "fishkit_core", source: .Path { path: "../kit/core" } }
+    ]
+}

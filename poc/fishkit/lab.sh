@@ -132,7 +132,7 @@ finish_bundle() {
     local target="$1"
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/Resources"
-    if [[ "$target" != FishStatus ]]; then
+    if [[ "$target" != FishStatus && "$target" != FishNotes ]]; then
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
         rm -rf "$dir/Resources/test-ext"
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
@@ -241,7 +241,7 @@ case "${1:-}" in
         pagehost_obj
         if needs_build out/check-window-extensions tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
                 -o out/check-window-extensions
@@ -291,7 +291,7 @@ case "${1:-}" in
         pagehost_obj
         if needs_build out/check-session tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
             xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
-                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
                 -o out/check-session
@@ -307,7 +307,7 @@ case "${1:-}" in
         out/check-downloads
         if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
                 -o out/check-page-downloads
@@ -338,7 +338,7 @@ case "${1:-}" in
         pagehost_obj
         if needs_build out/check-page-diagnostics tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
                 -o out/check-page-diagnostics
@@ -440,6 +440,21 @@ case "${1:-}" in
         : > "$FISHKIT_CC_LOG"
         "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
         finish_bundle FishWindow
+        ;;
+    notes)
+        need_blood
+        cd examples/fish-notes
+        "$blood" check
+        mkdir -p "$out/FishNotes.app/Contents/MacOS"
+        "$blood" build --release -o "$out/FishNotes.app/Contents/MacOS/FishNotes"
+        finish_bundle FishNotes
+        ;;
+    cli)
+        need_blood
+        cd cli
+        "$blood" check
+        "$blood" build --release -o "$out/fishkit"
+        echo "$out/fishkit"
         ;;
     status)
         dir="$out/FishStatus.app/Contents"

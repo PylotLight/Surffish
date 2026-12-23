@@ -1,0 +1,249 @@
+namespace fishkit_core
+
+// Pure-Blood EasyList / uBlock Origin filter-list parser & WebKit
+// WKContentRuleList JSON compiler. Zero alternation regexes so WebKit's
+// content-rule engine compiles every emitted rule cleanly.
+
+@derive(Copy, Eq)
+pub struct AdblockCompileStats {
+    pub total_lines: u32 = 0u32
+    pub compiled_rules: u32 = 0u32
+    pub network_rules: u32 = 0u32
+    pub cosmetic_rules: u32 = 0u32
+    pub allow_rules: u32 = 0u32
+    pub skipped_lines: u32 = 0u32
+}
+
+pub struct AdblockCompileOutput {
+    pub json: str
+    pub stats: AdblockCompileStats
+}
+
+priv fn escape_regex_literal(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 46u8 || b == 43u8 || b == 63u8 || b == 94u8 || b == 36u8
+            || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 || b == 123u8
+            || b == 125u8 || b == 124u8 || b == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(b)
+        } else if b == 42u8 {
+            out.push_str(".*")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn escape_json_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b >= 32u8 {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn build_json_string_array(items: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91u8)
+    for i in 0u64..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(escape_json_str(items[i]))
+        out.push_byte(34u8)
+    }
+    out.push_byte(93u8)
+    out.to_str() catch { std.Malformed { .. } => "[]" }
+}
+
+priv fn map_resource_type(opt: str) -> str {
+    if opt == "script" { "script" }
+    else if opt == "image" { "image" }
+    else if opt == "stylesheet" { "style-sheet" }
+    else if opt == "xmlhttprequest" || opt == "xhr" { "raw" }
+    else if opt == "font" { "font" }
+    else if opt == "media" { "media" }
+    else if opt == "subdocument" { "document" }
+    else if opt == "popup" { "popup" }
+    else { "" }
+}
+
+// Compiles a filter-list text (EasyList / uBlock syntax subset) into a valid
+// WebKit WKContentRuleList JSON array.
+pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
+    let stats = AdblockCompileStats {}
+    let rules: Vec<str> = []
+    let lines = text.lines()
+
+    for i in 0u64..lines.len() {
+        let raw = lines[i].trim()
+        stats.total_lines += 1u32
+        if raw.is_empty() || raw.starts_with("!") || raw.starts_with("[") {
+            stats.skipped_lines += 1u32
+            continue
+        }
+        if rules.len().to_u32() >= max_rules {
+            stats.skipped_lines += 1u32
+            continue
+        }
+
+        // Skip scriptlets (#+#) and procedural cosmetic rules (:has, :style)
+        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") {
+            stats.skipped_lines += 1u32
+            continue
+        }
+
+        // Cosmetic hiding rule: [domains]##selector
+        let cos_ix = raw.find("##") catch { std.NotFound {} => std.u64.MAX }
+        if cos_ix != std.u64.MAX {
+            let domain_part = raw[0u64..cos_ix].trim().clone()
+            let selector = raw[(cos_ix + 2u64)..raw.len()].trim().clone()
+            if selector.is_empty() || selector.contains(":has(") || selector.contains(":style(") {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let esc_sel = escape_json_str(selector)
+            if domain_part.is_empty() {
+                rules.push("{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}")
+            } else {
+                let inc: Vec<str> = []
+                let exc: Vec<str> = []
+                let dparts = domain_part.split(",")
+                for j in 0u64..dparts.len() {
+                    let d = ascii_lower(dparts[j].trim())
+                    if d.is_empty() { continue }
+                    if d.starts_with("~") && d.len() > 1u64 {
+                        exc.push(d[1u64..d.len()].clone())
+                    } else {
+                        inc.push(move d)
+                    }
+                }
+                let trig = if !inc.is_empty() {
+                    let arr = build_json_string_array(inc)
+                    "\"url-filter\":\"^https?://\",\"if-domain\":$arr"
+                } else if !exc.is_empty() {
+                    let arr = build_json_string_array(exc)
+                    "\"url-filter\":\"^https?://\",\"unless-domain\":$arr"
+                } else {
+                    "\"url-filter\":\"^https?://\""
+                }
+                rules.push("{\"trigger\":{$trig},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}")
+            }
+            stats.cosmetic_rules += 1u32
+            stats.compiled_rules += 1u32
+            continue
+        }
+
+        // Network block or @@ allow rule
+        let is_allow = raw.starts_with("@@")
+        let body = if is_allow { raw[2u64..raw.len()].clone() } else { raw.clone() }
+        let opt_ix = body.find("$") catch { std.NotFound {} => body.len() }
+        let pat_raw = body[0u64..opt_ix].trim().clone()
+        let opts_raw = if opt_ix < body.len() { body[(opt_ix + 1u64)..body.len()].trim().clone() } else { "" }
+
+        if pat_raw.is_empty() || pat_raw.starts_with("/") {
+            stats.skipped_lines += 1u32
+            continue
+        }
+
+        // Parse options ($third-party, $script, $image, $domain=...)
+        let unsupported = false
+        let load_type = ""
+        let res_types: Vec<str> = []
+        let if_domains: Vec<str> = []
+        let unless_domains: Vec<str> = []
+
+        if !opts_raw.is_empty() {
+            let opts = opts_raw.split(",")
+            for j in 0u64..opts.len() {
+                let opt = ascii_lower(opts[j].trim())
+                if opt.is_empty() { continue }
+                if opt.starts_with("redirect=") || opt.starts_with("csp=") || opt.starts_with("removeparam=") {
+                    unsupported = true
+                    break
+                } else if opt == "third-party" || opt == "3p" {
+                    load_type = "third-party"
+                } else if opt == "~third-party" || opt == "1p" || opt == "first-party" {
+                    load_type = "first-party"
+                } else if opt.starts_with("domain=") {
+                    let dlist = opt[7u64..opt.len()].clone()
+                    let ditems = dlist.split("|")
+                    for k in 0u64..ditems.len() {
+                        let d = ditems[k].trim()
+                        if d.is_empty() { continue }
+                        if d.starts_with("~") && d.len() > 1u64 {
+                            unless_domains.push(d[1u64..d.len()].clone())
+                        } else {
+                            if_domains.push(d.clone())
+                        }
+                    }
+                } else {
+                    let mapped = map_resource_type(opt)
+                    if !mapped.is_empty() && !res_types.contains(mapped) {
+                        res_types.push(move mapped)
+                    }
+                }
+            }
+        }
+        if unsupported {
+            stats.skipped_lines += 1u32
+            continue
+        }
+
+        // Build WebKit-safe url-filter regex (no alternation!)
+        let url_filter = if pat_raw.starts_with("||") {
+            let inner = pat_raw[2u64..pat_raw.len()].clone()
+            let clean = if inner.ends_with("^") { inner[0u64..(inner.len() - 1u64)].clone() } else { move inner }
+            let esc = escape_regex_literal(clean)
+            "^https?://([^/]+\\.)?$esc"
+        } else {
+            let clean = if pat_raw.ends_with("^") { pat_raw[0u64..(pat_raw.len() - 1u64)].clone() } else { move pat_raw }
+            escape_regex_literal(clean)
+        }
+        let esc_filter = escape_json_str(url_filter)
+
+        let trig = std.bytes.Bytes.new()
+        trig.push_str("\"url-filter\":\"")
+        trig.push_str(esc_filter)
+        trig.push_byte(34u8)
+        if !load_type.is_empty() {
+            trig.push_str(",\"load-type\":[\"")
+            trig.push_str(load_type)
+            trig.push_str("\"]")
+        }
+        if !res_types.is_empty() {
+            trig.push_str(",\"resource-type\":")
+            trig.push_str(build_json_string_array(res_types))
+        }
+        if !if_domains.is_empty() {
+            trig.push_str(",\"if-domain\":")
+            trig.push_str(build_json_string_array(if_domains))
+        } else if !unless_domains.is_empty() {
+            trig.push_str(",\"unless-domain\":")
+            trig.push_str(build_json_string_array(unless_domains))
+        }
+        let trig_str = trig.to_str() catch { std.Malformed { .. } => continue }
+        let action_type = if is_allow { "ignore-previous-rules" } else { "block" }
+        rules.push("{\"trigger\":{$trig_str},\"action\":{\"type\":\"$action_type\"}}")
+        if is_allow { stats.allow_rules += 1u32 } else { stats.network_rules += 1u32 }
+        stats.compiled_rules += 1u32
+    }
+
+    let joined = std.text.join(rules, ",")
+    AdblockCompileOutput { json: "[$joined]", stats }
+}

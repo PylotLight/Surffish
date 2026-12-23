@@ -1,0 +1,9 @@
+Package {
+    name: "fishnotes"
+    entry: "fishnotes.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "fishkit_core", source: .Path { path: "../../kit/core" } }
+        Dep { name: "fishkit_ui", source: .Path { path: "../../kit/ui" }, allow_ffi: true }
+    ]
+}
