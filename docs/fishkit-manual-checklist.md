@@ -1,0 +1,96 @@
+# FishKit manual window checks
+
+Tracking checklist for the real-window acceptance cases that headless
+automation cannot close. Authoritative criteria: [`TESTS.md`](../poc/fishkit/TESTS.md);
+runbook: [`COMPARE.md`](../poc/fishkit/COMPARE.md); evidence record:
+[`RESULTS.md`](../poc/fishkit/RESULTS.md).
+
+Status at `2afcc23`: all automated gates pass (`bash lab.sh verify`,
+including the A01–A03 headless blocking probe). **Every case below is
+still manual pending — none has been run in a real window yet.**
+
+## Setup (once per run)
+
+- [ ] `bash lab.sh verify` from `poc/fishkit/` — record the three binary
+      hashes it prints (`bash lab.sh report`).
+- [ ] Disposable desktop, no personal content visible; same window size,
+      display scale and background for all three apps.
+- [ ] Record: macOS version/build, Mac model, display scale, reviewer.
+- [ ] Optional: `bash lab.sh fixtures` in a second terminal; use the
+      printed loopback URL exactly (15 min bound). Leave it running
+      across relaunches so the origin stays constant.
+
+## Launch
+
+- [ ] **B02** — Open each app from Finder offline, quit, reopen. No
+      terminal output required; nothing crashes on relaunch.
+
+## Rendering and materials (all three hosts)
+
+- [ ] **R01** — Frame at 1100×760, 1440×900 and a narrow window; 1×/2×
+      where available. Page inset stays consistent; capture each size.
+- [ ] **R02** — Same window over dark and bright backgrounds, active and
+      inactive. Record which material is actually visible per mode
+      (FishWindow Auto/Frost/Solid; Swift Auto/Glass/Vibrancy/Opaque).
+- [ ] **R03** — Reduce Transparency on: every host must fall back to
+      opaque with readable controls. Reduce Motion: no panel animation.
+      Flip appearance (dark/light) with windows open.
+- [ ] **R04** — Expand/collapse/resize/pin the rail, open the shelf,
+      fullscreen, then resize continuously. Watch page corners, toolbar
+      junction and bottom edge; capture settled and mid-transition states.
+- [ ] **R05** — Traffic lights, drag by the empty toolbar band, tab order,
+      right-click and middle-click on tabs, keyboard shortcuts, VoiceOver
+      pass over toolbar, rail, address field and pages.
+
+## Browser behaviour (all three hosts unless noted)
+
+- [ ] **W01** — New tab → local A → B → back/forward/reload; second tab at
+      C. Title, location and history controls track the active tab.
+- [ ] **W02** — Address-field focus and expansion, typing/IME composition
+      in field and page, copy/paste between tabs, page text selection,
+      trackpad scroll, right-click menus in the page, popover dismissal
+      (FishWindow Browser → Page Details, Cmd+I) leaving no dead region.
+- [ ] **W03** — New-window link (refused when both slots full), allowed
+      redirect, cancelled navigation, unavailable host error + Retry,
+      denied scheme stays internal (no external prompt), bad certificate
+      handling. Fixture server stopped = unavailable-host case.
+- [ ] **W04** — Close a tab during the 3 s slow load; reopen and confirm
+      the stale response does not touch the fresh page. Stop mid-load,
+      then navigate elsewhere. Kill/terminate a content process if a
+      safe way presents itself; note the recovery UI.
+- [ ] **W05** — Visit counter on the fixture page. Switch to the
+      persistent test profile (Browser menu / shelf), revisit: counter
+      is independent per profile. Relaunch, reselect persistent, revisit,
+      clear site data (Swift shelf button; FishWindow: close both tabs →
+      Browser → Clear Test Site Data), revisit: counter reset. Confirm
+      each app's persistent store is separate; all apps start ephemeral.
+
+## Native shell extras (Swift hosts only)
+
+- [ ] Hover-reveal the rail, pin/unpin, drag the rail edge, middle-click
+      close, right-click → Close Tab, Cmd+T for new tab, Cmd+D shelf.
+- [ ] Diagnostics shelf shows two pages / eight KVO registrations,
+      falling to zero after closing both; rail width and pinned state
+      survive relaunch.
+- [ ] Swift tabs show teal (Lagoon) and pink (Reef) fish icons; switch
+      tabs during a load and confirm the icon lands on the right tab.
+
+## After F3 app integration (not yet wired)
+
+- [ ] **A01 (app level)** — Shield off → on → off in FishWindow with a
+      fresh `/guard/` load each time; `/guard/ledger` shows candidate
+      requests only when off, control always served.
+- [ ] **A02 (app level)** — Except `localhost`, leave `127.0.0.1`
+      protected; switch tabs, relaunch, remove the exception; settings
+      persist with no cross-tab bleed.
+- [ ] **A03 (app level)** — Toggle during a slow navigation, reload;
+      diagnostic visible if rule compilation ever fails in-app.
+
+## Recording evidence
+
+- Captures and `checks.json` go to `poc/fishkit/out/evidence/<run-id>/`
+  (one record per target/OS/hardware; format in `COMPARE.md`).
+- Run `bash lab.sh report` to validate hashes and case IDs; it excludes
+  stale binaries and never marks a case passed on your behalf.
+- Copy the verdicts into `RESULTS.md`. A case is pass/fail/blocked/
+  unsupported/manual-pending per cohort — unrun is not a pass.

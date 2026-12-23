@@ -73,7 +73,9 @@ closes all tabs; reselect persistent after relaunch to reopen that store.
 The diagnostics shelf clears only the selected test store.
 
 Follow [the comparison run](COMPARE.md) for keyboard, layering, screenshot
-and storage checks. The Lab is experimental: keep real credentials and
+and storage checks. The tracked checkbox list is
+[`docs/fishkit-manual-checklist.md`](../../docs/fishkit-manual-checklist.md).
+The Lab is experimental: keep real credentials and
 production profiles out of all three apps.
 
 **F2 decision:** continue with Blood-owned FishWindow as the primary route.
