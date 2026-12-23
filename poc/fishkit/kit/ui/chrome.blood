@@ -4,9 +4,9 @@ namespace fishkit_ui
 // Used by Surffish and reusable by future Fish apps (notes, status, etc.).
 
 pub const TOOLBAR_HEIGHT: f32 = 37.0
-pub const TRAFFIC_LIGHTS_W: f32 = 72.0
-pub const RAIL_COLLAPSED_W: f32 = 60.0
-pub const SHELF_OPEN_W: f32 = 276.0
+pub const TRAFFIC_LIGHTS_W: f32 = 76.0
+pub const RAIL_COLLAPSED_W: f32 = 48.0
+pub const SHELF_OPEN_W: f32 = 260.0
 pub const CONTENT_INSET: f32 = 8.0
 
 // Custom HostEvent kinds posted from native AppKit/WebKit adapters via

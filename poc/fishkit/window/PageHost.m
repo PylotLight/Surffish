@@ -227,19 +227,13 @@ static void fishPerf(NSString *name) {
         .appearance = GlassAppearance_Dark,
     };
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
-        if (_material == 0) {
-            knobs.glass_opacity = 1.0f;
-            knobs.tint_rgb = 0x0d121au;
-            knobs.tint_alpha = 0.08f;
-        }
+        if (_material == 0) knobs.glass_opacity = 1.0f;
         if (_material == 1) knobs.frost_opacity = 1.0f;
     }
     blood_ui_set_glass(_host, &knobs, 1);
     NSWindow *window = _clip.window;
     window.opaque = !knobs.glass_opacity && !knobs.frost_opacity;
-    window.backgroundColor = window.opaque
-        ? [NSColor colorWithSRGBRed:0.07 green:0.09 blue:0.12 alpha:1.0]
-        : NSColor.clearColor;
+    window.backgroundColor = window.opaque ? NSColor.windowBackgroundColor : NSColor.clearColor;
     if (window.opaque) {
         _backdropName = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency
             ? @"Opaque · Reduce Transparency" : @"Opaque";
@@ -462,11 +456,11 @@ static void fishPerf(NSString *name) {
 - (void)updateAddressFocusRing:(BOOL)focused {
     if (!_addressBox.layer) return;
     if (focused) {
-        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.11].CGColor;
-        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.65].CGColor;
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.10].CGColor;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.55].CGColor;
     } else {
-        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.075].CGColor;
-        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.18].CGColor;
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.06].CGColor;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.15].CGColor;
     }
 }
 

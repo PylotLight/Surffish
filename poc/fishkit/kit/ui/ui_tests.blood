@@ -10,43 +10,30 @@ test "fishkit_ui rail and shelf geometry stay bounded across window sizes" {
     assert rail_width(true, 240.0) == 240.0
 
     let r = content_rect(1100.0, 760.0, 220.0, SHELF_OPEN_W)
-    assert r.x == 220.0 && r.y == 37.0 && r.w == 604.0 && r.h == 715.0
+    assert r.x == 220.0 && r.y == 37.0 && r.w == 620.0 && r.h == 715.0
 }
 
-test "fishkit_ui glass panes, tabs, icon buttons, and cards render cleanly in FakeShell" {
+test "fishkit_ui native SF Symbol buttons and borderless glass rows render in FakeShell" {
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<SampleMsg>(800.0, 480.0)
     scene.prefer(.Instant)
     let _ = scene.step_with(0u32, mut sh, ui.OutlineText {}) { _s, mut v =>
-        v.row("root", ui.Box.fill().with_pad_all(8.0).with_gap(8.0)) { mut v =>
-            glass_pane(mut v, "rail", .Fixed { pt: 220.0 }, .Dark) { mut v =>
-                v.row("pins", ui.Box.row(6.0).with_size(.Fill, .Hug)) { mut v =>
-                    pinned_tile_button(mut v, "pin0", "G", true, .Dark, .Click)
-                    pinned_tile_button(mut v, "pin1", "S", false, .Dark, .Click)
-                }
-                hairline(mut v, "hr", .Dark)
-                tab_row_button(mut v, "t0", "Surffish", true, .Dark, .Click)
-                tab_row_button(mut v, "t1", "Lagoon", false, .Dark, .Click)
-                v.spacer("sp", .Fill, .Fill)
-                v.row("foot", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-                    icon_button(mut v, "collapse", "◧", .Glass, .Dark, .Click)
-                    v.spacer("fsp", .Fill, .Hug)
-                    icon_button(mut v, "prefs", "⚙", .Ghost, .Dark, .Click)
-                }
+        v.col("root", ui.Box.fill().with_pad_all(8.0).with_gap(6.0)) { mut v =>
+            v.row("bar", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
+                symbol_button(mut v, "back", "chevron.backward", "Back", .Muted, false, .Dark, .Click)
+                symbol_button(mut v, "shield", "shield.fill", "Shield", .Accent, false, .Dark, .Click)
+                mini_symbol_button(mut v, "close", "xmark", "Close", .Muted, .Dark, .Close)
+                rail_icon_tile(mut v, "tile", "globe", "S", true, "Surffish", true, .Dark, .Click)
             }
-            glass_card(mut v, "card", .Dark) { mut v =>
-                title_label(mut v, "hdr", "FishKit UI", .Dark)
-                section_label(mut v, "sec", "CONTROLS", .Dark)
-                v.row("segs", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-                    segment_button(mut v, "s0", "Lib", true, .Dark, .Click)
-                    segment_button(mut v, "s1", "Proxy", false, .Dark, .Click)
-                }
-                pill_button(mut v, "p1", "Glass", .Glass, .Dark, .Click)
-                full_button(mut v, "p2", "Action", .Active, .Dark, .Click)
-                compact_button(mut v, "p3", "×", .Ghost, .Dark, .Close)
-                status_chip(mut v, "c1", "Shield on", .Ok, .Dark)
-                body_label(mut v, "b1", "All controls styled.", .Dark)
+            v.row("segs", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
+                segment_icon_tab(mut v, "s0", "bookmark", "Library", true, .Dark, .Click)
+                segment_icon_tab(mut v, "s1", "network", "Proxy", false, .Dark, .Click)
             }
+            hairline(mut v, "hr", .Dark)
+            section_label(mut v, "sec", "ACTIONS", .Dark)
+            list_row(mut v, "r0", "star", "Bookmark Page", "", false, false, false, .Dark, .Click)
+            list_row(mut v, "r1", "checkmark.circle", "DuckDuckGo", "", true, false, false, .Dark, .Click)
+            body_label(mut v, "b1", "Floating directly on Liquid Glass.", .Dark)
         }
     }
     assert scene.node_count() > 14u64
