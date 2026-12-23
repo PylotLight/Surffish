@@ -24,6 +24,8 @@ extern service Pages {
     fn download_failed(host: u64) -> u32 = "fish_download_failed"
     fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
     fn permission_count(host: u64) -> u32 = "fish_permission_count"
+    fn audio_count(host: u64) -> u32 = "fish_audio_count"
+    fn fullscreen_count(host: u64) -> u32 = "fish_fullscreen_count"
     fn detach(host: u64) = "fish_detach"
 }
 
@@ -60,6 +62,9 @@ extern service Pages {
     // F15: certificate challenge and media-capture permission mirrors.
     challenges: u32 = 0
     permissions: u32 = 0
+    // F18: playback and fullscreen mirrors.
+    audio: u32 = 0
+    fullscreen: u32 = 0
 }
 
 fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
@@ -141,6 +146,8 @@ fn sync(mut s: State) needs { Pages } {
     s.dl_failed = Pages.download_failed(s.host)
     s.challenges = Pages.challenge_count(s.host)
     s.permissions = Pages.permission_count(s.host)
+    s.audio = Pages.audio_count(s.host)
+    s.fullscreen = Pages.fullscreen_count(s.host)
 }
 
 fn save(mut s: State) needs { Pages } {
@@ -256,6 +263,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     // F15: W03's certificate case and the permission prompt.
                     v.text("challenge", "Certificate challenges · ${s.challenges}", plain)
                     v.text("permission", "Media permissions · ${s.permissions}", plain)
+                    v.text("audio", "Audio playing · ${s.audio}", plain)
+                    v.text("fullscreen", "Fullscreen pages · ${s.fullscreen}", plain)
                     v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
                     v.button("switch", "Switch profile", .Profile)
                     v.text("warning", "Closes all tabs", plain)

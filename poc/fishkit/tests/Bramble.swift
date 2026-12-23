@@ -2,7 +2,9 @@
 // open behind an injected authorizer, cancellation and validation errors),
 // the com.pylotlight.surffish.touchid channel routing through the registry
 // and the ported bramble_unlock.js body over a synthetic vault form. No
-// biometrics, no vault: every seam is injected or synthetic.
+// biometrics, no vault: every seam is injected or synthetic. F19: the keys
+// now compile the real ObjC adapter (window/BrambleKeys.m) that both host
+// families link, so this probe pins the shipping implementation.
 import Foundation
 import WebKit
 
@@ -33,11 +35,32 @@ func hostUntil(_ what: String, timeout: TimeInterval = 30,
 }
 
 /// A dictionary-backed secret store: enroll persists, open reads.
-final class ScriptStore: BrambleSecretStore {
+final class ScriptStore: NSObject, FishBrambleSecretStore {
     var saved: [String: Data] = [:]
-    func save(id: String, secret: Data) throws { saved[id] = secret }
-    func load(id: String) throws -> Data? { saved[id] }
-    func contains(id: String) -> Bool { saved[id] != nil }
+    func saveId(_ identifier: String, secret: Data) throws { saved[identifier] = secret }
+    func loadId(_ identifier: String) -> Data? { saved[identifier] }
+    func containsId(_ identifier: String) -> Bool { saved[identifier] != nil }
+}
+
+/// A Sendable box for the reply: the ObjC block answers on the main queue
+/// but its Swift type is unannotated, so the dictionary crosses the
+/// continuation boundary boxed rather than raw.
+private final class ReplyBox: @unchecked Sendable {
+    var value: [String: Any] = [:]
+}
+
+/// The ObjC completion API behind the probe's async awaits: the handler
+/// answers on the main queue, which the suspending await lets run.
+@MainActor
+func handle(_ keys: FishBrambleKeys, _ message: [String: Any]) async -> [String: Any] {
+    let box = await withCheckedContinuation { (continuation: CheckedContinuation<ReplyBox, Never>) in
+        keys.handle(message) { reply in
+            let holder = ReplyBox()
+            holder.value = (reply as? [String: Any]) ?? [:]
+            continuation.resume(returning: holder)
+        }
+    }
+    return box.value
 }
 
 /// The synthetic vault form: one master-password field whose submit label
@@ -75,17 +98,17 @@ func loadVault(_ view: WKWebView, html: String) async throws -> String {
 @MainActor
 func run(fixtures: URL) async throws {
     // --- keys: enroll then open behind a scripted authorizer.
-    let keys = BrambleKeys()
+    let keys = FishBrambleKeys()
     let store = ScriptStore()
     keys.store = store
     var authorizations: [String] = []
-    keys.authorize = { reason in
+    keys.authorize = { reason, done in
         authorizations.append(reason)
-        return true
+        done(true)
     }
     let salt = Data(repeating: 7, count: 32).base64EncodedString()
-    let enrolled = await keys.handle(["operation": "enroll",
-                                      "entries": [["id": "", "salt": salt]]])
+    let enrolled = await handle(keys, ["operation": "enroll",
+                                       "entries": [["id": "", "salt": salt]]])
     guard let id = enrolled["id"] as? String, let value = enrolled["value"] as? String,
           let idData = Data(base64Encoded: id), idData.count == 36,
           Array(idData.prefix(4)) == [83, 70, 84, 49],
@@ -93,18 +116,18 @@ func run(fixtures: URL) async throws {
         throw BrambleProbeFailure.unexpected("enroll must reply an SFT1 key and secret")
     }
     try expect(authorizations.count == 1, "enroll authorizes exactly once")
-    let opened = await keys.handle(["operation": "open",
-                                    "entries": [["id": id, "salt": salt]]])
+    let opened = await handle(keys, ["operation": "open",
+                                     "entries": [["id": id, "salt": salt]]])
     try expect((opened["id"] as? String) == id && (opened["value"] as? String) == value,
                "open must reply the stored secret")
     try expect(authorizations.count == 2, "open authorizes again")
 
     // --- cancellation, validation and the no-match error.
-    keys.authorize = { _ in false }
-    let cancelled = await keys.handle(["operation": "open",
-                                       "entries": [["id": id, "salt": salt]]])
+    keys.authorize = { _, done in done(false) }
+    let cancelled = await handle(keys, ["operation": "open",
+                                        "entries": [["id": id, "salt": salt]]])
     try expect(cancelled["error"] != nil, "a cancelled authorizer answers an error")
-    keys.authorize = { _ in true }
+    keys.authorize = { _, done in done(true) }
     let cases: [([String: Any], String)] = [
         (["operation": "open", "entries": []], "Invalid Bramble key request."),
         (["operation": "enroll",
@@ -119,20 +142,20 @@ func run(fixtures: URL) async throws {
          "Invalid Bramble key identifier."),
     ]
     for (message, want) in cases {
-        let reply = await keys.handle(message)
+        let reply = await handle(keys, message)
         try expect((reply["error"] as? String) == want, "validation must answer \(want)")
     }
-    let missing = await keys.handle(["operation": "open",
-                                     "entries": [["id": id,
-                                                  "salt": Data(repeating: 9, count: 32)
-                                                      .base64EncodedString()]]])
+    let missing = await handle(keys, ["operation": "open",
+                                      "entries": [["id": id,
+                                                   "salt": Data(repeating: 9, count: 32)
+                                                       .base64EncodedString()]]])
     try expect((missing["error"] as? String)?.hasPrefix("No matching local key") == true,
                "an unstored slot must answer the no-match error")
 
     // --- the touchid channel routes through the registry; every other app
     // message keeps the fixture's app-reply round trip.
     let host = ExtensionHost()
-    host.onTouchID = { message in await keys.handle(message) }
+    host.onTouchID = { message in await handle(keys, message) }
     _ = try await host.load(baseURL: fixtures.appendingPathComponent("test-ext"),
                             identifier: "bramble-probe", grant: ["http://127.0.0.1/*"], deny: [])
     let controller = try requireValue(host.controller)

@@ -21,6 +21,28 @@ const pixel = Buffer.from(
   "base64",
 );
 
+// A two-second 8 kHz mono silence WAV: enough of a playable resource for
+// WebKit to report a playing media element without shipping a binary.
+function wav(): Buffer {
+  const rate = 8000;
+  const data = Buffer.alloc(rate * 2 * 2);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
 export function startServer() {
   const ledger = new Map<string, number>();
   const server = Bun.serve({
@@ -141,6 +163,34 @@ export function startServer() {
           { headers },
         );
       }
+      // F18: the media fixture. A muted looping video the playback poll can
+      // ask for its state, and ?fs=1 requests element fullscreen once the
+      // metadata lands — WebKit then flips the page's fullscreenState, the
+      // observation point NSH's frame uses for page fullscreen.
+      if (pathname === "/media.wav") {
+        record();
+        return new Response(wav(), {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "audio/wav",
+            "Content-Security-Policy": "default-src 'none'; media-src 'self'",
+          },
+        });
+      }
+      if (pathname === "/media") {
+        record();
+        const fullscreen = searchParams.get("fs") === "1";
+        return new Response(
+          `<!doctype html><title>Media</title>\n<h1>Media</h1>\n<video id="player" muted loop playsinline src="/media.wav"></video>\n<script>\n  const player = document.getElementById("player");\n  player.play().catch(() => {});\n${fullscreen ? '\n  const goFullscreen = () => player.requestFullscreen().catch(() => {});\n  if (player.readyState >= 1) goFullscreen();\n  else player.addEventListener("loadedmetadata", goFullscreen);' : ""}\n</script>`,
+          {
+            headers: {
+              ...headers,
+              "Content-Security-Policy":
+                "default-src 'none'; media-src 'self'; script-src 'unsafe-inline'",
+            },
+          },
+        );
+      }
       if (pathname === "/redirect") {
         return new Response(null, {
           status: 302,
@@ -223,6 +273,25 @@ if (import.meta.main) {
       const capture = await fetch(`http://127.0.0.1:${server.port}/capture`);
       assert.equal(capture.status, 200);
       assert((await capture.text()).includes("getUserMedia"));
+      const media = await fetch(
+        `http://127.0.0.1:${server.port}/media?fs=1&run=m`,
+      );
+      assert.equal(media.status, 200);
+      const mediaText = await media.text();
+      assert(mediaText.includes('src="/media.wav"'));
+      assert(mediaText.includes("requestFullscreen"));
+      const plainMedia = await fetch(
+        `http://127.0.0.1:${server.port}/media?run=m`,
+      );
+      assert(!(await plainMedia.text()).includes("requestFullscreen"));
+      const mediaSound = await fetch(
+        `http://127.0.0.1:${server.port}/media.wav`,
+      );
+      assert.equal(mediaSound.status, 200);
+      assert.equal(mediaSound.headers.get("Content-Type"), "audio/wav");
+      const sound = Buffer.from(await mediaSound.arrayBuffer());
+      assert(sound.subarray(0, 4).toString() === "RIFF");
+      assert(sound.subarray(8, 12).toString() === "WAVE");
       assert.equal(
         (await fetch(new URL("/ext/absent", server.url))).status,
         404,

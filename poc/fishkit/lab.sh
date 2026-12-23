@@ -30,12 +30,16 @@ core() {
 shield_headers() {
     xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
         -c window/ShieldRules.m -o out/ShieldRules.o
+    xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+        -c window/BrambleKeys.m -o out/BrambleKeys.o
     {
         echo "#import \"$project/window/ShieldRules.h\""
+        echo "#import \"$project/window/BrambleKeys.h\""
     } > out/Shield.h
     {
         echo "#import \"$out/FishCore.h\""
         echo "#import \"$project/window/ShieldRules.h\""
+        echo "#import \"$project/window/BrambleKeys.h\""
     } > out/FishKitBridge.h
 }
 
@@ -46,6 +50,7 @@ bundle() {
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
     "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift out/ShieldRules.o \
+        out/BrambleKeys.o -framework LocalAuthentication -framework Security \
         -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
     finish_bundle "$target"
 }
@@ -139,14 +144,20 @@ case "${1:-}" in
         bun tools/extensions.ts
         ;;
     test-host-extensions)
-        "${swift[@]}" -parse-as-library lab/ExtensionHost.swift tests/HostExtension.swift \
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -c window/BrambleKeys.m -o out/BrambleKeys.o
+        "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
+            -framework LocalAuthentication -framework Security \
+            lab/ExtensionHost.swift tests/HostExtension.swift out/BrambleKeys.o \
             -o out/check-host-extensions
         bun tools/host-extensions.ts
         ;;
     test-window-extensions)
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
             -framework AppKit -framework QuartzCore -framework WebKit \
+            -framework LocalAuthentication -framework Security \
             tests/PageExtensions.m window/PageHost.m window/ShieldRules.m \
+            window/BrambleKeys.m \
             -o out/check-window-extensions
         # The extension's granted hosts are loopback origins, so boot the
         # fixture server, hand its URL to the probe and stop it afterwards.
@@ -195,7 +206,9 @@ case "${1:-}" in
     test-session)
         xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
             -framework AppKit -framework QuartzCore -framework WebKit \
+            -framework LocalAuthentication -framework Security \
             tests/PageSession.m window/PageHost.m window/ShieldRules.m \
+            window/BrambleKeys.m \
             -o out/check-session
         out/check-session
         ;;
@@ -205,7 +218,9 @@ case "${1:-}" in
         out/check-downloads
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
             -framework AppKit -framework QuartzCore -framework WebKit \
+            -framework LocalAuthentication -framework Security \
             tests/PageDownloads.m window/PageHost.m window/ShieldRules.m \
+            window/BrambleKeys.m \
             -o out/check-page-downloads
         # The download URL is a loopback fixture, so boot the fixture
         # server, hand its URL to the probe and stop it afterwards.
@@ -232,7 +247,9 @@ case "${1:-}" in
     test-diagnostics)
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
             -framework AppKit -framework QuartzCore -framework WebKit \
+            -framework LocalAuthentication -framework Security \
             tests/PageDiagnostics.m window/PageHost.m window/ShieldRules.m \
+            window/BrambleKeys.m \
             -o out/check-page-diagnostics
         # The challenge and capture fixtures are loopback pages, so boot the
         # fixture server, hand its URL to the probe and stop it afterwards.
@@ -257,8 +274,11 @@ case "${1:-}" in
         exit $status
         ;;
     test-bramble)
-        "${swift[@]}" -parse-as-library lab/BrambleKeys.swift lab/ExtensionHost.swift \
-            tests/Bramble.swift -o out/check-bramble
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -c window/BrambleKeys.m -o out/BrambleKeys.o
+        "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
+            -framework LocalAuthentication -framework Security \
+            lab/ExtensionHost.swift tests/Bramble.swift out/BrambleKeys.o -o out/check-bramble
         out/check-bramble "$project/fixtures"
         ;;
     test-settings)

@@ -3,6 +3,8 @@
 // fixture's /challenge (401 → Basic credential → committed page) and /capture
 // navigations. The media-capture query parks headlessly (its TCC context needs
 // a real window), so /capture pins the committed page and the zero mirror.
+// F18 adds the /media fixture: the playback mirror through the host's poll
+// and the fullscreen mirror through the web view's fullscreenState KVO.
 // Every assertion compares a counter or a committed identity; the waits pump
 // the run loop.
 #import <AppKit/AppKit.h>
@@ -20,6 +22,8 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
 uint32_t fish_challenge_count(uint64_t host);
 uint32_t fish_permission_count(uint64_t host);
+uint32_t fish_audio_count(uint64_t host);
+uint32_t fish_fullscreen_count(uint64_t host);
 
 static NSWindow *probeWindow;
 
@@ -88,7 +92,8 @@ int main(void) {
         // screen (NSH's hidden-anchor lesson), so the probe shows its window.
         [probeWindow makeKeyAndOrderFront:nil];
         CHECK(fish_attach(1) == 1, 1);
-        CHECK(fish_challenge_count(1) == 0 && fish_permission_count(1) == 0, 2);
+        CHECK(fish_challenge_count(1) == 0 && fish_permission_count(1) == 0 &&
+                  fish_audio_count(1) == 0 && fish_fullscreen_count(1) == 0, 2);
 
         // --- the restore latch loads /challenge: the 401 raises a Basic
         // challenge, the credential answers it and the page commits.
@@ -118,9 +123,26 @@ int main(void) {
         CHECK(fish_permission_count(1) == 0, 8);
         CHECK(fish_challenge_count(1) == 1, 7);
 
+        // --- F18: the media fixture. The muted looping video reaches the
+        // audio mirror through the host's five-second poll. The ?fs=1
+        // fullscreen request stays pending while the page reports hidden
+        // visibility — the probe's window has no screen session, the same
+        // park as /capture's TCC query — so the fullscreen mirror pins its
+        // zero state here; the flip is manual W-case evidence.
+        [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
+                                                          [base stringByAppendingString:@"/media?fs=1&run=f18"]]
+                completionHandler:nil];
+        CHECK(settle(@"media commits", 30, ^BOOL {
+            return [page.title isEqual:@"Media"];
+        }), 9);
+        CHECK(settle(@"audio playing", 25, ^BOOL {
+            return fish_audio_count(1) >= 1;
+        }), 10);
+        CHECK(fish_fullscreen_count(1) == 0, 11);
+
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge answered and page committed, "
-               "media-capture mirror wired and parked headlessly\n");
+               "media-capture mirror parked headlessly, playback mirror live and the fullscreen mirror parked\n");
         return 0;
     }
 }

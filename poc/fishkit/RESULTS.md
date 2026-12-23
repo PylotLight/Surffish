@@ -539,6 +539,80 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   hash in exception slot 0 — with the shield key correctly skipped because
   NSH's current store has no `surffish.blocking`.
 
+## F18 — Playback and fullscreen observation
+
+- **The delegate-surface tail of MIGRATION item 2, minus geolocation.**
+  Both host families now observe per-page media playback and element
+  fullscreen, mirroring NSH's contracts:
+  - _Playback_: `requestMediaPlaybackState` polling on NSH's policy — the
+    selected tab, loading tabs, tabs already playing, downloads in flight,
+    and a full sweep every sixth five-second tick so a background tab
+    starting audio is noticed. The playing set feeds the diagnostics
+    mirrors; the per-tab rail indicator stays a model-dependent deferral
+    (the 20-word ABI carries no audio bit, and FishWindow's shelf is
+    message-driven like the download line).
+  - _Fullscreen_: the web view's `fullscreenState` is the documented
+    observation point — the SDK carries no `WKFullScreenDelegate` — and
+    WebKit flips it when the page's video goes fullscreen, replacing the
+    view with a placeholder and moving it into a fullscreen window. The
+    Swift hosts KVO it through their existing observe helper; FishPages
+    KVO it per page behind a context token and recounts on every flip.
+- **FishWindow mirrors through FFI**: `fish_audio_count` /
+  `fish_fullscreen_count` join the challenge/permission getters, Blood's
+  State grows `audio`/`fullscreen`, the shelf gains `Audio playing` and
+  `Fullscreen pages` lines, and package.blood declares the symbols.
+- **The fixture gains `/media` and `/media.wav`**: a muted looping video
+  over a synthesized two-second silence WAV (no binary fixture), with
+  `?fs=1` requesting element fullscreen once metadata lands — the
+  readyState check avoids the loadedmetadata race. The fixture tests pin
+  both routes and the WAV header.
+- **Evidence**: `bash lab.sh test-diagnostics` drives `/media?fs=1`
+  against the real adapter: the audio mirror counts the playing page
+  through the host's poll, and the fullscreen mirror is proven wired —
+  the request stays pending while the page reports hidden visibility
+  (the probe's window has no screen session, the same park class as
+  /capture's TCC query), so the probe pins its zero and the flip stays
+  manual W08 evidence. The Swift hosts' `Audio`/`Fullscreen` shelf line
+  and the FishWindow shelf rows ride the app binaries.
+
+## F19 — The Bramble ceremony in ObjC: FishWindow closes the F16 deferral
+
+- **`window/BrambleKeys.m/.h` is the key contract in Objective-C** — the
+  same SFT1 validation, login-keychain store and LAContext ceremony the
+  Swift port had, moved so the FishWindow binary (Blood + the native
+  adapter, no Swift) can link it. `lab/BrambleKeys.swift` is deleted: one
+  implementation now serves all three browser targets, the budget loses a
+  backlog entry, and the audit learns the new link input (`BrambleKeys.o`)
+  with `_FishBrambleChannel` as its native marker. The exported
+  `FishBrambleChannel()` is the single source for the
+  `com.pylotlight.surffish.touchid` name in both families.
+- **FishWindow's side**: `FishPages` owns a `FishBrambleKeys` and the
+  extension delegate routes the touchid channel to it — the F16 deferral
+  (generic app-reply in that binary) is closed. The delegate also runs the
+  F16 unlock ceremony over the real Bramble popup: wait for the popup
+  document, run the bundled `bramble_unlock.js` in the page world with the
+  one-retry first-completion workaround, seal the trusted submit into the
+  session slot, and report `off / gated / enrolled / unlocked / rejected`
+  on a new Page Details line — the same verdicts as the Swift host's
+  diagnostics shelf.
+- **The Swift hosts bridge the ObjC completion through a Sendable box**:
+  the toolchain compiles in Swift 6 with warnings-as-errors, and the
+  unannotated ObjC block crosses the continuation boundary with a
+  non-Sendable dictionary — the box keeps the region isolation honest in
+  `main.swift` and the probe alike. `NS_SWIFT_UI_ACTOR` marks the handle
+  method MainActor, matching the main-thread ceremony.
+- **The probe now pins the shipping implementation**: `test-bramble`
+  compiles `window/BrambleKeys.m` + `ExtensionHost.swift` + the probe, so
+  the F16 assertions (SFT1 enroll/open, cancellation, validation, the
+  no-match error, channel routing, the unlock body) run against the exact
+  object both host families link. The store protocol's Swift conformance
+  needed `NSObject` + the throwing/optional import rules — recorded here so
+  the next injected store doesn't rediscover them.
+- **Evidence**: `test-bramble`, `test-host-extensions`, the four
+  PageHost probes, all three browser builds and the audit/budget gates
+  pass. X07 is now real-window-runnable in both browser families via
+  `FISHKIT_EXTENSION_DIR`.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

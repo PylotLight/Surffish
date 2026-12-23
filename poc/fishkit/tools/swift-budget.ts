@@ -31,11 +31,10 @@ const BACKLOG = new Set([
   "Session.swift",
   "Perf.swift",
   "Downloads.swift",
-  // F16: key/secret storage and validation are pure logic; only the
-  // injected authorizer and secret-store protocols touch Apple surfaces.
-  "BrambleKeys.swift",
-  // F17: the settings store is pure defaults logic with an injected NSH
-  // reader — the strongest blood-backlog candidate so far.
+  // F19: the Bramble key contract moved to window/BrambleKeys.m (ObjC) so
+  // FishWindow links the same implementation; only the key storage,
+  // validation and SFT1 contract remain pure logic, behind injected
+  // authorizer and store seams.
   "Settings.swift",
 ]);
 const BLOOD_BACKED = new Set(["Model.swift"]);

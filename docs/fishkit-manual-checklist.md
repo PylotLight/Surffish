@@ -110,9 +110,9 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **X06** — Website passkey vs extension-origin registration vs PRF;
       record OS, signing, origin and sanitized error names.
 - [ ] **X07** — App-managed Touch ID key, session quick unlock and native
-      messaging. F16 ports the stack and wires the Swift hosts; run it via
-      **X11** below. FishWindow keeps the generic app-reply (recorded
-      deferral — its binary carries no Swift).
+      messaging. F16 ports the stack and wires the Swift hosts; F19 moves
+      it to ObjC so FishWindow links the same implementation. Run it via
+      **X11** below in both browser families.
 - [ ] **X08** — uBlock Origin Lite alone with the native shield off. Find or
       add an owned resource matched by an enabled packaged rule; otherwise
       blocking remains unverified.
@@ -132,19 +132,31 @@ still manual pending — none has been run in a real window yet.**
       `fishkit-downloads` folder and the diagnostics shelf counts it
       (in flight → done). In FishWindow, confirm the line updates on the
       next shelf open or message (the recorded deferral).
+- [ ] **W08** — F18 playback and fullscreen mirrors: with the fixture
+      server running, navigate a tab to `http://127.0.0.1:<port>/media` —
+      the muted looping video must count under `Audio` on the Swift hosts'
+      diagnostics shelf (and `Audio playing` on FishWindow's shelf, which
+      refreshes on the next message like the download line). Then
+      `/media?fs=1`: the page enters element fullscreen, WebKit moves the
+      view into a fullscreen window, and the `Fullscreen` counters follow.
+      The probe parks the fullscreen mirror headlessly (the page reports
+      hidden visibility without a screen session), so the flip is this
+      case.
 
 ## F16 extension parity (manual outcomes)
 
-- [ ] **X11** — Real-window Bramble unlock (X07): launch FishKitLab with
-      `FISHKIT_EXTENSION_DIR` pointing at the staged Bramble (re-stage with
-      `bash lab.sh stage-extensions`; the directory is
-      `poc/nsh/extensions/bramble`), then click the extension action. The
-      diagnostics shelf's Bramble line starts `off`: with no stored session
-      secret the body waits for the vault form's trusted submit and reports
-      `enrolled` once the master password is sealed; the next action reports
-      `unlocked` (or `rejected` for a wrong secret). Record which gate fired
-      and whether the Touch ID quick-unlock sheet appears — the ceremony is
-      a real-window-only surface. The fixture popup stays `off` (no vault
+- [ ] **X11** — Real-window Bramble unlock (X07): launch FishKitLab (or
+      FishWindow) with `FISHKIT_EXTENSION_DIR` pointing at the staged
+      Bramble (re-stage with `bash lab.sh stage-extensions`; the directory
+      is `poc/nsh/extensions/bramble`), then click the extension action.
+      The verdict starts `off`: with no stored session secret the body
+      waits for the vault form's trusted submit and reports `enrolled`
+      once the master password is sealed; the next action reports
+      `unlocked` (or `rejected` for a wrong secret). FishKitLab shows the
+      verdict on the diagnostics shelf's Bramble line; FishWindow shows it
+      on the Page Details popover. Record which gate fired and whether the
+      Touch ID quick-unlock sheet appears — the ceremony is a
+      real-window-only surface. The fixture popup stays `off` (no vault
       form); confirm that too.
 - [ ] **X12** — Curated shield list: the Swift hosts' diagnostics shelf
       reads `Native rules ready — 24 rules (curated v1)` and FishWindow's

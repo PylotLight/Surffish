@@ -164,7 +164,6 @@ const SWIFT_SOURCES = [
   "History",
   "Downloads",
   "ExtensionHost",
-  "BrambleKeys",
   "Settings",
   "main",
 ];
@@ -174,6 +173,7 @@ const NATIVE_MARKERS = [
   "_ui_metal_create",
   "_ui_mac_a11y_create",
   "_FishHostID",
+  "_FishBrambleChannel",
 ];
 
 function linkInputs(target: string): LinkInputs {
@@ -223,6 +223,15 @@ function linkInputs(target: string): LinkInputs {
         `Unrecognized shield object: ${object}`,
       );
       native["_FishHostID"] = object;
+      continue;
+    }
+    if (target !== "FishWindow" && object === "out/BrambleKeys.o") {
+      const symbols = run("nm", "-gU", path.join(ROOT, "out", "BrambleKeys.o"));
+      check(
+        symbols.includes(" T _FishBrambleChannel\n") && !RUST.test(symbols),
+        `Unrecognized Bramble key object: ${object}`,
+      );
+      native["_FishBrambleChannel"] = object;
       continue;
     }
     if (

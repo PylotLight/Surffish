@@ -59,13 +59,27 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     // shelf controls. The registry owns every WebKit extension object.
     private let extensions = ExtensionHost()
     // F16: Bramble's app-managed unlock. The key store answers the popup's
-    // touchid channel (NSH's bramble_touch_id.m port), and the process-local
-    // session slot holds the master password the unlock body seals from the
-    // first trusted submit — NSH's bramble_unlock.rs Slot. FishWindow's
-    // native adapter defers the ceremony: its binary carries no Swift.
-    private let brambleKeys = BrambleKeys()
+    // touchid channel (NSH's bramble_touch_id.m port — window/BrambleKeys,
+    // shared with FishWindow since F19), and the process-local session slot
+    // holds the master password the unlock body seals from the first trusted
+    // submit — NSH's bramble_unlock.rs Slot.
+    private let brambleKeys = FishBrambleKeys()
     private var brambleSecret: String?
     private var brambleNote = "off"
+    // F18: playback and fullscreen mirrors for the diagnostics shelf.
+    // Playback state is request-based (no KVO), so the host polls with
+    // NSH's policy; fullscreen is derived from each page's KVO-backed
+    // fullscreenState. The rail's per-tab audio indicator stays a
+    // model-dependent deferral — the 20-word ABI carries no audio bit.
+    private var audioPlaying = Set<UInt32>()
+    private var playbackTick = 0
+
+    private var fullscreenPageIDs: Set<UInt32> {
+        Set(pages.compactMap { id, page in
+            let state = page.fullscreenState
+            return (state == .enteringFullscreen || state == .inFullscreen) ? id : nil
+        })
+    }
     private var extensionBadge = ""
     private var extensionLabel = ""
     private lazy var extensionButton = button("puzzlepiece", "Extension action", #selector(extensionAction))
@@ -270,9 +284,21 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             // F16: the touchid channel the real Bramble popup sends; the
             // fixture never sends it, so the wiring is harmless there.
             self.extensions.onTouchID = { [brambleKeys] message in
-                await brambleKeys.handle(message)
+                // The reply crosses the continuation boundary boxed: the
+                // ObjC block's Swift type is unannotated for isolation.
+                final class Box: @unchecked Sendable { var value: [String: Any] = [:] }
+                let box = await withCheckedContinuation {
+                    (continuation: CheckedContinuation<Box, Never>) in
+                    brambleKeys.handle(message) { reply in
+                        let holder = Box()
+                        holder.value = (reply as? [String: Any]) ?? [:]
+                        continuation.resume(returning: holder)
+                    }
+                }
+                return box.value
             }
             await self.loadExtensions()
+            self.startPlaybackPolling()
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -507,7 +533,10 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         fill(page, in: container)
         observations[id] = [
             observe(page, \.title, id: id), observe(page, \.url, id: id),
-            observe(page, \.canGoBack, id: id), observe(page, \.canGoForward, id: id)
+            observe(page, \.canGoBack, id: id), observe(page, \.canGoForward, id: id),
+            // F18: the web view's fullscreenState is the documented
+            // observation point (the SDK carries no WKFullScreenDelegate).
+            observe(page, \.fullscreenState, id: id)
         ]
         showSelection()
         persistSession()
@@ -548,6 +577,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         errors[id] = nil
         retries[id] = nil
         observations.removeValue(forKey: id)?.forEach { $0.invalidate() }
+        audioPlaying.remove(id)
         extensions.detach(id)
         let page = pages.removeValue(forKey: id)
         page?.navigationDelegate = nil
@@ -557,6 +587,40 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         guard !closing else { return }
         if wasSelected { showSelection() } else { render() }
         persistSession()
+    }
+
+    /// F18: NSH's playback poll — ask the selected tab, loading tabs, tabs
+    /// already playing, and a full sweep every sixth tick so a background
+    /// tab starting audio is noticed. Sleeping tabs have no mounted page;
+    /// FishKit's eight-tab cap keeps the sweep cheap.
+    private func startPlaybackPolling() {
+        Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, !self.closing else { return }
+                try? await Task.sleep(for: .seconds(5))
+                guard !self.closing else { return }
+                self.playbackTick += 1
+                let fullSweep = self.playbackTick % 6 == 0
+                let downloading = self.downloads.running > 0
+                for (id, page) in self.pages {
+                    let needsPoll = fullSweep || id == self.model.selected ||
+                        self.loads.contains(id) || self.audioPlaying.contains(id) ||
+                        downloading
+                    guard needsPoll else { continue }
+                    page.requestMediaPlaybackState { [weak self] state in
+                        Task { @MainActor in
+                            guard let self, self.pages[id] != nil else { return }
+                            let playing = state == .playing
+                            let was = self.audioPlaying.contains(id)
+                            guard playing != was else { return }
+                            if playing { self.audioPlaying.insert(id) }
+                            else { self.audioPlaying.remove(id) }
+                            self.refresh()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @objc private func switchProfile() {
@@ -878,6 +942,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Downloads   \(downloads.total) · \(downloads.running) in flight · \(downloads.done) done · \(downloads.failed) failed
         Certificate \(challengeCount == 0 ? "none" : "\(challengeCount) · \(challengeLabel)")
         Permission  \(permissionCount == 0 ? "none" : "\(permissionCount) · \(permissionLabel)")
+        Audio       \(audioPlaying.count) playing\(fullscreenPageIDs.isEmpty ? "" : " · \(fullscreenPageIDs.count) fullscreen")
         Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
         Bramble     \(brambleNote)\(brambleSecret == nil ? "" : " · session secret sealed")
         \(clearing ? "Clearing site data…" : "")

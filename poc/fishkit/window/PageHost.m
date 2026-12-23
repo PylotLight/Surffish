@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import "ShieldRules.h"
+#import "BrambleKeys.h"
 
 static BOOL allowsHTTP(NSURL *url) {
     return url.host.length && !url.user && !url.password &&
@@ -122,6 +123,21 @@ static void fishPerf(NSString *name) {
 // into Blood's diagnostics like the download ledger.
 @property(nonatomic) uint32_t challengeCount;
 @property(nonatomic) uint32_t permissionCount;
+// F18: playback and fullscreen mirrors — how many pages are currently
+// playing audio and in fullscreen. Playback state is request-based (no
+// KVO), so the host polls with NSH's policy; fullscreenState is KVO.
+@property(nonatomic) uint32_t audioCount;
+@property(nonatomic) uint32_t fullscreenCount;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *audioPlaying;
+@property(nonatomic) NSUInteger playbackTick;
+@property(nonatomic, strong) NSTimer *playbackTimer;
+// F19: the Bramble ceremony — the shared ObjC key store answers the
+// touchid channel, and the session slot holds the master password the
+// unlock body seals from the first trusted submit (NSH's bramble_unlock.rs
+// Slot). brambleNote mirrors the latest body verdict for Page Details.
+@property(nonatomic, strong) FishBrambleKeys *touchidKeys;
+@property(nonatomic, copy, nullable) NSString *brambleSecret;
+@property(nonatomic, copy) NSString *brambleNote;
 // F12 extension registry: one controller per load, granted from the bundled
 // manifest natively (no FFI strings). extLoads mints a fresh identifier for
 // every load because WebKit breaks a recycled one (probe X04).
@@ -183,15 +199,16 @@ static void fishPerf(NSString *name) {
         return;
     }
     NSViewController *controller = [NSViewController new];
-    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 206)];
+    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 226)];
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · %lu rules · rev %lu\nSite exception: %@\nExtension: %@",
+        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · %lu rules · rev %lu\nSite exception: %@\nExtension: %@\nBramble: %@",
         _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
         _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count,
         _shield ? @"On" : @"Off",
         _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.ruleCount, (unsigned long)_rules.revision,
         _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None"),
-        _extContext.loaded ? _extIdentifier : (_extDiagnostic.length ? _extDiagnostic : @"Not loaded")]];
+        _extContext.loaded ? _extIdentifier : (_extDiagnostic.length ? _extDiagnostic : @"Not loaded"),
+        _brambleNote ?: @"off"]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
     label.selectable = YES;
     [controller.view addSubview:label];
@@ -339,6 +356,18 @@ static void fishPerf(NSString *name) {
         if (!owner || owner.detached) return;
         [owner applyShield];
     }];
+    // F18: NSH's playback poll — ask the selected page, loading pages,
+    // pages already playing, and a full sweep every sixth tick so a
+    // background tab starting audio is noticed.
+    _audioPlaying = [NSMutableSet set];
+    _playbackTimer = [NSTimer timerWithTimeInterval:5 target:self
+                                           selector:@selector(pollPlayback)
+                                           userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_playbackTimer forMode:NSRunLoopCommonModes];
+    // F19: the shared key store; the extension delegate routes the
+    // touchid channel to it.
+    _touchidKeys = [FishBrambleKeys new];
+    _brambleNote = @"off";
     _retry = [NSButton buttonWithTitle:@"Page unavailable — Retry" target:self action:@selector(reload:)];
     _retry.translatesAutoresizingMaskIntoConstraints = NO;
     [_clip addSubview:_retry];
@@ -352,11 +381,139 @@ static void fishPerf(NSString *name) {
 - (void)removePage:(NSNumber *)key {
     FishPage *page = _pages[key];
     [_pages removeObjectForKey:key];
+    [page removeObserver:self forKeyPath:@"fullscreenState"];
+    [_audioPlaying removeObject:key];
+    _audioCount = (uint32_t)_audioPlaying.count;
+    [self recountFullscreen];
     [self detachExtensionTab:key];
     page.navigationDelegate = nil;
     page.pending = nil;
     [page stopLoading];
     [page removeFromSuperview];
+}
+
+// F18: the KVO context token for a page's fullscreenState observation.
+static const void *fishFullscreenContext = &fishFullscreenContext;
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    if (context != fishFullscreenContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    [self recountFullscreen];
+}
+
+- (void)recountFullscreen {
+    uint32_t count = 0;
+    for (FishPage *page in _pages.allValues) {
+        WKFullscreenState state = page.fullscreenState;
+        if (state == WKFullscreenStateEnteringFullscreen ||
+            state == WKFullscreenStateInFullscreen) count += 1;
+    }
+    _fullscreenCount = count;
+}
+
+- (void)pollPlayback {
+    _playbackTick += 1;
+    const BOOL fullSweep = _playbackTick % 6 == 0;
+    for (NSNumber *key in _pages.allKeys) {
+        FishPage *page = _pages[key];
+        const BOOL needsPoll = fullSweep || key.unsignedIntValue == _selected ||
+                               page.isLoading || [_audioPlaying containsObject:key];
+        if (!needsPoll) continue;
+        __weak FishPages *weakSelf = self;
+        [page requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            const BOOL playing = state == WKMediaPlaybackStatePlaying;
+            const BOOL was = [owner.audioPlaying containsObject:key];
+            if (playing == was) return;
+            if (playing) [owner.audioPlaying addObject:key];
+            else [owner.audioPlaying removeObject:key];
+            owner.audioCount = (uint32_t)owner.audioPlaying.count;
+        }];
+    }
+}
+
+// F19: the ported bramble_unlock.js body — bundled in a real window, read
+// from the repo path when running bare like the probes.
++ (nullable NSString *)brambleUnlockBody {
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"bramble_unlock" withExtension:@"js"];
+    if (!url) {
+        url = [NSURL fileURLWithPath:@"resources/bramble_unlock.js"];
+    }
+    if (!url || ![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return nil;
+    return [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+}
+
+// F19: NSH's bramble_unlock flow over the real Bramble popup — the first
+// run waits for the user's trusted submit and seals the master password
+// into the session slot; later runs auto-fill it and submit. The body
+// compares location.href against `expected`, so the wait below holds
+// until the popup document commits. WebKit loses the first completion of
+// a fresh document, so the body call retries once — the same quirk the
+// Swift host documents.
+- (void)runBrambleCeremonyOverPopup:(WKWebView *)popup attempt:(NSUInteger)attempt {
+    if (self.detached) return;
+    if (!popup.URL) {
+        if (attempt < 100) {
+            __weak FishPages *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [weakSelf runBrambleCeremonyOverPopup:popup attempt:attempt + 1];
+            });
+        }
+        return;
+    }
+    NSString *body = [FishPages brambleUnlockBody];
+    if (!body) return;
+    NSString *expected = popup.URL.absoluteString;
+    NSString *secret = self.brambleSecret ?: @"";
+    __weak FishPages *weakSelf = self;
+    [popup callAsyncJavaScript:body
+                     arguments:@{ @"expected": expected, @"secret": secret }
+                       inFrame:nil
+                inContentWorld:WKContentWorld.pageWorld
+             completionHandler:^(id value, NSError *error) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached) return;
+        if ((error || !value) && attempt < 2) {
+            [owner runBrambleBodyRetry:body popup:popup expected:expected attempt:attempt + 1];
+            return;
+        }
+        [owner applyBrambleOutcome:[value isKindOfClass:NSString.class] ? value : @""];
+    }];
+}
+
+- (void)runBrambleBodyRetry:(NSString *)body popup:(WKWebView *)popup
+                   expected:(NSString *)expected attempt:(NSUInteger)attempt {
+    NSString *secret = self.brambleSecret ?: @"";
+    __weak FishPages *weakSelf = self;
+    [popup callAsyncJavaScript:body
+                     arguments:@{ @"expected": expected, @"secret": secret }
+                       inFrame:nil
+                inContentWorld:WKContentWorld.pageWorld
+             completionHandler:^(id value, NSError *error) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached) return;
+        [owner applyBrambleOutcome:[value isKindOfClass:NSString.class] ? value : @""];
+    }];
+}
+
+- (void)applyBrambleOutcome:(NSString *)outcome {
+    if ([outcome hasPrefix:@"enroll:"]) {
+        self.brambleSecret = [outcome substringFromIndex:@"enroll:".length];
+        self.brambleNote = @"enrolled";
+    } else if ([outcome isEqualToString:@"unlocked"]) {
+        self.brambleNote = @"unlocked";
+    } else if ([outcome isEqualToString:@"rejected"]) {
+        self.brambleNote = @"rejected";
+    } else if (!self.brambleNote.length || [self.brambleNote isEqual:@"off"]) {
+        self.brambleNote = @"gated";
+    }
 }
 
 static NSString *fishFixtureName(NSUInteger index) {
@@ -410,6 +567,11 @@ static NSString *fishSessionKey(BOOL persistent) {
     page.navigationDelegate = self;
     // F15: the media-capture permission prompt is a WKUIDelegate surface.
     page.UIDelegate = self;
+    // F18: the web view's own fullscreenState is the documented
+    // observation point (the SDK carries no WKFullScreenDelegate); WebKit
+    // flips it when the page's video goes fullscreen.
+    [page addObserver:self forKeyPath:@"fullscreenState"
+             options:NSKeyValueObservingOptionNew context:&fishFullscreenContext];
     _pages[@(identity)] = page;
     [_clip addSubview:page];
     [self attachExtensionTab:page identity:identity];
@@ -1052,6 +1214,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 
 - (void)detach {
     _detached = YES;
+    [_playbackTimer invalidate];
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_details close];
@@ -1166,6 +1329,12 @@ static NSString *fishSessionKey(BOOL persistent) {
         CGRect anchor = NSMakeRect(MAX(0, owner.clip.bounds.size.width - width - 16),
                                    MAX(0, owner.clip.bounds.size.height - 16), width, 12);
         [popover showRelativeToRect:anchor ofView:owner.clip preferredEdge:NSRectEdgeMaxY];
+        // F19: the Bramble ceremony runs over the real popup — the body
+        // needs the popup document, so the trigger waits for its commit.
+        if ([context.webExtension.displayName.lowercaseString containsString:@"bramble"]) {
+            WKWebView *popup = action.popupWebView;
+            if (popup) [owner runBrambleCeremonyOverPopup:popup attempt:0];
+        }
     }
     completionHandler(nil);
 }
@@ -1175,9 +1344,17 @@ static NSString *fishSessionKey(BOOL persistent) {
       toApplicationWithIdentifier:(NSString *)applicationIdentifier
             forExtensionContext:(WKWebExtensionContext *)extensionContext
                    replyHandler:(void (^)(id, NSError *))replyHandler {
-    // F16 deferral: the real Bramble's touchid quick-unlock channel is
-    // answered by the Swift key store in the lab hosts; this binary carries
-    // no Swift, so every message keeps the generic app-reply round trip.
+    // F19: the real Bramble's touchid quick-unlock channel is answered by
+    // the shared ObjC key store; every other message keeps the generic
+    // app-reply round trip.
+    if ([applicationIdentifier isEqualToString:FishBrambleChannel()]) {
+        NSDictionary *request = [message isKindOfClass:NSDictionary.class] ? message : @{};
+        [self.owner.touchidKeys handle:request
+                      completionHandler:^(NSDictionary *reply) {
+                          replyHandler(reply, nil);
+                      }];
+        return;
+    }
     [self.appMessages addObject:[NSString stringWithFormat:@"%@:%@",
                                  applicationIdentifier ?: @"nil", [message description] ?: @""]];
     replyHandler(@{ @"type": @"app-reply" }, nil);
@@ -1352,6 +1529,17 @@ uint32_t fish_challenge_count(uint64_t host) {
 uint32_t fish_permission_count(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return active.permissionCount;
+}
+
+// F18: the playback and fullscreen mirrors Blood polls every sync.
+uint32_t fish_audio_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.audioCount;
+}
+
+uint32_t fish_fullscreen_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.fullscreenCount;
 }
 
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,

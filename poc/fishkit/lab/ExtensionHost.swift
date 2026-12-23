@@ -247,7 +247,7 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
                                 for context: WKWebExtensionContext) async throws -> Any? {
         // F16: the Touch ID channel answers with the key dicts; every other
         // app message keeps the fixture's app-reply round trip.
-        if identifier == "com.pylotlight.surffish.touchid",
+        if identifier == FishBrambleChannel(),
            let message = message as? [String: Any], let onTouchID {
             return await onTouchID(message)
         }
