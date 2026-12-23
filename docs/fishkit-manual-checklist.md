@@ -75,7 +75,7 @@ still manual pending — none has been run in a real window yet.**
 - [ ] Swift tabs show teal (Lagoon) and pink (Reef) fish icons; switch
       tabs during a load and confirm the icon lands on the right tab.
 
-## After F3 app integration (not yet wired)
+## F3 app integration (FishWindow wired; Swift hosts pending)
 
 - [ ] **A01 (app level)** — Shield off → on → off in FishWindow with a
       fresh `/guard/` load each time; `/guard/ledger` shows candidate

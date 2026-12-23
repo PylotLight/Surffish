@@ -65,7 +65,7 @@ def link_inputs(target):
     found = set()
     blood = []
     native = {}
-    expected = {"_fish_attach", "_blood_mac_nswindow", "_ui_metal_create", "_ui_mac_a11y_create"}
+    expected = {"_fish_attach", "_blood_mac_nswindow", "_ui_metal_create", "_ui_mac_a11y_create", "_FishHostID"}
     for obj in objects:
         if obj == "linker synthesized":
             continue

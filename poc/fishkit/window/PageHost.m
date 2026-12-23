@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#import "ShieldRules.h"
 
 static BOOL allowsHTTP(NSURL *url) {
     return url.host.length && !url.user && !url.password &&
@@ -30,6 +31,10 @@ static BOOL allowsHTTP(NSURL *url) {
 @property(nonatomic) uint32_t first;
 @property(nonatomic) uint32_t second;
 @property(nonatomic) BOOL detached;
+@property(nonatomic, strong) FishRuleManager *rules;
+@property(nonatomic, strong) FishShieldSettings *settings;
+@property(nonatomic) BOOL shield;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *exceptions;
 @property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) NSTextField *address;
@@ -69,11 +74,14 @@ static BOOL allowsHTTP(NSURL *url) {
         return;
     }
     NSViewController *controller = [NSViewController new];
-    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 126)];
+    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 190)];
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views",
+        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · rev %lu\nSite exception: %@",
         _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
-        _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count]];
+        _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count,
+        _shield ? @"On" : @"Off",
+        _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.revision,
+        _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None")]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
     label.selectable = YES;
     [controller.view addSubview:label];
@@ -117,6 +125,26 @@ static BOOL allowsHTTP(NSURL *url) {
 }
 
 - (FishPage *)current { return _pages[@(_selected)]; }
+
+- (BOOL)protectedHost:(NSString *)host {
+    if (!host.length) return _shield;
+    return _shield && ![_exceptions containsObject:@(FishHostID(host))];
+}
+
+- (void)setShield:(BOOL)shield exceptions:(NSArray<NSNumber *> *)exceptions {
+    _shield = shield;
+    _exceptions = [NSMutableSet set];
+    for (NSNumber *id in exceptions) {
+        if (id.unsignedLongLongValue) [_exceptions addObject:id];
+    }
+}
+
+- (void)applyShield {
+    for (FishPage *page in _pages.allValues) {
+        [_rules applyToController:page.configuration.userContentController protected:[self protectedHost:page.URL.host]];
+    }
+}
+
 - (void)focus:(id)sender { if (self.current) [_address selectText:nil]; }
 - (void)back:(id)sender { [self.current goBack]; }
 - (void)forward:(id)sender { [self.current goForward]; }
@@ -165,6 +193,20 @@ static BOOL allowsHTTP(NSURL *url) {
         [_address.widthAnchor constraintEqualToConstant:380]
     ]];
     _pages = [NSMutableDictionary dictionary];
+    _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
+    _rules = [FishRuleManager new];
+    _shield = _settings.enabled;
+    _exceptions = [NSMutableSet set];
+    for (NSNumber *id in _settings.exceptions) {
+        if (id.unsignedLongLongValue) [_exceptions addObject:id];
+    }
+    __weak FishPages *weakSelf = self;
+    [_rules compileRulesJSON:FishDefaultShieldJSON() completion:^(BOOL installed) {
+        FishPages *owner = weakSelf;
+        (void)installed;
+        if (!owner || owner.detached) return;
+        [owner applyShield];
+    }];
     _retry = [NSButton buttonWithTitle:@"Page unavailable — Retry" target:self action:@selector(reload:)];
     _retry.translatesAutoresizingMaskIntoConstraints = NO;
     [_clip addSubview:_retry];
@@ -188,6 +230,7 @@ static BOOL allowsHTTP(NSURL *url) {
     if (!identity || _pages[@(identity)]) return;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = _store;
+    [_rules applyToController:config.userContentController protected:_shield];
     FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:config];
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     page.navigationDelegate = self;
@@ -223,6 +266,7 @@ static BOOL allowsHTTP(NSURL *url) {
     if (_clearing) { [self refresh]; return; }
     [self ensurePage:first first:YES];
     [self ensurePage:second first:NO];
+    [self applyShield];
     [self refresh];
     if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
 }
@@ -244,6 +288,10 @@ static BOOL allowsHTTP(NSURL *url) {
     NSURL *url = action.request.URL;
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
         allowsHTTP(url);
+    if (allowed) {
+        [_rules applyToController:((FishPage *)page).configuration.userContentController
+                        protected:[self protectedHost:url.host.length ? url.host : nil]];
+    }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
@@ -318,13 +366,45 @@ void fish_navigate(uint64_t host, uint32_t identity, uint32_t action) {
     }
 }
 
+uint32_t fish_enabled(uint64_t host) {
+    return ![NSThread isMainThread] || !active || active.host != host ? 0 : (active.settings.enabled ? 1 : 0);
+}
+
+uint64_t fish_exception(uint64_t host, uint32_t slot) {
+    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.settings.exceptions.count) return 0;
+    return active.settings.exceptions[slot].unsignedLongLongValue;
+}
+
+void fish_save(uint64_t host, uint32_t enabled, uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    NSArray *exceptions = @[@(e0), @(e1), @(e2), @(e3)];
+    active.settings.enabled = enabled != 0;
+    [active.settings setExceptions:exceptions];
+    [active setShield:enabled != 0 exceptions:exceptions];
+    [active applyShield];
+}
+
+uint64_t fish_host_id(uint64_t host, uint32_t identity) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPage *page = active.pages[@(identity)];
+    return page.URL.host.length ? FishHostID(page.URL.host) : 0;
+}
+
+uint32_t fish_rule_state(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (active.rules.ruleList ? 1 : 0) | (active.rules.diagnostic ? 2 : 0);
+}
+
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t first, uint32_t second,
-                 uint32_t selected, uint32_t material, uint32_t profile) {
+                 uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
+                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
+        [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
         [active syncFirst:first second:second selected:selected persistent:profile != 0];
+        [active applyShield];
         if (material != active.material) {
             active.material = material;
             [active refreshBackdrop:nil];

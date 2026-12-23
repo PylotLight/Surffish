@@ -62,7 +62,8 @@ in Metal. `core` and `window` form one Blood workspace, so FishWindow uses the
 same tested tab reducer as the Swift hosts. A small ARC adapter creates and
 retires native WebKit pages on demand and attaches them to that window.
 Try Sidebar, Shelf, the material cycle, Open/Close tab, Back/Forward/Reload/Stop,
-the ephemeral/persistent profile switch, and Browser → Page Details. To clear
+the ephemeral/persistent profile switch, Shield on/off, per-site exceptions,
+and Browser → Page Details. To clear
 the persistent test store, close both tabs and use Browser → Clear Test Site
 Data. FishWindow always starts ephemeral.
 

@@ -6,9 +6,9 @@ Package {
         Dep { name: "fishcore", source: .Path { path: "../core" }, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["fish_attach", "fish_layout", "fish_navigate", "fish_detach"]
+        symbols: ["fish_attach", "fish_layout", "fish_navigate", "fish_detach", "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state"]
         macos: Link {
-            c_sources: ["PageHost.m"]
+            c_sources: ["PageHost.m", "ShieldRules.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["AppKit", "QuartzCore", "WebKit"]
         }

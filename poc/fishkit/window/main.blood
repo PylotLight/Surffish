@@ -2,22 +2,41 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn layout(host: u64, left: u32, right: u32, first: u32, second: u32, selected: u32, material: u32, profile: u32) = "fish_layout"
+    fn layout(host: u64, left: u32, right: u32, first: u32, second: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_layout"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
+    fn enabled(host: u64) -> u32 = "fish_enabled"
+    fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
+    fn save(host: u64, enabled: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_save"
+    fn host_id(host: u64, id: u32) -> u64 = "fish_host_id"
+    fn rule_state(host: u64) -> u32 = "fish_rule_state"
     fn detach(host: u64) = "fish_detach"
 }
 
-@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Lagoon, Reef, Open, Close, Material, Profile, Back, Forward, Reload, Stop }
+@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Lagoon, Reef, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Shield, Exception }
 @derive(Copy) pub struct State {
     host: u64
     browser: fishcore.Browser = fishcore.Browser { expanded: true }
     shelf: bool = false
     persistent: bool = false
     material: u32 = 0
+    shield: bool = true
+    e0: u64 = 0
+    e1: u64 = 0
+    e2: u64 = 0
+    e3: u64 = 0
+    current: u64 = 0
+    rule_ready: bool = false
+    rule_error: bool = false
 }
 
 fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
 fn right(s: State) -> u32 { if s.shelf { 218 } else { 8 } }
+fn excepted(s: State) -> bool {
+    s.current != 0 && (s.current == s.e0 || s.current == s.e1 || s.current == s.e2 || s.current == s.e3)
+}
+fn has_exception(s: State, host: u64) -> bool {
+    host != 0 && (host == s.e0 || host == s.e1 || host == s.e2 || host == s.e3)
+}
 fn update(mut s: State, msg: Msg) {
     match msg {
         .Toggle => { let _ = fishcore.reduce(mut s.browser, .Toggle, 0, 0) }
@@ -41,12 +60,36 @@ fn update(mut s: State, msg: Msg) {
         }
         .Back | .Forward | .Reload | .Stop => {}
         .Material => s.material = (s.material + 1) % 3
+        .Shield => s.shield = !s.shield
+        .Exception => {
+            let h = s.current
+            if h == 0 { }
+            else if h == s.e0 { s.e0 = 0 }
+            else if h == s.e1 { s.e1 = 0 }
+            else if h == s.e2 { s.e2 = 0 }
+            else if h == s.e3 { s.e3 = 0 }
+            else if s.e0 == 0 { s.e0 = h }
+            else if s.e1 == 0 { s.e1 = h }
+            else if s.e2 == 0 { s.e2 = h }
+            else { s.e3 = h }
+        }
     }
+}
+
+fn sync(mut s: State) needs { Pages } {
+    s.current = if s.browser.selected != 0 { Pages.host_id(s.host, s.browser.selected) } else { 0 }
+    let state = Pages.rule_state(s.host)
+    s.rule_ready = (state & 1u32) != 0
+    s.rule_error = (state & 2u32) != 0
+}
+
+fn save(mut s: State) needs { Pages } {
+    Pages.save(s.host, if s.shield { 1u32 } else { 0u32 }, s.e0, s.e1, s.e2, s.e3)
 }
 
 fn layout(s: State) needs { Pages } {
     Pages.layout(s.host, left(s), right(s), s.browser.left.id, s.browser.right.id, s.browser.selected,
-        s.material, if s.persistent { 1 } else { 0 })
+        s.material, if s.persistent { 1 } else { 0 }, if s.shield { 1 } else { 0 }, s.e0, s.e1, s.e2, s.e3)
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -57,6 +100,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.spacer("lights", .Fixed { pt: 72.0 }, .Fill)
             v.button("toggle", "Sidebar", .Toggle)
             v.spacer("address", .Fill, .Fill)
+            v.button("shield", if s.shield { "Shield on" } else { "Shield off" }, .Shield)
             v.button("material", mode, .Material)
             v.button("shelf", "Shelf", .Shelf)
         }
@@ -94,6 +138,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         v.button("forward", "Forward", .Forward)
                         v.button("reload", "Reload", .Reload)
                         v.button("stop", "Stop", .Stop)
+                        if s.current == 0 { v.text("site", "Open a page to identify its site", plain) }
+                        else {
+                            v.button("exception", if excepted(s) { "Allow this site" } else { "Protect this site" }, .Exception)
+                            v.text("site", if excepted(s) { "Site exception saved" } else { "Site protected" }, plain)
+                        }
+                        v.text("rules", if s.rule_error { "Rule compile failed — see Page Details" }
+                            else if s.rule_ready { "Native rules ready" } else { "Compiling rules…" }, plain)
                     }
                     v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
                     v.button("switch", "Switch profile", .Profile)
@@ -113,14 +164,26 @@ pub fn main() -> u8 {
         if Pages.attach(host) == 0 { return 3 }
         defer Pages.detach(host)
         let _ = sh.set_min_size(800.0, 480.0)
-        let s = State { host }
+        let s = State {
+            host
+            shield: Pages.enabled(host) != 0
+            e0: Pages.exception(host, 0)
+            e1: Pages.exception(host, 1)
+            e2: Pages.exception(host, 2)
+            e3: Pages.exception(host, 3)
+        }
+        sync(mut s)
         update(mut s, .Open)
         update(mut s, .Open)
         update(mut s, .Lagoon)
+        sync(mut s)
         layout(s)
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
+            sync(mut state)
             update(mut state, msg)
+            if msg == .Shield || msg == .Exception { save(mut state) }
+            sync(mut state)
             layout(state)
             let action: u32 = match msg { .Back => 1, .Forward => 2, .Reload => 3, .Stop => 4, _ => 0 }
             if action != 0 { Pages.navigate(state.host, state.browser.selected, action) }
@@ -176,6 +239,32 @@ test "closed tabs and switched profiles retire every previous identity" {
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert scene.surface(1u32) is .None
     }
+}
+
+test "shield toggles and per-host exceptions round-trip" {
+    let s = State { host: 0 }
+    assert s.shield
+    update(mut s, .Shield)
+    assert !s.shield
+    update(mut s, .Shield)
+    assert s.shield
+    s.current = 7
+    update(mut s, .Exception)
+    assert has_exception(s, 7) && s.e0 == 7
+    update(mut s, .Exception)
+    assert !has_exception(s, 7) && s.e0 == 0
+    for host in [11u64, 22u64, 33u64, 44u64] {
+        s.current = host
+        update(mut s, .Exception)
+        assert has_exception(s, host)
+    }
+    assert s.e0 == 11 && s.e1 == 22 && s.e2 == 33 && s.e3 == 44
+    s.current = 55
+    update(mut s, .Exception)
+    assert s.e3 == 55 && !has_exception(s, 44)
+    s.current = 11
+    update(mut s, .Exception)
+    assert !has_exception(s, 11) && s.e0 == 0
 }
 
 test "committed Metal surface agrees with the AppKit page constraints" {
