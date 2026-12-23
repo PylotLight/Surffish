@@ -78,6 +78,32 @@ timing or WebKit process failures.
   site data paths compile and pass strict Objective-C checks. Live behavior
   is still pending the manual checklist.
 
+## F3 — native blocking (headless probe)
+
+- `window/ShieldRules.{h,m}`: `FishRuleManager` compiles a content-hash
+  versioned `WKContentRuleList`, retains the last valid revision on compile
+  failure, and rejects completions from superseded generations.
+  `FishShieldSettings` persists the shield bit and up to four host-ID
+  exceptions (FNV-1a of the normalized hostname; no hostnames stored).
+- Fixture server gained `/guard/` pages plus a per-run request ledger
+  (`/guard/ledger`) and accepts both `127.0.0.1` and `localhost`.
+- `bash lab.sh test-blocking` drives real offscreen `WKWebView`s:
+  A01 shield off → on → off shows candidate script/image requests in the
+  ledger only when unprotected, with the control script always served and
+  the cosmetic element hidden only when protected. A02 checks per-host
+  exception persistence across recreated settings, tab separation and a
+  redirect target staying protected. A03 checks bad-JSON retention,
+  out-of-order stale compile rejection via an injected compiler, and
+  toggling during a slow navigation followed by reload.
+- WebKit content-rule regexes reject alternation (`(ad.js|pixel.png)` and
+  `(\?|$)` both failed compilation); the default rules use one anchored
+  prefix rule per resource.
+- Not yet integrated: neither app owns a `FishRuleManager` or shield UI.
+  Next step is wiring the manager into FishWindow's `PageHost`
+  (per-page `applyToController:protected:` from Blood state) and the Swift
+  hosts, then updating `tools/audit.py` (its native-object marker set will
+  gain the shield object) before claiming A01–A03 at the app level.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

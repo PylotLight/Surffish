@@ -3,7 +3,9 @@
 F0.5 passed its bounded headless checks. F1A and Swift F2 probes build;
 F1B retained native controls. The F2 route decision is Blood-owned
 FishWindow with FishKitLab as fallback. Automated checks pass; manual
-checks in [COMPARE.md](COMPARE.md) remain open. Next: F3. See [results](RESULTS.md).
+checks in [COMPARE.md](COMPARE.md) remain open. F3's headless blocking
+probe (A01–A03 against real WebKit) passes; app integration is next.
+See [results](RESULTS.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes

@@ -103,6 +103,13 @@ case "${1:-}" in
     control) bundle FishKitControl ;;
     fixtures) bun tools/fixtures.ts ;;
     test-fixtures) bun tools/fixtures.ts --test ;;
+    test-blocking)
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -c window/ShieldRules.m -o out/ShieldRules.o
+        "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
+            tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
+        python3 tools/blocking.py
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -112,7 +119,7 @@ case "${1:-}" in
     report) python3 tools/report.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-stores control build window audit report; do
+        for step in doctor test test-fixtures test-blocking test-stores control build window audit report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -139,7 +146,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac
