@@ -132,6 +132,7 @@ case "${1:-}" in
         "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
         python3 tools/extensions.py
         ;;
+    stage-extensions) python3 tools/stage-extensions.py ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -168,7 +169,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac
