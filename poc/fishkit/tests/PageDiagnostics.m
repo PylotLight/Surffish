@@ -74,24 +74,23 @@ int main(void) {
             return 2;
         }
         NSString *base = arguments[1];
-        // F15: WebKit's media pipeline stays parked until the app is active,
-        // so the probe becomes a regular activated application like the hosts.
         NSApplication *app = [NSApplication sharedApplication];
-        app.activationPolicy = NSApplicationActivationPolicyRegular;
-        [app activateIgnoringOtherApps:YES];
+        // Keep headless probes completely invisible and non-activating so they
+        // never steal focus or flash windows across the user's desktop.
+        app.activationPolicy = NSApplicationActivationPolicyProhibited;
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         for (NSString *key in @[@"fishkit.session.ephemeral", @"fishkit.session.persistent",
                                 @"fishkit.history.ephemeral", @"fishkit.history.persistent"]) {
             [defaults removeObjectForKey:key];
         }
 
-        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 480)
-                                                  styleMask:NSWindowStyleMaskTitled
+        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 800, 480)
+                                                  styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:YES];
-        // F15: WebKit defers the media-capture prompt until the view is on
-        // screen (NSH's hidden-anchor lesson), so the probe shows its window.
-        [probeWindow makeKeyAndOrderFront:nil];
+        probeWindow.alphaValue = 0.0;
+        probeWindow.ignoresMouseEvents = YES;
+        [probeWindow orderBack:nil];
         CHECK(fish_attach(1) == 1, 1);
         CHECK(fish_challenge_count(1) == 0 && fish_permission_count(1) == 0 &&
                   fish_audio_count(1) == 0 && fish_fullscreen_count(1) == 0, 2);

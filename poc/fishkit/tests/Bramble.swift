@@ -82,11 +82,16 @@ private var vaultWindows: [NSWindow] = []
 @MainActor
 func loadVault(_ view: WKWebView, html: String) async throws -> String {
     // A detached WKWebView has no layout, so the body's client-rect check
-    // would never see the field: mount the view on a visible window.
-    let window = NSWindow(contentRect: view.frame, styleMask: [.titled],
+    // would never see the field: mount it in an invisible off-screen window
+    // without activating the app or stealing focus.
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let rect = NSRect(x: -10000, y: -10000, width: view.frame.width, height: view.frame.height)
+    let window = NSWindow(contentRect: rect, styleMask: [.borderless],
                           backing: .buffered, defer: true)
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
     window.contentView?.addSubview(view)
-    window.makeKeyAndOrderFront(nil)
+    window.orderBack(nil)
     vaultWindows.append(window)
     view.loadHTMLString(html, baseURL: nil)
     // Wait for the commit: url is nil until the document lands, and the

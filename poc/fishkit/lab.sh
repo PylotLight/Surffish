@@ -18,29 +18,102 @@ need_blood() {
     fi
 }
 
+# Recompile an output file only when missing or older than any input dependency.
+needs_build() {
+    local target="$1"
+    shift
+    [[ ! -e "$target" ]] && return 0
+    local dep
+    for dep in "$@"; do
+        [[ "$dep" -nt "$target" ]] && return 0
+    done
+    return 1
+}
+
+compile_objc() {
+    local src="$1"
+    local obj="$2"
+    shift 2
+    if needs_build "$obj" "$src" "$@"; then
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -c "$src" -o "$obj"
+    fi
+}
+
 core() {
+    [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/libfishcore.a" && -f "$out/FishCore.h" ]] && return 0
     need_blood
-    (
-        cd core
-        "$blood" check
-        "$blood" build fishcore --release --emit staticlib --emit-header "$out/FishCore.h" -o "$out/libfishcore.a"
-    )
+    if needs_build "$out/libfishcore.a" core/lib.blood core/package.blood || [[ ! -f "$out/FishCore.h" ]]; then
+        (
+            cd core
+            "$blood" check
+            "$blood" build fishcore --release --emit staticlib --emit-header "$out/FishCore.h" -o "$out/libfishcore.a"
+        )
+    fi
 }
 
 shield_headers() {
-    xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-        -c window/ShieldRules.m -o out/ShieldRules.o
-    xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-        -c window/BrambleKeys.m -o out/BrambleKeys.o
-    {
-        echo "#import \"$project/window/ShieldRules.h\""
-        echo "#import \"$project/window/BrambleKeys.h\""
-    } > out/Shield.h
-    {
-        echo "#import \"$out/FishCore.h\""
-        echo "#import \"$project/window/ShieldRules.h\""
-        echo "#import \"$project/window/BrambleKeys.h\""
-    } > out/FishKitBridge.h
+    [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/ShieldRules.o" && -f "$out/BrambleKeys.o" && -f "$out/Shield.h" && -f "$out/FishKitBridge.h" ]] && return 0
+    compile_objc window/ShieldRules.m out/ShieldRules.o window/ShieldRules.h
+    compile_objc window/BrambleKeys.m out/BrambleKeys.o window/BrambleKeys.h
+    if needs_build out/Shield.h window/ShieldRules.h window/BrambleKeys.h; then
+        {
+            echo "#import \"$project/window/ShieldRules.h\""
+            echo "#import \"$project/window/BrambleKeys.h\""
+        } > out/Shield.h
+    fi
+    if needs_build out/FishKitBridge.h out/FishCore.h window/ShieldRules.h window/BrambleKeys.h; then
+        {
+            echo "#import \"$out/FishCore.h\""
+            echo "#import \"$project/window/ShieldRules.h\""
+            echo "#import \"$project/window/BrambleKeys.h\""
+        } > out/FishKitBridge.h
+    fi
+}
+
+pagehost_obj() {
+    shield_headers
+    [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/PageHost.o" ]] && return 0
+    compile_objc window/PageHost.m out/PageHost.o window/ShieldRules.h window/BrambleKeys.h
+}
+
+quickjs_objs() {
+    [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/FishJS.o" && -f "$out/quickjs.o" ]] && return 0
+    local source
+    for source in quickjs cutils libregexp libunicode dtoa; do
+        if needs_build "out/$source.o" "kit/js/vendor/$source.c"; then
+            xcrun clang -Wall -Werror -std=c11 -O2 -DCONFIG_VERSION='"2025-04-26"' \
+                -mmacosx-version-min=15.4 -Ikit/js/vendor \
+                -c "kit/js/vendor/$source.c" -o "out/$source.o"
+        fi
+    done
+    if needs_build out/FishJS.o kit/js/FishJS.c kit/js/FishJS.h; then
+        xcrun clang -Wall -Werror -std=c11 -O2 -mmacosx-version-min=15.4 -Ikit/js \
+            -c kit/js/FishJS.c -o out/FishJS.o
+    fi
+}
+
+# Run named lab.sh steps concurrently, capturing logs and reporting any failure.
+run_parallel() {
+    mkdir -p "$out/logs"
+    local pids=()
+    local names=()
+    local step
+    for step in "$@"; do
+        FISHKIT_SKIP_PREBUILD=1 bash "$project/lab.sh" "$step" > "$out/logs/$step.log" 2>&1 &
+        pids+=($!)
+        names+=("$step")
+    done
+    local failed=0
+    local i
+    for i in "${!pids[@]}"; do
+        if ! wait "${pids[$i]}"; then
+            echo "== FAILED: ${names[$i]} ==" >&2
+            cat "$out/logs/${names[$i]}.log" >&2
+            failed=1
+        fi
+    done
+    return "$failed"
 }
 
 bundle() {
@@ -121,6 +194,14 @@ case "${1:-}" in
         "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
+    test-swift-reducer)
+        core
+        shield_headers
+        "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        out/check-swift
+        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        out/check-blood
+        ;;
     build)
         core
         shield_headers
@@ -133,32 +214,38 @@ case "${1:-}" in
     fixtures) bun tools/fixtures.ts ;;
     test-fixtures) bun tools/fixtures.ts --test ;;
     test-blocking)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -c window/ShieldRules.m -o out/ShieldRules.o
-        "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
-            tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
+        shield_headers
+        if needs_build out/check-blocking tests/Blocking.swift window/ShieldRules.h out/ShieldRules.o; then
+            "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
+                tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
+        fi
         bun tools/blocking.ts
         ;;
     test-extensions)
-        "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
+        if needs_build out/check-extensions tests/Extensions.swift; then
+            "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
+        fi
         bun tools/extensions.ts
         ;;
     test-host-extensions)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -c window/BrambleKeys.m -o out/BrambleKeys.o
-        "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
-            -framework LocalAuthentication -framework Security \
-            lab/ExtensionHost.swift tests/HostExtension.swift out/BrambleKeys.o \
-            -o out/check-host-extensions
+        shield_headers
+        if needs_build out/check-host-extensions lab/ExtensionHost.swift tests/HostExtension.swift window/BrambleKeys.h out/BrambleKeys.o; then
+            "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
+                -framework LocalAuthentication -framework Security \
+                lab/ExtensionHost.swift tests/HostExtension.swift out/BrambleKeys.o \
+                -o out/check-host-extensions
+        fi
         bun tools/host-extensions.ts
         ;;
     test-window-extensions)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -framework AppKit -framework QuartzCore -framework WebKit \
-            -framework LocalAuthentication -framework Security \
-            tests/PageExtensions.m window/PageHost.m window/ShieldRules.m \
-            window/BrambleKeys.m \
-            -o out/check-window-extensions
+        pagehost_obj
+        if needs_build out/check-window-extensions tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-window-extensions
+        fi
         # The extension's granted hosts are loopback origins, so boot the
         # fixture server, hand its URL to the probe and stop it afterwards.
         bun tools/fixtures.ts > "$out/page-extensions.log" 2>&1 &
@@ -183,45 +270,48 @@ case "${1:-}" in
         ;;
     stage-extensions) bun tools/stage-extensions.ts ;;
     test-real-extensions)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -c window/ShieldRules.m -o out/ShieldRules.o
-        "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
-            lab/ExtensionHost.swift tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
+        shield_headers
+        if needs_build out/check-real-extensions lab/ExtensionHost.swift tests/RealExtensions.swift window/ShieldRules.h out/ShieldRules.o; then
+            "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
+                lab/ExtensionHost.swift tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
+        fi
         bun tools/real-extensions.ts
         ;;
     test-js)
         bun tools/tsx.ts
-        for source in quickjs cutils libregexp libunicode dtoa; do
-            xcrun clang -Wall -Werror -std=c11 -O2 -DCONFIG_VERSION='"2025-04-26"' \
-                -mmacosx-version-min=15.4 -Ikit/js/vendor \
-                -c "kit/js/vendor/$source.c" -o "out/$source.o"
-        done
-        xcrun clang -Wall -Werror -std=c11 -O2 -mmacosx-version-min=15.4 -Ikit/js \
-            -c kit/js/FishJS.c -o out/FishJS.o
-        "${swift[@]}" -parse-as-library -import-objc-header kit/js/FishJS.h \
-            tests/QuickJS.swift out/quickjs.o out/cutils.o out/libregexp.o out/libunicode.o out/dtoa.o out/FishJS.o \
-            -o out/check-js
+        quickjs_objs
+        if needs_build out/check-js tests/QuickJS.swift kit/js/FishJS.h out/FishJS.o out/quickjs.o; then
+            "${swift[@]}" -parse-as-library -import-objc-header kit/js/FishJS.h \
+                tests/QuickJS.swift out/quickjs.o out/cutils.o out/libregexp.o out/libunicode.o out/dtoa.o out/FishJS.o \
+                -o out/check-js
+        fi
         out/check-js out/counter.js out/tabnotice.js
         ;;
     test-session)
-        xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
-            -framework AppKit -framework QuartzCore -framework WebKit \
-            -framework LocalAuthentication -framework Security \
-            tests/PageSession.m window/PageHost.m window/ShieldRules.m \
-            window/BrambleKeys.m \
-            -o out/check-session
+        pagehost_obj
+        if needs_build out/check-session tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
+                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-session
+        fi
         out/check-session
         ;;
     test-downloads)
-        "${swift[@]}" -parse-as-library lab/Downloads.swift tests/DownloadLedger.swift \
-            -o out/check-downloads
+        pagehost_obj
+        if needs_build out/check-downloads lab/Downloads.swift tests/DownloadLedger.swift; then
+            "${swift[@]}" -parse-as-library lab/Downloads.swift tests/DownloadLedger.swift \
+                -o out/check-downloads
+        fi
         out/check-downloads
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -framework AppKit -framework QuartzCore -framework WebKit \
-            -framework LocalAuthentication -framework Security \
-            tests/PageDownloads.m window/PageHost.m window/ShieldRules.m \
-            window/BrambleKeys.m \
-            -o out/check-page-downloads
+        if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-page-downloads
+        fi
         # The download URL is a loopback fixture, so boot the fixture
         # server, hand its URL to the probe and stop it afterwards.
         bun tools/fixtures.ts > "$out/page-downloads.log" 2>&1 &
@@ -245,12 +335,14 @@ case "${1:-}" in
         exit $status
         ;;
     test-diagnostics)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -framework AppKit -framework QuartzCore -framework WebKit \
-            -framework LocalAuthentication -framework Security \
-            tests/PageDiagnostics.m window/PageHost.m window/ShieldRules.m \
-            window/BrambleKeys.m \
-            -o out/check-page-diagnostics
+        pagehost_obj
+        if needs_build out/check-page-diagnostics tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -framework AppKit -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-page-diagnostics
+        fi
         # The challenge and capture fixtures are loopback pages, so boot the
         # fixture server, hand its URL to the probe and stop it afterwards.
         bun tools/fixtures.ts > "$out/page-diagnostics.log" 2>&1 &
@@ -274,21 +366,26 @@ case "${1:-}" in
         exit $status
         ;;
     test-bramble)
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -c window/BrambleKeys.m -o out/BrambleKeys.o
-        "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
-            -framework LocalAuthentication -framework Security \
-            lab/ExtensionHost.swift tests/Bramble.swift out/BrambleKeys.o -o out/check-bramble
+        shield_headers
+        if needs_build out/check-bramble lab/ExtensionHost.swift tests/Bramble.swift window/BrambleKeys.h out/BrambleKeys.o; then
+            "${swift[@]}" -parse-as-library -import-objc-header window/BrambleKeys.h \
+                -framework LocalAuthentication -framework Security \
+                lab/ExtensionHost.swift tests/Bramble.swift out/BrambleKeys.o -o out/check-bramble
+        fi
         out/check-bramble "$project/fixtures"
         ;;
     test-settings)
-        "${swift[@]}" -parse-as-library lab/Settings.swift tests/SettingsProbe.swift \
-            -o out/check-settings
+        if needs_build out/check-settings lab/Settings.swift tests/SettingsProbe.swift; then
+            "${swift[@]}" -parse-as-library lab/Settings.swift tests/SettingsProbe.swift \
+                -o out/check-settings
+        fi
         out/check-settings
         ;;
     test-stores)
-        "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
-            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
+        if needs_build out/check-stores tests/Stores.swift tests/Stores.plist; then
+            "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
+                -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
+        fi
         bun tools/stores.ts
         ;;
     audit) bun tools/audit.ts ;;
@@ -296,12 +393,42 @@ case "${1:-}" in
     report) bun tools/report.ts ;;
     perf) bun tools/perf.ts ;;
     cost) bun tools/cost.ts ;;
+    fast)
+        # Blood-first inner dev loop: incremental builds, parallel headless
+        # PageHost probes, FishWindow build only, zero GUI windows launched.
+        echo "== FishKit fast: prebuild + Blood tests =="
+        core
+        pagehost_obj
+        "$blood" test
+        echo "== FishKit fast: parallel probes + FishWindow build =="
+        run_parallel test-fixtures test-session test-downloads test-diagnostics test-window-extensions window
+        echo "== FishKit fast: green =="
+        ;;
     verify)
-        # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session test-downloads test-diagnostics test-bramble test-settings control build window status audit budget cost report; do
-            echo "== FishKit: $step =="
-            bash "$project/lab.sh" "$step"
-        done
+        # Prebuild shared objects once, then fan out headless probes and app
+        # builds in parallel. P02 `cost` launches 12 GUI windows and stays
+        # opt-in (`bash lab.sh cost` or `FISHKIT_VERIFY_COST=1 bash lab.sh verify`)
+        # so normal verification never steals focus on an active Mac.
+        echo "== FishKit verify: doctor + prebuild + Blood tests =="
+        bash "$project/lab.sh" doctor
+        core
+        pagehost_obj
+        quickjs_objs
+        "$blood" test
+        echo "== FishKit verify: parallel headless probes (13) =="
+        run_parallel \
+            test-swift-reducer test-fixtures test-blocking test-extensions \
+            test-host-extensions test-window-extensions test-js test-stores \
+            test-session test-downloads test-diagnostics test-bramble test-settings
+        echo "== FishKit verify: parallel app builds (4) =="
+        run_parallel control build window status
+        echo "== FishKit verify: audit + budget + report =="
+        bash "$project/lab.sh" audit
+        bash "$project/lab.sh" budget
+        if [[ "${FISHKIT_VERIFY_COST:-0}" == "1" ]]; then
+            bash "$project/lab.sh" cost
+        fi
+        bash "$project/lab.sh" report
         ;;
     window)
         need_blood
@@ -333,7 +460,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac

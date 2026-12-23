@@ -226,7 +226,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             if s.shelf {
-                v.col("diagnostics", ui.Box.fixed(right(s).to_f32(), 420.0).with_pad_all(12.0).with_gap(10.0)) { mut v =>
+                v.scroll("diagnostics", ui.Box { w: .Fixed { pt: right(s).to_f32() }, h: .Fill, gap: 8.0 }.with_pad_all(12.0)) { mut v =>
                     v.text("title", "FishKit Lab", plain)
                     v.text("host", "Blood UI + Metal", plain)
                     v.text("view", "Native WKWebView", plain)
@@ -462,5 +462,27 @@ test "committed Metal surface agrees with the AppKit page constraints" {
                 assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
             }
         }
+    }
+}
+
+test "scrollable diagnostics shelf preserves the page surface at minimum window height" {
+    for size in [(800.0f32, 480.0f32), (820.0f32, 560.0f32), (1100.0f32, 760.0f32)] {
+        let state = State {
+            host: 0,
+            shelf: true,
+            current: 42,
+            rule_ready: true,
+            ext_loaded: true,
+            ext_popup: true,
+            ext_action: true,
+        }
+        update(mut state, .Open)
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.new<Msg>(size.0, size.1)
+        scene.prefer(.Instant)
+        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+        let expected = ui.Rect.new(left(state).to_f32(), 37.0,
+            size.0 - left(state).to_f32() - right(state).to_f32(), size.1 - 45.0)
+        assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
     }
 }

@@ -105,6 +105,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSLayoutConstraint *right;
 @property(nonatomic, strong) NSMenuItem *browserMenu;
 @property(nonatomic, strong) NSPopover *details;
+@property(nonatomic, strong) NSPopover *suggestPopover;
+@property(nonatomic, copy) NSArray<NSString *> *suggestions;
 @property(nonatomic, strong) NSArray<NSString *> *restoreQueue;
 // F13: the native find-in-page bar and its query state. The bar lives over
 // the page like the address field; the count label reports WKFindResult's
@@ -112,6 +114,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSTextField *findField;
 @property(nonatomic, strong) NSTextField *findCount;
 @property(nonatomic, strong) NSStackView *findBar;
+@property(nonatomic, strong) NSVisualEffectView *findCard;
 @property(nonatomic, copy) NSString *findQuery;
 @property(nonatomic) BOOL findOpen;
 @property(nonatomic) BOOL findBackwards;
@@ -283,6 +286,16 @@ static void fishPerf(NSString *name) {
     else [page reload];
 }
 
+- (void)raiseOverlays {
+    if (_retry.superview == _clip) [_clip addSubview:_retry];
+    if (_findCard.superview == _clip) [_clip addSubview:_findCard];
+}
+
+- (void)closeSuggestions {
+    if (_suggestPopover.isShown) [_suggestPopover close];
+    _suggestions = nil;
+}
+
 - (void)refresh {
     FishPage *page = self.current;
     _clip.hidden = !page;
@@ -292,6 +305,7 @@ static void fishPerf(NSString *name) {
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
     for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
+    [self raiseOverlays];
 }
 
 - (void)attach:(NSView *)root {
@@ -325,19 +339,41 @@ static void fishPerf(NSString *name) {
     _findBar = [NSStackView stackViewWithViews:@[_findField, _findCount, findPrev, findNext, findClose]];
     _findBar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     _findBar.spacing = 6;
-    _findBar.hidden = YES;
     _findBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [_clip addSubview:_findBar];
+    _findCard = [NSVisualEffectView new];
+    _findCard.material = NSVisualEffectMaterialHUDWindow;
+    _findCard.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    _findCard.state = NSVisualEffectStateActive;
+    _findCard.wantsLayer = YES;
+    _findCard.layer.cornerRadius = 10;
+    _findCard.layer.masksToBounds = YES;
+    _findCard.layer.borderWidth = 1;
+    _findCard.layer.borderColor = [NSColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
+    _findCard.hidden = YES;
+    _findCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [_findCard addSubview:_findBar];
+    [_clip addSubview:_findCard];
+    NSLayoutConstraint *addressCenter = [_address.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
+    addressCenter.priority = NSLayoutPriorityDefaultLow;
+    NSLayoutConstraint *addressPreferredWidth = [_address.widthAnchor constraintEqualToConstant:380];
+    addressPreferredWidth.priority = NSLayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:37],
         [_clip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
-        [_address.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        addressCenter,
+        addressPreferredWidth,
+        [_address.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:172],
+        [_address.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-296],
+        [_address.widthAnchor constraintLessThanOrEqualToConstant:380],
         [_address.topAnchor constraintEqualToAnchor:root.topAnchor constant:5],
         [_address.heightAnchor constraintEqualToConstant:27],
-        [_address.widthAnchor constraintEqualToConstant:380],
         [_findField.widthAnchor constraintEqualToConstant:190],
-        [_findBar.topAnchor constraintEqualToAnchor:_clip.topAnchor constant:8],
-        [_findBar.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
+        [_findBar.topAnchor constraintEqualToAnchor:_findCard.topAnchor constant:6],
+        [_findBar.bottomAnchor constraintEqualToAnchor:_findCard.bottomAnchor constant:-6],
+        [_findBar.leadingAnchor constraintEqualToAnchor:_findCard.leadingAnchor constant:8],
+        [_findBar.trailingAnchor constraintEqualToAnchor:_findCard.trailingAnchor constant:-8],
+        [_findCard.topAnchor constraintEqualToAnchor:_clip.topAnchor constant:8],
+        [_findCard.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
     ]];
     _pages = [NSMutableDictionary dictionary];
     _downloads = [NSMutableArray array];
@@ -575,6 +611,7 @@ static NSString *fishSessionKey(BOOL persistent) {
              options:NSKeyValueObservingOptionNew context:&fishFullscreenContext];
     _pages[@(identity)] = page;
     [_clip addSubview:page];
+    [self raiseOverlays];
     [self attachExtensionTab:page identity:identity];
     return page;
 }
@@ -635,6 +672,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     BOOL changed = _selected != selected || (selected && !self.current);
     if (changed) {
         [_details close];
+        [self closeSuggestions];
         [_clip.window makeFirstResponder:nil];
     }
     for (NSNumber *key in _pages.allKeys) {
@@ -664,6 +702,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         // Keep stacking in tab order; visibility alone selects the current page.
         for (NSNumber *key in _pages.allKeys) [_pages[key] removeFromSuperview];
         for (uint32_t i = 0; i < count; i++) [_clip addSubview:_pages[@(order[i])]];
+        [self raiseOverlays];
         // F12: keep the extension window's tab order equal to the rail order
         // so index(in:) stays truthful for the worker.
         if (_extWindow) {
@@ -683,6 +722,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 }
 
 - (void)navigate:(NSTextField *)sender {
+    [self closeSuggestions];
     NSString *s = [sender.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSURL *url = [NSURL URLWithString:[s containsString:@"://"] ? s : [@"https://" stringByAppendingString:s]];
     if (allowsHTTP(url) && ![s containsString:@"\\"] &&
@@ -774,19 +814,61 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object != _address) return;
     NSArray<NSString *> *matches = [self suggestHistory:_address.stringValue];
-    if (!matches.count) return;
-    NSMenu *menu = [[NSMenu alloc] init];
-    for (NSString *match in matches) {
-        NSMenuItem *item = [menu addItemWithTitle:match action:@selector(chooseSuggestion:) keyEquivalent:@""];
-        item.target = self;
-        item.representedObject = match;
+    if (!matches.count || !_address.window) {
+        [self closeSuggestions];
+        return;
     }
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, _address.bounds.size.height + 4) inView:_address];
+    _suggestions = [matches copy];
+    NSStackView *stack = [NSStackView new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 2;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    CGFloat width = MAX(260.0, _address.bounds.size.width);
+    for (NSUInteger i = 0; i < matches.count; i++) {
+        NSButton *row = [NSButton buttonWithTitle:matches[i] target:self action:@selector(chooseSuggestion:)];
+        row.tag = (NSInteger)i;
+        row.bordered = NO;
+        row.alignment = NSTextAlignmentLeft;
+        row.lineBreakMode = NSLineBreakByTruncatingTail;
+        row.font = [NSFont systemFontOfSize:12];
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [row.widthAnchor constraintEqualToConstant:width - 16].active = YES;
+        [row.heightAnchor constraintEqualToConstant:22].active = YES;
+        [stack addArrangedSubview:row];
+    }
+    CGFloat height = 12 + matches.count * 24;
+    NSViewController *controller = [NSViewController new];
+    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    [controller.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:controller.view.topAnchor constant:6],
+        [stack.bottomAnchor constraintEqualToAnchor:controller.view.bottomAnchor constant:-6],
+        [stack.leadingAnchor constraintEqualToAnchor:controller.view.leadingAnchor constant:8],
+        [stack.trailingAnchor constraintEqualToAnchor:controller.view.trailingAnchor constant:-8]
+    ]];
+    if (!_suggestPopover) {
+        _suggestPopover = [NSPopover new];
+        _suggestPopover.behavior = NSPopoverBehaviorApplicationDefined;
+        _suggestPopover.animates = NO;
+    }
+    _suggestPopover.contentViewController = controller;
+    _suggestPopover.contentSize = NSMakeSize(width, height);
+    if (!_suggestPopover.isShown) {
+        [_suggestPopover showRelativeToRect:_address.bounds ofView:_address preferredEdge:NSRectEdgeMinY];
+    }
 }
 
-- (void)chooseSuggestion:(NSMenuItem *)item {
-    if (![item.representedObject isKindOfClass:NSString.class]) return;
-    _address.stringValue = item.representedObject;
+- (void)controlTextDidEndEditing:(NSNotification *)note {
+    if (note.object == _address) [self closeSuggestions];
+}
+
+- (void)chooseSuggestion:(NSButton *)sender {
+    NSInteger idx = sender.tag;
+    if (idx < 0 || (NSUInteger)idx >= _suggestions.count) return;
+    NSString *choice = _suggestions[(NSUInteger)idx];
+    [self closeSuggestions];
+    _address.stringValue = choice;
     [self navigate:_address];
 }
 
@@ -794,8 +876,9 @@ static NSString *fishSessionKey(BOOL persistent) {
 // not a count, so the label says "match" or "no matches".
 - (void)toggleFind {
     _findOpen = !_findOpen;
-    _findBar.hidden = !_findOpen;
+    _findCard.hidden = !_findOpen;
     if (_findOpen) {
+        [self raiseOverlays];
         _findField.stringValue = _findQuery ?: @"";
         [_findField.window makeFirstResponder:_findField];
         [self runFind:_findBackwards];
@@ -810,7 +893,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)closeFind:(NSButton *)sender {
     (void)sender;
     _findOpen = NO;
-    _findBar.hidden = YES;
+    _findCard.hidden = YES;
     [_findField.window makeFirstResponder:self.current];
 }
 
@@ -1232,6 +1315,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_details close];
+    [self closeSuggestions];
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
     [_address removeFromSuperview];
