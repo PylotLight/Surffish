@@ -15,44 +15,66 @@ withRuntime {
     let old = model.pending(first)
     expect(.open, .create)
     let second = model.selected
+    precondition(model.count == 2 && model.slots.map(\.id) == [first, second])
+    expect(.complete, .commit, first, old)
+    precondition(model.pending(first) == 0)
+    for _ in 0..<6 { expect(.open, .create) }
     expect(.open, .ignore)
-    expect(.toggleRail, .render)
-    precondition(model.expanded && model.selected == second)
-    expect(.select, .render, first)
-    expect(.close, .destroy, first)
-    precondition(model.selected == second)
-    expect(.open, .create)
-    let replacement = model.selected
-    precondition(replacement > second && model.slots[0].id == replacement)
-    expect(.begin, .track, replacement)
-    let superseded = model.pending(replacement)
-    expect(.complete, .ignore, first, old)
-    expect(.close, .ignore, first)
-    expect(.begin, .track, replacement)
-    let latest = model.pending(replacement)
-    expect(.complete, .ignore, replacement, superseded)
-    expect(.cancel, .ignore, replacement, superseded)
-    expect(.complete, .ignore, second, latest)
-    precondition(model.pending(replacement) == latest)
-    expect(.cancel, .stop, replacement, latest)
-    expect(.complete, .ignore, replacement, latest)
-    expect(.begin, .track, second)
-    let background = model.pending(second)
-    expect(.complete, .commit, second, background)
-    expect(.complete, .ignore, second, background)
-    precondition(model.selected == replacement && model.pending(second) == 0)
+    precondition(model.count == 8 && model.slots.first?.id == first)
+    expect(.move, .render, second, 0)
+    precondition(model.slots.map(\.id) == [second, first] + model.slots.dropFirst(2).map(\.id))
+    expect(.move, .ignore, second, 0)
+    expect(.move, .ignore, second, 8)
+    expect(.select, .render, second)
     expect(.close, .destroy, second)
-    expect(.close, .destroy, replacement)
-    precondition(model.selected == 0 && model.slots.allSatisfy { $0.id == 0 })
+    precondition(model.count == 7 && model.selected == first && model.slots.first?.id == first)
+    let victim = model.slots[3].id
+    expect(.close, .destroy, victim)
+    precondition(model.selected == first && model.count == 6 && !model.slots.contains { $0.id == victim })
     expect(.open, .create)
-    precondition(model.selected > replacement)
+    expect(.open, .create)
+    precondition(model.count == 8)
+    expect(.open, .ignore)
+    let live = model.slots[2].id
+    expect(.begin, .track, live)
+    let superseded = model.pending(live)
+    expect(.begin, .track, live)
+    let latest = model.pending(live)
+    expect(.move, .render, live, 0)
+    expect(.complete, .ignore, live, superseded)
+    expect(.cancel, .ignore, live, superseded)
+    expect(.complete, .commit, live, latest)
+    precondition(model.pending(live) == 0 && model.slots.first?.id == live)
+    let chosen = model.selected
+    expect(.toggleRail, .render)
+    precondition(model.expanded && model.selected == chosen)
+    for id in model.slots.map(\.id) { expect(.close, .destroy, id) }
+    precondition(model.count == 0 && model.selected == 0 && model.slots.isEmpty)
+    expect(.open, .create)
+    precondition(model.selected > first)
     #if BLOOD
-    for invalid: [UInt32] in [[0], [2, 1, 0, 1, 0, 1, 0], [1, 2, 0, 1, 0, 0, 0],
-                              [.max, 0, 0, 0, 0, 0, 0]] {
-        var buffer = invalid
-        let result = buffer.withUnsafeMutableBufferPointer { fish_step($0.baseAddress, $0.count, 1, 0, 0) }
-        precondition(result == 0 && buffer == invalid && blood_last_trap_code() == 0)
+    func buffer(_ prefix: [UInt32]) -> [UInt32] {
+        prefix + [UInt32](repeating: 0, count: 20 - prefix.count)
     }
+    for invalid: [UInt32] in [
+        [UInt32](repeating: 0, count: 19),
+        [UInt32](repeating: 0, count: 21),
+        buffer([0, 0, 2, 1, 1, 0]),
+        buffer([0, 0, 0, 9, 1, 0]),
+        buffer([1, 1, 0, 1, 1, 0, 3, 0]),
+        [.max, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        var blocked = invalid
+        let result = blocked.withUnsafeMutableBufferPointer {
+            fish_step($0.baseAddress, $0.count, 1, 0, 0)
+        }
+        precondition(result == 0 && blocked == invalid && blood_last_trap_code() == 0)
+    }
+    var fresh = [UInt32](repeating: 0, count: 20)
+    let opened = fresh.withUnsafeMutableBufferPointer {
+        fish_step($0.baseAddress, $0.count, 1, 0, 0)
+    }
+    precondition(opened == 2 && fresh[0] == 1 && fresh[1] == 1 && fresh[3] == 1 && fresh[4] == 1)
     #endif
     for material in Material.allCases {
         for available in [false, true] {
@@ -61,7 +83,7 @@ withRuntime {
     }
     precondition(Material.automatic.resolved(hasGlass: true, reduceTransparency: false) == .glass)
     precondition(Material.glass.resolved(hasGlass: false, reduceTransparency: false) == .sidebar)
-    print("Passed lifecycle, delayed callback and material checks")
+    print("Passed ordered tab identities, reorder, capacity, selection and material checks")
 
     var state = Model()
     var loads = LoadRegistry<Request>()

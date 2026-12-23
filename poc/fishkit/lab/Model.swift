@@ -1,5 +1,5 @@
 enum Message: UInt32 {
-    case open = 1, select, close, begin, cancel, complete, toggleRail
+    case open = 1, select, close, begin, cancel, complete, toggleRail, move
 }
 
 enum Command: UInt32 {
@@ -12,16 +12,23 @@ struct Tab {
 }
 
 struct Model {
-    // Value-only C ABI: clock, selected ID, rail, two (ID, request) pairs.
-    private var words = [UInt32](repeating: 0, count: 7)
+    // Value-only C ABI: clock, selected ID, rail, count and eight
+    // (ID, request) pairs in insertion order.
+    static var capacity: Int { 8 }
+    private var words = [UInt32](repeating: 0, count: 20)
     var selected: UInt32 { words[1] }
     var expanded: Bool { words[2] != 0 }
+    var count: Int { Int(words[3]) }
     var slots: [Tab] {
-        [3, 5].map { Tab(id: words[$0], pending: words[$0 + 1]) }
+        (0..<count).map { Tab(id: words[4 + 2 * $0], pending: words[5 + 2 * $0]) }
     }
 
     func pending(_ id: UInt32) -> UInt32 {
         slots.first { $0.id == id }?.pending ?? 0
+    }
+
+    func index(of id: UInt32) -> Int? {
+        slots.firstIndex { $0.id == id }
     }
 
     mutating func send(_ message: Message, id: UInt32 = 0, request: UInt32 = 0) -> Command {
@@ -39,30 +46,61 @@ struct Model {
             return .render
         }
         if message == .open {
-            guard words[0] < .max, let empty = [3, 5].first(where: { words[$0] == 0 }) else { return .ignore }
+            guard words[0] < .max, count < Model.capacity else { return .ignore }
             words[0] += 1
-            words[empty] = words[0]
+            words[4 + 2 * count] = words[0]
+            words[3] += 1
             words[1] = words[0]
             return .create
         }
-        guard id != 0, let slot = [3, 5].first(where: { words[$0] == id }) else { return .ignore }
+        guard id != 0, let at = index(of: id) else { return .ignore }
         switch message {
         case .select:
             words[1] = id
             return .render
+        case .move:
+            guard Int(request) < count, request != UInt32(at) else { return .ignore }
+            let tab = Tab(id: words[4 + 2 * at], pending: words[5 + 2 * at])
+            if request < UInt32(at) {
+                var i = at
+                while i > Int(request) {
+                    words[4 + 2 * i] = words[4 + 2 * (i - 1)]
+                    words[5 + 2 * i] = words[5 + 2 * (i - 1)]
+                    i -= 1
+                }
+            } else {
+                var i = at + 1
+                while i <= Int(request) {
+                    words[4 + 2 * (i - 1)] = words[4 + 2 * i]
+                    words[5 + 2 * (i - 1)] = words[5 + 2 * i]
+                    i += 1
+                }
+            }
+            words[4 + 2 * Int(request)] = tab.id
+            words[5 + 2 * Int(request)] = tab.pending
+            return .render
         case .close:
-            words[slot] = 0
-            words[slot + 1] = 0
-            if selected == id { words[1] = words[slot == 3 ? 5 : 3] }
+            var i = at
+            while i < count - 1 {
+                words[4 + 2 * i] = words[4 + 2 * (i + 1)]
+                words[5 + 2 * i] = words[5 + 2 * (i + 1)]
+                i += 1
+            }
+            words[4 + 2 * (count - 1)] = 0
+            words[5 + 2 * (count - 1)] = 0
+            words[3] -= 1
+            if words[1] == id {
+                words[1] = count == 0 ? 0 : (at < count ? words[4 + 2 * at] : words[4 + 2 * (at - 1)])
+            }
             return .destroy
         case .begin:
             guard words[0] < .max else { return .ignore }
             words[0] += 1
-            words[slot + 1] = words[0]
+            words[5 + 2 * at] = words[0]
             return .track
         case .cancel, .complete:
-            guard request != 0, words[slot + 1] == request else { return .ignore }
-            words[slot + 1] = 0
+            guard request != 0, words[5 + 2 * at] == request else { return .ignore }
+            words[5 + 2 * at] = 0
             return message == .cancel ? .stop : .commit
         default: return .ignore
         }

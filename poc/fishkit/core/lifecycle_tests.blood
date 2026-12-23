@@ -9,6 +9,10 @@ struct Input { msg: Message, id: u32 = 0, request: u32 = 0 }
 @derive(Copy)
 struct Harness { broken: bool = false }
 
+// A late completion is a resurrection only when it rewrites identity, count or
+// selection; clearing a pending generation is legitimate work.
+fn head_id(s: Browser) -> u32 { if s.count == 0 { 0 } else { s.tabs[0].id } }
+
 impl verify.Named<Input> for Harness {
     fn action_name(_m: Self, a: Input) -> str {
         match a.msg {
@@ -19,6 +23,7 @@ impl verify.Named<Input> for Harness {
             .Cancel => "cancel ${a.id}/${a.request}"
             .Complete => "complete ${a.id}/${a.request}"
             .Toggle => "toggle"
+            .Move => "move ${a.id}/${a.request}"
         }
     }
 }
@@ -33,6 +38,10 @@ impl verify.Model<Snapshot, Input> for Harness {
             out.push(Input { msg: .Select, id })
             out.push(Input { msg: .Close, id })
             if clock < 4 { out.push(Input { msg: .Begin, id }) }
+            if clock >= 2 {
+                out.push(Input { msg: .Move, id, request: 0 })
+                out.push(Input { msg: .Move, id, request: clock - 1 })
+            }
             for request in (id + 1)..(clock + 1) {
                 out.push(Input { msg: .Complete, id, request })
                 out.push(Input { msg: .Cancel, id, request })
@@ -43,21 +52,60 @@ impl verify.Model<Snapshot, Input> for Harness {
         let next = s.state
         let cmd = reduce(mut next, a.msg, a.id, a.request)
         let stale = a.msg == .Complete && cmd == .Ignore
-        if m.broken && stale && next.left.id == 0 && next.right.id == 0 {
-            next.left = Tab { id: a.id }
+        if m.broken && stale && next.count == 0 {
+            next.tabs[0] = Tab { id: a.id }
+            next.count = 1
             next.selected = a.id
         }
         .Some(Snapshot { state: next, resurrected: a.msg == .Complete &&
-            (next.left.id != s.state.left.id || next.right.id != s.state.right.id) })
+            (head_id(next) != head_id(s.state) || next.count != s.state.count ||
+             next.selected != s.state.selected) })
     }
     fn check(_m: Self, s: Snapshot, mut broken: Vec<verify.FailureId>) {
         if !valid(s.state) {
-            broken.push(verify.FailureId.invariant("selection", .Custom("invalid")))
+            let why = if s.state.count > CAPACITY { "count" }
+            else if s.state.count == 0 && s.state.selected != 0 { "empty-selection" }
+            else if s.state.count != 0 && s.state.selected == 0 { "lost-selection" }
+            else if s.state.count != 0 && index_of(s.state, s.state.selected) == u32.MAX { "stray-selection" }
+            else if has_dirty_tail(s.state) { "tail" }
+            else if duplicate_ids(s.state) { "duplicate-id" }
+            else if stale_pending(s.state) { "pending" }
+            else { "shape" }
+            broken.push(verify.FailureId.invariant("selection", .Custom(why)))
         }
         if s.resurrected {
             broken.push(verify.FailureId.invariant("callback", .Custom("resurrection")))
         }
     }
+}
+
+fn has_dirty_tail(s: Browser) -> bool {
+    for i in s.count..CAPACITY {
+        if s.tabs[i].id != 0 || s.tabs[i].pending != 0 { return true }
+    }
+    false
+}
+
+fn duplicate_ids(s: Browser) -> bool {
+    for i in 0..s.count {
+        if s.tabs[i].id == 0 { return true }
+        for j in (i + 1)..s.count {
+            if s.tabs[i].id == s.tabs[j].id { return true }
+        }
+    }
+    false
+}
+
+fn stale_pending(s: Browser) -> bool {
+    for i in 0..s.count {
+        let t = s.tabs[i]
+        if !valid_tab(t, s.clock) { return true }
+        for j in 0..s.count {
+            if i == j { continue }
+            if t.pending != 0 && (t.pending == s.tabs[j].id || t.pending == s.tabs[j].pending) { return true }
+        }
+    }
+    false
 }
 
 test "all bounded schedules preserve selection and page identity" {

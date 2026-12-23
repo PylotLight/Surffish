@@ -1,7 +1,13 @@
 namespace fishcore
 
-// Two reusable page slots for the Lab. Identity and request generations
-// come from a shared monotonic clock. Zero means absent or idle.
+// A bounded ordered tab collection for the browser hosts. Identity and request
+// generations come from a shared monotonic clock; zero means absent or idle.
+// Slots at or beyond `count` stay zeroed, so the Swift-side word buffer stays
+// value-only and the capacity is part of the ABI. Tabs keep insertion order;
+// `Move` reorders by destination index and never touches identity or
+// generations.
+pub const CAPACITY: u32 = 8
+
 @derive(Copy, Eq, Hash)
 pub struct Tab { id: u32 = 0, pending: u32 = 0 }
 
@@ -10,15 +16,23 @@ pub struct Browser {
     clock: u32 = 0
     selected: u32 = 0
     expanded: bool = false
-    left: Tab = Tab {}
-    right: Tab = Tab {}
+    count: u32 = 0
+    tabs: [Tab; 8] = [Tab {}; 8]
 }
 
 @derive(Copy, Eq, Hash)
-pub enum Message { Open, Select, Close, Begin, Cancel, Complete, Toggle }
+pub enum Message { Open, Select, Close, Begin, Cancel, Complete, Toggle, Move }
 
 @derive(Copy, Eq)
 pub enum Command { Ignore, Render, Create, Destroy, Track, Stop, Commit }
+
+fn index_of(s: Browser, id: u32) -> u32 {
+    if id == 0 { return u32.MAX }
+    for i in 0..s.count {
+        if s.tabs[i].id == id { return i }
+    }
+    return u32.MAX
+}
 
 pub fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
     if msg == .Toggle {
@@ -26,21 +40,46 @@ pub fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
         return .Render
     }
     if msg == .Open {
-        if s.clock == u32.MAX || (s.left.id != 0 && s.right.id != 0) { return .Ignore }
+        if s.clock == u32.MAX || s.count == CAPACITY { return .Ignore }
         s.clock += 1
+        s.tabs[s.count] = Tab { id: s.clock }
+        s.count += 1
         s.selected = s.clock
-        if s.left.id == 0 { s.left = Tab { id: s.clock } }
-        else { s.right = Tab { id: s.clock } }
         return .Create
     }
-    if id == 0 || (s.left.id != id && s.right.id != id) { return .Ignore }
-    let left = s.left.id == id
-    let tab = if left { s.left } else { s.right }
+    let at = index_of(s, id)
+    if at == u32.MAX { return .Ignore }
+    let tab = s.tabs[at]
     match msg {
         .Select => { s.selected = id; return .Render }
+        .Move => {
+            if request >= s.count || request == at { return .Ignore }
+            if request < at {
+                let i = at
+                while i > request {
+                    s.tabs[i] = s.tabs[i - 1]
+                    i -= 1
+                }
+            } else {
+                for i in (at + 1)..(request + 1) { s.tabs[i - 1] = s.tabs[i] }
+            }
+            s.tabs[request] = tab
+            return .Render
+        }
         .Close => {
-            tab = Tab {}
-            if s.selected == id { s.selected = if left { s.right.id } else { s.left.id } }
+            for i in at..(s.count - 1) { s.tabs[i] = s.tabs[i + 1] }
+            s.tabs[s.count - 1] = Tab {}
+            s.count -= 1
+            if s.selected == id {
+                s.selected = if at < s.count {
+                    s.tabs[at].id
+                } else if at > 0 {
+                    s.tabs[at - 1].id
+                } else {
+                    0
+                }
+            }
+            return .Destroy
         }
         .Begin => {
             if s.clock == u32.MAX { return .Ignore }
@@ -53,9 +92,8 @@ pub fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
         }
         _ => return .Ignore
     }
-    if left { s.left = tab } else { s.right = tab }
+    s.tabs[at] = tab
     match msg {
-        .Close => .Destroy
         .Begin => .Track
         .Cancel => .Stop
         _ => .Commit
@@ -63,25 +101,49 @@ pub fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
 }
 
 fn valid_tab(t: Tab, clock: u32) -> bool {
-    t.id <= clock && (t.pending == 0 || (t.id != 0 && t.pending > t.id && t.pending <= clock))
+    t.id <= clock && (t.pending == 0 || (t.pending > t.id && t.pending <= clock))
 }
 
 fn valid(s: Browser) -> bool {
-    if !valid_tab(s.left, s.clock) || !valid_tab(s.right, s.clock) { return false }
-    if s.left.pending != 0 && (s.left.pending == s.right.id || s.left.pending == s.right.pending) { return false }
-    if s.right.pending != 0 && s.right.pending == s.left.id { return false }
-    if s.left.id == 0 && s.right.id == 0 { return s.selected == 0 }
-    s.left.id != s.right.id && s.selected != 0 && (s.selected == s.left.id || s.selected == s.right.id)
+    if s.count > CAPACITY { return false }
+    for i in 0..s.count {
+        let t = s.tabs[i]
+        if t.id == 0 || !valid_tab(t, s.clock) { return false }
+        for j in 0..s.count {
+            if j == i { continue }
+            let other = s.tabs[j]
+            if t.id == other.id { return false }
+            if t.pending != 0 && (t.pending == other.id || t.pending == other.pending) { return false }
+        }
+    }
+    for i in s.count..CAPACITY {
+        if s.tabs[i].id != 0 || s.tabs[i].pending != 0 { return false }
+    }
+    if s.count == 0 { return s.selected == 0 }
+    s.selected != 0 && index_of(s, s.selected) != u32.MAX
 }
 
-// Swift owns this seven-word snapshot. Reject malformed inputs before writing.
+// Swift owns this twenty-word snapshot: clock, selected ID, rail, count and
+// eight (ID, request) pairs. Reject malformed inputs before writing.
 @export("fish_step")
 pub fn step(mut words: [u32], op: u32, id: u32, request: u32) -> u32 {
-    if words.len() != 7 || words[2] > 1 { return 0 }
+    if words.len() != 20 || words[2] > 1 || words[3] > CAPACITY { return 0 }
+    for i in 0..CAPACITY {
+        if i >= words[3] && (words[4 + 2 * i] != 0 || words[5 + 2 * i] != 0) { return 0 }
+    }
     let s = Browser {
         clock: words[0], selected: words[1], expanded: words[2] == 1
-        left: Tab { id: words[3], pending: words[4] }
-        right: Tab { id: words[5], pending: words[6] }
+        count: words[3]
+        tabs: [
+            Tab { id: words[4], pending: words[5] },
+            Tab { id: words[6], pending: words[7] },
+            Tab { id: words[8], pending: words[9] },
+            Tab { id: words[10], pending: words[11] },
+            Tab { id: words[12], pending: words[13] },
+            Tab { id: words[14], pending: words[15] },
+            Tab { id: words[16], pending: words[17] },
+            Tab { id: words[18], pending: words[19] },
+        ]
     }
     if !valid(s) { return 0 }
     let msg: Message = match op {
@@ -92,16 +154,18 @@ pub fn step(mut words: [u32], op: u32, id: u32, request: u32) -> u32 {
         5 => .Cancel
         6 => .Complete
         7 => .Toggle
+        8 => .Move
         _ => return 0
     }
     let cmd = reduce(mut s, msg, id, request)
     words[0] = s.clock
     words[1] = s.selected
     words[2] = if s.expanded { 1 } else { 0 }
-    words[3] = s.left.id
-    words[4] = s.left.pending
-    words[5] = s.right.id
-    words[6] = s.right.pending
+    words[3] = s.count
+    for i in 0..CAPACITY {
+        words[4 + 2 * i] = s.tabs[i].id
+        words[5 + 2 * i] = s.tabs[i].pending
+    }
     match cmd {
         .Ignore => 0
         .Render => 1
