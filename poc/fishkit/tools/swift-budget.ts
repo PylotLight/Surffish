@@ -47,9 +47,9 @@ const sources = [
 const rows: Row[] = [];
 for (const file of sources) {
   const text = readFileSync(path.join(ROOT, file), "utf8");
-  const imports = [...text.matchAll(/^import (\w+)/gm)].map(
-    (match) => match[1],
-  );
+  const imports = [...text.matchAll(/^import (\w+)/gm)]
+    .map((match) => match[1])
+    .filter((name): name is string => Boolean(name));
   for (const name of imports) {
     if (!ALLOWED.has(name)) {
       console.error(
@@ -70,7 +70,7 @@ for (const file of sources) {
 const byVerdict = (verdict: Verdict) =>
   rows.filter((row) => row.verdict === verdict).map((row) => row.file);
 const backed = byVerdict("blood-backed").map((file) => path.basename(file));
-if (backed.length !== 1 || !BLOOD_BACKED.has(backed[0])) {
+if (backed.length !== 1 || !BLOOD_BACKED.has(backed[0] ?? "")) {
   console.error(
     `swift-budget: blood-backed set is ${JSON.stringify(backed)}, expected ${[...BLOOD_BACKED]}`,
   );

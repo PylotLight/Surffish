@@ -18,7 +18,7 @@ source copy excluding `out` and `.blood` with `PATH=/usr/bin:/bin:/usr/sbin:/sbi
 Neither Cargo nor rustc was available on that PATH. All commands passed,
 including archive checksum and signature checks. Machine-level caches remained
 available. `otool -L` showed only system libraries for all three executables.
-`tools/audit.py` checks compiler and Metal library digests, package origins,
+`tools/audit.ts` checks compiler and Metal library digests, package origins,
 Swift and Blood link input categories, four native host object markers,
 signatures, resources, linked frameworks and common Rust symbols. It
 rejects unknown object categories. It cannot prove the source language of
@@ -126,10 +126,11 @@ timing or WebKit process failures.
 
 ## F5 — pinned real extensions (headless classification)
 
-- `tools/stage-extensions.py` reuses the NSH Bramble directory when present
+- `tools/stage-extensions.ts` reuses the NSH Bramble directory when present
   and downloads the published Safari build of uBlock Origin Lite into ignored
   `out/extensions/`. It records version, source and manifest SHA-256 in
-  `out/extensions/inventory.json`: Bramble 1.47.0 and uBlock Origin Lite
+  `out/extensions/inventory.json`: Bramble 1.48.1 (the NSH stager's newest
+  release; earlier F5 evidence used 1.47.0) and uBlock Origin Lite
   2026.1223.54, both MV3.
 - `bash lab.sh test-real-extensions` loads each unmodified package into an
   offscreen WebKit controller, opens the owned loopback fixture, exercises
@@ -253,6 +254,24 @@ timing or WebKit process failures.
   latching saved URLs into restored tabs. A headless `test-session` probe
   compiles the real adapter with stubbed ui seams and proves save/load, the
   reorder index and the profile split.
+
+## F11 — Rewrite composition: no Python, Swift budget
+
+- All eight lab tools are Bun/TypeScript now (`tools/*.ts`, `93d5c23`); a
+  repo-wide `find` for `*.py` returns zero and `tools/__pycache__` is gone.
+  Success stdout stayed byte-identical to the Python originals (audit.json
+  and perf.json were diffed); failure paths print one stderr line and exit 1
+  instead of tracebacks; `doctor` reports `bun --version`.
+- The NSH reference area follows (`c2e123e`): `get-bramble.ts` (fetch plus
+  `unzip`) replaces the python3 heredoc and `serve-fixtures.ts` replaces
+  `python3 -m http.server`; both were run end to end.
+- `bash lab.sh budget` (`bd4ce1b`) enforces the Swift/Blood verdict: one
+  blood-backed file (`lab/Model.swift`), four native-glue files importing
+  AppKit/WebKit, and a declared pure-logic backlog (`History`, `Perf`,
+  `Policy`, `Session`) that fails the check on growth until replacing it is
+  an explicit decision. MIGRATION.md carries the summary.
+- Full `lab.sh verify` — fifteen steps including `test-session` and `budget`
+  — is green at `93d5c23` with no Python in any step.
 
 ## F2 host decision
 
