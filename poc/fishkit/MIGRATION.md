@@ -48,7 +48,7 @@ Foundation.
 | §11 libraries                           | W02 history-backed suggestions; F13 download ledger (W07)                                                   | Bookmarks, reading list, a downloads library UI, feeds and page watchers.                                     |
 | §12 page tools                          | F13 find-in-page and page zoom (W06)                                                                        | Reader, Read Aloud, translate, PDF, screenshots, cast, Glance, certificates, permissions and screen share.    |
 | §13 spaces, groups, split, mini         | None yet                                                                                                    | Spaces, named groups, split view and mini windows.                                                            |
-| §14 platform, diagnostics & performance | B01–B03; P01/P03 harnesses; S01; F13 cost harness (P02 process side)                                        | P02 human review, P04 frame-time workloads, NSH comparison, command palette, auto-update and idle-CPU policy. |
+| §14 platform, diagnostics & performance | B01–B03; P01/P03 harnesses; S01; F14 cost harness (P02 process side)                                        | P02 human review, P04 frame-time workloads, NSH comparison, command palette, auto-update and idle-CPU policy. |
 | §15 explicitly not ported               | Recorded in NSH                                                                                             | Re-evaluate only after the browser gates close.                                                               |
 
 ## Missing adapters, estimated from measured changes
@@ -83,7 +83,7 @@ Foundation.
 
 ## Proposed next bounded port
 
-**Settings/schema migration (F14).** FishStatus proves shared reads; the
+**Settings/schema migration (F15).** FishStatus proves shared reads; the
 browser hosts still hard-code their own defaults, the shield store and the
 new per-profile zoom. A versioned FishKit settings store plus an NSH import
 is pure logic — a strong blood-backlog candidate — and unblocks the §6

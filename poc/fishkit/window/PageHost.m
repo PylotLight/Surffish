@@ -788,6 +788,17 @@ static NSString *fishSessionKey(BOOL persistent) {
 // only u32/u64, so no strings cross it), adapters over the live FishPage
 // views and a fresh identifier for every load.
 
+// F13: copy a fixture outside the main bundle; WebKit's extension loader
+// misbehaves on URLs inside the running bundle (see loadExtensionFixture).
+- (NSURL *)stageFixture:(NSURL *)fixture {
+    NSString *staged = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishwindow-test-ext"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:staged error:nil];
+    NSError *error;
+    if (![fm copyItemAtPath:fixture.path toPath:staged error:&error]) return fixture;
+    return [NSURL fileURLWithPath:staged isDirectory:YES];
+}
+
 - (BOOL)loadExtensionFixture {
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
     NSURL *fixture = override.length
@@ -797,6 +808,10 @@ static NSString *fishSessionKey(BOOL persistent) {
         _extDiagnostic = @"No bundled fixture (test-ext)";
         return NO;
     }
+    // F13: WKWebExtension misbehaves when its resource URL sits inside the
+    // running app bundle; stage the copy outside the main bundle like the
+    // Swift hosts do, and load that.
+    fixture = [self stageFixture:fixture];
     [self retireExtension];
     _extLoads += 1;
     _extIdentifier = [NSString stringWithFormat:@"fishwindow-%lu", (unsigned long)_extLoads];
@@ -824,6 +839,9 @@ static NSString *fishSessionKey(BOOL persistent) {
                 return;
             }
             [owner startContext:webExtension controller:controller];
+            if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
+                NSLog(@"FISHKIT_PERF ext-loaded=1");
+            }
         });
     }];
     return YES;

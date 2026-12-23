@@ -53,6 +53,13 @@ final class TabRow: NSView {
         later.target = self
         later.action = #selector(moveLaterPressed)
         for view in [tab, earlier, later] { view.translatesAutoresizingMaskIntoConstraints = false }
+        // The children must join the row before the constraints below: an
+        // anchor with no common ancestor raises inside init, and the launch
+        // swallows it — the hosts came up windowless from 0c1fd16 until the
+        // cost harness surfaced it (F13 finding).
+        addSubview(tab)
+        addSubview(earlier)
+        addSubview(later)
         let gap: CGFloat = 2
         let chevronWidth: CGFloat = 23
         let chevronHeight: CGFloat = 27

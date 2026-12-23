@@ -584,8 +584,30 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     // live page. Pages created before the load completes are reloaded here so
     // the content script sees the extension; the registry mints a fresh
     // identifier per load, so profile switches reload cleanly.
+    // F13: WKWebExtension misbehaves when its resource URL sits inside the
+    // running app bundle — the hosts trapped in-app while the same fixture
+    // loaded headlessly from anywhere else. Stage the bundle copy outside
+    // the main bundle and load that; the env override wins for probes.
+    private func stagedFixture() -> URL? {
+        let source: URL?
+        if let override = ProcessInfo.processInfo.environment["FISHKIT_EXTENSION_DIR"],
+           !override.isEmpty {
+            source = URL(fileURLWithPath: override, isDirectory: true)
+        } else {
+            source = Bundle.main.resourceURL?.appendingPathComponent("test-ext")
+        }
+        guard let source,
+              FileManager.default.fileExists(
+                  atPath: source.appendingPathComponent("manifest.json").path) else { return nil }
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fishkit-test-ext", isDirectory: true)
+        try? FileManager.default.removeItem(at: staged)
+        guard (try? FileManager.default.copyItem(at: source, to: staged)) != nil else { return source }
+        return staged
+    }
+
     private func loadExtensions() async {
-        guard let fixture = Bundle.main.resourceURL?.appendingPathComponent("test-ext") else {
+        guard let fixture = stagedFixture() else {
             extensionLabel = "fixture missing"
             refresh()
             return
@@ -596,6 +618,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                                           deny: [])
             extensionLabel = ""
             attachExtensionPages()
+            if ProcessInfo.processInfo.environment["FISHKIT_PERF"] != nil {
+                NSLog("FISHKIT_PERF ext-loaded=%d", extensions.isLoaded ? 1 : 0)
+            }
         } catch {
             extensionLabel = "load failed"
         }

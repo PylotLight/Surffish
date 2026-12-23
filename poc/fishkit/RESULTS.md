@@ -351,7 +351,7 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
 - **Manual.** W06/W07 in TESTS.md and the tracked checklist: real-window
   find/zoom notes and the attachment-download line per host.
 
-## F13 — Idle cost harness (P02 process side)
+## F14 — Idle cost harness (P02 process side)
 
 - `tools/cost.ts` and `bash lab.sh cost` seed the F10 session record per
   target at 0/1/5/20 tabs — the `lab/Session.swift` Codable shape as
@@ -369,18 +369,29 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   the machine. Recorded per sample: process count, summed RSS (shared
   pages double-counted), per-process comm names, WebKit helper count,
   summed `ps %cpu` and `wq` workqueue threads, and the RSS idle delta.
-- Measurements on this machine: FishWindow WebContent processes scale with
-  restored tabs — the blank, 1, 5 and capacity-clamped 20-tab records
-  measured 4, 3, 7 and 10 WebContents plus one GPU and one Networking
-  service each; idle RSS ran 203–453 MB and idle deltas were both signs,
-  since RSS can shrink while WebKit reclaims purgeable memory. Both Swift
-  hosts are windowless since F10: `TabRow` never adds its tab button and
-  chevrons as subviews, so `NSLayoutConstraint.activate` throws "no common
-  ancestor" and the run loop swallows it inside
-  `applicationDidFinishLaunching`. Every gate since F10 is headless, so
-  `verify` stayed green, and the harness records `usable=false`, one
-  process and zero WebKit helpers (71–85 MB) for both. The fix belongs to
-  the host sources, not the harness.
+- Measurements on this machine (after the two in-app fixes this batch
+  landed): FishWindow WebContent processes scale with restored tabs — the
+  blank, 1, 5 and capacity-clamped 20-tab records measured 6, 5, 7 and 10
+  WebContents plus one GPU and one Networking service each; idle RSS ran
+  229–452 MB and idle deltas were both signs, since RSS can shrink while
+  WebKit reclaims purgeable memory. Both Swift hosts now present a window
+  and loaded pages: they had been windowless since F10 because `TabRow`
+  never added its tab button and chevrons as subviews, so
+  `NSLayoutConstraint.activate` threw "no common ancestor" and the run
+  loop swallowed it inside `applicationDidFinishLaunching` — every gate
+  since F10 is headless, so `verify` stayed green while the harness
+  recorded `usable=false`, one process and zero WebKit helpers. The
+  `addSubview` fix in `lab/Chrome.swift` restored the windows; the rerun
+  records six processes and five WebKit helpers per Swift host.
+- The same launch path exposed a second latent failure: `WKWebExtension`
+  misbehaves when its resource URL sits inside the process's main bundle —
+  the Swift hosts trapped inside WebKit's extension constructor while
+  FishWindow silently recorded a manifest error — while the identical
+  fixture loaded headlessly from any path outside the bundle. Both host
+  families now stage the bundled `test-ext` copy into a temp directory
+  outside the main bundle before loading (`stagedFixture` in the Swift
+  hosts, `stageFixture:` in PageHost); `FISHKIT_PERF` runs print
+  `ext-loaded=1` for all three targets.
 - Host-side findings the rows expose: the 20-tab record clamps to
   `CAPACITY` 8 in both hosts, and a FishWindow empty session still
   restores two fixture tabs — an empty record is indistinguishable from a
