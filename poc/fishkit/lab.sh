@@ -156,6 +156,13 @@ case "${1:-}" in
             -o out/check-js
         out/check-js out/counter.js out/tabnotice.js
         ;;
+    test-session)
+        xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
+            -framework AppKit -framework QuartzCore -framework WebKit \
+            tests/PageSession.m window/PageHost.m window/ShieldRules.m \
+            -o out/check-session
+        out/check-session
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -166,7 +173,7 @@ case "${1:-}" in
     perf) python3 tools/perf.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores control build window status audit report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores test-session control build window status audit report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -200,7 +207,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-stores|verify|report|perf}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac

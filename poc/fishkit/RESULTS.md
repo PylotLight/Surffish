@@ -245,10 +245,14 @@ timing or WebKit process failures.
   full `lab.sh verify` green; `format:check`, `typecheck` and `lint` pass.
   Reorder, restore and completion are headless-verified only; the
   real-window cases stay on the manual checklist (W01/W02).
-- FishWindow session restore is deferred to a later ticket: its ordered rail,
-  reorder and omnibox history land in this pass, but replaying a persisted
-  session across the FFI (tab-count query, URL latch and profile-switch
-  re-restore) wants its own bounded pass.
+- FishWindow session restore lands with it: `fish_session_count` and
+  `fish_session_selected` report the persisted record for the current
+  profile, `restore` replays it (opening each saved tab and clamping the
+  selection) and PageHost.m keeps a value-only per-profile record in
+  UserDefaults, saving on every settled layout and finished navigation and
+  latching saved URLs into restored tabs. A headless `test-session` probe
+  compiles the real adapter with stubbed ui seams and proves save/load, the
+  reorder index and the profile split.
 
 ## F2 host decision
 

@@ -54,6 +54,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSLayoutConstraint *right;
 @property(nonatomic, strong) NSMenuItem *browserMenu;
 @property(nonatomic, strong) NSPopover *details;
+@property(nonatomic, strong) NSArray<NSString *> *restoreQueue;
 @property(nonatomic, copy) NSString *backdropName;
 @end
 
@@ -257,6 +258,14 @@ static NSString *fishHistoryKey(BOOL persistent) {
     return persistent ? @"fishkit.history.persistent" : @"fishkit.history.ephemeral";
 }
 
+// F10: per-profile session record for this host: ordered URL strings (empty
+// until a tab commits an http(s) URL), the selected slot index and the tab
+// count. Value-only JSON in UserDefaults, written on every settled layout and
+// finished navigation so a crash keeps the last known state.
+static NSString *fishSessionKey(BOOL persistent) {
+    return persistent ? @"fishkit.session.persistent" : @"fishkit.session.ephemeral";
+}
+
 - (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index {
     if (!identity || _pages[@(identity)]) return;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -267,6 +276,17 @@ static NSString *fishHistoryKey(BOOL persistent) {
     page.navigationDelegate = self;
     _pages[@(identity)] = page;
     [_clip addSubview:page];
+    // F10: a restored tab consumes its persisted URL before falling back to
+    // the bundled fixture; non-http or empty entries keep the fixture.
+    if (_restoreQueue.count) {
+        NSString *next = _restoreQueue.firstObject;
+        _restoreQueue = [_restoreQueue subarrayWithRange:NSMakeRange(1, _restoreQueue.count - 1)];
+        NSURL *url = [NSURL URLWithString:next];
+        if (url && allowsHTTP(url)) {
+            [page loadRequest:[NSURLRequest requestWithURL:url]];
+            return;
+        }
+    }
     NSURL *file = [NSBundle.mainBundle URLForResource:@"page" withExtension:@"html"];
     NSString *source = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] : nil;
     source = [source stringByReplacingOccurrencesOfString:@"{{links}}" withString:@"<a href='#end'>Dive deeper ↓</a>"];
@@ -277,6 +297,9 @@ static NSString *fishHistoryKey(BOOL persistent) {
 
 - (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent {
     if (count > 8) count = 8;
+    BOOL switching = !_store || _store.isPersistent != persistent;
+    // The outgoing profile's record must survive the wipe and store swap.
+    if (switching && _orderCount) [self saveSession:_store.isPersistent];
     // Detect an order change before overwriting, so subviews are re-stacked
     // only when the rail actually moved a tab.
     BOOL reordered = count != _orderCount;
@@ -289,7 +312,6 @@ static NSString *fishHistoryKey(BOOL persistent) {
     for (uint32_t i = count; i < 8; i++) _order[i] = 0;
     _orderCount = count;
     BOOL changed = _selected != selected || (selected && !self.current);
-    BOOL switching = !_store || _store.isPersistent != persistent;
     if (changed) {
         [_details close];
         [_clip.window makeFirstResponder:nil];
@@ -304,7 +326,11 @@ static NSString *fishHistoryKey(BOOL persistent) {
     _selected = selected;
     // Do not create views during deletion, even if the user switches
     // profiles twice. On completion reconcile only the latest Blood IDs.
-    if (_clearing) { [self refresh]; return; }
+    if (_clearing) {
+        [self saveSession:_store.isPersistent];
+        [self refresh];
+        return;
+    }
     for (uint32_t i = 0; i < count; i++) [self ensurePage:order[i] atIndex:i];
     if (reordered) {
         // Keep stacking in tab order; visibility alone selects the current page.
@@ -313,6 +339,7 @@ static NSString *fishHistoryKey(BOOL persistent) {
     }
     [self applyShield];
     [self refresh];
+    [self saveSession:_store.isPersistent];
     if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
 }
 
@@ -337,6 +364,42 @@ static NSString *fishHistoryKey(BOOL persistent) {
     [entries insertObject:url.absoluteString atIndex:0];
     if (entries.count > 200) [entries removeObjectsInRange:NSMakeRange(200, entries.count - 200)];
     [[NSUserDefaults standardUserDefaults] setObject:entries forKey:key];
+    [self saveSession:_store.isPersistent];
+}
+
+// F10: ordered URL strings in rail order plus the selected slot index.
+// Uncommitted or non-http pages record an empty string; the restore side
+// falls back to the bundled fixture for those.
+- (NSDictionary<NSString *, id> *)sessionRecord {
+    NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:_orderCount];
+    for (uint32_t i = 0; i < _orderCount; i++) {
+        FishPage *page = _pages[@(_order[i])];
+        [urls addObject:page.URL && allowsHTTP(page.URL) ? page.URL.absoluteString : @""];
+    }
+    uint32_t selected = 0;
+    for (uint32_t i = 0; i < _orderCount; i++) {
+        if (_order[i] == _selected) {
+            selected = i;
+            break;
+        }
+    }
+    return @{ @"urls": urls, @"selected": @(selected) };
+}
+
+- (void)saveSession:(BOOL)persistent {
+    [[NSUserDefaults standardUserDefaults] setObject:[self sessionRecord] forKey:fishSessionKey(persistent)];
+}
+
+- (NSArray<NSString *> *)sessionURLs:(BOOL)persistent {
+    NSDictionary *record = [[NSUserDefaults standardUserDefaults] dictionaryForKey:fishSessionKey(persistent)];
+    NSArray *urls = record[@"urls"];
+    return [urls isKindOfClass:NSArray.class] ? urls : nil;
+}
+
+- (uint32_t)sessionSelected:(BOOL)persistent {
+    NSDictionary *record = [[NSUserDefaults standardUserDefaults] dictionaryForKey:fishSessionKey(persistent)];
+    NSNumber *selected = record[@"selected"];
+    return [selected isKindOfClass:NSNumber.class] ? selected.unsignedIntValue : 0;
 }
 
 - (NSArray<NSString *> *)suggestHistory:(NSString *)input {
@@ -487,6 +550,26 @@ uint64_t fish_host_id(uint64_t host, uint32_t identity) {
 uint32_t fish_rule_state(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return (active.rules.ruleList ? 1 : 0) | (active.rules.diagnostic ? 2 : 0);
+}
+
+// F10: FishWindow session restore. fish_session_count arms the URL latch in
+// rail order and reports how many tabs Blood must replay; a missing record
+// clears the latch so the default launch stays intact.
+uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    NSArray<NSString *> *urls = [active sessionURLs:persistent != 0];
+    if (!urls) {
+        active.restoreQueue = nil;
+        return 0;
+    }
+    if (urls.count > 8) urls = [urls subarrayWithRange:NSMakeRange(0, 8)];
+    active.restoreQueue = urls;
+    return (uint32_t)urls.count;
+}
+
+uint32_t fish_session_selected(uint64_t host, uint32_t persistent) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active sessionSelected:persistent != 0];
 }
 
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,

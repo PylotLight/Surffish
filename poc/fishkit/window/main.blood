@@ -9,6 +9,8 @@ extern service Pages {
     fn save(host: u64, enabled: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_save"
     fn host_id(host: u64, id: u32) -> u64 = "fish_host_id"
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
+    fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
+    fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
     fn detach(host: u64) = "fish_detach"
 }
 
@@ -71,7 +73,6 @@ fn update(mut s: State, msg: Msg) {
                 let _ = fishcore.reduce(mut s.browser, .Close, id, 0)
             }
             s.persistent = !s.persistent
-            let _ = fishcore.reduce(mut s.browser, .Open, 0, 0)
         }
         .Back | .Forward | .Reload | .Stop => {}
         .Material => s.material = (s.material + 1) % 3
@@ -109,6 +110,23 @@ fn layout(s: State) needs { Pages } {
         tab_id(s.browser, 0), tab_id(s.browser, 1), tab_id(s.browser, 2), tab_id(s.browser, 3),
         tab_id(s.browser, 4), tab_id(s.browser, 5), tab_id(s.browser, 6), tab_id(s.browser, 7),
         s.browser.selected, s.material, if s.persistent { 1 } else { 0 }, if s.shield { 1 } else { 0 }, s.e0, s.e1, s.e2, s.e3)
+}
+
+// F10: replay the persisted session for the current profile. Any record
+// replaces the default launch and the selection clamps to the record; a
+// missing record keeps today's two-fixture-tab launch.
+fn restore(mut s: State) needs { Pages } {
+    let flag = if s.persistent { 1 } else { 0 }
+    let n = Pages.session_count(s.host, flag)
+    if n > 0 {
+        for _ in 0..n { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
+        let sel = Pages.session_selected(s.host, flag)
+        let at = if sel < n { sel } else { n - 1 }
+        let _ = fishcore.reduce(mut s.browser, .Select, tab_id(s.browser, at), 0)
+    } else {
+        for _ in 0..2 { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
+        let _ = fishcore.reduce(mut s.browser, .Select, tab_id(s.browser, 0), 0)
+    }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -194,15 +212,14 @@ pub fn main() -> u8 {
             e3: Pages.exception(host, 3)
         }
         sync(mut s)
-        update(mut s, .Open)
-        update(mut s, .Open)
-        update(mut s, .Select { index: 0 })
+        restore(mut s)
         sync(mut s)
         layout(s)
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             sync(mut state)
             update(mut state, msg)
+            if msg == .Profile { restore(mut state) }
             if msg == .Shield || msg == .Exception { save(mut state) }
             sync(mut state)
             layout(state)
@@ -278,8 +295,12 @@ test "closed tabs and switched profiles retire every previous identity" {
         assert scene.surface(1u32) is .Some(slot) && slot.visible
         let old = s.persistent
         update(mut s, .Profile)
-        assert s.persistent != old && s.browser.selected == clock + 5
-        assert s.browser.count == 1
+        assert s.persistent != old && s.browser.count == 0 && s.browser.selected == 0
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.surface(1u32) is .None
+        update(mut s, .Open)
+        assert s.browser.selected == clock + 5
         update(mut s, .Close)
         assert s.browser.selected == 0
         scene.invalidate()
