@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>New Tab</title>
+    <style>
+      :root {
+        --bg-top: #040d1e;
+        --bg-mid: #0a1f3d;
+        --bg-low: #081220;
+        --ink: rgba(244, 249, 255, 0.96);
+        --muted: rgba(205, 222, 242, 0.68);
+        --accent: #7ee8da;
+        --glass: rgba(255, 255, 255, 0.08);
+        --glass-hover: rgba(255, 255, 255, 0.14);
+        --rim: rgba(255, 255, 255, 0.16);
+        font-family:
+          -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+          sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        color: var(--ink);
+        background:
+          radial-gradient(
+            120% 70% at 50% 10%,
+            rgba(44, 128, 214, 0.34),
+            transparent 62%
+          ),
+          radial-gradient(
+            85% 55% at 82% 28%,
+            rgba(126, 232, 218, 0.18),
+            transparent 58%
+          ),
+          radial-gradient(
+            75% 50% at 18% 36%,
+            rgba(82, 146, 235, 0.2),
+            transparent 60%
+          ),
+          linear-gradient(
+            180deg,
+            var(--bg-top) 0%,
+            var(--bg-mid) 52%,
+            var(--bg-low) 100%
+          );
+      }
+
+      /* Atmospheric horizon & subtle halftone sea mist */
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .backdrop svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .dots {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 46%;
+        pointer-events: none;
+        background-image: radial-gradient(
+          rgba(190, 224, 255, 0.16) 1px,
+          transparent 1px
+        );
+        background-size: 9px 9px;
+        mask-image: linear-gradient(
+          180deg,
+          transparent 0%,
+          rgba(0, 0, 0, 0.65) 42%,
+          rgba(0, 0, 0, 0.12) 100%
+        );
+        -webkit-mask-image: linear-gradient(
+          180deg,
+          transparent 0%,
+          rgba(0, 0, 0, 0.65) 42%,
+          rgba(0, 0, 0, 0.12) 100%
+        );
+      }
+
+      .shell {
+        position: relative;
+        z-index: 1;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 28px 26px;
+      }
+
+      /* Floating top search glass pill (Zephium-inspired) */
+      .search-wrap {
+        width: min(490px, 86%);
+      }
+
+      .search-form {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 14px;
+        background: rgba(15, 29, 52, 0.42);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(22px) saturate(1.4);
+        -webkit-backdrop-filter: blur(22px) saturate(1.4);
+        box-shadow:
+          0 8px 28px rgba(0, 0, 0, 0.28),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        transition:
+          border-color 140ms ease,
+          background 140ms ease;
+      }
+
+      .search-form:focus-within {
+        background: rgba(18, 36, 66, 0.56);
+        border-color: rgba(126, 232, 218, 0.55);
+      }
+
+      .search-form svg {
+        width: 15px;
+        height: 15px;
+        color: var(--muted);
+        flex-shrink: 0;
+      }
+
+      .search-form input {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: var(--ink);
+        font:
+          400 13.5px/1 -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+      }
+
+      .search-form input::placeholder {
+        color: rgba(210, 226, 246, 0.56);
+      }
+
+      /* Center brand wordmark + clock + favourites */
+      .center {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+        margin-top: -18px;
+      }
+
+      .wordmark {
+        font:
+          500 clamp(34px, 5.2vw, 52px)/1 -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Display",
+          sans-serif;
+        letter-spacing: 0.34em;
+        padding-left: 0.34em;
+        color: rgba(245, 250, 255, 0.96);
+        text-shadow: 0 6px 32px rgba(72, 168, 255, 0.25);
+        user-select: none;
+      }
+
+      .clock {
+        font:
+          400 14.5px/1.3 -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        color: rgba(220, 234, 252, 0.78);
+        letter-spacing: 0.01em;
+        user-select: none;
+      }
+
+      .clock strong {
+        font-weight: 600;
+        color: rgba(244, 249, 255, 0.94);
+      }
+
+      .favs {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-top: 18px;
+      }
+
+      .fav {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+        text-decoration: none;
+        color: var(--muted);
+        font-size: 11.5px;
+        transition:
+          transform 140ms ease,
+          color 140ms ease;
+      }
+
+      .fav:hover {
+        transform: translateY(-2px);
+        color: var(--ink);
+      }
+
+      .fav-tile {
+        width: 46px;
+        height: 46px;
+        border-radius: 14px;
+        display: grid;
+        place-items: center;
+        background: rgba(255, 255, 255, 0.09);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(18px) saturate(1.4);
+        -webkit-backdrop-filter: blur(18px) saturate(1.4);
+        box-shadow:
+          0 6px 20px rgba(0, 0, 0, 0.25),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        transition:
+          background 140ms ease,
+          border-color 140ms ease;
+      }
+
+      .fav:hover .fav-tile {
+        background: rgba(255, 255, 255, 0.15);
+        border-color: rgba(126, 232, 218, 0.42);
+      }
+
+      .fav-tile svg {
+        width: 21px;
+        height: 21px;
+      }
+
+      /* Bottom floating status pills */
+      .pills {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 30px;
+        padding: 0 13px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        color: rgba(220, 232, 248, 0.78);
+        background: rgba(10, 20, 36, 0.56);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+      }
+
+      .pill .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 8px rgba(126, 232, 218, 0.7);
+      }
+
+      .pill strong {
+        color: var(--ink);
+        font-weight: 500;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="backdrop" aria-hidden="true">
+      <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="glowA" cx="50%" cy="46%" r="55%">
+            <stop offset="0%" stop-color="#4ba6ff" stop-opacity="0.28" />
+            <stop offset="55%" stop-color="#1c4b82" stop-opacity="0.14" />
+            <stop offset="100%" stop-color="#050d1c" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="cloudL" cx="18%" cy="54%" r="36%">
+            <stop offset="0%" stop-color="#d8ecff" stop-opacity="0.24" />
+            <stop offset="45%" stop-color="#7eb6ec" stop-opacity="0.12" />
+            <stop offset="100%" stop-color="#081426" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="cloudR" cx="84%" cy="48%" r="38%">
+            <stop offset="0%" stop-color="#c6f5ee" stop-opacity="0.22" />
+            <stop offset="45%" stop-color="#5d9fd9" stop-opacity="0.12" />
+            <stop offset="100%" stop-color="#081426" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="horizon" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#7ee8da" stop-opacity="0.14" />
+            <stop offset="100%" stop-color="#060d18" stop-opacity="0.96" />
+          </linearGradient>
+        </defs>
+        <rect width="1440" height="900" fill="url(#glowA)" />
+        <ellipse cx="260" cy="490" rx="520" ry="260" fill="url(#cloudL)" />
+        <ellipse cx="1210" cy="440" rx="560" ry="280" fill="url(#cloudR)" />
+        <path
+          d="M0 570 Q240 495 510 555 T1040 530 T1440 560 V900 H0 Z"
+          fill="url(#horizon)"
+        />
+        <g fill="none" stroke="rgba(126,232,218,0.22)" stroke-width="1">
+          <path d="M0 580 Q260 510 530 568 T1060 544 T1440 572" />
+          <path d="M0 598 Q260 528 530 586 T1060 562 T1440 590" opacity="0.6" />
+          <path d="M0 618 Q260 548 530 606 T1060 582 T1440 610" opacity="0.3" />
+        </g>
+      </svg>
+    </div>
+    <div class="dots" aria-hidden="true"></div>
+
+    <div class="shell">
+      <div class="search-wrap">
+        <form class="search-form" id="searchForm" autocomplete="off">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <input
+            id="searchInput"
+            type="text"
+            placeholder="Search or enter an address"
+          />
+        </form>
+      </div>
+
+      <div class="center">
+        <div class="wordmark">SURFFISH</div>
+        <div class="clock" id="clock"></div>
+
+        <nav class="favs" aria-label="Favourites">
+          <a class="fav" href="https://github.com/anomalyco/blood">
+            <span class="fav-tile">
+              <svg viewBox="0 0 24 24" fill="currentColor" color="#f2f7fc">
+                <path
+                  d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"
+                />
+              </svg>
+            </span>
+            <span>Blood</span>
+          </a>
+          <a class="fav" href="https://duckduckgo.com/">
+            <span class="fav-tile">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#7ee8da"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+            </span>
+            <span>DuckDuckGo</span>
+          </a>
+          <a class="fav" href="https://news.ycombinator.com/">
+            <span class="fav-tile">
+              <svg viewBox="0 0 24 24" fill="none">
+                <rect
+                  x="3"
+                  y="3"
+                  width="18"
+                  height="18"
+                  rx="4"
+                  fill="#ff6600"
+                />
+                <path
+                  d="M8.5 7.5L12 13l3.5-5.5M12 13v4.5"
+                  stroke="#fff"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span>Hacker News</span>
+          </a>
+          <a class="fav" href="https://webkit.org/">
+            <span class="fav-tile">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#8ec5ff"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M16.2 7.8l-2.1 6.3-6.3 2.1 2.1-6.3 6.3-2.1Z" />
+              </svg>
+            </span>
+            <span>WebKit</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="pills">
+        <span class="pill"
+          ><span class="dot"></span>Shield active ·
+          <strong>Native WebKit</strong></span
+        >
+        <span class="pill"
+          >Blood UI · <strong>Metal + Liquid Glass</strong></span
+        >
+        <span class="pill">Zero Rust · <strong>SSH SOCKS5 Ready</strong></span>
+      </div>
+    </div>
+
+    <script>
+      function updateClock() {
+        const now = new Date();
+        const time = now.toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+        });
+        const date = now.toLocaleDateString([], {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+        });
+        document.getElementById("clock").innerHTML =
+          "<strong>" + time + "</strong> &nbsp;·&nbsp; " + date;
+      }
+      updateClock();
+      setInterval(updateClock, 15000);
+
+      document
+        .getElementById("searchForm")
+        .addEventListener("submit", function (e) {
+          e.preventDefault();
+          const q = document.getElementById("searchInput").value.trim();
+          if (!q) return;
+          if (/^https?:\/\//i.test(q)) {
+            location.href = q;
+          } else if (!/\s/.test(q) && q.includes(".")) {
+            location.href = "https://" + q;
+          } else {
+            location.href =
+              "https://duckduckgo.com/?q=" + encodeURIComponent(q);
+          }
+        });
+    </script>
+  </body>
+</html>

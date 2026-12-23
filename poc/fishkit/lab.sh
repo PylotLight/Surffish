@@ -134,6 +134,7 @@ finish_bundle() {
     mkdir -p "$dir/Resources"
     if [[ "$target" != FishStatus ]]; then
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+        cp "$project/resources/newtab.html" "$dir/Resources/newtab.html"
         rm -rf "$dir/Resources/test-ext"
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"

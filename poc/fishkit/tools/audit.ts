@@ -302,8 +302,14 @@ function bundle(target: string): BundleAudit {
   ]);
   if (target !== "FishStatus") {
     files.add("Resources/page.html");
+    files.add("Resources/newtab.html");
     files.add("Resources/bramble_unlock.js");
     files.add("Resources/adblock-v1.json");
+    check(
+      digest(path.join(resources, "newtab.html")) ===
+        digest(path.join(ROOT, "resources", "newtab.html")),
+      "Wrong newtab.html",
+    );
     check(
       digest(path.join(resources, "bramble_unlock.js")) ===
         digest(path.join(ROOT, "resources", "bramble_unlock.js")),
