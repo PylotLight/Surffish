@@ -29,6 +29,11 @@ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t cou
     return 0;
 }
 
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    (void)host; (void)kind; (void)mods; (void)a; (void)b;
+    return 0;
+}
+
 static void layout(uint32_t i0, uint32_t i1, uint32_t selected, uint32_t profile) {
     uint32_t count = i0 == 0 ? (i1 == 0 ? 0 : 1) : (i1 == 0 ? 1 : 2);
     fish_layout(1, 58, 8, count, i0, i1, 0, 0, 0, 0, 0, 0, selected, 0, profile, 1, 0, 0, 0, 0);

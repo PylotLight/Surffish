@@ -1,0 +1,134 @@
+namespace fishkit_core
+
+test "fnv1a_host_id normalizes case and trailing dots" {
+    assert fnv1a_host_id("") == 0u64
+    let a = fnv1a_host_id("DuckDuckGo.COM.")
+    let b = fnv1a_host_id("duckduckgo.com")
+    assert a == b && a != 0u64
+    assert fnv1a_host_id("localhost") != fnv1a_host_id("127.0.0.1")
+}
+
+test "omnibox resolves urls, https-only upgrades, keywords, bangs, and search" {
+    // Explicit HTTPS & extension URLs pass through
+    assert resolve_omnibox("https://example.com/a", "ddg", true) == "https://example.com/a"
+    assert resolve_omnibox("webkit-extension://abc/options.html", "ddg", true) == "webkit-extension://abc/options.html"
+    // HTTPS-only upgrades remote HTTP, keeps loopback HTTP
+    assert resolve_omnibox("http://example.com/path", "ddg", true) == "https://example.com/path"
+    assert resolve_omnibox("http://example.com/path", "ddg", false) == "http://example.com/path"
+    assert resolve_omnibox("http://127.0.0.1:8080/guard/", "ddg", true) == "http://127.0.0.1:8080/guard/"
+    assert resolve_omnibox("localhost:3000/test", "ddg", true) == "http://localhost:3000/test"
+    // Bare domains upgrade to HTTPS
+    assert resolve_omnibox("github.com/anomalyco/blood", "ddg", true) == "https://github.com/anomalyco/blood"
+    // Prefix keywords and anywhere bangs
+    assert resolve_omnibox("gh surffish browser", "ddg", true) == "https://github.com/search?q=surffish+browser"
+    assert resolve_omnibox("lofi beats !yt", "ddg", true) == "https://www.youtube.com/results?search_query=lofi+beats"
+    // Default search fallback
+    assert resolve_omnibox("blood language", "ddg", true) == "https://duckduckgo.com/?q=blood+language"
+}
+
+test "clean_link strips tracking parameters and preserves real params and hash" {
+    let raw = "https://example.com/post?utm_source=x&id=42&fbclid=abc&ref_src=tw#sec"
+    assert clean_link(raw) == "https://example.com/post?id=42#sec"
+    let all_trackers = "https://example.com/p?utm_medium=email&gclid=99#top"
+    assert clean_link(all_trackers) == "https://example.com/p#top"
+    assert clean_link("https://example.com/clean") == "https://example.com/clean"
+}
+
+test "unlimited tab store supports >8 tabs, pinning, reorder, close, and reopen" {
+    let store = TabStore.new()
+    for i in 1u32..=12u32 {
+        let id = store.open("https://tab$i.example/", "Tab $i", false, false)
+        assert id == i
+    }
+    assert store.count() == 12u64
+    assert store.selected == 12u32
+
+    // Pin tab 5: moves into pinned cluster at index 0
+    assert store.toggle_pin(5u32)
+    assert store.pinned_count() == 1u64
+    assert store.tabs[0u64].id == 5u32 && store.tabs[0u64].pinned
+    // Cannot move unpinned tab into pinned slot 0
+    assert !store.move_tab(1u32, 0u64)
+    // Can reorder unpinned tabs within unpinned range
+    assert store.move_tab(12u32, 1u64)
+    assert store.tabs[1u64].id == 12u32
+
+    // Close active tab -> pushes onto closed stack and promotes neighbor
+    assert store.close(12u32)
+    assert store.count() == 11u64
+    assert store.selected == 1u32
+    assert store.closed.len() == 1u64
+
+    // Reopen closed tab (Cmd+Shift+T)
+    let reopened = store.reopen_closed()
+    assert reopened is .Some(new_id) && store.selected == new_id && store.count() == 12u64
+    assert store.closed.is_empty()
+
+    // Private tab close never enters closed-tab stack or session snapshot
+    let priv_id = store.open("https://secret.example/", "Secret", false, true)
+    let snap = store.snapshot()
+    assert snap.urls.len() == 12u64
+    assert store.close(priv_id)
+    assert store.closed.is_empty()
+}
+
+test "tab store session round-trip restores urls, pins, and selection" {
+    let a = TabStore.new()
+    let _ = a.open("https://one.example/", "One", true, false)
+    let _ = a.open("https://two.example/", "Two", false, false)
+    let _ = a.open("https://three.example/", "Three", false, false)
+    let _ = a.select_index(1u64)
+    let json = a.encode_session()
+
+    let b = TabStore.new()
+    assert b.restore_session_json(json)
+    assert b.count() == 3u64
+    assert b.tabs[0u64].pinned && b.tabs[0u64].url == "https://one.example/"
+    assert b.tabs[1u64].url == "https://two.example/"
+    assert b.selected == b.tabs[1u64].id
+}
+
+test "history store records MRU, dedupes, and suggests by prefix, host, and title" {
+    let h = HistoryStore.new()
+    h.record("https://github.com/anomalyco/blood", "Blood Lang")
+    h.record("https://duckduckgo.com/", "DuckDuckGo")
+    h.record("https://github.com/anomalyco/blood", "Blood Language")
+    assert h.entries.len() == 2u64
+    assert h.entries[0u64].title == "Blood Language"
+
+    let m1 = h.suggest("git", 5u64)
+    assert m1.len() == 1u64 && m1[0u64].url == "https://github.com/anomalyco/blood"
+    let m2 = h.suggest("duck", 5u64)
+    assert m2.len() == 1u64 && m2[0u64].url == "https://duckduckgo.com/"
+    let m3 = h.suggest("lang", 5u64)
+    assert m3.len() == 1u64
+
+    let round = HistoryStore.decode(h.encode())
+    assert round.entries.len() == 2u64
+}
+
+test "download ledger tracks running, done, failed, and summary wording" {
+    let d = DownloadLedger.new()
+    let a = d.begin("catch.txt")
+    let b = d.begin("broken.zip")
+    assert d.running_count() == 2u32
+    assert d.finish(a, true)
+    assert d.finish(b, false)
+    assert d.summary() == "Downloads · 2 · 0 in flight · 1 done · 1 failed"
+}
+
+test "settings import replays NSH storage.json + storage.log once-only" {
+    let snap = "{\"surffish.rail\":\"true\",\"surffish.railwidth\":\"210\",\"surffish.adexceptions\":\"{\\\"https://duckduckgo.com\\\":true}\"}"
+    let log = "[\"set\",\"surffish.rail\",\"false\"]\n[\"set\",\"surffish.railwidth\",\"249.78\"]\n[\"set\",\"surffish.blocking\",\"false\"]"
+
+    let migrated = import_nsh_text(FishSettings.defaults(), snap, log)
+    assert migrated.schema == SETTINGS_SCHEMA
+    assert !migrated.rail_pinned
+    assert migrated.rail_width > 249.0 && migrated.rail_width < 250.5
+    assert !migrated.shield_enabled
+    assert migrated.e0 == fnv1a_host_id("duckduckgo.com") && migrated.e1 == 0u64
+
+    // Once-only: running import again with different NSH data changes nothing
+    let again = import_nsh_text(move migrated, "{\"surffish.rail\":\"true\",\"surffish.blocking\":\"true\"}", "")
+    assert !again.rail_pinned && !again.shield_enabled
+}

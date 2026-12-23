@@ -38,6 +38,11 @@ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t cou
     return 0;
 }
 
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    (void)host; (void)kind; (void)mods; (void)a; (void)b;
+    return 0;
+}
+
 #define CHECK(expr, code)                     \
     do {                                     \
         if (!(expr)) {                       \

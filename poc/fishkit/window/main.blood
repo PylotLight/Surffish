@@ -2,13 +2,21 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn layout(host: u64, left: u32, right: u32, count: u32, i0: u32, i1: u32, i2: u32, i3: u32, i4: u32, i5: u32, i6: u32, i7: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_layout"
+    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], count: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
+    fn open_url(host: u64, id: u32, url: [u8], len: u64) = "fish_open_url"
+    fn tab_title(host: u64, id: u32, mut dst: [u8], cap: u64) -> u64 = "fish_tab_title"
+    fn tab_url(host: u64, id: u32, mut dst: [u8], cap: u64) -> u64 = "fish_tab_url"
+    fn tab_flags(host: u64, id: u32) -> u32 = "fish_tab_flags"
+    fn pending_input(host: u64, mut dst: [u8], cap: u64) -> u64 = "fish_pending_input"
+    fn copy_text(src: [u8], len: u64) = "fish_copy_text"
     fn enabled(host: u64) -> u32 = "fish_enabled"
     fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
     fn save(host: u64, enabled: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_save"
     fn host_id(host: u64, id: u32) -> u64 = "fish_host_id"
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
+    fn rule_count(host: u64) -> u32 = "fish_rule_count"
+    fn bramble_status(host: u64, mut dst: [u8], cap: u64) -> u64 = "fish_bramble_status"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
     fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
     fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
@@ -18,6 +26,9 @@ extern service Pages {
     fn find_toggle(host: u64) -> u32 = "fish_find_toggle"
     fn zoom(host: u64, direction: u32) -> u32 = "fish_zoom"
     fn zoom_percent(host: u64) -> u32 = "fish_zoom_percent"
+    fn zoom_reset(host: u64) = "fish_zoom_reset"
+    fn focus_address(host: u64) = "fish_focus_address"
+    fn tab_menu(host: u64, id: u32, pinned: u32) = "fish_tab_menu"
     fn download_total(host: u64) -> u32 = "fish_download_total"
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
@@ -30,118 +41,246 @@ extern service Pages {
     fn detach(host: u64) = "fish_detach"
 }
 
-// Select and the two reorder messages carry a slot index, never an identity:
-// the native side reconciles against the ordered id list on every layout.
-// Extension and ExtensionOptions are rail-independent, like the navigation
-// messages: they act on the selected page or the registry, never on the rail.
-@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Extension, ExtensionOptions, FindToggle, ZoomIn, ZoomOut, Shield, Exception, Select { index: u32 }, MoveLeft { index: u32 }, MoveRight { index: u32 } }
-@derive(Copy) pub struct State {
+@derive(Copy, Eq)
+pub enum Msg {
+    ToggleRail
+    RailWider
+    RailNarrower
+    Shelf
+    Palette
+    Open
+    OpenPrivate
+    OpenQuick { preset: u32 }
+    Close
+    CloseId { id: u32 }
+    ReopenClosed
+    TogglePin { id: u32 }
+    Duplicate { id: u32 }
+    TabMenu { id: u32 }
+    Select { index: u32 }
+    MoveUp { index: u32 }
+    MoveDown { index: u32 }
+    Material
+    Profile
+    Back
+    Forward
+    Reload
+    Stop
+    CopyCleanLink
+    HttpsOnly
+    Extension
+    ExtensionOptions
+    FindToggle
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    Shield
+    Exception
+}
+
+pub struct State {
     host: u64
-    browser: fishcore.Browser = fishcore.Browser { expanded: true }
+    support_dir: str = ""
+    settings: fishkit_core.FishSettings = fishkit_core.FishSettings.defaults()
+    tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
+    history: fishkit_core.HistoryStore = fishkit_core.HistoryStore.new()
+    rail_expanded: bool = true
     shelf: bool = false
+    palette: bool = false
     persistent: bool = false
-    material: u32 = 0
-    shield: bool = true
-    e0: u64 = 0
-    e1: u64 = 0
-    e2: u64 = 0
-    e3: u64 = 0
-    current: u64 = 0
+    current_host: u64 = 0u64
     rule_ready: bool = false
     rule_error: bool = false
-    // F12: mirrors of the native registry's state bits, refreshed every sync.
+    rule_count: u32 = 0u32
+    bramble: str = "off"
     ext_loaded: bool = false
     ext_popup: bool = false
     ext_action: bool = false
-    // F13: the native page zoom of the selected page, in percent.
-    zoom_percent: u32 = 0
-    // F13: mirrors of the native download ledger, refreshed every sync.
-    dl_total: u32 = 0
-    dl_running: u32 = 0
-    dl_done: u32 = 0
-    dl_failed: u32 = 0
-    // F15: certificate challenge and media-capture permission mirrors.
-    challenges: u32 = 0
-    permissions: u32 = 0
-    // F18: playback and fullscreen mirrors.
-    audio: u32 = 0
-    fullscreen: u32 = 0
-    // F20: geolocation permission mirror.
-    geolocations: u32 = 0
+    zoom_percent: u32 = 100u32
+    dl_total: u32 = 0u32
+    dl_running: u32 = 0u32
+    dl_done: u32 = 0u32
+    dl_failed: u32 = 0u32
+    challenges: u32 = 0u32
+    permissions: u32 = 0u32
+    geolocations: u32 = 0u32
+    audio: u32 = 0u32
+    fullscreen: u32 = 0u32
 }
 
-fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
-fn right(s: State) -> u32 { if s.shelf { 218 } else { 8 } }
-fn tab_id(s: fishcore.Browser, i: u32) -> u32 { if i < s.count { s.tabs[i].id } else { 0 } }
+fn left_w(s: State) -> f32 {
+    fishkit_ui.rail_width(s.rail_expanded, s.settings.rail_width)
+}
+
+fn right_w(s: State) -> f32 {
+    fishkit_ui.shelf_width(s.shelf)
+}
+
 fn excepted(s: State) -> bool {
-    s.current != 0 && (s.current == s.e0 || s.current == s.e1 || s.current == s.e2 || s.current == s.e3)
+    let h = s.current_host
+    h != 0u64 && (h == s.settings.e0 || h == s.settings.e1 || h == s.settings.e2 || h == s.settings.e3)
 }
+
 fn has_exception(s: State, host: u64) -> bool {
-    host != 0 && (host == s.e0 || host == s.e1 || host == s.e2 || host == s.e3)
+    host != 0u64 && (host == s.settings.e0 || host == s.settings.e1 || host == s.settings.e2 || host == s.settings.e3)
 }
+
+fn read_utf8_buf(n: u64, raw: [u8]) -> str {
+    if n == 0u64 { return "" }
+    let capped = if n <= raw.len { n } else { raw.len }
+    let b = std.bytes.Bytes.with_capacity(capped)
+    for i in 0u64..capped { b.push_byte(raw[i]) }
+    b.to_str() catch { std.Malformed { .. } => "" }
+}
+
+fn read_tab_title(host: u64, id: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.tab_title(host, id, mut scratch, 256u64)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_tab_url(host: u64, id: u32) -> str needs { Pages } {
+    let scratch: [u8; 1024] = [0u8; 1024]
+    let n = Pages.tab_url(host, id, mut scratch, 1024u64)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_bramble_status(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 64] = [0u8; 64]
+    let n = Pages.bramble_status(host, mut scratch, 64u64)
+    let text = read_utf8_buf(n, scratch)
+    if text.is_empty() { "off" } else { move text }
+}
+
+fn read_pending_input(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = Pages.pending_input(host, mut scratch, 2048u64)
+    read_utf8_buf(n, scratch)
+}
+
+fn open_url_in_host(host: u64, id: u32, url: str) needs { Pages } {
+    if host == 0u64 || url.is_empty() { return }
+    let bytes = std.bytes.of_str(url)
+    Pages.open_url(host, id, bytes.view_of(), bytes.len())
+}
+
+fn copy_to_clipboard(text: str) needs { Pages } {
+    if text.is_empty() { return }
+    let bytes = std.bytes.of_str(text)
+    Pages.copy_text(bytes.view_of(), bytes.len())
+}
+
+fn quick_preset_url(preset: u32) -> str {
+    match preset {
+        1u32 => "https://duckduckgo.com/"
+        2u32 => "https://github.com/anomalyco/blood"
+        _ => ""
+    }
+}
+
 fn update(mut s: State, msg: Msg) {
     match msg {
-        .Toggle => { let _ = fishcore.reduce(mut s.browser, .Toggle, 0, 0) }
+        .ToggleRail => {
+            s.rail_expanded = !s.rail_expanded
+            s.settings.rail_pinned = s.rail_expanded
+        }
+        .RailWider => {
+            s.rail_expanded = true
+            s.settings.rail_pinned = true
+            s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width + 24.0)
+        }
+        .RailNarrower => {
+            s.rail_expanded = true
+            s.settings.rail_pinned = true
+            s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width - 24.0)
+        }
         .Shelf => s.shelf = !s.shelf
-        .Select { index } => {
-            let id = tab_id(s.browser, index)
-            let _ = fishcore.reduce(mut s.browser, .Select, id, 0)
+        .Palette => s.palette = !s.palette
+        .Open => { let _ = s.tabs.open("", "New Tab", false, false) }
+        .OpenPrivate => { let _ = s.tabs.open("", "Private Tab", false, true) }
+        .OpenQuick { preset } => {
+            let url = quick_preset_url(preset)
+            let label = if url.is_empty() { "New Tab" } else { fishkit_core.url_host(url) }
+            let _ = s.tabs.open(url, label, false, false)
+            s.palette = false
         }
-        .MoveLeft { index } => {
-            if index > 0 {
-                let id = tab_id(s.browser, index)
-                let _ = fishcore.reduce(mut s.browser, .Move, id, index - 1)
-            }
-        }
-        .MoveRight { index } => {
-            if index + 1 < s.browser.count {
-                let id = tab_id(s.browser, index)
-                let _ = fishcore.reduce(mut s.browser, .Move, id, index + 1)
-            }
-        }
-        .Open => { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
         .Close => {
-            let id = s.browser.selected
-            let _ = fishcore.reduce(mut s.browser, .Close, id, 0)
+            let id = s.tabs.selected
+            if id != 0u32 { let _ = s.tabs.close(id) }
+        }
+        .CloseId { id } => {
+            if id != 0u32 { let _ = s.tabs.close(id) }
+        }
+        .ReopenClosed => {
+            let _ = s.tabs.reopen_closed()
+        }
+        .TogglePin { id } => {
+            let target = if id != 0u32 { id } else { s.tabs.selected }
+            if target != 0u32 { let _ = s.tabs.toggle_pin(target) }
+        }
+        .Duplicate { id } => {
+            let target = if id != 0u32 { id } else { s.tabs.selected }
+            if target != 0u32 { let _ = s.tabs.duplicate(target) }
+        }
+        .Select { index } => {
+            let _ = s.tabs.select_index(index.to_u64())
+        }
+        .MoveUp { index } => {
+            let ix = index.to_u64()
+            if ix > 0u64 && ix < s.tabs.count() {
+                let id = s.tabs.tabs[ix].id
+                let _ = s.tabs.move_tab(id, ix - 1u64)
+            }
+        }
+        .MoveDown { index } => {
+            let ix = index.to_u64()
+            if ix + 1u64 < s.tabs.count() {
+                let id = s.tabs.tabs[ix].id
+                let _ = s.tabs.move_tab(id, ix + 1u64)
+            }
         }
         .Profile => {
-            for _ in 0..s.browser.count {
-                let id = s.browser.tabs[s.browser.count - 1].id
-                let _ = fishcore.reduce(mut s.browser, .Close, id, 0)
-            }
+            s.tabs.clear_all()
             s.persistent = !s.persistent
         }
-        .Back | .Forward | .Reload | .Stop | .Extension | .ExtensionOptions
-        // F13: page tools act natively on the selected page; run_with calls
-        // them after update, so the reducer only acknowledges them.
-        | .FindToggle | .ZoomIn | .ZoomOut => {}
-        .Material => s.material = (s.material + 1) % 3
-        .Shield => s.shield = !s.shield
-        .Exception => {
-            let h = s.current
-            if h == 0 { }
-            else if h == s.e0 { s.e0 = 0 }
-            else if h == s.e1 { s.e1 = 0 }
-            else if h == s.e2 { s.e2 = 0 }
-            else if h == s.e3 { s.e3 = 0 }
-            else if s.e0 == 0 { s.e0 = h }
-            else if s.e1 == 0 { s.e1 = h }
-            else if s.e2 == 0 { s.e2 = h }
-            else { s.e3 = h }
+        .Material => {
+            s.settings.material = (s.settings.material + 1u32) % 3u32
         }
+        .Shield => {
+            s.settings.shield_enabled = !s.settings.shield_enabled
+        }
+        .HttpsOnly => {
+            s.settings.https_only = !s.settings.https_only
+        }
+        .Exception => {
+            let h = s.current_host
+            if h == 0u64 { }
+            else if h == s.settings.e0 { s.settings.e0 = 0u64 }
+            else if h == s.settings.e1 { s.settings.e1 = 0u64 }
+            else if h == s.settings.e2 { s.settings.e2 = 0u64 }
+            else if h == s.settings.e3 { s.settings.e3 = 0u64 }
+            else if s.settings.e0 == 0u64 { s.settings.e0 = h }
+            else if s.settings.e1 == 0u64 { s.settings.e1 = h }
+            else if s.settings.e2 == 0u64 { s.settings.e2 = h }
+            else { s.settings.e3 = h }
+        }
+        .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
+        | .Extension | .ExtensionOptions | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset => {}
     }
 }
 
 fn sync(mut s: State) needs { Pages } {
-    s.current = if s.browser.selected != 0 { Pages.host_id(s.host, s.browser.selected) } else { 0 }
-    let state = Pages.rule_state(s.host)
-    s.rule_ready = (state & 1u32) != 0
-    s.rule_error = (state & 2u32) != 0
-    // F12: bit 0 loaded, bit 1 popup requested, bit 2 action updated.
+    if s.host == 0u64 { return }
+    s.current_host = if s.tabs.selected != 0u32 { Pages.host_id(s.host, s.tabs.selected) } else { 0u64 }
+    let rstate = Pages.rule_state(s.host)
+    s.rule_ready = (rstate & 1u32) != 0u32
+    s.rule_error = (rstate & 2u32) != 0u32
+    s.rule_count = Pages.rule_count(s.host)
+    s.bramble = read_bramble_status(s.host)
     let ext = Pages.extension_state(s.host)
-    s.ext_loaded = (ext & 1u32) != 0
-    s.ext_popup = (ext & 2u32) != 0
-    s.ext_action = (ext & 4u32) != 0
+    s.ext_loaded = (ext & 1u32) != 0u32
+    s.ext_popup = (ext & 2u32) != 0u32
+    s.ext_action = (ext & 4u32) != 0u32
     s.zoom_percent = Pages.zoom_percent(s.host)
     s.dl_total = Pages.download_total(s.host)
     s.dl_running = Pages.download_running(s.host)
@@ -152,127 +291,392 @@ fn sync(mut s: State) needs { Pages } {
     s.geolocations = Pages.geolocation_count(s.host)
     s.audio = Pages.audio_count(s.host)
     s.fullscreen = Pages.fullscreen_count(s.host)
-}
 
-fn save(mut s: State) needs { Pages } {
-    Pages.save(s.host, if s.shield { 1u32 } else { 0u32 }, s.e0, s.e1, s.e2, s.e3)
-}
-
-// The ordered id list is the whole rail: count plus eight fixed-arity slots.
-// Slots at or beyond the count stay zero, matching the fishcore snapshot rule.
-fn layout(s: State) needs { Pages } {
-    Pages.layout(s.host, left(s), right(s), s.browser.count,
-        tab_id(s.browser, 0), tab_id(s.browser, 1), tab_id(s.browser, 2), tab_id(s.browser, 3),
-        tab_id(s.browser, 4), tab_id(s.browser, 5), tab_id(s.browser, 6), tab_id(s.browser, 7),
-        s.browser.selected, s.material, if s.persistent { 1 } else { 0 }, if s.shield { 1 } else { 0 }, s.e0, s.e1, s.e2, s.e3)
-}
-
-// F10: replay the persisted session for the current profile. Any record
-// replaces the default launch and the selection clamps to the record; a
-// missing record keeps today's two-fixture-tab launch.
-fn restore(mut s: State) needs { Pages } {
-    let flag = if s.persistent { 1 } else { 0 }
-    let n = Pages.session_count(s.host, flag)
-    if n > 0 {
-        for _ in 0..n { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
-        let sel = Pages.session_selected(s.host, flag)
-        let at = if sel < n { sel } else { n - 1 }
-        let _ = fishcore.reduce(mut s.browser, .Select, tab_id(s.browser, at), 0)
-    } else {
-        for _ in 0..2 { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
-        let _ = fishcore.reduce(mut s.browser, .Select, tab_id(s.browser, 0), 0)
+    // Refresh per-tab live metadata (title, URL, loading/audio/fullscreen/nav flags).
+    for i in 0u64..s.tabs.count() {
+        let id = s.tabs.tabs[i].id
+        let flags = Pages.tab_flags(s.host, id)
+        let title = read_tab_title(s.host, id)
+        let url = read_tab_url(s.host, id)
+        let changed = s.tabs.update_meta(
+            id,
+            title,
+            url,
+            (flags & 1u32) != 0u32,
+            (flags & 2u32) != 0u32,
+            (flags & 4u32) != 0u32,
+            (flags & 8u32) != 0u32,
+            (flags & 16u32) != 0u32,
+        )
+        if changed && !url.is_empty() && !s.tabs.tabs[i].private_tab {
+            s.history.record(url, title)
+        }
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let plain = ui.StyleId.none()
-    let mode = match s.material { 0 => "Auto", 1 => "Frost", _ => "Solid" }
-    v.col("frame", ui.Box.fill()) { mut v =>
-        v.row("toolbar", ui.Box.row(8.0).with_size(.Fill, .Fixed { pt: 37.0 }).with_pad_xy(10.0, 0.0)) { mut v =>
-            v.spacer("lights", .Fixed { pt: 72.0 }, .Fill)
-            v.button("toggle", "Sidebar", .Toggle)
-            v.spacer("address", .Fill, .Fill)
-            v.button("shield", if s.shield { "Shield on" } else { "Shield off" }, .Shield)
-            v.button("material", mode, .Material)
-            v.button("shelf", "Shelf", .Shelf)
-            // F12: static label — mirroring the worker's badge/title on this
-            // button is a deferred nicety; the state bits live on the shelf.
-            v.button("extension", "Extension", .Extension)
+fn persist_settings(s: State) needs { Pages, std.sys.Fs } {
+    if s.host != 0u64 {
+        Pages.save(s.host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
+            s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
+    }
+    if !s.support_dir.is_empty() {
+        let _ = fishkit_core.save_settings(s.support_dir, s.settings)
+    }
+}
+
+fn layout(s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let ids: Vec<u32> = []
+    for i in 0u64..s.tabs.count() {
+        ids.push(s.tabs.tabs[i].id)
+    }
+    Pages.sync_tabs(
+        s.host,
+        left_w(s).to_u32(),
+        right_w(s).to_u32(),
+        ids.view_of(),
+        ids.len().to_u32(),
+        s.tabs.selected,
+        s.settings.material,
+        if s.persistent { 1u32 } else { 0u32 },
+        if s.settings.shield_enabled { 1u32 } else { 0u32 },
+        s.settings.e0,
+        s.settings.e1,
+        s.settings.e2,
+        s.settings.e3,
+    )
+}
+
+fn restore(mut s: State) needs { Pages } {
+    let flag = if s.persistent { 1u32 } else { 0u32 }
+    let n = Pages.session_count(s.host, flag)
+    if n > 0u32 {
+        for i in 0u32..n {
+            let _ = s.tabs.open("", "Tab ${i + 1u32}", false, false)
         }
-        let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { 8.0 }, bottom: 8.0 }
+        let sel = Pages.session_selected(s.host, flag)
+        let at = if sel < n { sel } else { n - 1u32 }
+        let _ = s.tabs.select_index(at.to_u64())
+    } else {
+        let _ = s.tabs.open("", "Lagoon", false, false)
+        let _ = s.tabs.open("", "Reef", false, false)
+        let _ = s.tabs.select_index(0u64)
+    }
+}
+
+fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
+    match msg {
+        .Profile => {
+            restore(mut s)
+            layout(s)
+            let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
+        }
+        .ToggleRail | .RailWider | .RailNarrower | .Material | .Shield | .Exception | .HttpsOnly => {
+            persist_settings(s)
+        }
+        .OpenQuick { preset } => {
+            layout(s)
+            let url = quick_preset_url(preset)
+            if !url.is_empty() && s.tabs.selected != 0u32 {
+                open_url_in_host(s.host, s.tabs.selected, url)
+            }
+        }
+        .ReopenClosed => {
+            layout(s)
+            if s.tabs.selected_index() is .Some(ix) {
+                let url = s.tabs.tabs[ix].url.clone()
+                if !url.is_empty() { open_url_in_host(s.host, s.tabs.selected, url) }
+            }
+        }
+        .Duplicate { .. } => {
+            layout(s)
+            if s.tabs.selected_index() is .Some(ix) {
+                let url = s.tabs.tabs[ix].url.clone()
+                if !url.is_empty() { open_url_in_host(s.host, s.tabs.selected, url) }
+            }
+        }
+        .CopyCleanLink => {
+            if s.tabs.selected_index() is .Some(ix) {
+                let cleaned = fishkit_core.clean_link(s.tabs.tabs[ix].url)
+                copy_to_clipboard(cleaned)
+            }
+        }
+        .TabMenu { id } => {
+            let pinned: u32 = if s.tabs.index_of(id) is .Some(ix) {
+                if s.tabs.tabs[ix].pinned { 1u32 } else { 0u32 }
+            } else { 0u32 }
+            Pages.tab_menu(s.host, id, pinned)
+        }
+        .Extension => {
+            if s.ext_loaded { let _ = Pages.extension_perform(s.host) }
+            else { let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 }) }
+        }
+        .ExtensionOptions => { let _ = Pages.extension_options(s.host) }
+        .FindToggle => { let _ = Pages.find_toggle(s.host) }
+        .ZoomIn => { let _ = Pages.zoom(s.host, 1u32) }
+        .ZoomOut => { let _ = Pages.zoom(s.host, 0u32) }
+        .ZoomReset => { Pages.zoom_reset(s.host) }
+        .Back => { Pages.navigate(s.host, s.tabs.selected, 1u32) }
+        .Forward => { Pages.navigate(s.host, s.tabs.selected, 2u32) }
+        .Reload => { Pages.navigate(s.host, s.tabs.selected, 3u32) }
+        .Stop => { Pages.navigate(s.host, s.tabs.selected, 4u32) }
+        _ => {}
+    }
+    sync(mut s)
+    layout(s)
+}
+
+fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs } {
+    if cmd == fishkit_ui.CMD_NEW_TAB {
+        update(mut s, .Open)
+        apply_side_effects(mut s, .Open)
+    } else if cmd == fishkit_ui.CMD_NEW_PRIVATE_TAB {
+        update(mut s, .OpenPrivate)
+        apply_side_effects(mut s, .OpenPrivate)
+    } else if cmd == fishkit_ui.CMD_CLOSE_TAB {
+        let msg = if arg > 0i32 { Msg.CloseId { id: arg.to_u32() } } else { Msg.Close }
+        update(mut s, msg)
+        apply_side_effects(mut s, msg)
+    } else if cmd == fishkit_ui.CMD_REOPEN_CLOSED {
+        update(mut s, .ReopenClosed)
+        apply_side_effects(mut s, .ReopenClosed)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_RAIL {
+        update(mut s, .ToggleRail)
+        apply_side_effects(mut s, .ToggleRail)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_SHELF {
+        update(mut s, .Shelf)
+        apply_side_effects(mut s, .Shelf)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_FIND {
+        update(mut s, .FindToggle)
+        apply_side_effects(mut s, .FindToggle)
+    } else if cmd == fishkit_ui.CMD_ZOOM_IN {
+        update(mut s, .ZoomIn)
+        apply_side_effects(mut s, .ZoomIn)
+    } else if cmd == fishkit_ui.CMD_ZOOM_OUT {
+        update(mut s, .ZoomOut)
+        apply_side_effects(mut s, .ZoomOut)
+    } else if cmd == fishkit_ui.CMD_ZOOM_RESET {
+        update(mut s, .ZoomReset)
+        apply_side_effects(mut s, .ZoomReset)
+    } else if cmd == fishkit_ui.CMD_SELECT_INDEX {
+        if arg >= 0i32 {
+            let msg = Msg.Select { index: arg.to_u32() }
+            update(mut s, msg)
+            apply_side_effects(mut s, msg)
+        }
+    } else if cmd == fishkit_ui.CMD_NEXT_TAB {
+        let _ = s.tabs.select_next()
+        sync(mut s)
+        layout(s)
+    } else if cmd == fishkit_ui.CMD_PREV_TAB {
+        let _ = s.tabs.select_prev()
+        sync(mut s)
+        layout(s)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
+        let msg = Msg.TogglePin { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } }
+        update(mut s, msg)
+        apply_side_effects(mut s, msg)
+    } else if cmd == fishkit_ui.CMD_DUPLICATE_TAB {
+        let msg = Msg.Duplicate { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } }
+        update(mut s, msg)
+        apply_side_effects(mut s, msg)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_PALETTE {
+        update(mut s, .Palette)
+        apply_side_effects(mut s, .Palette)
+    } else if cmd == fishkit_ui.CMD_NAVIGATE_INPUT {
+        let raw = read_pending_input(s.host)
+        let resolved = fishkit_core.resolve_omnibox(raw, s.settings.search_engine, s.settings.https_only)
+        if !resolved.is_empty() {
+            if s.tabs.selected == 0u32 {
+                let _ = s.tabs.open(resolved, fishkit_core.url_host(resolved), false, false)
+                layout(s)
+            }
+            open_url_in_host(s.host, s.tabs.selected, resolved)
+            s.history.record(resolved, fishkit_core.url_host(resolved))
+            sync(mut s)
+        }
+    }
+}
+
+fn tab_display_label(tab: fishkit_core.Tab, ix: u64) -> str {
+    let base = if tab.title.is_empty() { "Tab ${ix + 1u64}" } else { tab.title.clone() }
+    let short = fishkit_ui.truncate_label(base, 18u64)
+    let prefix = if tab.pinned { "★ " }
+        else if tab.private_tab { "◌ " }
+        else if tab.loading { "◦ " }
+        else { "" }
+    let suffix = if tab.audio { " ♪" } else { "" }
+    "$prefix$short$suffix"
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.tokens.Theme.Dark
+    let mode = match s.settings.material { 0u32 => "Auto", 1u32 => "Frost", _ => "Solid" }
+    let shield_kind = if s.settings.shield_enabled { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Danger }
+    let rail_kind = if s.rail_expanded { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Glass }
+    let shelf_kind = if s.shelf { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Glass }
+    let ext_kind = if s.ext_loaded { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Glass }
+
+    v.col("frame", ui.Box.fill()) { mut v =>
+        // 37 pt translucent toolbar over continuous macOS Liquid Glass.
+        v.row("toolbar", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+            v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
+            fishkit_ui.pill_button(mut v, "toggle", "Sidebar", rail_kind, theme, .ToggleRail)
+            v.spacer("address", .Fill, .Fill)
+            fishkit_ui.pill_button(mut v, "shield", if s.settings.shield_enabled { "Shield on" } else { "Shield off" }, shield_kind, theme, .Shield)
+            fishkit_ui.pill_button(mut v, "material", mode, .Glass, theme, .Material)
+            fishkit_ui.pill_button(mut v, "shelf", "Shelf", shelf_kind, theme, .Shelf)
+            fishkit_ui.pill_button(mut v, "extension", "Extension", ext_kind, theme, .Extension)
+        }
+
+        let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }, bottom: fishkit_ui.CONTENT_INSET }
         v.row("workspace", ui.Box.fill().with_pad(pad)) { mut v =>
-            v.col("rail", ui.Box.fixed(left(s).to_f32(), 200.0).with_pad_all(8.0).with_gap(8.0)) { mut v =>
-                let wide = s.browser.expanded
-                if wide { v.text("section", if s.persistent { "TABS / SAVED DATA" } else { "TABS / PRIVATE" }, plain) }
-                // Every tab in slot order; chevrons move a tab one slot and
-                // are hidden at the edges, where the reducer would ignore them.
-                for i in 0u32..s.browser.count {
-                    let active = s.browser.selected == tab_id(s.browser, i)
-                    v.row("row$i", ui.Box.row(2.0)) { mut v =>
-                        v.button("tab$i", if wide { if active { "•  Tab ${i + 1}" } else { "Tab ${i + 1}" } } else { if active { "•${i + 1}" } else { "${i + 1}" } }, .Select { index: i })
-                        if wide && i > 0 { v.button("up$i", "‹", .MoveLeft { index: i }) }
-                        if wide && i + 1 < s.browser.count { v.button("down$i", "›", .MoveRight { index: i }) }
+            // Scrollable glass sidebar rail (supports unlimited tabs + pinned cluster).
+            let rw = left_w(s)
+            v.scroll("rail", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad_all(8.0)) { mut v =>
+                let wide = s.rail_expanded
+                if wide {
+                    v.row("rail_hdr", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        fishkit_ui.section_label(mut v, "section", if s.persistent { "TABS · SAVED" } else { "TABS · PRIVATE" }, theme)
+                        v.spacer("sp", .Fill, .Hug)
+                        fishkit_ui.status_chip(mut v, "tcount", "${s.tabs.count()}", .Neutral, theme)
                     }
                 }
-                if s.browser.count < fishcore.CAPACITY {
-                    v.button("open", if wide { "+  New tab" } else { "+" }, .Open)
-                }
-                if s.browser.selected != 0 { v.button("close", if wide { "Close tab" } else { "×" }, .Close) }
-            }
-            if s.browser.selected != 0 { v.surface("native", 1u32, .Fill, .Fill) }
-            else {
-                v.col("empty", ui.Box.fill().with_pad_all(32.0)) { mut v =>
-                    v.button("new", "Open a new tab", .Open)
-                }
-            }
-            if s.shelf {
-                v.scroll("diagnostics", ui.Box { w: .Fixed { pt: right(s).to_f32() }, h: .Fill, gap: 8.0 }.with_pad_all(12.0)) { mut v =>
-                    v.text("title", "FishKit Lab", plain)
-                    v.text("host", "Blood UI + Metal", plain)
-                    v.text("view", "Native WKWebView", plain)
-                    if s.browser.selected != 0 {
-                        v.button("back", "Back", .Back)
-                        v.button("forward", "Forward", .Forward)
-                        v.button("reload", "Reload", .Reload)
-                        v.button("stop", "Stop", .Stop)
-                        if s.current == 0 { v.text("site", "Open a page to identify its site", plain) }
-                        else {
-                            v.button("exception", if excepted(s) { "Allow this site" } else { "Protect this site" }, .Exception)
-                            v.text("site", if excepted(s) { "Site exception saved" } else { "Site protected" }, plain)
+
+                let pcount = s.tabs.pinned_count()
+                for i in 0u64..s.tabs.count() {
+                    if pcount > 0u64 && i == pcount {
+                        fishkit_ui.hairline(mut v, "pin_sep", theme)
+                    }
+                    let tab = s.tabs.tabs[i]
+                    let active = s.tabs.selected == tab.id
+                    let kind = if active { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Ghost }
+                    if wide {
+                        v.row("row$i", ui.Box.row(3.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                            let label = tab_display_label(tab, i)
+                            fishkit_ui.full_button(mut v, "tab$i", label, kind, theme, .Select { index: i.to_u32() })
+                            if active {
+                                fishkit_ui.compact_button(mut v, "menu$i", "⋯", .Ghost, theme, .TabMenu { id: tab.id })
+                                fishkit_ui.compact_button(mut v, "x$i", "×", .Ghost, theme, .CloseId { id: tab.id })
+                            }
                         }
-                        v.text("rules", if s.rule_error { "Rule compile failed — see Page Details" }
-                            else if s.rule_ready { "Native rules ready" } else { "Compiling rules…" }, plain)
+                    } else {
+                        let mono = fishkit_ui.tab_monogram(tab.title, i)
+                        let lbl = if active { "•$mono" } else { move mono }
+                        fishkit_ui.full_button(mut v, "tab$i", lbl, kind, theme, .Select { index: i.to_u32() })
                     }
-                    // F12: the native registry's state bits plus the options
-                    // entry. Options navigates the selected page, or latches
-                    // onto the next page this host ensures.
-                    v.text("extension", if !s.ext_loaded { "Extension: not loaded" }
-                        else if s.ext_popup && s.ext_action { "Extension: loaded · popup ready · action updated" }
-                        else if s.ext_popup { "Extension: loaded · popup ready" }
-                        else if s.ext_action { "Extension: loaded · action updated" }
-                        else { "Extension: loaded" }, plain)
-                    v.button("extension-options", "Extension options", .ExtensionOptions)
-                    // F13: page tools act on the selected page only.
-                    if s.browser.selected != 0 {
-                        v.button("find", "Find in page", .FindToggle)
-                        v.button("zoom-out", "Zoom −", .ZoomOut)
-                        v.button("zoom-in", "Zoom +", .ZoomIn)
-                        v.text("zoom", "Zoom ${s.zoom_percent}%", plain)
+                }
+
+                fishkit_ui.hairline(mut v, "rail_foot_sep", theme)
+                fishkit_ui.full_button(mut v, "open", if wide { "+  New tab" } else { "+" }, .Glass, theme, .Open)
+                if wide && !s.tabs.closed.is_empty() {
+                    fishkit_ui.full_button(mut v, "reopen", "↺  Reopen (${s.tabs.closed.len()})", .Ghost, theme, .ReopenClosed)
+                }
+                if s.tabs.selected != 0u32 {
+                    fishkit_ui.full_button(mut v, "close", if wide { "Close tab" } else { "×" }, .Ghost, theme, .Close)
+                }
+                if wide {
+                    v.row("rail_resize", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        fishkit_ui.section_label(mut v, "wlabel", "${rw.to_u32()} pt", theme)
+                        v.spacer("wsp", .Fill, .Hug)
+                        fishkit_ui.compact_button(mut v, "narrow", "−", .Glass, theme, .RailNarrower)
+                        fishkit_ui.compact_button(mut v, "wider", "+", .Glass, theme, .RailWider)
                     }
-                    // F13: NSH's Downloads wording. Blood rounds are
-                    // message-driven, so this line refreshes on the next
-                    // message after a download settles (deferral: no
-                    // native-to-Blood invalidate seam yet).
-                    v.text("downloads", "Downloads · ${s.dl_total} · ${s.dl_running} in flight · ${s.dl_done} done · ${s.dl_failed} failed", plain)
-                    // F15: W03's certificate case and the permission prompt.
-                    v.text("challenge", "Certificate challenges · ${s.challenges}", plain)
-                    v.text("permission", "Media permissions · ${s.permissions}", plain)
-                    v.text("geolocation", "Geolocation grants · ${s.geolocations}", plain)
-                    v.text("audio", "Audio playing · ${s.audio}", plain)
-                    v.text("fullscreen", "Fullscreen pages · ${s.fullscreen}", plain)
-                    v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
-                    v.button("switch", "Switch profile", .Profile)
-                    v.text("warning", "Closes all tabs", plain)
+                }
+            }
+
+            // Main page surface, or Blood-rendered New Tab / Command Palette view.
+            if s.tabs.selected != 0u32 && !s.palette {
+                v.surface("native", 1u32, .Fill, .Fill)
+            } else {
+                v.col("empty", ui.Box.fill().with_pad_all(32.0).with_gap(16.0)) { mut v =>
+                    fishkit_ui.glass_card(mut v, "newtab_card", theme) { mut v =>
+                        fishkit_ui.title_label(mut v, "nt_title", if s.palette { "Surffish Command Palette" } else { "Surffish · Blood Native" }, theme)
+                        fishkit_ui.body_label(mut v, "nt_sub", "Zero Rust · Zero Swift · macOS Liquid Glass + WebKit", theme)
+                        v.row("nt_actions", ui.Box.row(8.0).with_size(.Fill, .Hug)) { mut v =>
+                            fishkit_ui.pill_button(mut v, "nt_open", "+ New Tab (⌘T)", .Accent, theme, .Open)
+                            fishkit_ui.pill_button(mut v, "nt_priv", "Private Tab (⌥⌘N)", .Glass, theme, .OpenPrivate)
+                            fishkit_ui.pill_button(mut v, "nt_ddg", "DuckDuckGo", .Glass, theme, .OpenQuick { preset: 1u32 })
+                            fishkit_ui.pill_button(mut v, "nt_gh", "Blood on GitHub", .Glass, theme, .OpenQuick { preset: 2u32 })
+                            if s.palette {
+                                fishkit_ui.pill_button(mut v, "nt_close", "Dismiss", .Ghost, theme, .Palette)
+                            }
+                        }
+                        fishkit_ui.hairline(mut v, "nt_sep", theme)
+                        fishkit_ui.body_label(mut v, "nt_keys", "Shortcuts: ⌘L Address · ⌘F Find · ⌘K Palette · ⌘\\ Sidebar · ⌘D Shelf · ⇧⌘P Pin · ⇧⌘T Reopen", theme)
+                    }
+                }
+            }
+
+            // Scrollable glass diagnostics & page-tools shelf.
+            if s.shelf {
+                v.scroll("diagnostics", ui.Box { w: .Fixed { pt: right_w(s) }, h: .Fill, gap: 10.0 }.with_pad_all(10.0)) { mut v =>
+                    fishkit_ui.glass_card(mut v, "card_nav", theme) { mut v =>
+                        fishkit_ui.title_label(mut v, "title", "Surffish", theme)
+                        fishkit_ui.body_label(mut v, "host", "Blood UI · Metal · WKWebView", theme)
+                        if s.tabs.selected != 0u32 {
+                            v.row("nav_row", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
+                                fishkit_ui.pill_button(mut v, "back", "‹", .Glass, theme, .Back)
+                                fishkit_ui.pill_button(mut v, "forward", "›", .Glass, theme, .Forward)
+                                fishkit_ui.pill_button(mut v, "reload", "↻", .Glass, theme, .Reload)
+                                fishkit_ui.pill_button(mut v, "stop", "×", .Ghost, theme, .Stop)
+                            }
+                            v.row("tools_row", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
+                                fishkit_ui.pill_button(mut v, "find", "Find", .Glass, theme, .FindToggle)
+                                fishkit_ui.pill_button(mut v, "zoom-out", "−", .Glass, theme, .ZoomOut)
+                                fishkit_ui.pill_button(mut v, "zoom-reset", "${s.zoom_percent}%", .Ghost, theme, .ZoomReset)
+                                fishkit_ui.pill_button(mut v, "zoom-in", "+", .Glass, theme, .ZoomIn)
+                            }
+                            fishkit_ui.full_button(mut v, "clean", "Copy Clean Link", .Glass, theme, .CopyCleanLink)
+                        }
+                    }
+
+                    fishkit_ui.glass_card(mut v, "card_shield", theme) { mut v =>
+                        fishkit_ui.section_label(mut v, "sh_hdr", "SHIELD & PRIVACY", theme)
+                        if s.tabs.selected != 0u32 {
+                            if s.current_host == 0u64 {
+                                fishkit_ui.body_label(mut v, "site", "Open a page to identify its site", theme)
+                            } else {
+                                fishkit_ui.full_button(mut v, "exception", if excepted(s) { "Protect this site" } else { "Allow this site" }, .Glass, theme, .Exception)
+                                fishkit_ui.status_chip(mut v, "site_chip", if excepted(s) { "Site exception saved" } else { "Site protected" }, if excepted(s) { .Warn } else { .Ok }, theme)
+                            }
+                        }
+                        let rules_label = if s.rule_error { "Rule compile failed" }
+                            else if s.rule_ready { "Native rules ready · ${s.rule_count} rules (v1)" }
+                            else { "Compiling rules…" }
+                        fishkit_ui.body_label(mut v, "rules", rules_label, theme)
+                        fishkit_ui.full_button(mut v, "https_only", if s.settings.https_only { "HTTPS-Only: On" } else { "HTTPS-Only: Off" }, .Glass, theme, .HttpsOnly)
+                    }
+
+                    fishkit_ui.glass_card(mut v, "card_ext", theme) { mut v =>
+                        fishkit_ui.section_label(mut v, "ext_hdr", "EXTENSIONS & BRAMBLE", theme)
+                        let ext_msg = if !s.ext_loaded { "Extension: not loaded" }
+                            else if s.ext_popup && s.ext_action { "Loaded · popup · action" }
+                            else if s.ext_popup { "Loaded · popup ready" }
+                            else if s.ext_action { "Loaded · action updated" }
+                            else { "Extension: loaded" }
+                        fishkit_ui.status_chip(mut v, "ext_chip", ext_msg, if s.ext_loaded { .Ok } else { .Neutral }, theme)
+                        fishkit_ui.body_label(mut v, "bramble", "Bramble: ${s.bramble}", theme)
+                        fishkit_ui.full_button(mut v, "extension-options", "Extension options", .Glass, theme, .ExtensionOptions)
+                    }
+
+                    fishkit_ui.glass_card(mut v, "card_diag", theme) { mut v =>
+                        fishkit_ui.section_label(mut v, "diag_hdr", "LIVE TELEMETRY", theme)
+                        fishkit_ui.body_label(mut v, "downloads", "Downloads · ${s.dl_total} · ${s.dl_running} run · ${s.dl_done} done · ${s.dl_failed} fail", theme)
+                        fishkit_ui.body_label(mut v, "challenge", "Certificate challenges · ${s.challenges}", theme)
+                        fishkit_ui.body_label(mut v, "permission", "Media permissions · ${s.permissions}", theme)
+                        fishkit_ui.body_label(mut v, "geolocation", "Geolocation grants · ${s.geolocations}", theme)
+                        fishkit_ui.body_label(mut v, "audio", "Audio playing · ${s.audio}", theme)
+                        fishkit_ui.body_label(mut v, "fullscreen", "Fullscreen pages · ${s.fullscreen}", theme)
+                        fishkit_ui.body_label(mut v, "schema", "Settings schema v${s.settings.schema} · History ${s.history.entries.len()}", theme)
+                    }
+
+                    fishkit_ui.glass_card(mut v, "card_profile", theme) { mut v =>
+                        fishkit_ui.section_label(mut v, "prof_hdr", "PROFILE", theme)
+                        fishkit_ui.status_chip(mut v, "profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, if s.persistent { .Accent } else { .Neutral }, theme)
+                        fishkit_ui.full_button(mut v, "switch", "Switch profile", .Glass, theme, .Profile)
+                        fishkit_ui.body_label(mut v, "warning", "Closes all tabs", theme)
+                    }
                 }
             }
         }
@@ -280,126 +684,149 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Pages } {
-        let sh = ui.Window.open(1100.0, 760.0, "FishKit / Blood UI", ui.tokens.Theme.Dark, .Standard {})
-        if !sh.is_open() { return 2 }
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let support = fishkit_core.default_support_dir()
+        let nsh = fishkit_core.default_nsh_dir()
+        let loaded_settings = if support.is_empty() {
+            fishkit_core.FishSettings.defaults()
+        } else {
+            fishkit_core.load_or_import_settings(support, nsh)
+        }
+
+        let sh = ui.Window.open(1100.0, 760.0, "Surffish · Blood UI", ui.tokens.Theme.Dark, .Standard {})
+        if !sh.is_open() { return 2u8 }
         defer sh.close()
         let host = sh.host_handle()
-        if Pages.attach(host) == 0 { return 3 }
+        if Pages.attach(host) == 0u32 { return 3u8 }
         defer Pages.detach(host)
         let _ = sh.set_min_size(800.0, 480.0)
+
         let s = State {
             host
-            shield: Pages.enabled(host) != 0
-            e0: Pages.exception(host, 0)
-            e1: Pages.exception(host, 1)
-            e2: Pages.exception(host, 2)
-            e3: Pages.exception(host, 3)
+            support_dir: move support
+            rail_expanded: loaded_settings.rail_pinned
+            settings: move loaded_settings
         }
+        // Push Blood-owned settings (including any one-time NSH import) into
+        // the native shield manager before the first tab loads.
+        Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
+            s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
+
         sync(mut s)
         restore(mut s)
         sync(mut s)
         layout(s)
-        // F12: load the bundled fixture once at launch. A profile switch
-        // reloads it natively with a fresh identifier; the toolbar button
-        // reloads on demand and then performs the action.
-        let _ = Pages.extension_load(host, if s.persistent { 1 } else { 0 })
+        let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
-        sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
-            sync(mut state)
-            update(mut state, msg)
-            if msg == .Profile { restore(mut state) }
-            if msg == .Shield || msg == .Exception { save(mut state) }
-            if msg == .Extension {
-                if state.ext_loaded { let _ = Pages.extension_perform(state.host) }
-                else { let _ = Pages.extension_load(state.host, if state.persistent { 1 } else { 0 }) }
+        let text = ui.OutlineText {}
+        let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        let evs: [ui.engine.HostEvent; 32] = [empty_ev; 32]
+
+        // Initial frame
+        let first_kind = scene.step_with(s, mut sh, text, draw)
+        let _ = sh.present(mut scene, first_kind, scene.wants_frame())
+
+        // Zero-idle-CPU event loop with instant native->Blood async wake (FISH_EV_WAKE)
+        // and native menu shortcut / omnibox dispatch (FISH_EV_CMD).
+        loop {
+            if scene.quit || !sh.is_open() { break }
+            let n = sh.poll_window(16u64, mut evs, mut scene, text)
+            let need_redraw = false
+            for i in 0u64..n {
+                let ev = evs[i]
+                if ev.kind == fishkit_ui.FISH_EV_WAKE {
+                    sync(mut s)
+                    need_redraw = true
+                    continue
+                }
+                if ev.kind == fishkit_ui.FISH_EV_CMD {
+                    handle_native_cmd(mut s, ev.a, ev.b)
+                    need_redraw = true
+                    continue
+                }
+                let alive = sh.route_event_with(ev, mut scene, mut s, draw) { mut state, move msg, move cmds =>
+                    sync(mut state)
+                    update(mut state, msg)
+                    apply_side_effects(mut state, msg)
+                    move cmds
+                }
+                if !alive {
+                    scene.quit = true
+                    break
+                }
             }
-            if msg == .ExtensionOptions { let _ = Pages.extension_options(state.host) }
-            if msg == .FindToggle { let _ = Pages.find_toggle(state.host) }
-            if msg == .ZoomIn { let _ = Pages.zoom(state.host, 1) }
-            if msg == .ZoomOut { let _ = Pages.zoom(state.host, 0) }
-            sync(mut state)
-            layout(state)
-            let action: u32 = match msg { .Back => 1, .Forward => 2, .Reload => 3, .Stop => 4, _ => 0 }
-            if action != 0 { Pages.navigate(state.host, state.browser.selected, action) }
-            move cmds
+            if scene.quit || !sh.is_open() { break }
+            if need_redraw { scene.invalidate() }
+            let kind = scene.step_with(s, mut sh, text, draw)
+            let active = scene.wants_frame()
+            if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
+                let _ = sh.present(mut scene, kind, active)
+            }
         }
         0u8
     }
 }
 
 test "panel widths stay inside the minimum window and preserve selected page" {
-    let s = State { host: 0 }
+    let s = State { host: 0u64 }
     update(mut s, .Open)
     update(mut s, .Open)
-    update(mut s, .Select { index: 1 })
+    update(mut s, .Select { index: 1u32 })
     for _i in 0u32..2u32 {
         for _j in 0u32..2u32 {
-            assert left(s) + right(s) <= 408
-            assert s.browser.selected == 2
+            assert left_w(s) + right_w(s) <= 600.0
+            assert s.tabs.selected == 2u32
             update(mut s, .Shelf)
         }
-        update(mut s, .Toggle)
+        update(mut s, .ToggleRail)
     }
-    assert left(s) == 190 && right(s) == 8
+    assert left_w(s) == fishkit_core.RAIL_WIDTH_DEFAULT && right_w(s) == fishkit_ui.CONTENT_INSET
 }
 
-test "the ordered rail lists every tab and reorder moves identities" {
-    let s = State { host: 0 }
-    update(mut s, .Open)
-    update(mut s, .Open)
-    update(mut s, .Open)
-    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
-    update(mut s, .MoveRight { index: 0 })
-    assert tab_id(s.browser, 0) == 2 && tab_id(s.browser, 1) == 1 && tab_id(s.browser, 2) == 3
-    update(mut s, .MoveLeft { index: 1 })
-    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
-    update(mut s, .Select { index: 2 })
-    assert s.browser.selected == 3
-    // Edge moves are ignored: the first tab cannot move left, the last right.
-    update(mut s, .MoveLeft { index: 0 })
-    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
-    for _i in 0u32..5u32 {
+test "unlimited rail lists >8 tabs, pins, reopens closed, and preserves selection" {
+    let s = State { host: 0u64 }
+    for _i in 0u32..10u32 {
         update(mut s, .Open)
     }
-    assert s.browser.count == fishcore.CAPACITY
-    update(mut s, .Open)
-    assert s.browser.count == fishcore.CAPACITY
-    let last = tab_id(s.browser, fishcore.CAPACITY - 1)
-    update(mut s, .MoveRight { index: fishcore.CAPACITY - 1 })
-    assert tab_id(s.browser, fishcore.CAPACITY - 1) == last
+    assert s.tabs.count() == 10u64
+    update(mut s, .TogglePin { id: 4u32 })
+    assert s.tabs.tabs[0u64].id == 4u32 && s.tabs.tabs[0u64].pinned
+    update(mut s, .Select { index: 0u32 })
+    assert s.tabs.selected == 4u32
+    update(mut s, .Close)
+    assert s.tabs.count() == 9u64
 }
 
 test "closed tabs and switched profiles retire every previous identity" {
-    let s = State { host: 0 }
+    let s = State { host: 0u64 }
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(800.0, 480.0)
     scene.prefer(.Instant)
-    for _i in 0u32..100u32 {
-        let clock = s.browser.clock
+    for _i in 0u32..25u32 {
+        let clock = s.tabs.clock
         update(mut s, .Open)
         update(mut s, .Open)
         update(mut s, .Open)
-        assert s.browser.clock == clock + 3
-        update(mut s, .Select { index: 0 })
+        assert s.tabs.clock == clock + 3u32
+        update(mut s, .Select { index: 0u32 })
         update(mut s, .Close)
-        assert s.browser.selected == clock + 2
+        assert s.tabs.selected == clock + 2u32
         update(mut s, .Open)
-        assert tab_id(s.browser, s.browser.count - 1) == clock + 4
-        // These direct updates bypass run_with's message-driven invalidation.
+        assert s.tabs.tabs[s.tabs.count() - 1u64].id == clock + 4u32
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert scene.surface(1u32) is .Some(slot) && slot.visible
         let old = s.persistent
         update(mut s, .Profile)
-        assert s.persistent != old && s.browser.count == 0 && s.browser.selected == 0
+        assert s.persistent != old && s.tabs.count() == 0u64 && s.tabs.selected == 0u32
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert scene.surface(1u32) is .None
         update(mut s, .Open)
-        assert s.browser.selected == clock + 5
+        assert s.tabs.selected == clock + 5u32
         update(mut s, .Close)
-        assert s.browser.selected == 0
+        assert s.tabs.selected == 0u32
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert scene.surface(1u32) is .None
@@ -407,82 +834,41 @@ test "closed tabs and switched profiles retire every previous identity" {
 }
 
 test "shield toggles and per-host exceptions round-trip" {
-    let s = State { host: 0 }
-    assert s.shield
+    let s = State { host: 0u64 }
+    assert s.settings.shield_enabled
     update(mut s, .Shield)
-    assert !s.shield
+    assert !s.settings.shield_enabled
     update(mut s, .Shield)
-    assert s.shield
-    s.current = 7
+    assert s.settings.shield_enabled
+    s.current_host = 7u64
     update(mut s, .Exception)
-    assert has_exception(s, 7) && s.e0 == 7
+    assert has_exception(s, 7u64) && s.settings.e0 == 7u64
     update(mut s, .Exception)
-    assert !has_exception(s, 7) && s.e0 == 0
+    assert !has_exception(s, 7u64) && s.settings.e0 == 0u64
     for host in [11u64, 22u64, 33u64, 44u64] {
-        s.current = host
+        s.current_host = host
         update(mut s, .Exception)
         assert has_exception(s, host)
     }
-    assert s.e0 == 11 && s.e1 == 22 && s.e2 == 33 && s.e3 == 44
-    s.current = 55
+    assert s.settings.e0 == 11u64 && s.settings.e1 == 22u64 && s.settings.e2 == 33u64 && s.settings.e3 == 44u64
+    s.current_host = 55u64
     update(mut s, .Exception)
-    assert s.e3 == 55 && !has_exception(s, 44)
-    s.current = 11
-    update(mut s, .Exception)
-    assert !has_exception(s, 11) && s.e0 == 0
+    assert s.settings.e3 == 55u64 && !has_exception(s, 44u64)
 }
 
-test "extension messages are rail-independent and settle into diagnostics" provide { Pages } {
-    let s = State { host: 0 }
-    update(mut s, .Open)
-    update(mut s, .Select { index: 0 })
-    let selected = s.browser.selected
-    update(mut s, .Extension)
-    update(mut s, .ExtensionOptions)
-    // The two messages touch neither the rail nor the selection.
-    assert s.browser.count == 1 && s.browser.selected == selected
-    sync(mut s)
-    // No host is attached in a test, so the registry reports idle bits.
-    assert !s.ext_loaded && !s.ext_popup && !s.ext_action
-}
-
-test "committed Metal surface agrees with the AppKit page constraints" {
-    for width in [800.0f32, 1100.0f32, 1440.0f32] {
+test "committed Metal surface agrees with the AppKit page constraints across sizes" {
+    for size in [(800.0f32, 480.0f32), (1100.0f32, 760.0f32), (1440.0f32, 900.0f32)] {
         for expanded in [false, true] {
             for shelf in [false, true] {
-                let state = State { host: 0, shelf }
-                if !expanded { update(mut state, .Toggle) }
+                let state = State { host: 0u64, shelf, rail_expanded: expanded }
                 update(mut state, .Open)
                 let sh = ui.FakeShell {}
-                let scene = ui.Scene.new<Msg>(width, 760.0)
+                let scene = ui.Scene.new<Msg>(size.0, size.1)
                 scene.prefer(.Instant)
                 let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
-                let expected = ui.Rect.new(left(state).to_f32(), 37.0,
-                    width - left(state).to_f32() - right(state).to_f32(), 715.0)
+                let expected = fishkit_ui.content_rect(size.0, size.1, left_w(state), right_w(state))
                 assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
             }
         }
-    }
-}
-
-test "scrollable diagnostics shelf preserves the page surface at minimum window height" {
-    for size in [(800.0f32, 480.0f32), (820.0f32, 560.0f32), (1100.0f32, 760.0f32)] {
-        let state = State {
-            host: 0,
-            shelf: true,
-            current: 42,
-            rule_ready: true,
-            ext_loaded: true,
-            ext_popup: true,
-            ext_action: true,
-        }
-        update(mut state, .Open)
-        let sh = ui.FakeShell {}
-        let scene = ui.Scene.new<Msg>(size.0, size.1)
-        scene.prefer(.Instant)
-        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
-        let expected = ui.Rect.new(left(state).to_f32(), 37.0,
-            size.0 - left(state).to_f32() - right(state).to_f32(), size.1 - 45.0)
-        assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
     }
 }

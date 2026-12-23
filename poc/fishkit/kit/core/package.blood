@@ -1,0 +1,4 @@
+Package {
+    name: "fishkit_core"
+    version: "0.1.0"
+}

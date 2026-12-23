@@ -1,0 +1,74 @@
+namespace fishkit_ui
+
+// Shared Fish macOS window geometry and custom host-event constants.
+// Used by Surffish and reusable by future Fish apps (notes, status, etc.).
+
+pub const TOOLBAR_HEIGHT: f32 = 37.0
+pub const TRAFFIC_LIGHTS_W: f32 = 72.0
+pub const RAIL_COLLAPSED_W: f32 = 58.0
+pub const SHELF_OPEN_W: f32 = 240.0
+pub const CONTENT_INSET: f32 = 8.0
+
+// Custom HostEvent kinds posted from native AppKit/WebKit adapters via
+// `blood_ui_post_event(host, kind, mods, a, b)` to wake Blood immediately
+// without polling timers.
+pub const FISH_EV_WAKE: u32 = 200u32
+pub const FISH_EV_CMD: u32 = 201u32
+
+// Command codes delivered in `ev.a` when `ev.kind == FISH_EV_CMD`.
+pub const CMD_NEW_TAB: i32 = 1i32
+pub const CMD_CLOSE_TAB: i32 = 2i32
+pub const CMD_REOPEN_CLOSED: i32 = 3i32
+pub const CMD_TOGGLE_RAIL: i32 = 4i32
+pub const CMD_TOGGLE_SHELF: i32 = 5i32
+pub const CMD_TOGGLE_FIND: i32 = 6i32
+pub const CMD_ZOOM_IN: i32 = 7i32
+pub const CMD_ZOOM_OUT: i32 = 8i32
+pub const CMD_ZOOM_RESET: i32 = 9i32
+pub const CMD_SELECT_INDEX: i32 = 10i32
+pub const CMD_NEXT_TAB: i32 = 11i32
+pub const CMD_PREV_TAB: i32 = 12i32
+pub const CMD_TOGGLE_PIN: i32 = 13i32
+pub const CMD_DUPLICATE_TAB: i32 = 14i32
+pub const CMD_NEW_PRIVATE_TAB: i32 = 15i32
+pub const CMD_TOGGLE_PALETTE: i32 = 16i32
+pub const CMD_NAVIGATE_INPUT: i32 = 17i32
+pub const CMD_RESIZE_RAIL: i32 = 18i32
+
+pub fn rail_width(expanded: bool, saved_width: f32) -> f32 {
+    if expanded { fishkit_core.clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }
+}
+
+pub fn shelf_width(open: bool) -> f32 {
+    if open { SHELF_OPEN_W } else { CONTENT_INSET }
+}
+
+pub fn content_rect(vw: f32, vh: f32, rail_w: f32, shelf_w: f32) -> ui.Rect {
+    let w = vw - rail_w - shelf_w
+    let h = vh - TOOLBAR_HEIGHT - CONTENT_INSET
+    ui.Rect.new(rail_w, TOOLBAR_HEIGHT, if w > 0.0 { w } else { 0.0 }, if h > 0.0 { h } else { 0.0 })
+}
+
+// Truncates a tab title cleanly for the sidebar rail.
+pub fn truncate_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    if max_bytes <= 3u64 { return s[0u64..s.floor_char_boundary(max_bytes)].clone() }
+    let cut = s.floor_char_boundary(max_bytes - 1u64)
+    let prefix = s[0u64..cut]
+    "$prefix…"
+}
+
+// One-character uppercase monogram for collapsed rail tabs.
+pub fn tab_monogram(title: str, fallback_index: u64) -> str {
+    let trimmed = title.trim()
+    if !trimmed.is_empty() {
+        let b = trimmed.byte(0u64)
+        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            let up = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+            let buf = std.bytes.Bytes.with_capacity(1u64)
+            buf.push_byte(up)
+            return buf.to_str() catch { std.Malformed { .. } => "${fallback_index + 1u64}" }
+        }
+    }
+    "${fallback_index + 1u64}"
+}

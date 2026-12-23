@@ -1,0 +1,43 @@
+namespace fishkit_ui
+
+@derive(Copy, Eq)
+priv enum SampleMsg { Click, Close }
+
+test "fishkit_ui rail and shelf geometry stay bounded across window sizes" {
+    assert rail_width(false, 220.0) == RAIL_COLLAPSED_W
+    assert rail_width(true, 100.0) == fishkit_core.RAIL_WIDTH_MIN
+    assert rail_width(true, 500.0) == fishkit_core.RAIL_WIDTH_MAX
+    assert rail_width(true, 240.0) == 240.0
+
+    let r = content_rect(1100.0, 760.0, 220.0, SHELF_OPEN_W)
+    assert r.x == 220.0 && r.y == 37.0 && r.w == 640.0 && r.h == 715.0
+}
+
+test "fishkit_ui pill buttons, cards, and chips render cleanly in FakeShell" {
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<SampleMsg>(800.0, 480.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(0u32, mut sh, ui.OutlineText {}) { _s, mut v =>
+        v.col("root", ui.Box.fill().with_pad_all(12.0).with_gap(8.0)) { mut v =>
+            title_label(mut v, "hdr", "FishKit UI", .Dark)
+            section_label(mut v, "sec", "CONTROLS", .Dark)
+            hairline(mut v, "hr", .Dark)
+            glass_card(mut v, "card", .Dark) { mut v =>
+                pill_button(mut v, "p1", "Glass", .Glass, .Dark, .Click)
+                full_button(mut v, "p2", "Active Tab", .Active, .Dark, .Click)
+                compact_button(mut v, "p3", "×", .Ghost, .Dark, .Close)
+                status_chip(mut v, "c1", "Shield on", .Ok, .Dark)
+                body_label(mut v, "b1", "All controls styled.", .Dark)
+            }
+        }
+    }
+    assert scene.node_count() > 8u64
+}
+
+test "tab monogram and truncation helpers handle ascii and empty titles" {
+    assert tab_monogram("GitHub", 0u64) == "G"
+    assert tab_monogram("lagoon", 1u64) == "L"
+    assert tab_monogram("", 2u64) == "3"
+    assert truncate_label("Short", 20u64) == "Short"
+    assert truncate_label("A very long browser tab title here", 12u64).ends_with("…")
+}

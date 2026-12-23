@@ -7,6 +7,40 @@
 #import "ShieldRules.h"
 #import "BrambleKeys.h"
 
+// Blood UI event wake seam: implemented by shell_mac.m in FishWindow (returns 1)
+// and stubbed to return 0 in standalone PageHost probes.
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+
+static const uint64_t FISH_EV_WAKE = 200u;
+static const uint64_t FISH_EV_CMD = 201u;
+static const int64_t FISH_CMD_NEW_TAB = 1;
+static const int64_t FISH_CMD_CLOSE_TAB = 2;
+static const int64_t FISH_CMD_REOPEN_CLOSED = 3;
+static const int64_t FISH_CMD_TOGGLE_RAIL = 4;
+static const int64_t FISH_CMD_TOGGLE_SHELF = 5;
+static const int64_t FISH_CMD_TOGGLE_FIND = 6;
+static const int64_t FISH_CMD_ZOOM_IN = 7;
+static const int64_t FISH_CMD_ZOOM_OUT = 8;
+static const int64_t FISH_CMD_ZOOM_RESET = 9;
+static const int64_t FISH_CMD_SELECT_INDEX = 10;
+static const int64_t FISH_CMD_NEXT_TAB = 11;
+static const int64_t FISH_CMD_PREV_TAB = 12;
+static const int64_t FISH_CMD_TOGGLE_PIN = 13;
+static const int64_t FISH_CMD_DUPLICATE_TAB = 14;
+static const int64_t FISH_CMD_NEW_PRIVATE_TAB = 15;
+static const int64_t FISH_CMD_TOGGLE_PALETTE = 16;
+static const int64_t FISH_CMD_NAVIGATE_INPUT = 17;
+
+static uint64_t fishCopyUTF8(NSString *str, uint8_t *dst, uint64_t cap) {
+    if (!str.length || !dst || cap == 0) return 0;
+    const char *utf8 = str.UTF8String;
+    if (!utf8) return 0;
+    size_t len = strlen(utf8);
+    if (len > (size_t)cap) len = (size_t)cap;
+    memcpy(dst, utf8, len);
+    return (uint64_t)len;
+}
+
 static BOOL allowsHTTP(NSURL *url) {
     return url.host.length && !url.user && !url.password &&
         (!url.port || (url.port.integerValue > 0 && url.port.integerValue <= UINT16_MAX)) &&
@@ -82,17 +116,16 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
 
-@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate> {
-    // Ordered tab identities in rail order, reconciled on every layout call.
-    uint32_t _order[8];
-}
+@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate>
 @property(nonatomic) uint64_t host;
 @property(nonatomic) uint32_t material;
 @property(nonatomic) uint32_t selected;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishPage *> *pages;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *orderList;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
-@property(nonatomic) uint32_t orderCount;
+@property(nonatomic, copy) NSString *pendingInput;
+@property(nonatomic) uint32_t contextTabID;
 @property(nonatomic) BOOL detached;
 @property(nonatomic, strong) FishRuleManager *rules;
 @property(nonatomic, strong) FishShieldSettings *settings;
@@ -223,27 +256,111 @@ static void fishPerf(NSString *name) {
     [_details showRelativeToRect:_address.bounds ofView:_address preferredEdge:NSRectEdgeMinY];
 }
 
+- (void)wakeBlood {
+    if (!_detached && _host) {
+        blood_ui_post_event(_host, FISH_EV_WAKE, 0, 0, 0);
+    }
+}
+
+- (BOOL)postCmd:(int64_t)cmd arg:(int64_t)arg {
+    if (!_detached && _host) {
+        return blood_ui_post_event(_host, FISH_EV_CMD, 0, cmd, arg) != 0;
+    }
+    return NO;
+}
+
+- (void)menuCmd:(NSMenuItem *)item {
+    [self postCmd:item.tag arg:0];
+}
+
+- (void)menuSelectTab:(NSMenuItem *)item {
+    [self postCmd:FISH_CMD_SELECT_INDEX arg:item.tag];
+}
+
+- (void)contextMenuPin:(id)sender { (void)sender; [self postCmd:FISH_CMD_TOGGLE_PIN arg:(int64_t)_contextTabID]; }
+- (void)contextMenuDuplicate:(id)sender { (void)sender; [self postCmd:FISH_CMD_DUPLICATE_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuClose:(id)sender { (void)sender; [self postCmd:FISH_CMD_CLOSE_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuCopy:(id)sender {
+    (void)sender;
+    FishPage *page = _pages[@(_contextTabID)];
+    NSString *url = page.URL.absoluteString;
+    if (url.length) {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:url forType:NSPasteboardTypeString];
+    }
+}
+
 - (void)installMenu {
     _browserMenu = [NSApp.mainMenu addItemWithTitle:@"Browser" action:nil keyEquivalent:@""];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Browser"];
     _browserMenu.submenu = menu;
+
+    NSMenuItem *newTab = [menu addItemWithTitle:@"New Tab" action:@selector(menuCmd:) keyEquivalent:@"t"];
+    newTab.target = self; newTab.tag = FISH_CMD_NEW_TAB;
+    NSMenuItem *newPriv = [menu addItemWithTitle:@"New Private Tab" action:@selector(menuCmd:) keyEquivalent:@"n"];
+    newPriv.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    newPriv.target = self; newPriv.tag = FISH_CMD_NEW_PRIVATE_TAB;
+    NSMenuItem *closeTab = [menu addItemWithTitle:@"Close Tab" action:@selector(menuCmd:) keyEquivalent:@"w"];
+    closeTab.target = self; closeTab.tag = FISH_CMD_CLOSE_TAB;
+    NSMenuItem *reopen = [menu addItemWithTitle:@"Reopen Closed Tab" action:@selector(menuCmd:) keyEquivalent:@"t"];
+    reopen.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    reopen.target = self; reopen.tag = FISH_CMD_REOPEN_CLOSED;
+    NSMenuItem *pinTab = [menu addItemWithTitle:@"Pin / Unpin Tab" action:@selector(menuCmd:) keyEquivalent:@"p"];
+    pinTab.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    pinTab.target = self; pinTab.tag = FISH_CMD_TOGGLE_PIN;
+    NSMenuItem *nextTab = [menu addItemWithTitle:@"Next Tab" action:@selector(menuCmd:) keyEquivalent:@"\t"];
+    nextTab.keyEquivalentModifierMask = NSEventModifierFlagControl;
+    nextTab.target = self; nextTab.tag = FISH_CMD_NEXT_TAB;
+    NSMenuItem *prevTab = [menu addItemWithTitle:@"Previous Tab" action:@selector(menuCmd:) keyEquivalent:@"\t"];
+    prevTab.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagShift;
+    prevTab.target = self; prevTab.tag = FISH_CMD_PREV_TAB;
+    [menu addItem:NSMenuItem.separatorItem];
+
     [menu addItemWithTitle:@"Open Location" action:@selector(focus:) keyEquivalent:@"l"].target = self;
+    NSMenuItem *palette = [menu addItemWithTitle:@"Command Palette" action:@selector(menuCmd:) keyEquivalent:@"k"];
+    palette.target = self; palette.tag = FISH_CMD_TOGGLE_PALETTE;
+    NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
+    find.target = self; find.tag = FISH_CMD_TOGGLE_FIND;
     [menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;
     [menu addItemWithTitle:@"Back" action:@selector(back:) keyEquivalent:@"["].target = self;
     [menu addItemWithTitle:@"Forward" action:@selector(forward:) keyEquivalent:@"]"].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+
+    NSMenuItem *rail = [menu addItemWithTitle:@"Toggle Sidebar" action:@selector(menuCmd:) keyEquivalent:@"\\"];
+    rail.target = self; rail.tag = FISH_CMD_TOGGLE_RAIL;
+    NSMenuItem *shelf = [menu addItemWithTitle:@"Toggle Shelf" action:@selector(menuCmd:) keyEquivalent:@"d"];
+    shelf.target = self; shelf.tag = FISH_CMD_TOGGLE_SHELF;
+    NSMenuItem *zIn = [menu addItemWithTitle:@"Zoom In" action:@selector(menuCmd:) keyEquivalent:@"="];
+    zIn.target = self; zIn.tag = FISH_CMD_ZOOM_IN;
+    NSMenuItem *zOut = [menu addItemWithTitle:@"Zoom Out" action:@selector(menuCmd:) keyEquivalent:@"-"];
+    zOut.target = self; zOut.tag = FISH_CMD_ZOOM_OUT;
+    NSMenuItem *zReset = [menu addItemWithTitle:@"Actual Size" action:@selector(menuCmd:) keyEquivalent:@"0"];
+    zReset.target = self; zReset.tag = FISH_CMD_ZOOM_RESET;
+    [menu addItem:NSMenuItem.separatorItem];
+
+    for (NSInteger idx = 0; idx < 9; idx++) {
+        NSString *key = [NSString stringWithFormat:@"%ld", (long)(idx + 1)];
+        NSMenuItem *jump = [menu addItemWithTitle:[NSString stringWithFormat:@"Tab %ld", (long)(idx + 1)]
+                                           action:@selector(menuSelectTab:)
+                                    keyEquivalent:key];
+        jump.target = self;
+        jump.tag = idx;
+        jump.hidden = YES;
+    }
     [menu addItemWithTitle:@"Page Details" action:@selector(showDetails:) keyEquivalent:@"i"].target = self;
     [menu addItemWithTitle:@"Clear Test Site Data (close all tabs first)" action:@selector(clearData:) keyEquivalent:@""].target = self;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action == @selector(clearData:)) return !_orderCount && !_clearing && _store;
+    if (item.action == @selector(clearData:)) return !_orderList.count && !_clearing && _store;
     if (item.action == @selector(back:)) return self.current.canGoBack;
     if (item.action == @selector(forward:)) return self.current.canGoForward;
+    if (item.action == @selector(menuCmd:) || item.action == @selector(menuSelectTab:)) return YES;
     return self.current != nil;
 }
 
 - (void)clearData:(id)sender {
-    if (_orderCount || _clearing || !_store) return;
+    if (_orderList.count || _clearing || !_store) return;
     _clearing = _store;
     [self refresh];
     __weak FishPages *weakSelf = self;
@@ -251,7 +368,11 @@ static void fishPerf(NSString *name) {
         FishPages *owner = weakSelf;
         if (!owner || owner.detached) return;
         owner.clearing = nil;
-        [owner syncOrder:owner->_order count:owner.orderCount selected:owner.selected persistent:owner.store.isPersistent];
+        NSUInteger n = owner.orderList.count;
+        uint32_t *buf = n ? malloc(sizeof(uint32_t) * n) : NULL;
+        for (NSUInteger i = 0; i < n; i++) buf[i] = owner.orderList[i].unsignedIntValue;
+        [owner syncOrder:buf count:(uint32_t)n selected:owner.selected persistent:owner.store.isPersistent];
+        free(buf);
     }];
 }
 
@@ -306,6 +427,7 @@ static void fishPerf(NSString *name) {
     _retry.toolTip = page.failure;
     for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
     [self raiseOverlays];
+    [self wakeBlood];
 }
 
 - (void)attach:(NSView *)root {
@@ -376,6 +498,7 @@ static void fishPerf(NSString *name) {
         [_findCard.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
     ]];
     _pages = [NSMutableDictionary dictionary];
+    _orderList = [NSMutableArray array];
     _downloads = [NSMutableArray array];
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
     _rules = [FishRuleManager new];
@@ -392,6 +515,7 @@ static void fishPerf(NSString *name) {
         (void)installed;
         if (!owner || owner.detached) return;
         [owner applyShield];
+        [owner wakeBlood];
     }];
     // F18: NSH's playback poll — ask the selected page, loading pages,
     // pages already playing, and a full sweep every sixth tick so a
@@ -419,6 +543,9 @@ static void fishPerf(NSString *name) {
     FishPage *page = _pages[key];
     [_pages removeObjectForKey:key];
     [page removeObserver:self forKeyPath:@"fullscreenState"];
+    [page removeObserver:self forKeyPath:@"title"];
+    [page removeObserver:self forKeyPath:@"URL"];
+    [page removeObserver:self forKeyPath:@"loading"];
     [_audioPlaying removeObject:key];
     _audioCount = (uint32_t)_audioPlaying.count;
     [self recountFullscreen];
@@ -429,18 +556,28 @@ static void fishPerf(NSString *name) {
     [page removeFromSuperview];
 }
 
-// F18: the KVO context token for a page's fullscreenState observation.
+// F18: the KVO context token for page metadata and fullscreenState observations.
 static const void *fishFullscreenContext = &fishFullscreenContext;
+static const void *fishMetaContext = &fishMetaContext;
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
                         change:(NSDictionary *)change
                        context:(void *)context {
-    if (context != fishFullscreenContext) {
-        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    if (context == fishFullscreenContext) {
+        [self recountFullscreen];
+        [self wakeBlood];
         return;
     }
-    [self recountFullscreen];
+    if (context == fishMetaContext) {
+        if (object == self.current && !_address.currentEditor) {
+            FishPage *page = (FishPage *)object;
+            _address.stringValue = (page.retryURL ?: page.URL).absoluteString ?: @"";
+        }
+        [self wakeBlood];
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
 - (void)recountFullscreen {
@@ -471,6 +608,7 @@ static const void *fishFullscreenContext = &fishFullscreenContext;
             if (playing) [owner.audioPlaying addObject:key];
             else [owner.audioPlaying removeObject:key];
             owner.audioCount = (uint32_t)owner.audioPlaying.count;
+            [owner wakeBlood];
         }];
     }
 }
@@ -551,6 +689,7 @@ static const void *fishFullscreenContext = &fishFullscreenContext;
     } else if (!self.brambleNote.length || [self.brambleNote isEqual:@"off"]) {
         self.brambleNote = @"gated";
     }
+    [self wakeBlood];
 }
 
 static NSString *fishFixtureName(NSUInteger index) {
@@ -609,6 +748,12 @@ static NSString *fishSessionKey(BOOL persistent) {
     // flips it when the page's video goes fullscreen.
     [page addObserver:self forKeyPath:@"fullscreenState"
              options:NSKeyValueObservingOptionNew context:&fishFullscreenContext];
+    [page addObserver:self forKeyPath:@"title"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"URL"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"loading"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
     _pages[@(identity)] = page;
     [_clip addSubview:page];
     [self raiseOverlays];
@@ -653,22 +798,21 @@ static NSString *fishSessionKey(BOOL persistent) {
 }
 
 - (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent {
-    if (count > 8) count = 8;
     BOOL hadStore = _store != nil;
     BOOL switching = !_store || _store.isPersistent != persistent;
     // The outgoing profile's record must survive the wipe and store swap.
-    if (switching && _orderCount) [self saveSession:_store.isPersistent];
+    if (switching && _orderList.count) [self saveSession:_store.isPersistent];
     // Detect an order change before overwriting, so subviews are re-stacked
     // only when the rail actually moved a tab.
-    BOOL reordered = count != _orderCount;
-    for (uint32_t i = 0; !reordered && i < count; i++) reordered = order[i] != _order[i];
+    BOOL reordered = count != (uint32_t)_orderList.count;
+    for (uint32_t i = 0; !reordered && i < count; i++) reordered = order[i] != _orderList[i].unsignedIntValue;
     NSMutableSet<NSNumber *> *live = [NSMutableSet setWithCapacity:count];
+    [_orderList removeAllObjects];
     for (uint32_t i = 0; i < count; i++) {
-        _order[i] = order[i];
-        [live addObject:@(order[i])];
+        NSNumber *key = @(order[i]);
+        [_orderList addObject:key];
+        [live addObject:key];
     }
-    for (uint32_t i = count; i < 8; i++) _order[i] = 0;
-    _orderCount = count;
     BOOL changed = _selected != selected || (selected && !self.current);
     if (changed) {
         [_details close];
@@ -708,7 +852,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         if (_extWindow) {
             NSMutableArray<FishExtensionTab *> *ordered = [NSMutableArray arrayWithCapacity:count];
             for (uint32_t i = 0; i < count; i++) {
-                FishExtensionTab *tab = _extTabs[@(_order[i])];
+                FishExtensionTab *tab = _extTabs[_orderList[i]];
                 if (tab) [ordered addObject:tab];
             }
             _extWindow.tabs = ordered;
@@ -724,6 +868,14 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)navigate:(NSTextField *)sender {
     [self closeSuggestions];
     NSString *s = [sender.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (s.length) {
+        _pendingInput = [s copy];
+        if ([self postCmd:FISH_CMD_NAVIGATE_INPUT arg:0]) {
+            [_clip.window makeFirstResponder:self.current];
+            return;
+        }
+        _pendingInput = nil;
+    }
     NSURL *url = [NSURL URLWithString:[s containsString:@"://"] ? s : [@"https://" stringByAppendingString:s]];
     if (allowsHTTP(url) && ![s containsString:@"\\"] &&
         [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) {
@@ -765,15 +917,15 @@ static NSString *fishSessionKey(BOOL persistent) {
 // Uncommitted or non-http pages record an empty string; the restore side
 // falls back to the bundled fixture for those.
 - (NSDictionary<NSString *, id> *)sessionRecord {
-    NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:_orderCount];
-    for (uint32_t i = 0; i < _orderCount; i++) {
-        FishPage *page = _pages[@(_order[i])];
+    NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:_orderList.count];
+    for (NSNumber *key in _orderList) {
+        FishPage *page = _pages[key];
         [urls addObject:page.URL && allowsHTTP(page.URL) ? page.URL.absoluteString : @""];
     }
     uint32_t selected = 0;
-    for (uint32_t i = 0; i < _orderCount; i++) {
-        if (_order[i] == _selected) {
-            selected = i;
+    for (NSUInteger i = 0; i < _orderList.count; i++) {
+        if (_orderList[i].unsignedIntValue == _selected) {
+            selected = (uint32_t)i;
             break;
         }
     }
@@ -1044,6 +1196,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))reply {
     (void)page;
     self.challengeCount += 1;
+    [self wakeBlood];
     reply(NSURLSessionAuthChallengeUseCredential,
           [NSURLCredential credentialWithUser:@"fishkit" password:@"net"
                                    persistence:NSURLCredentialPersistenceForSession]);
@@ -1057,6 +1210,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     (void)frame;
     (void)type;
     self.permissionCount += 1;
+    [self wakeBlood];
     NSLog(@"F15 permission fired for %@", origin.host);
     reply(WKPermissionDecisionGrant);
 }
@@ -1070,6 +1224,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     (void)origin;
     (void)frame;
     self.geolocationCount += 1;
+    [self wakeBlood];
     NSLog(@"F20 geolocation fired for %@", origin.host);
     reply(WKPermissionDecisionGrant);
 }
@@ -1233,7 +1388,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 
 // The rail-order identity at a slot, for the probe's page lookups.
 - (uint32_t)identityAtSlot:(NSUInteger)slot {
-    return slot < _orderCount ? _order[slot] : 0;
+    return slot < _orderList.count ? _orderList[slot].unsignedIntValue : 0;
 }
 
 // Captures each live page's load intent, retires the views and recreates
@@ -1247,8 +1402,8 @@ static NSString *fishSessionKey(BOOL persistent) {
     NSMutableArray *urls = [NSMutableArray arrayWithCapacity:_pages.count];
     NSMutableArray<NSString *> *fixtures = [NSMutableArray arrayWithCapacity:_pages.count];
     NSMutableArray<NSNumber *> *extensions = [NSMutableArray arrayWithCapacity:_pages.count];
-    for (uint32_t i = 0; i < _orderCount; i++) {
-        FishPage *page = _pages[@(_order[i])];
+    for (NSNumber *key in _orderList) {
+        FishPage *page = _pages[key];
         NSURL *url = page.intendedURL;
         if (!url && page.URL && allowsHTTP(page.URL)) url = page.URL;
         [urls addObject:url ?: [NSNull null]];
@@ -1256,8 +1411,8 @@ static NSString *fishSessionKey(BOOL persistent) {
         [extensions addObject:@(page.extensionView)];
     }
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
-    for (uint32_t i = 0; i < _orderCount; i++) {
-        FishPage *page = [self makePage:_order[i] extension:[extensions[i] boolValue]];
+    for (NSUInteger i = 0; i < _orderList.count; i++) {
+        FishPage *page = [self makePage:_orderList[i].unsignedIntValue extension:[extensions[i] boolValue]];
         NSURL *url = urls[i];
         if (url && url != (NSURL *)[NSNull null]) {
             page.intendedURL = url;
@@ -1645,17 +1800,15 @@ uint32_t fish_fullscreen_count(uint64_t host) {
     return active.fullscreenCount;
 }
 
-void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
-                 uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
-                 uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
-                 uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
+                    const uint32_t *ids, uint32_t count,
+                    uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
+                    uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
         [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
-        const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
         [active syncOrder:ids count:count selected:selected persistent:profile != 0];
         [active applyShield];
         if (material != active.material) {
@@ -1664,6 +1817,115 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
         }
         [active.clip.superview layoutSubtreeIfNeeded];
         if (!fishLayoutMarked) { fishLayoutMarked = YES; fishPerf(@"first-layout"); }
+    }
+}
+
+void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
+                 uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
+                 uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
+                 uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
+                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+    const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
+    if (count > 8) count = 8;
+    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, e0, e1, e2, e3);
+}
+
+void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !urlBytes || !len) return;
+    @autoreleasepool {
+        NSString *raw = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSURL *url = raw.length ? [NSURL URLWithString:raw] : nil;
+        if (!url) return;
+        FishPage *page = active.pages[@(identity ?: active.selected)];
+        if (!page) return;
+        if (page.extensionView && allowsHTTP(url)) {
+            [active swapPage:identity ?: active.selected toExtension:NO target:url];
+            return;
+        }
+        page.intendedURL = url;
+        [page loadRequest:[NSURLRequest requestWithURL:url]];
+    }
+}
+
+uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPage *page = active.pages[@(identity)];
+    if (!page) return 0;
+    NSString *title = page.title.length ? page.title : (page.URL.host.length ? page.URL.host : @"");
+    return fishCopyUTF8(title, dst, cap);
+}
+
+uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPage *page = active.pages[@(identity)];
+    if (!page) return 0;
+    NSString *url = (page.retryURL ?: page.URL).absoluteString ?: @"";
+    return fishCopyUTF8(url, dst, cap);
+}
+
+uint32_t fish_tab_flags(uint64_t host, uint32_t identity) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPage *page = active.pages[@(identity)];
+    if (!page) return 0;
+    uint32_t flags = 0;
+    if (page.isLoading) flags |= 1u;
+    if ([active.audioPlaying containsObject:@(identity)]) flags |= 2u;
+    WKFullscreenState fs = page.fullscreenState;
+    if (fs == WKFullscreenStateEnteringFullscreen || fs == WKFullscreenStateInFullscreen) flags |= 4u;
+    if (page.canGoBack) flags |= 8u;
+    if (page.canGoForward) flags |= 16u;
+    return flags;
+}
+
+uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingInput.length) return 0;
+    uint64_t written = fishCopyUTF8(active.pendingInput, dst, cap);
+    active.pendingInput = nil;
+    return written;
+}
+
+void fish_copy_text(const uint8_t *src, uint64_t len) {
+    if (![NSThread isMainThread] || !src || !len) return;
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:src length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!text.length) return;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+    }
+}
+
+void fish_zoom_reset(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    if (active.current) active.current.pageZoom = 1.0;
+    [active wakeBlood];
+}
+
+void fish_focus_address(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active focus:nil];
+}
+
+uint32_t fish_rule_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (uint32_t)active.rules.ruleCount;
+}
+
+uint64_t fish_bramble_status(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.brambleNote ?: @"off", dst, cap);
+}
+
+void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
+    if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
+    @autoreleasepool {
+        active.contextTabID = identity;
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Tab"];
+        [menu addItemWithTitle:pinned ? @"Unpin Tab" : @"Pin Tab" action:@selector(contextMenuPin:) keyEquivalent:@""].target = active;
+        [menu addItemWithTitle:@"Duplicate Tab" action:@selector(contextMenuDuplicate:) keyEquivalent:@""].target = active;
+        [menu addItemWithTitle:@"Copy URL" action:@selector(contextMenuCopy:) keyEquivalent:@""].target = active;
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItemWithTitle:@"Close Tab" action:@selector(contextMenuClose:) keyEquivalent:@""].target = active;
+        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
     }
 }
 
@@ -1736,7 +1998,7 @@ const char *fish_extension_identifier(uint64_t host) {
 }
 
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot) {
-    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.orderCount) return nil;
+    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.orderList.count) return nil;
     return active.pages[@([active identityAtSlot:slot])];
 }
 

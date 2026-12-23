@@ -1,0 +1,339 @@
+namespace fishkit_core
+
+// Unlimited ordered tab collection with pinned-tab clustering, private-tab
+// flags, metadata mirrors, closed-tab recovery stack (Cmd+Shift+T), and
+// profile session serialization. Zero UI or Apple dependencies.
+
+pub const MAX_CLOSED_TABS: u64 = 50u64
+
+pub struct Tab {
+    pub id: u32
+    pub title: str = "New Tab"
+    pub url: str = ""
+    pub loading: bool = false
+    pub audio: bool = false
+    pub fullscreen: bool = false
+    pub pinned: bool = false
+    pub private_tab: bool = false
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+    pub zoom_percent: u32 = 100u32
+}
+
+pub struct ClosedTab {
+    pub url: str
+    pub title: str
+    pub was_pinned: bool = false
+}
+
+pub struct TabStore {
+    pub clock: u32 = 0u32
+    pub selected: u32 = 0u32
+    pub tabs: Vec<Tab> = []
+    pub closed: Vec<ClosedTab> = []
+}
+
+@derive(std.Json)
+pub struct SessionSnapshot {
+    pub version: u32 = 1u32
+    pub selected: u32 = 0u32
+    pub urls: Vec<str> = []
+    pub pinned: Vec<bool> = []
+}
+
+pub fn TabStore.new() -> TabStore {
+    TabStore {}
+}
+
+pub fn TabStore.count(s: TabStore) -> u64 { s.tabs.len() }
+
+pub fn TabStore.index_of(s: TabStore, id: u32) -> Option<u64> {
+    if id == 0u32 { return .None }
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn TabStore.selected_index(s: TabStore) -> Option<u64> {
+    s.index_of(s.selected)
+}
+
+pub fn TabStore.pinned_count(s: TabStore) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].pinned { n += 1u64 }
+    }
+    n
+}
+
+pub fn TabStore.open(mut s: TabStore, url: str, title: str, pinned: bool, private_tab: bool) -> u32 {
+    if s.clock == u32.MAX { return 0u32 }
+    s.clock += 1u32
+    let id = s.clock
+    let label = if title.is_empty() {
+        if url.is_empty() { "New Tab" } else { url.clone() }
+    } else {
+        title.clone()
+    }
+    let tab = Tab { id, title: move label, url: url.clone(), pinned, private_tab }
+    if pinned {
+        let insert_at = s.pinned_count()
+        s.tabs.push(move tab)
+        // Shift newly pushed pinned tab down into the pinned cluster boundary.
+        let i = s.tabs.len() - 1u64
+        while i > insert_at {
+            let tmp = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+            let prev = std.mem.replace(mut s.tabs[i - 1u64], move tmp)
+            let _ = std.mem.replace(mut s.tabs[i], move prev)
+            i -= 1u64
+        }
+    } else {
+        s.tabs.push(move tab)
+    }
+    s.selected = id
+    id
+}
+
+pub fn TabStore.select(mut s: TabStore, id: u32) -> bool {
+    if s.index_of(id).is_none() { return false }
+    s.selected = id
+    true
+}
+
+pub fn TabStore.select_index(mut s: TabStore, index: u64) -> bool {
+    if index >= s.tabs.len() { return false }
+    s.selected = s.tabs[index].id
+    true
+}
+
+pub fn TabStore.select_next(mut s: TabStore) -> bool {
+    let n = s.tabs.len()
+    if n <= 1u64 { return false }
+    let .Some(ix) = s.selected_index() else { return s.select_index(0u64) }
+    s.select_index((ix + 1u64) % n)
+}
+
+pub fn TabStore.select_prev(mut s: TabStore) -> bool {
+    let n = s.tabs.len()
+    if n <= 1u64 { return false }
+    let .Some(ix) = s.selected_index() else { return s.select_index(0u64) }
+    let prev = if ix == 0u64 { n - 1u64 } else { ix - 1u64 }
+    s.select_index(prev)
+}
+
+pub fn TabStore.close(mut s: TabStore, id: u32) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    let removed = std.mem.replace(mut s.tabs[ix], Tab { id: 0u32 })
+    // Compact left preserving order
+    let i = ix
+    while i + 1u64 < s.tabs.len() {
+        let next = std.mem.replace(mut s.tabs[i + 1u64], Tab { id: 0u32 })
+        let _ = std.mem.replace(mut s.tabs[i], move next)
+        i += 1u64
+    }
+    let _ = try s.tabs.pop()
+
+    if !removed.private_tab && !removed.url.is_empty() {
+        s.closed.push(ClosedTab {
+            url: removed.url.clone(),
+            title: removed.title.clone(),
+            was_pinned: removed.pinned,
+        })
+        if s.closed.len() > MAX_CLOSED_TABS {
+            // Drop oldest closed tab (index 0)
+            let j: u64 = 0u64
+            while j + 1u64 < s.closed.len() {
+                let next = std.mem.replace(mut s.closed[j + 1u64], ClosedTab { url: "", title: "" })
+                let _ = std.mem.replace(mut s.closed[j], move next)
+                j += 1u64
+            }
+            let _ = try s.closed.pop()
+        }
+    }
+
+    if s.selected == id {
+        if s.tabs.is_empty() {
+            s.selected = 0u32
+        } else if ix < s.tabs.len() {
+            s.selected = s.tabs[ix].id
+        } else {
+            s.selected = s.tabs[s.tabs.len() - 1u64].id
+        }
+    }
+    true
+}
+
+pub fn TabStore.reopen_closed(mut s: TabStore) -> Option<u32> {
+    let popped = s.closed.pop() catch { std.NotFound {} => return .None }
+    let id = s.open(popped.url, popped.title, popped.was_pinned, false)
+    if id == 0u32 { .None } else { .Some(id) }
+}
+
+pub fn TabStore.move_tab(mut s: TabStore, id: u32, to: u64) -> bool {
+    let .Some(from) = s.index_of(id) else { return false }
+    if to >= s.tabs.len() || from == to { return false }
+    // Keep pinned tabs inside [0..pinned_count) and unpinned inside [pinned_count..len)
+    let pcount = s.pinned_count()
+    let is_pinned = s.tabs[from].pinned
+    if is_pinned && to >= pcount { return false }
+    if !is_pinned && to < pcount { return false }
+
+    if to < from {
+        let i = from
+        while i > to {
+            let cur = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+            let prev = std.mem.replace(mut s.tabs[i - 1u64], move cur)
+            let _ = std.mem.replace(mut s.tabs[i], move prev)
+            i -= 1u64
+        }
+    } else {
+        let i = from
+        while i < to {
+            let cur = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+            let next = std.mem.replace(mut s.tabs[i + 1u64], move cur)
+            let _ = std.mem.replace(mut s.tabs[i], move next)
+            i += 1u64
+        }
+    }
+    true
+}
+
+pub fn TabStore.toggle_pin(mut s: TabStore, id: u32) -> bool {
+    let .Some(from) = s.index_of(id) else { return false }
+    let was_pinned = s.tabs[from].pinned
+    let pcount = s.pinned_count()
+    s.tabs[from].pinned = !was_pinned
+    if !was_pinned {
+        // Move to end of pinned cluster (index pcount)
+        let target = pcount
+        let i = from
+        while i > target {
+            let cur = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+            let prev = std.mem.replace(mut s.tabs[i - 1u64], move cur)
+            let _ = std.mem.replace(mut s.tabs[i], move prev)
+            i -= 1u64
+        }
+    } else {
+        // Move to start of unpinned cluster (index pcount - 1)
+        let target = if pcount > 0u64 { pcount - 1u64 } else { 0u64 }
+        let i = from
+        while i < target {
+            let cur = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+            let next = std.mem.replace(mut s.tabs[i + 1u64], move cur)
+            let _ = std.mem.replace(mut s.tabs[i], move next)
+            i += 1u64
+        }
+    }
+    true
+}
+
+pub fn TabStore.duplicate(mut s: TabStore, id: u32) -> Option<u32> {
+    let .Some(ix) = s.index_of(id) else { return .None }
+    let url = s.tabs[ix].url.clone()
+    let title = s.tabs[ix].title.clone()
+    let priv_tab = s.tabs[ix].private_tab
+    let new_id = s.open(url, title, false, priv_tab)
+    if new_id == 0u32 { .None } else { .Some(new_id) }
+}
+
+pub fn TabStore.update_meta(
+    mut s: TabStore,
+    id: u32,
+    title: str,
+    url: str,
+    loading: bool,
+    audio: bool,
+    fullscreen: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
+) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    let changed = false
+    if !title.is_empty() && s.tabs[ix].title != title {
+        s.tabs[ix].title = title.clone()
+        changed = true
+    }
+    if s.tabs[ix].url != url {
+        s.tabs[ix].url = url.clone()
+        changed = true
+    }
+    if s.tabs[ix].loading != loading {
+        s.tabs[ix].loading = loading
+        changed = true
+    }
+    if s.tabs[ix].audio != audio {
+        s.tabs[ix].audio = audio
+        changed = true
+    }
+    if s.tabs[ix].fullscreen != fullscreen {
+        s.tabs[ix].fullscreen = fullscreen
+        changed = true
+    }
+    if s.tabs[ix].can_go_back != can_go_back {
+        s.tabs[ix].can_go_back = can_go_back
+        changed = true
+    }
+    if s.tabs[ix].can_go_forward != can_go_forward {
+        s.tabs[ix].can_go_forward = can_go_forward
+        changed = true
+    }
+    changed
+}
+
+pub fn TabStore.clear_all(mut s: TabStore) {
+    s.tabs.clear()
+    s.selected = 0u32
+}
+
+pub fn TabStore.audio_count(s: TabStore) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].audio { n += 1u32 }
+    }
+    n
+}
+
+pub fn TabStore.fullscreen_count(s: TabStore) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].fullscreen { n += 1u32 }
+    }
+    n
+}
+
+pub fn TabStore.snapshot(s: TabStore) -> SessionSnapshot {
+    let urls: Vec<str> = []
+    let pinned: Vec<bool> = []
+    let sel: u32 = 0u32
+    let out_ix: u32 = 0u32
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].private_tab { continue }
+        if s.tabs[i].id == s.selected { sel = out_ix }
+        urls.push(s.tabs[i].url.clone())
+        pinned.push(s.tabs[i].pinned)
+        out_ix += 1u32
+    }
+    SessionSnapshot { version: 1u32, selected: sel, urls: move urls, pinned: move pinned }
+}
+
+pub fn TabStore.encode_session(s: TabStore) -> str {
+    std.json.encode(s.snapshot())
+}
+
+pub fn TabStore.restore_session_json(mut s: TabStore, raw: str) -> bool {
+    let snap = std.json.decode<SessionSnapshot>(raw) catch { std.json.Bad { .. } => return false }
+    if snap.urls.is_empty() { return false }
+    s.clear_all()
+    for i in 0u64..snap.urls.len() {
+        let pin = if i < snap.pinned.len() { snap.pinned[i] } else { false }
+        let u = snap.urls[i].clone()
+        let host = url_host(u)
+        let title = if host.is_empty() { "New Tab" } else { host }
+        let _ = s.open(u, title, pin, false)
+    }
+    let idx = snap.selected.to_u64()
+    let clamped = if idx < s.tabs.len() { idx } else { s.tabs.len() - 1u64 }
+    let _ = s.select_index(clamped)
+    true
+}

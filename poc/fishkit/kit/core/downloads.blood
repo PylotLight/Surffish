@@ -1,0 +1,71 @@
+namespace fishkit_core
+
+// Pure-Blood download ledger replacing lab/Downloads.swift for Blood hosts.
+
+@derive(Copy, Eq)
+pub enum DownloadState { Running, Done, Failed }
+
+pub struct DownloadItem {
+    pub id: u32
+    pub filename: str
+    pub state: DownloadState = .Running
+}
+
+pub struct DownloadLedger {
+    pub next_id: u32 = 0u32
+    pub items: Vec<DownloadItem> = []
+}
+
+pub fn DownloadLedger.new() -> DownloadLedger {
+    DownloadLedger {}
+}
+
+pub fn DownloadLedger.begin(mut d: DownloadLedger, filename: str) -> u32 {
+    d.next_id += 1u32
+    let id = d.next_id
+    let name = if filename.is_empty() { "download" } else { filename.clone() }
+    d.items.push(DownloadItem { id, filename: move name, state: .Running })
+    id
+}
+
+pub fn DownloadLedger.finish(mut d: DownloadLedger, id: u32, ok: bool) -> bool {
+    for i in 0u64..d.items.len() {
+        if d.items[i].id == id {
+            d.items[i].state = if ok { .Done } else { .Failed }
+            return true
+        }
+    }
+    false
+}
+
+pub fn DownloadLedger.running_count(d: DownloadLedger) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..d.items.len() {
+        if d.items[i].state == .Running { n += 1u32 }
+    }
+    n
+}
+
+pub fn DownloadLedger.done_count(d: DownloadLedger) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..d.items.len() {
+        if d.items[i].state == .Done { n += 1u32 }
+    }
+    n
+}
+
+pub fn DownloadLedger.failed_count(d: DownloadLedger) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..d.items.len() {
+        if d.items[i].state == .Failed { n += 1u32 }
+    }
+    n
+}
+
+pub fn DownloadLedger.summary(d: DownloadLedger) -> str {
+    let total = d.items.len()
+    let r = d.running_count()
+    let done = d.done_count()
+    let fail = d.failed_count()
+    "Downloads · $total · $r in flight · $done done · $fail failed"
+}

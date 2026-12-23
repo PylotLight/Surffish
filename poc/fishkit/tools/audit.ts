@@ -407,9 +407,10 @@ function bundle(target: string): BundleAudit {
   if (target === "FishWindow") {
     for (const symbol of [
       "_blood_mac_nswindow",
+      "_blood_ui_post_event",
       "_fish_attach",
       "_fish_detach",
-      "_fish_layout",
+      "_fish_sync_tabs",
       "_fish_navigate",
       "_blood_ui_set_glass",
     ]) {

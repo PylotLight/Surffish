@@ -1,0 +1,247 @@
+namespace fishkit_core
+
+// Pure-Blood URL normalization, host hashing, search keywords/bangs,
+// HTTPS-only upgrade, and tracking-parameter stripping. Zero UI or OS deps.
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn strip_trailing_dots(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 46u8 {
+        end -= 1u64
+    }
+    if end == s.len() { s.clone() } else { s[0u64..end].clone() }
+}
+
+// Matches ShieldRules.m's FishHostID bit-for-bit so Blood and native content
+// rules share the exact same host exception hashes.
+@overflow(wrap)
+pub fn fnv1a_host_id(host: str) -> u64 {
+    if host.is_empty() { return 0u64 }
+    let norm = strip_trailing_dots(ascii_lower(host))
+    if norm.is_empty() { return 0u64 }
+    let hash: u64 = 1469598103934665603u64
+    for i in 0u64..norm.len() {
+        hash = (hash ^ norm.byte(i).to_u64()) * 1099511628211u64
+    }
+    if hash == 0u64 { 1u64 } else { hash }
+}
+
+// Extracts the lowercase hostname (without port or brackets) from an http(s) URL.
+pub fn url_host(url: str) -> str {
+    let scheme_end = url.find("://") catch { std.NotFound {} => return "" }
+    let rest_start = scheme_end + 3u64
+    if rest_start >= url.len() { return "" }
+    let rest = url[rest_start..url.len()]
+    let end = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let auth = rest[0u64..end]
+    // Drop optional userinfo@
+    let host_start: u64 = 0u64
+    for i in 0u64..auth.len() {
+        if auth.byte(i) == 64u8 { host_start = i + 1u64 }
+    }
+    let hostport = auth[host_start..auth.len()]
+    if hostport.is_empty() { return "" }
+    // IPv6 bracketed host [::1]:8080
+    if hostport.byte(0u64) == 91u8 {
+        let close = hostport.find("]") catch { std.NotFound {} => return "" }
+        return ascii_lower(hostport[1u64..close].clone())
+    }
+    // Strip :port
+    let colon = hostport.find(":") catch { std.NotFound {} => hostport.len() }
+    strip_trailing_dots(ascii_lower(hostport[0u64..colon].clone()))
+}
+
+pub fn is_local_host(host: str) -> bool {
+    let h = strip_trailing_dots(ascii_lower(host))
+    h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0"
+        || h.ends_with(".local") || h.ends_with(".localhost")
+        || h.starts_with("192.168.") || h.starts_with("10.")
+}
+
+pub fn url_encode_query(q: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(q.len() + 16u64)
+    let hex = "0123456789ABCDEF"
+    for i in 0u64..q.len() {
+        let b = q.byte(i)
+        let unreserved = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if unreserved {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_byte(43u8)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => q.clone() }
+}
+
+pub fn search_url_for_engine(engine: str, query: str) -> str {
+    let enc = url_encode_query(query)
+    let key = ascii_lower(engine)
+    if key == "g" || key == "google" {
+        "https://www.google.com/search?q=$enc"
+    } else if key == "gh" || key == "github" {
+        "https://github.com/search?q=$enc"
+    } else if key == "yt" || key == "youtube" {
+        "https://www.youtube.com/results?search_query=$enc"
+    } else if key == "w" || key == "wiki" {
+        "https://en.wikipedia.org/w/index.php?search=$enc"
+    } else if key == "mdn" {
+        "https://developer.mozilla.org/en-US/search?q=$enc"
+    } else if key == "kagi" {
+        "https://kagi.com/search?q=$enc"
+    } else if key == "npm" {
+        "https://www.npmjs.com/search?q=$enc"
+    } else {
+        "https://duckduckgo.com/?q=$enc"
+    }
+}
+
+priv fn is_known_keyword(k: str) -> bool {
+    let lo = ascii_lower(k)
+    lo == "g" || lo == "gh" || lo == "yt" || lo == "w" || lo == "ddg"
+        || lo == "mdn" || lo == "kagi" || lo == "npm"
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { return true }
+    }
+    false
+}
+
+priv fn looks_like_host(s: str) -> bool {
+    if s.is_empty() || has_whitespace(s) { return false }
+    if s.starts_with("localhost") || s.starts_with("127.0.0.1") { return true }
+    // Contains a dot with non-empty segments and no leading/trailing dot
+    let dot = s.find(".") catch { std.NotFound {} => return false }
+    dot > 0u64 && dot + 1u64 < s.len()
+}
+
+// Resolves typed omnibox input into a safe URL:
+// - preserves http://, https://, about:, webkit-extension:
+// - upgrades http:// -> https:// when https_only is true (except local hosts)
+// - resolves keyword prefixes (`gh surffish`) and anywhere bangs (`lofi !yt`)
+// - turns bare domains/localhost into URLs, otherwise searches default_engine
+pub fn resolve_omnibox(raw: str, default_engine: str, https_only: bool) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    let lower = ascii_lower(trimmed)
+
+    // Explicit safe schemes
+    if lower.starts_with("https://") || lower.starts_with("webkit-extension://") || lower.starts_with("about:") {
+        return trimmed.clone()
+    }
+    if lower.starts_with("http://") {
+        let host = url_host(trimmed)
+        if https_only && !host.is_empty() && !is_local_host(host) {
+            let tail = trimmed[7u64..trimmed.len()]
+            return "https://$tail"
+        }
+        return trimmed.clone()
+    }
+
+    // Check anywhere bang (`lofi !yt` or `!gh surffish`)
+    let tokens = trimmed.split(" ")
+    if tokens.len() >= 2u64 {
+        let bang_engine = ""
+        let rest: Vec<str> = []
+        for i in 0u64..tokens.len() {
+            let tok = tokens[i].trim()
+            if tok.is_empty() { continue }
+            if bang_engine.is_empty() && tok.starts_with("!") && tok.len() > 1u64 {
+                let candidate = tok[1u64..tok.len()].clone()
+                if is_known_keyword(candidate) {
+                    bang_engine = move candidate
+                    continue
+                }
+            }
+            rest.push(tok.clone())
+        }
+        if !bang_engine.is_empty() && !rest.is_empty() {
+            return search_url_for_engine(bang_engine, std.text.join(rest, " "))
+        }
+        // Prefix keyword (`gh surffish`)
+        let first = tokens[0u64].trim()
+        if is_known_keyword(first) {
+            let tail_parts: Vec<str> = []
+            for i in 1u64..tokens.len() {
+                let tok = tokens[i].trim()
+                if !tok.is_empty() { tail_parts.push(tok.clone()) }
+            }
+            if !tail_parts.is_empty() {
+                return search_url_for_engine(first, std.text.join(tail_parts, " "))
+            }
+        }
+    }
+
+    // Bare domain or localhost
+    if looks_like_host(trimmed) {
+        let probe = "http://$trimmed"
+        let host = url_host(probe)
+        if is_local_host(host) {
+            return "http://$trimmed"
+        }
+        return "https://$trimmed"
+    }
+
+    search_url_for_engine(default_engine, trimmed)
+}
+
+priv fn is_tracker_param(key: str) -> bool {
+    let k = ascii_lower(key)
+    k.starts_with("utm_") || k == "fbclid" || k == "gclid" || k == "gbraid"
+        || k == "wbraid" || k == "mc_cid" || k == "mc_eid" || k == "igshid"
+        || k == "si" || k == "ref_src" || k == "ref_url" || k == "yclid"
+        || k == "msclkid" || k == "mkt_tok"
+}
+
+// Strips common tracking query parameters while preserving order, path, and hash.
+pub fn clean_link(url: str) -> str {
+    let q_ix = url.find("?") catch { std.NotFound {} => return url.clone() }
+    let base = url[0u64..q_ix].clone()
+    let after_q = url[(q_ix + 1u64)..url.len()].clone()
+    let hash_ix = after_q.find("#") catch { std.NotFound {} => after_q.len() }
+    let query = after_q[0u64..hash_ix].clone()
+    let fragment = if hash_ix < after_q.len() { after_q[hash_ix..after_q.len()].clone() } else { "" }
+
+    let kept: Vec<str> = []
+    let parts = query.split("&")
+    for i in 0u64..parts.len() {
+        let part = parts[i]
+        if part.is_empty() { continue }
+        let eq = part.find("=") catch { std.NotFound {} => part.len() }
+        let key = part[0u64..eq]
+        if !is_tracker_param(key) {
+            kept.push(part.clone())
+        }
+    }
+    if kept.is_empty() {
+        "$base$fragment"
+    } else {
+        let joined = std.text.join(kept, "&")
+        "$base?$joined$fragment"
+    }
+}

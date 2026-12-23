@@ -1,0 +1,66 @@
+namespace fishkit_core
+
+// Per-profile omnibox history (200 most-recent-first entries) with prefix and
+// host matching, deduped on record, and JSON serialization.
+
+pub const HISTORY_CAP: u64 = 200u64
+
+@derive(std.Json)
+pub struct HistoryEntry {
+    pub url: str
+    pub title: str = ""
+}
+
+@derive(std.Json)
+pub struct HistoryStore {
+    pub entries: Vec<HistoryEntry> = []
+}
+
+pub fn HistoryStore.new() -> HistoryStore {
+    HistoryStore {}
+}
+
+pub fn HistoryStore.record(mut h: HistoryStore, url: str, title: str) {
+    let lo = ascii_lower(url)
+    if !(lo.starts_with("http://") || lo.starts_with("https://")) { return }
+    let next: Vec<HistoryEntry> = []
+    next.push(HistoryEntry { url: url.clone(), title: title.clone() })
+    for i in 0u64..h.entries.len() {
+        if next.len() >= HISTORY_CAP { break }
+        if h.entries[i].url != url {
+            next.push(HistoryEntry {
+                url: h.entries[i].url.clone(),
+                title: h.entries[i].title.clone(),
+            })
+        }
+    }
+    h.entries = move next
+}
+
+pub fn HistoryStore.suggest(h: HistoryStore, query: str, limit: u64) -> Vec<HistoryEntry> {
+    let out: Vec<HistoryEntry> = []
+    let q = ascii_lower(query.trim())
+    if q.is_empty() || limit == 0u64 { return move out }
+    for i in 0u64..h.entries.len() {
+        let url_lo = ascii_lower(h.entries[i].url)
+        let host_lo = url_host(h.entries[i].url)
+        let title_lo = ascii_lower(h.entries[i].title)
+        if url_lo.starts_with(q) || host_lo.starts_with(q)
+            || (!title_lo.is_empty() && title_lo.contains(q)) {
+            out.push(HistoryEntry {
+                url: h.entries[i].url.clone(),
+                title: h.entries[i].title.clone(),
+            })
+            if out.len() >= limit { break }
+        }
+    }
+    move out
+}
+
+pub fn HistoryStore.encode(h: HistoryStore) -> str {
+    std.json.encode(h)
+}
+
+pub fn HistoryStore.decode(raw: str) -> HistoryStore {
+    std.json.decode<HistoryStore>(raw) catch { std.json.Bad { .. } => HistoryStore.new() }
+}
