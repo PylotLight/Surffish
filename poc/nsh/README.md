@@ -55,7 +55,7 @@ unverified behavior.
 
 ```sh
 cd poc/nsh
-./get-bramble.sh   # stages Bramble's Firefox build into extensions/bramble
+./get-bramble.ts   # stages Bramble's Firefox build into extensions/bramble
 nsh run            # an AppKit window on this machine
 # optionally prefill the SSH alias:
 SURFFISH_SSH_TARGET=nas nsh run
@@ -286,7 +286,7 @@ run inside WebKit; it does not require loading another extension. To try
 both states, serve the fixture from `poc/nsh`:
 
 ```sh
-python3 -m http.server 8371 --bind 127.0.0.1 --directory fixtures
+bun serve-fixtures.ts 8371 fixtures
 ```
 
 Open `http://localhost:8371/extension-check.html`. The ad slot should appear
@@ -464,7 +464,7 @@ request fails with or without the blocker. The login form does not submit.
 ```text
 App.tsx              the frame: toolbar, tab strip, omnibox, sidebar, pages
 App.test.tsx         headless check (`nsh test`)
-get-bramble.sh       stages Bramble into extensions/bramble
+get-bramble.ts       stages Bramble into extensions/bramble
 app-bundle.sh        generates Surffish.app — the dev host's wrapper bundle
                      (Dock identity); a gitignored artifact
 run-app.sh           the daily run: dev server + bundled host, detached
