@@ -291,6 +291,13 @@ timing or WebKit process failures.
 - The fixture ships in every browser bundle at `Resources/test-ext`; the
   audit digests every bundled fixture file against `fixtures/test-ext` and
   the Swift source sets include `ExtensionHost`.
+- Both probes pin WebKit's view-configuration rule: `webkit-extension://`
+  commits only in a view built over the context's `webViewConfiguration`
+  (NSURLError -1008 otherwise), and that configuration keeps its own data
+  store — overriding it traps as a related-web-view mismatch. FishWindow
+  swaps views for options navigation; the Swift hosts build the options tab
+  over the context configuration at creation and the host probe asserts the
+  options URL commits.
 - FishWindow gets the same registry natively in `window/PageHost.m`: one
   controller per load with a fresh `fishwindow-<n>` identifier,
   manifest-granted host patterns and permissions, tab adapters the Blood

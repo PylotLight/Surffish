@@ -416,7 +416,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         guard !closing, !clearing, model.send(.open) == .create else { return nil }
         let id = model.selected
         let config = supplied ?? WKWebViewConfiguration()
-        config.websiteDataStore = store
+        // A supplied configuration (the extension context's) keeps its own
+        // data store; only a fresh page configuration adopts the profile's.
+        if supplied == nil { config.websiteDataStore = store }
         if let controller = extensions.controller { config.webExtensionController = controller }
         rules.apply(to: config.userContentController, protected: protectedHost(nil))
         let page = WKWebView(frame: .zero, configuration: config)
@@ -566,7 +568,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     }
 
     private func openExtensionTab(_ url: URL) {
-        guard let page = makePage(using: nil) else { return }
+        // webkit-extension:// only commits in a view built over the context's
+        // configuration; plain pages keep their own (FishWindow swaps views
+        // instead, same rule).
+        let configuration = url.scheme == "webkit-extension"
+            ? extensions.context?.webViewConfiguration
+            : nil
+        guard let page = makePage(using: configuration) else { return }
         page.load(URLRequest(url: url))
     }
 

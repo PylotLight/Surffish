@@ -47,12 +47,15 @@ func hostText(_ page: WKWebView, _ source: String) async throws -> String {
 final class HostPage {
     let view: WKWebView
 
-    init(controller: WKWebExtensionController?, url: URL) {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.webExtensionController = controller
+    init(controller: WKWebExtensionController?, url: URL,
+         configuration: WKWebViewConfiguration? = nil) {
+        // A supplied (context) configuration keeps its own data store: the
+        // related web view must agree with it or WKWebView traps.
+        let built = configuration ?? WKWebViewConfiguration()
+        if configuration == nil { built.websiteDataStore = .nonPersistent() }
+        if let controller { built.webExtensionController = controller }
         view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600),
-                         configuration: configuration)
+                         configuration: built)
         view.load(URLRequest(url: url))
     }
 }
@@ -121,6 +124,17 @@ func probe(base: String, fixtures: URL) async throws {
         (try await hostText(popup, "document.getElementById(\"status\")?.textContent ?? \"\""))
             .hasPrefix("popup:host-probe-1")
     }
+
+    // The options page commits only in a view built over the context's
+    // configuration; a plain view reports NSURLError -1008.
+    guard let optionsURL = host.optionsURL else {
+        throw HostProbeFailure.unexpected("the fixture must declare an options page")
+    }
+    let options = HostPage(controller: host.controller, url: optionsURL,
+                           configuration: context.webViewConfiguration)
+    try await hostUntil("the options page commits") { options.view.url?.scheme == "webkit-extension" }
+    try hostExpect(options.view.url?.host == "host-probe-1",
+                   "the options URL must use the minted identifier: \(String(describing: options.view.url))")
 
     // Unload and reload mint a fresh identifier: WebKit breaks a recycled one.
     host.unloadAll()
