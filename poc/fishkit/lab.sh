@@ -128,6 +128,10 @@ case "${1:-}" in
             tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
         python3 tools/blocking.py
         ;;
+    test-extensions)
+        "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
+        python3 tools/extensions.py
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -137,7 +141,7 @@ case "${1:-}" in
     report) python3 tools/report.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-stores control build window audit report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-stores control build window audit report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -164,7 +168,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac

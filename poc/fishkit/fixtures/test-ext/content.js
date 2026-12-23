@@ -1,21 +1,33 @@
 // FishKit extension fixture: content script.
 //
-// Marks the document, then asks the service worker to echo the run nonce.
-// The probe reads these data attributes back; nothing here depends on a
-// wall-clock delay.
+// Marks the document, asks the service worker to echo the run nonce, then
+// asks it to forward one message to the host app. The probe reads these
+// data attributes back; nothing here depends on a wall-clock delay.
 
 (() => {
-  const root = document.documentElement;
-  root.dataset.fishkitMarker = "content";
   const run = new URLSearchParams(location.search).get("run") ?? "";
-  root.dataset.fishkitRun = run;
-  const api = globalThis.browser ?? globalThis.chrome;
-  api.runtime
-    .sendMessage({ type: "marker", run })
-    .then((reply) => {
-      root.dataset.fishkitReply = JSON.stringify(reply ?? null);
-    })
-    .catch((error) => {
-      root.dataset.fishkitReply = `error:${error}`;
-    });
+  const mark = () => {
+    const root = document.documentElement;
+    if (!root) return false;
+    root.dataset.fishkitMarker = "content";
+    root.dataset.fishkitRun = run;
+    const api = globalThis.browser ?? globalThis.chrome;
+    api.runtime
+      .sendMessage({ type: "marker", run })
+      .then((reply) => {
+        root.dataset.fishkitReply = JSON.stringify(reply ?? null);
+        return api.runtime.sendMessage({ type: "notify-app" });
+      })
+      .then((reply) => {
+        root.dataset.fishkitNotify = JSON.stringify(reply ?? null);
+      })
+      .catch((error) => {
+        root.dataset.fishkitNotify = `error:${error}`;
+      });
+    return true;
+  };
+  // WebKit can inject before documentElement exists; retry once on the
+  // earliest document node instead of dropping the marker.
+  if (!mark())
+    document.addEventListener("DOMContentLoaded", mark, { once: true });
 })();

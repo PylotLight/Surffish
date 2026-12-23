@@ -46,18 +46,18 @@ def report():
             check(key not in results, f"Resolve duplicate verdict for {key}")
             results[key] = status
 
-    gates = [case for case in cases if case[0] in "BRW"]
+    gates = [case for case in cases if case[0] in "BRWA"]
     for target in sorted(owners):
         print(target, owners[target]["sha256"])
         cohorts = sorted({(os, hw) for name, os, hw, _ in results if name == target})
         if not cohorts:
-            print(f"  No manual evidence. {len(gates)} F0–F2 checks open.")
+            print(f"  No manual evidence. {len(gates)} F0–F3 checks open.")
         for os, hw in cohorts:
             statuses = {case: results.get((target, os, hw, case), "unrun") for case in gates}
             pending = [case for case, status in statuses.items() if status != "pass"]
             print(f"  {os} / {hw}: {dict(Counter(statuses.values()))}")
             print("  Open:", ", ".join(pending) or "none in this cohort; reviewer decision required")
-    print("Report validation only. The command does not accept a host or advance to F3.")
+    print("Report validation only. The command does not accept a host or advance to F4.")
 
 
 if __name__ == "__main__":

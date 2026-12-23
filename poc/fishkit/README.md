@@ -43,6 +43,7 @@ bash lab.sh inspect    # inventory, not a full supply-chain audit
 bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
 bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
 bash lab.sh test-blocking # offscreen WebKit A01-A03 blocking probe against loopback fixtures
+bash lab.sh test-extensions # offscreen WebKit X01-X04 local extension probe
 bash lab.sh report     # print current hashes and outstanding acceptance cases
 bash lab.sh fixtures   # optional loopback site for manual comparison, 15 min max
 ```
