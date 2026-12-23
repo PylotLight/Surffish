@@ -613,6 +613,26 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   pass. X07 is now real-window-runnable in both browser families via
   `FISHKIT_EXTENSION_DIR`.
 
+## F20 — Geolocation: item 2's last delegate
+
+- **The macOS 27 `requestGeolocationPermissionFor…` delegate is wired in
+  both host families** — grant, count and mirror. NSH has no precedent
+  here, so this is FishKit's own addition: the Swift hosts count grants on
+  a `Geolocation` diagnostics-shelf line, and `FishPages` mirrors through
+  `fish_geolocation_count` into Blood's `Geolocation grants` shelf line.
+  The optional-method conformance was compile-checked by member reference
+  — WKUIDelegate methods fail silently when the label is wrong.
+- **The fixture gains `/geo`** — a `getCurrentPosition` call with
+  position/error dataset markers. `test-diagnostics` drives it: the page
+  commits, but the permission query parks headlessly — the callback never
+  resolves without a real window's location context, the same park class
+  as /capture's TCC query — so the probe pins the zero mirror and the
+  grant stays manual W09 evidence.
+- **This closes MIGRATION item 2's delegate surface**: find-in-page, zoom,
+  downloads (F13), certificate challenges and the media-capture prompt
+  (F15), playback and fullscreen (F18) and geolocation (F20) are all
+  wired; what remains there is product work, not delegates.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

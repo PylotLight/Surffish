@@ -22,6 +22,7 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
 uint32_t fish_challenge_count(uint64_t host);
 uint32_t fish_permission_count(uint64_t host);
+uint32_t fish_geolocation_count(uint64_t host);
 uint32_t fish_audio_count(uint64_t host);
 uint32_t fish_fullscreen_count(uint64_t host);
 
@@ -140,9 +141,25 @@ int main(void) {
         }), 10);
         CHECK(fish_fullscreen_count(1) == 0, 11);
 
+        // --- F20: the geolocation fixture. getCurrentPosition asks WebKit
+        // for the origin's permission — the macOS 27 delegate surface — and
+        // the mirror counts the grant.
+        [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
+                                                          [base stringByAppendingString:@"/geo?run=f20"]]
+                completionHandler:nil];
+        CHECK(settle(@"geo commits", 30, ^BOOL {
+            return [page.title isEqual:@"Geo"];
+        }), 12);
+        // The permission query parks headlessly like the media-capture one:
+        // the geolocation callback never resolves without a real window's
+        // location context, so the mirror pins its zero and the grant is
+        // manual W09 evidence.
+        CHECK(fish_geolocation_count(1) == 0, 13);
+
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge answered and page committed, "
-               "media-capture mirror parked headlessly, playback mirror live and the fullscreen mirror parked\n");
+               "media-capture mirror parked headlessly, playback mirror live, geolocation "
+               "and fullscreen mirrors parked\n");
         return 0;
     }
 }

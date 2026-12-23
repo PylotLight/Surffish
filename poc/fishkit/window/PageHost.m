@@ -123,6 +123,7 @@ static void fishPerf(NSString *name) {
 // into Blood's diagnostics like the download ledger.
 @property(nonatomic) uint32_t challengeCount;
 @property(nonatomic) uint32_t permissionCount;
+@property(nonatomic) uint32_t geolocationCount;
 // F18: playback and fullscreen mirrors — how many pages are currently
 // playing audio and in fullscreen. Playback state is request-based (no
 // KVO), so the host polls with NSH's policy; fullscreenState is KVO.
@@ -977,6 +978,19 @@ static NSString *fishSessionKey(BOOL persistent) {
     reply(WKPermissionDecisionGrant);
 }
 
+// F20: geolocation permission — the macOS 27 delegate surface. NSH has no
+// precedent here, so FishKit grants and counts like the media prompt.
+- (void)webView:(WKWebView *)page requestGeolocationPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame
+        decisionHandler:(void (^)(WKPermissionDecision))reply {
+    (void)page;
+    (void)origin;
+    (void)frame;
+    self.geolocationCount += 1;
+    NSLog(@"F20 geolocation fired for %@", origin.host);
+    reply(WKPermissionDecisionGrant);
+}
+
 // ------------------------------------------------------------------- F12
 // The extension registry: one controller per load, match patterns and
 // permissions granted from the bundled manifest natively (the FFI carries
@@ -1529,6 +1543,11 @@ uint32_t fish_challenge_count(uint64_t host) {
 uint32_t fish_permission_count(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return active.permissionCount;
+}
+
+uint32_t fish_geolocation_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.geolocationCount;
 }
 
 // F18: the playback and fullscreen mirrors Blood polls every sync.

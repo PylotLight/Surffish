@@ -72,7 +72,10 @@ Foundation, LocalAuthentication and Security.
    landed in F18 (NSH's poll policy, the `fullscreenState` KVO point,
    `fish_audio_count`/`fish_fullscreen_count` mirrors; the fullscreen flip
    parks headlessly on hidden visibility and stays W08 evidence).
-   Geolocation (macOS 27) remains a separate delegate.
+   Geolocation (the macOS 27 delegate, grant and counted mirrors) landed
+   in F20; its query parks headlessly without a real window's location
+   context, so the grant stays W09 evidence. That closes item 2's delegate
+   surface — the rest is product work, not delegates.
 3. **Content-rule subscriptions** — the compiled list and ledger exist and
    F16 added a versioned curated source (`adblock-v1.json`, NSH's 21 rules,
    compiled with the fixture rules and reported by count and version);

@@ -163,6 +163,16 @@ export function startServer() {
           { headers },
         );
       }
+      // F20: the geolocation fixture — a getCurrentPosition call that asks
+      // WebKit for the origin's geolocation permission, the macOS 27
+      // delegate surface both hosts grant and count.
+      if (pathname === "/geo") {
+        record();
+        return new Response(
+          `<!doctype html><title>Geo</title>\n<h1>Geo</h1>\n<script>\n  navigator.geolocation?.getCurrentPosition(() => { document.documentElement.dataset.geo = "position"; }, () => { document.documentElement.dataset.geo = "error"; });\n</script>`,
+          { headers },
+        );
+      }
       // F18: the media fixture. A muted looping video the playback poll can
       // ask for its state, and ?fs=1 requests element fullscreen once the
       // metadata lands — WebKit then flips the page's fullscreenState, the
@@ -273,6 +283,9 @@ if (import.meta.main) {
       const capture = await fetch(`http://127.0.0.1:${server.port}/capture`);
       assert.equal(capture.status, 200);
       assert((await capture.text()).includes("getUserMedia"));
+      const geo = await fetch(`http://127.0.0.1:${server.port}/geo?run=g`);
+      assert.equal(geo.status, 200);
+      assert((await geo.text()).includes("getCurrentPosition"));
       const media = await fetch(
         `http://127.0.0.1:${server.port}/media?fs=1&run=m`,
       );

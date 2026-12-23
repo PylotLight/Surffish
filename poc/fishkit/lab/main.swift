@@ -106,6 +106,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private var challengeLabel = ""
     private var permissionCount = 0
     private var permissionLabel = ""
+    private var geolocationCount = 0
     private var clearing = false
     private var closing = false
     private var switching = false
@@ -942,6 +943,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Downloads   \(downloads.total) · \(downloads.running) in flight · \(downloads.done) done · \(downloads.failed) failed
         Certificate \(challengeCount == 0 ? "none" : "\(challengeCount) · \(challengeLabel)")
         Permission  \(permissionCount == 0 ? "none" : "\(permissionCount) · \(permissionLabel)")
+        Geolocation \(geolocationCount == 0 ? "none" : "\(geolocationCount) · granted")
         Audio       \(audioPlaying.count) playing\(fullscreenPageIDs.isEmpty ? "" : " · \(fullscreenPageIDs.count) fullscreen")
         Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
         Bramble     \(brambleNote)\(brambleSecret == nil ? "" : " · session secret sealed")
@@ -1126,6 +1128,16 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                  decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
         permissionCount += 1
         permissionLabel = "\(type == .camera ? "camera" : "microphone") · \(origin.host)"
+        decisionHandler(.grant)
+        refresh()
+    }
+    // F20: geolocation permission — the macOS 27 delegate surface. NSH has
+    // no precedent here, so FishKit grants and counts like the media prompt.
+    func webView(_ webView: WKWebView,
+                 requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        geolocationCount += 1
         decisionHandler(.grant)
         refresh()
     }

@@ -142,6 +142,12 @@ still manual pending — none has been run in a real window yet.**
       The probe parks the fullscreen mirror headlessly (the page reports
       hidden visibility without a screen session), so the flip is this
       case.
+- [ ] **W09** — Geolocation grant: navigate a tab to the fixture's `/geo`
+      page — `getCurrentPosition` raises the macOS 27 geolocation delegate.
+      The Swift hosts' shelf counts the grant under `Geolocation` and
+      FishWindow's shelf reports `Geolocation grants`. The probe parks the
+      query headlessly (the callback never resolves without a real window's
+      location context), so the grant is this case.
 
 ## F16 extension parity (manual outcomes)
 
