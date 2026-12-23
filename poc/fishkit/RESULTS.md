@@ -351,6 +351,46 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
 - **Manual.** W06/W07 in TESTS.md and the tracked checklist: real-window
   find/zoom notes and the attachment-download line per host.
 
+## F13 — Idle cost harness (P02 process side)
+
+- `tools/cost.ts` and `bash lab.sh cost` seed the F10 session record per
+  target at 0/1/5/20 tabs — the `lab/Session.swift` Codable shape as
+  UserDefaults data for the Swift hosts, the value-only dictionary for
+  FishWindow, empty URL strings for fixture tabs — launch each browser
+  build with `FISHKIT_PERF=1`, wait for `first-usable` (bounded at 10 s),
+  settle 2 s, idle 2 s, sample the process tree with `ps` and write
+  `out/cost.json` plus one aligned row per (target, tabs). `verify` runs
+  the step after `budget`. The prior defaults domain is exported, deleted
+  and re-imported per target, so repeated runs stay deterministic.
+- The PID method attributes the app, its ppid descendants and WebKit XPC
+  services born during the launch; the helpers reparent to launchd, so a
+  pure ppid walk finds none of them. A teardown pass keeps only processes
+  that exit with the app, which drops a concurrent WebKit app elsewhere on
+  the machine. Recorded per sample: process count, summed RSS (shared
+  pages double-counted), per-process comm names, WebKit helper count,
+  summed `ps %cpu` and `wq` workqueue threads, and the RSS idle delta.
+- Measurements on this machine: FishWindow WebContent processes scale with
+  restored tabs — the blank, 1, 5 and capacity-clamped 20-tab records
+  measured 4, 3, 7 and 10 WebContents plus one GPU and one Networking
+  service each; idle RSS ran 203–453 MB and idle deltas were both signs,
+  since RSS can shrink while WebKit reclaims purgeable memory. Both Swift
+  hosts are windowless since F10: `TabRow` never adds its tab button and
+  chevrons as subviews, so `NSLayoutConstraint.activate` throws "no common
+  ancestor" and the run loop swallows it inside
+  `applicationDidFinishLaunching`. Every gate since F10 is headless, so
+  `verify` stayed green, and the harness records `usable=false`, one
+  process and zero WebKit helpers (71–85 MB) for both. The fix belongs to
+  the host sources, not the harness.
+- Host-side findings the rows expose: the 20-tab record clamps to
+  `CAPACITY` 8 in both hosts, and a FishWindow empty session still
+  restores two fixture tabs — an empty record is indistinguishable from a
+  missing one — so its "blank" row is a 2-tab launch.
+- Deferrals: wakeups have no honest headless source (`ps wq` counts
+  workqueue threads, not wakeups) and live views exist only in the app's
+  diagnostics shelf, so both stay on the manual checklist; P02's 60 s
+  settle and 5 min idle windows stay human-sized, with the harness at
+  2 s + 2 s inside its three-minute budget.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

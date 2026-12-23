@@ -138,6 +138,14 @@ still manual pending — none has been run in a real window yet.**
       median, cold vs warm cache and first usable page.
 - [ ] **P02** — Blank, 1, 5 and 20 tabs; quiet settle then idle. Record CPU,
       wakeups, footprint, live views and WebKit processes with PID method.
+      The process-side half is harness-collected: `bash lab.sh cost` seeds
+      the F10 session per tab count, waits for `first-usable`, samples the
+      process tree with `ps` after a 2 s settle and a further 2 s idle, and
+      writes `out/cost.json`. Wakeups and live views have no headless
+      source (`ps wq` counts workqueue threads) and the 60 s / 5 min
+      windows stay human; the Swift hosts are windowless since F10 (a
+      `TabRow` constraint exception), so their rows read one process until
+      that is fixed. Human review of the table is still open.
 - [ ] **P04** — Rail animation and page resize under load; frame-time
       distribution, refresh, missed frames and human review versus NSH.
 
