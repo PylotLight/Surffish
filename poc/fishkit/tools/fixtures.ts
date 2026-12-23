@@ -108,6 +108,16 @@ export function startServer() {
           { headers },
         );
       }
+      if (pathname === "/download") {
+        record();
+        return new Response("Caught in a FishKit net.\n", {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="fishkit-catch.txt"',
+          },
+        });
+      }
       if (pathname === "/redirect") {
         return new Response(null, {
           status: 302,
@@ -166,6 +176,14 @@ if (import.meta.main) {
         `http://127.0.0.1:${server.port}/ext/denied?run=ext`,
       );
       assert((await denied.text()).includes("<title>Denied</title>"));
+      const download = await fetch(`http://127.0.0.1:${server.port}/download`);
+      assert.equal(download.status, 200);
+      assert(
+        (download.headers.get("Content-Disposition") ?? "").includes(
+          "fishkit-catch.txt",
+        ),
+      );
+      assert((await download.text()).includes("Caught in a FishKit net."));
       assert.equal(
         (await fetch(new URL("/ext/absent", server.url))).status,
         404,

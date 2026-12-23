@@ -18,6 +18,10 @@ extern service Pages {
     fn find_toggle(host: u64) -> u32 = "fish_find_toggle"
     fn zoom(host: u64, direction: u32) -> u32 = "fish_zoom"
     fn zoom_percent(host: u64) -> u32 = "fish_zoom_percent"
+    fn download_total(host: u64) -> u32 = "fish_download_total"
+    fn download_running(host: u64) -> u32 = "fish_download_running"
+    fn download_done(host: u64) -> u32 = "fish_download_done"
+    fn download_failed(host: u64) -> u32 = "fish_download_failed"
     fn detach(host: u64) = "fish_detach"
 }
 
@@ -46,6 +50,11 @@ extern service Pages {
     ext_action: bool = false
     // F13: the native page zoom of the selected page, in percent.
     zoom_percent: u32 = 0
+    // F13: mirrors of the native download ledger, refreshed every sync.
+    dl_total: u32 = 0
+    dl_running: u32 = 0
+    dl_done: u32 = 0
+    dl_failed: u32 = 0
 }
 
 fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
@@ -121,6 +130,10 @@ fn sync(mut s: State) needs { Pages } {
     s.ext_popup = (ext & 2u32) != 0
     s.ext_action = (ext & 4u32) != 0
     s.zoom_percent = Pages.zoom_percent(s.host)
+    s.dl_total = Pages.download_total(s.host)
+    s.dl_running = Pages.download_running(s.host)
+    s.dl_done = Pages.download_done(s.host)
+    s.dl_failed = Pages.download_failed(s.host)
 }
 
 fn save(mut s: State) needs { Pages } {
@@ -228,6 +241,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         v.button("zoom-in", "Zoom +", .ZoomIn)
                         v.text("zoom", "Zoom ${s.zoom_percent}%", plain)
                     }
+                    // F13: NSH's Downloads wording. Blood rounds are
+                    // message-driven, so this line refreshes on the next
+                    // message after a download settles (deferral: no
+                    // native-to-Blood invalidate seam yet).
+                    v.text("downloads", "Downloads · ${s.dl_total} · ${s.dl_running} in flight · ${s.dl_done} done · ${s.dl_failed} failed", plain)
                     v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
                     v.button("switch", "Switch profile", .Profile)
                     v.text("warning", "Closes all tabs", plain)

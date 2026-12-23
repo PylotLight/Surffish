@@ -38,6 +38,17 @@ static void fishPerf(NSString *name) {
 @implementation FishPage
 @end
 
+// F13: one mirror of a WKDownload the host's pages started. The record keeps
+// the download strongly, so the finish/fail callbacks resolve by identity
+// without a side map; the array retires with detach.
+@interface FishDownloadRecord : NSObject
+@property(nonatomic, copy) NSString *suggestedFilename;
+@property(nonatomic, strong) WKDownload *download;
+@property(nonatomic) NSUInteger state; // 0 running, 1 done, 2 failed
+@end
+@implementation FishDownloadRecord
+@end
+
 // F12: native extension registry for FishWindow, mirroring the F4 probe's
 // adapters over the real FishPage views. The Blood side never manages
 // extension tabs: adapters attach inside ensurePage, detach inside removePage
@@ -70,7 +81,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
 
-@interface FishPages : NSObject <WKNavigationDelegate, NSTextFieldDelegate> {
+@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, NSTextFieldDelegate> {
     // Ordered tab identities in rail order, reconciled on every layout call.
     uint32_t _order[8];
 }
@@ -104,6 +115,9 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL findOpen;
 @property(nonatomic) BOOL findBackwards;
 @property(nonatomic, copy) NSString *backdropName;
+// F13: every download the host's pages started, oldest first. The native
+// getters below mirror the counts into Blood's diagnostics.
+@property(nonatomic, strong) NSMutableArray<FishDownloadRecord *> *downloads;
 // F12 extension registry: one controller per load, granted from the bundled
 // manifest natively (no FFI strings). extLoads mints a fresh identifier for
 // every load because WebKit breaks a recycled one (probe X04).
@@ -304,6 +318,7 @@ static void fishPerf(NSString *name) {
         [_findBar.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
     ]];
     _pages = [NSMutableDictionary dictionary];
+    _downloads = [NSMutableArray array];
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
     _rules = [FishRuleManager new];
     _shield = _settings.enabled;
@@ -699,6 +714,72 @@ static NSString *fishSessionKey(BOOL persistent) {
     page.pending = nil;
     page.failure = @"Web content process stopped";
     if (page == self.current) [self refresh];
+}
+
+// ------------------------------------------------------------------- F13
+// Downloads: attachment responses become WKDownload objects instead of
+// committed pages. Only main-frame responses reach the response policy, so
+// subframe downloads are a deferral; the records array is the mirror Blood
+// reads through the fish_download_* getters.
+
+- (void)webView:(WKWebView *)page decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+        decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
+    // Synthesized responses (loadHTMLString fixtures) carry no HTTP headers.
+    NSURLResponse *received = response.response;
+    NSString *disposition = [received isKindOfClass:NSHTTPURLResponse.class]
+        ? [(NSHTTPURLResponse *)received valueForHTTPHeaderField:@"Content-Disposition"] ?: @""
+        : @"";
+    reply([disposition.lowercaseString containsString:@"attachment"]
+              ? WKNavigationResponsePolicyDownload
+              : WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView *)page navigationAction:(WKNavigationAction *)action
+        didBecomeDownload:(WKDownload *)download {
+    (void)action;
+    download.delegate = self;
+}
+
+- (void)webView:(WKWebView *)page navigationResponse:(WKNavigationResponse *)response
+        didBecomeDownload:(WKDownload *)download {
+    (void)response;
+    download.delegate = self;
+}
+
+- (void)download:(WKDownload *)download
+        decideDestinationUsingResponse:(NSURLResponse *)response
+                    suggestedFilename:(NSString *)suggestedFilename
+                    completionHandler:(void (^)(NSURL * _Nullable))completion {
+    (void)response;
+    FishDownloadRecord *record = [FishDownloadRecord new];
+    record.suggestedFilename = suggestedFilename.lastPathComponent.length
+        ? suggestedFilename.lastPathComponent
+        : @"download";
+    record.state = 0;
+    record.download = download;
+    [self.downloads addObject:record];
+    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *destination = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:record.suggestedFilename]];
+    [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
+    completion(destination);
+    [self refresh];
+}
+
+- (void)downloadDidFinish:(WKDownload *)download {
+    for (FishDownloadRecord *record in self.downloads) {
+        if (record.download == download) record.state = 1;
+    }
+    [self refresh];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
+    (void)error;
+    (void)resumeData;
+    for (FishDownloadRecord *record in self.downloads) {
+        if (record.download == download) record.state = 2;
+    }
+    [self refresh];
 }
 
 // ------------------------------------------------------------------- F12
@@ -1181,6 +1262,31 @@ uint32_t fish_find_settled(uint64_t host) {
 uint32_t fish_find_hit(uint64_t host) {
     if (!active || active.host != host) return 0;
     return [active.findCount.stringValue isEqual:@"match"] ? 1 : 0;
+}
+
+// F13: the download ledger mirror. Blood polls these every sync; the probe
+// reads the suggested filename to pin the WebKit handoff.
+static uint32_t fish_download_count(uint64_t host, NSUInteger state) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    uint32_t count = 0;
+    for (FishDownloadRecord *record in active.downloads) {
+        if (state == NSUIntegerMax || record.state == state) count += 1;
+    }
+    return count;
+}
+
+uint32_t fish_download_total(uint64_t host) { return fish_download_count(host, NSUIntegerMax); }
+uint32_t fish_download_running(uint64_t host) { return fish_download_count(host, 0); }
+uint32_t fish_download_done(uint64_t host) { return fish_download_count(host, 1); }
+uint32_t fish_download_failed(uint64_t host) { return fish_download_count(host, 2); }
+
+const char *fish_download_suggested(uint64_t host) {
+    static char buffer[256];
+    if (![NSThread isMainThread] || !active || active.host != host) return "";
+    FishDownloadRecord *record = active.downloads.lastObject;
+    if (!record) return "";
+    snprintf(buffer, sizeof(buffer), "%s", record.suggestedFilename.UTF8String ?: "");
+    return buffer;
 }
 
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,

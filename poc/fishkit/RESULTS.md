@@ -311,6 +311,46 @@ timing or WebKit process failures.
   channels, popup identity, options, the switch and unload; the toolbar
   button's badge/title and the real-window popover anchoring stay manual.
 
+## F13 — Page tools and downloads
+
+- **Find-in-page and zoom (`a350d05`).** The Swift hosts gain a find bar
+  over the page (toolbar button, ⌘F or the Browser menu) with previous and
+  next stepping through `findString`, a hit label — `WKFindResult` reports
+  a hit flag, not a count — and a query that survives tab switches and
+  re-runs on the new page. Page zoom steps 50%–300% from shelf buttons or
+  ⌘+/⌘− through `pageZoom`, persists per profile and labels the current
+  factor. FishWindow gets the same surface natively: a find bar over the
+  clip, Blood shelf find/zoom controls and `fish_find_toggle`/`fish_zoom`/
+  `fish_zoom_percent` over FFI, with the zoom percent mirrored into the
+  diagnostics. The F12 extension probe pins the behaviour: find toggle,
+  forward/backward hits and the 100→120→144→120 zoom ladder.
+- **Downloads.** Both host families turn attachment responses into
+  `WKDownload` objects through the navigation-response policy and mirror
+  every record — suggested filename plus in flight, done or failed — into
+  the diagnostics shelf. The Swift hosts share a pure-logic ledger
+  (`lab/Downloads.swift`, budget backlog) refreshed live on each
+  transition; the line reads `Downloads N · M in flight · D done · F
+failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
+  `fish_download_*` getters polled on every Blood sync) and prints NSH's
+  wording; because Blood rounds are message-driven, its line refreshes on
+  the next message after a download settles — the recorded deferral until
+  a native-to-Blood invalidate seam exists.
+- **Probes.** `bash lab.sh test-downloads` compiles the ledger probe
+  (transitions, out-of-range guards and the summary wording) and the real
+  adapter probe: a session-restore-latch download and a page-navigation
+  download, the `fishkit-catch.txt` suggested filename, the destination
+  body in the temp folder and independent counts. The fixture server
+  gains a `/download` attachment endpoint with `test-fixtures` assertions.
+  WebKit emits harmless `sandbox_extension_issue_file` lines during the
+  navigation-driven download; the probe passes through them.
+- **Deferred.** A deterministic native failure trigger (the ledger probe
+  pins the transition; WebKit's failure path needs a server fault),
+  subframe downloads (main-frame responses only), playback state (an
+  autoplay-policy decision plus a media fixture) and the F12 toolbar
+  badge mirroring.
+- **Manual.** W06/W07 in TESTS.md and the tracked checklist: real-window
+  find/zoom notes and the attachment-download line per host.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

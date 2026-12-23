@@ -162,6 +162,7 @@ const SWIFT_SOURCES = [
   "Perf",
   "Session",
   "History",
+  "Downloads",
   "ExtensionHost",
   "main",
 ];

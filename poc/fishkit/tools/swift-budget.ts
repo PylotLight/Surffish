@@ -26,6 +26,7 @@ const BACKLOG = new Set([
   "History.swift",
   "Session.swift",
   "Perf.swift",
+  "Downloads.swift",
 ]);
 const BLOOD_BACKED = new Set(["Model.swift"]);
 

@@ -113,6 +113,20 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **X09** — Both real extensions, then toggle native blocking; store
       install/update remains a separate later claim.
 
+## F13 page tools and downloads
+
+- [ ] **W06** — Find in page (toolbar button or ⌘F; FishWindow shelf
+      button): open over the page, type a query present in the fixture,
+      step next/previous, watch the hit label, close. Switch to another
+      tab with the bar open: the query re-runs there. Zoom −/+: the label
+      tracks 50%–300%, ⌘−/⌘+ work in the Swift hosts, and the zoom
+      survives relaunch per profile.
+- [ ] **W07** — With the fixture server running, navigate a tab to
+      `http://127.0.0.1:<port>/download`: the file lands in the temp
+      `fishkit-downloads` folder and the diagnostics shelf counts it
+      (in flight → done). In FishWindow, confirm the line updates on the
+      next shelf open or message (the recorded deferral).
+
 ## F7 menu-bar utility
 
 - [ ] **S01** — Launch FishStatus, toggle the popover, dismiss it, relaunch

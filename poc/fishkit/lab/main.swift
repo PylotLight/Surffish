@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 @MainActor
-final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, WKNavigationDelegate, WKUIDelegate {
+final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -71,6 +71,10 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private let zoomOut = NSButton(title: "Zoom −", target: nil, action: nil)
     private let zoomIn = NSButton(title: "Zoom +", target: nil, action: nil)
     private let zoomLabel = NSTextField(labelWithString: "")
+    // F13: the download ledger mirrors every WKDownload the pages start;
+    // slots map a live download to its ledger index until it settles.
+    private var downloads = DownloadLedger()
+    private var downloadSlots: [ObjectIdentifier: Int] = [:]
     private var clearing = false
     private var closing = false
     private var switching = false
@@ -773,6 +777,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Shield      \(shieldEnabled ? "on" : "off")
         Rules       \(rules.ruleList != nil ? "ready" : (rules.diagnostic != nil ? "failed" : "compiling"))
         Exceptions  \(shieldExceptions.count)
+        Downloads   \(downloads.total) · \(downloads.running) in flight · \(downloads.done) done · \(downloads.failed) failed
         Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
         \(clearing ? "Clearing site data…" : "")
         """
@@ -896,6 +901,44 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                         protected: protectedHost(action.request.url?.host))
         }
         decisionHandler(allowed ? .allow : .cancel)
+    }
+    // F13: attachment responses become downloads instead of committed pages;
+    // the ledger mirrors each WKDownload until it settles.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        let disposition = (response.response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition") ?? ""
+        decisionHandler(disposition.lowercased().contains("attachment") ? .download : .allow)
+    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction,
+                 didBecome download: WKDownload) {
+        download.delegate = self
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse,
+                 didBecome download: WKDownload) {
+        download.delegate = self
+    }
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
+        let index = downloads.begin(suggestedFilename: suggestedFilename)
+        downloadSlots[ObjectIdentifier(download)] = index
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fishkit-downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent((suggestedFilename as NSString).lastPathComponent)
+        try? FileManager.default.removeItem(at: destination)
+        completionHandler(destination)
+        refresh()
+    }
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let index = downloadSlots.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        downloads.finish(index)
+        refresh()
+    }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        guard let index = downloadSlots.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        downloads.fail(index)
+        refresh()
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
