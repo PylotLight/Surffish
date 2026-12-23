@@ -215,6 +215,17 @@ timing or WebKit process failures.
 - J01–J02 closed with the optional F8 bridge: reuse stays optional until a
   component with real signals, effects or store state proves it.
 
+## F10 — ordered tabs, session restore, omnibox history
+
+- The two-slot Fishcore model is a bounded ordered collection: `Browser`
+  carries `count` and eight `(id, pending)` pairs in insertion order,
+  `Move` reorders by destination index, `Open` appends and refuses at
+  `CAPACITY` 8, and closing the selected tab promotes its neighbour. The
+  20-word `fish_step` ABI, the Swift mirror fallback and the workspace
+  model-checking harness prove the invariants on both ABIs (`72ebd4e`); the
+  left-move shift needed a descending loop — the model checker caught the
+  forward-iteration overwrite as a duplicate-id witness.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

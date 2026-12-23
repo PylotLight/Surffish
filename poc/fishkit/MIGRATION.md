@@ -36,9 +36,11 @@ manual checks live in [the tracked checklist](../../docs/fishkit-manual-checklis
 
 ## Missing adapters, estimated from measured changes
 
-1. **Ordered tab/session model** — replace the two-slot Fishcore model with a
-   bounded ordered collection plus persisted selection/kind; the existing
-   monotonic-ID and generation tests are the regression base.
+1. **Ordered tab/session model** — done at the model level in `72ebd4e`:
+   bounded 8-tab ordered collection, `Move` by destination index, capacity
+   gate and selection promotion, proven on both ABIs and by the workspace
+   model-checking harness. Host UI, session restore and omnibox history are
+   the in-flight F10 pass.
 2. **WebKit delegate surface** — find-in-page, zoom, playback state,
    downloads, permissions, fullscreen and certificate inspection are separate
    delegates/observations, not reducer changes.
@@ -53,8 +55,9 @@ manual checks live in [the tracked checklist](../../docs/fishkit-manual-checklis
 
 ## Proposed next bounded port
 
-**Ordered tabs + session restore + omnibox history.** It extends the already
-tested reducer/ABI, closes W01–W05 at the app level and produces the first
+**Ordered tabs + session restore + omnibox history — in flight (F10).** It
+extends the already tested reducer/ABI (`72ebd4e` landed the ordered
+collection), closes W01–W05 at the app level and produces the first
 NSH-parity slice without taking on New Tab, libraries or proxy work. Pair it
 with the manual R/W/A checklist so the F2 route decision gains real-window
 evidence before extension UI expands.

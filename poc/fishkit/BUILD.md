@@ -188,6 +188,15 @@ human checks. Map [NSH checklist](../nsh/CHECKLIST.md) rows to Lab IDs or
 future work. Estimate missing adapters from measured changes. Propose the
 next bounded port; no production cutover as part of this ticket.
 
+## F10 — Ordered tabs at the app level
+
+**Needs:** ordered Fishcore model (`72ebd4e`). **Own:** Swift host tab
+strips and reorder affordances, the FishWindow rail and ordered native
+pages, per-profile session stores and per-profile omnibox history.
+**Exit:** W01–W05 app-level claims; `lab.sh test/control/build/window/
+status/audit` plus the repo gates green; manual checklist carries the
+ordered cases; deferrals recorded in RESULTS.md.
+
 ### Handoff record
 
 For each ticket append: date, owner, source revision + dirty diff identifier,

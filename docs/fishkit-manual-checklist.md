@@ -45,15 +45,18 @@ still manual pending — none has been run in a real window yet.**
 ## Browser behaviour (all three hosts unless noted)
 
 - [ ] **W01** — New tab → local A → B → back/forward/reload; second tab at
-      C. Title, location and history controls track the active tab.
+      C, third at D; reorder them in the rail (Swift hosts) or through the
+      tab buttons (FishWindow); title, location and history controls track
+      the active tab and the order survives switching. Quit and relaunch the
+      same profile: tab order, URLs and selection restore.
 - [ ] **W02** — Address-field focus and expansion, typing/IME composition
-      in field and page, copy/paste between tabs, page text selection,
+      in field and page, omnibox prefix suggestions from the profile's
+      visit history, copy/paste between tabs, page text selection,
       trackpad scroll, right-click menus in the page, popover dismissal
       (FishWindow Browser → Page Details, Cmd+I) leaving no dead region.
-- [ ] **W03** — New-window link (refused when both slots full), allowed
-      redirect, cancelled navigation, unavailable host error + Retry,
-      denied scheme stays internal (no external prompt), bad certificate
-      handling. Fixture server stopped = unavailable-host case.
+- [ ] **W03** — New-window link (refused when the eight ordered tabs are
+      full), allowed redirect, cancelled navigation, unavailable host error + Retry, denied scheme stays internal (no external prompt), bad
+      certificate handling. Fixture server stopped = unavailable-host case.
 - [ ] **W04** — Close a tab during the 3 s slow load; reopen and confirm
       the stale response does not touch the fresh page. Stop mid-load,
       then navigate elsewhere. Kill/terminate a content process if a
@@ -61,7 +64,7 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **W05** — Visit counter on the fixture page. Switch to the
       persistent test profile (Browser menu / shelf), revisit: counter
       is independent per profile. Relaunch, reselect persistent, revisit,
-      clear site data (Swift shelf button; FishWindow: close both tabs →
+      clear site data (Swift shelf button; FishWindow: close every tab →
       Browser → Clear Test Site Data), revisit: counter reset. Confirm
       each app's persistent store is separate; all apps start ephemeral.
 
