@@ -14,6 +14,21 @@ manual checks live in [the tracked checklist](../../docs/fishkit-manual-checklis
 | TSX / QuickJS reuse  | **Keep optional; bridge measured**                  | J01–J02 closed headlessly: pinned QuickJS bridge with budget and clean shutdown, plus a real `TabInterstitial` port matching pure-host output. No app target links it; adoption waits for a component with signals/store state. |
 | Browser replacement  | **Keep NSH/Electron until gates close**             | FishKit is a feasibility foundation, not yet a full Surffish replacement.                                                                                                                                                       |
 
+## Swift budget
+
+`bash lab.sh budget` enforces the replacement verdict headlessly.
+`lab/Model.swift` is the single blood-backed file: it wraps the fishcore C
+ABI the Blood UI shares. `examples/status/main.swift`, `lab/Chrome.swift`,
+`lab/SiteIcon.swift` and `lab/main.swift` are native-glue because they
+import AppKit/WebKit controls Blood does not own (menubars, text fields,
+popovers, `WKWebView`). `lab/History.swift`, `lab/Perf.swift`,
+`lab/Policy.swift` and `lab/Session.swift` are the pure-logic backlog:
+Foundation/CoreGraphics only, replaceable by Blood once a store or clock
+service lands. A new pure-logic file fails the check until it is added to
+the backlog, so growth is a decision rather than drift, and the same check
+rejects imports outside AppKit, WebKit, QuartzCore, CoreGraphics and
+Foundation.
+
 ## NSH checklist mapping
 
 | NSH area                                | FishKit evidence                                                                 | Remaining work                                                                                                                           |

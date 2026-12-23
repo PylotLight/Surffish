@@ -23,8 +23,10 @@ before claiming equivalence. Keep Lab evidence in [RESULTS.md](RESULTS.md).
 
 ## Build the three probes
 
-Apple Silicon, macOS 15.4+, Swift 6 and a macOS 26+ SDK. The full check
-also uses Python 3.9+ and Bun for local test tooling. From `poc/fishkit/`:
+Apple Silicon, macOS 15.4+, Swift 6 and a macOS 26+ SDK. The full check uses
+Bun for every local tool — the proof-of-concept carries no Python files —
+and `lab.sh budget` enforces the Swift/Blood replacement budget. From
+`poc/fishkit/`:
 
 ```sh
 bash lab.sh bootstrap  # local, SHA-256 checked Blood 0.0.19; first use only
@@ -42,6 +44,8 @@ bash lab.sh window     # out/FishWindow.app, standalone Blood UI; first fetch ne
 bash lab.sh verify     # workspace tests, three signed builds, audits and report
 bash lab.sh inspect    # inventory, not a full supply-chain audit
 bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
+bash lab.sh budget     # enforce the Swift/Blood replacement budget (see RESULTS.md)
+bash lab.sh test-session # headless PageHost session save/load probe
 bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
 bash lab.sh test-blocking # offscreen WebKit A01-A03 blocking probe against loopback fixtures
 bash lab.sh test-extensions # offscreen WebKit X01-X04 local extension probe

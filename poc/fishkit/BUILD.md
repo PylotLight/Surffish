@@ -197,6 +197,14 @@ pages, per-profile session stores and per-profile omnibox history.
 status/audit` plus the repo gates green; manual checklist carries the
 ordered cases; deferrals recorded in RESULTS.md.
 
+## F11 — Rewrite composition: no Python, Swift budget
+
+**Needs:** the F10 port. **Own:** the tools language (Bun/TypeScript only),
+the Swift replacement budget and the composition docs. **Exit:** zero `.py`
+anywhere in the repo; `bash lab.sh budget` green and enforced; full
+`lab.sh verify` green with no Python in any step; the verdict recorded in
+RESULTS.md and MIGRATION.md.
+
 ### Handoff record
 
 For each ticket append: date, owner, source revision + dirty diff identifier,
