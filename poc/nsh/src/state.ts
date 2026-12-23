@@ -217,8 +217,6 @@ export const setSpeechRate = (rate: number) => {
   persist("surffish.speechrate", rate);
 };
 
-// Speak the active page with the chosen voice/rate (native "speak").
-// Call sites live inside App, where `activeId` and `command` exist.
 export const railPinned = signal(false);
 
 export const setRailPinned = (enabled: boolean) => {
@@ -241,6 +239,10 @@ export const spaceSelections = signal<Record<number, number>>({});
 
 let shelfResizeDrag: { x: number; width: number } | null = null;
 
+/** True while the shelf's edge is being dragged: the resize indicator
+ *  lights up for it (and for the hover that starts it). */
+export const shelfResizing = signal(false);
+
 let railResizeDrag: { x: number; width: number } | null = null;
 
 // Drag the shelf's width from the pointer's page x: dragging left widens
@@ -249,6 +251,7 @@ let railResizeDrag: { x: number; width: number } | null = null;
 export const shelfResizeFrom = (x: number) => {
   if (!shelfResizeDrag) {
     shelfResizeDrag = { x, width: shelfWidth() };
+    shelfResizing.set(true);
     return;
   }
   const next = clampWidth(
@@ -422,6 +425,9 @@ export const swipeHint = signal<{
   tabId: number;
   direction: "back" | "forward";
   progress: number;
+  /** The gesture ended: the page eases back to rest (or settles as a
+   *  committed swipe's navigation loads) instead of snapping. */
+  settling?: boolean;
 } | null>(null);
 
 export const swipeCommits = signal(0);
@@ -536,7 +542,7 @@ export const quickUnlockEnabled = signal(true);
 export const setQuickUnlockEnabled = (enabled: boolean) => {
   if (!enabled) forgetQuickUnlock();
   quickUnlockEnabled.set(enabled);
-  persist("surffish.quickunlock.enabled", String(enabled));
+  persist("surffish.quickunlock.enabled", enabled);
 };
 
 export const quickUnlockBiometryOnly = signal(true);
@@ -544,7 +550,7 @@ export const quickUnlockBiometryOnly = signal(true);
 export const setQuickUnlockBiometryOnly = (enabled: boolean) => {
   forgetQuickUnlock();
   quickUnlockBiometryOnly.set(enabled);
-  persist("surffish.quickunlock.biometryonly", String(enabled));
+  persist("surffish.quickunlock.biometryonly", enabled);
 };
 
 // Glance: new-window link requests open in a floating sheet over the
@@ -630,7 +636,7 @@ export const setNewTabClockWeight = (weight: string) => {
 
 export const setNewTabGreeting = (enabled: boolean) => {
   newTabGreeting.set(enabled);
-  persist("surffish.newtab.greeting", String(enabled));
+  persist("surffish.newtab.greeting", enabled);
 };
 
 export const newTabDateFormat = signal<NewTabDateFormatId>("long");
@@ -642,7 +648,7 @@ export const newTabShowAmPm = signal(true);
 
 export const setNewTabShowAmPm = (enabled: boolean) => {
   newTabShowAmPm.set(enabled);
-  persist("surffish.newtab.showampm", String(enabled));
+  persist("surffish.newtab.showampm", enabled);
 };
 
 export const newTabMonoDigits = signal(true);
@@ -654,12 +660,12 @@ export const setNewTabDateFormat = (id: NewTabDateFormatId) => {
 
 export const setNewTabAmPmOnly = (enabled: boolean) => {
   newTabAmPmOnly.set(enabled);
-  persist("surffish.newtab.ampmonly", String(enabled));
+  persist("surffish.newtab.ampmonly", enabled);
 };
 
 export const setNewTabMonoDigits = (enabled: boolean) => {
   newTabMonoDigits.set(enabled);
-  persist("surffish.newtab.mono", String(enabled));
+  persist("surffish.newtab.mono", enabled);
 };
 
 export const customQuickLinks = signal<CustomQuickLink[]>([]);
@@ -692,7 +698,7 @@ export const newTabShowDifferences = signal(false);
 
 export const setNewTabShowDifferences = (enabled: boolean) => {
   newTabShowDifferences.set(enabled);
-  persist("surffish.newtab.showdifferences", String(enabled));
+  persist("surffish.newtab.showdifferences", enabled);
 };
 
 export const setNewTabPrimaryTz = (tz: string) => {
@@ -702,7 +708,7 @@ export const setNewTabPrimaryTz = (tz: string) => {
 
 export const setNewTabShowOffsets = (enabled: boolean) => {
   newTabShowOffsets.set(enabled);
-  persist("surffish.newtab.showoffsets", String(enabled));
+  persist("surffish.newtab.showoffsets", enabled);
 };
 
 // Tile controls: labels, most-visited, icon size, links per row, and the
@@ -750,7 +756,7 @@ export const newTabWeatherUnits = signal<"c" | "f">("c");
 
 export const setNewTabWeatherEnabled = (enabled: boolean) => {
   newTabWeatherEnabled.set(enabled);
-  persist("surffish.newtab.weatherenabled", String(enabled));
+  persist("surffish.newtab.weatherenabled", enabled);
 };
 
 export const setNewTabWeatherUnits = (units: "c" | "f") => {
@@ -762,37 +768,37 @@ export const newTabVerticalPosition = signal(75);
 
 export const setNewTabHideClock = (enabled: boolean) => {
   newTabHideClock.set(enabled);
-  persist("surffish.newtab.hideclock", String(enabled));
+  persist("surffish.newtab.hideclock", enabled);
 };
 
 export const setNewTabHideDate = (enabled: boolean) => {
   newTabHideDate.set(enabled);
-  persist("surffish.newtab.hidedate", String(enabled));
+  persist("surffish.newtab.hidedate", enabled);
 };
 
 export const setNewTabSeconds = (enabled: boolean) => {
   newTabSeconds.set(enabled);
-  persist("surffish.newtab.seconds", String(enabled));
+  persist("surffish.newtab.seconds", enabled);
 };
 
 export const setNewTabShowLabels = (enabled: boolean) => {
   newTabShowLabels.set(enabled);
-  persist("surffish.newtab.showlabels", String(enabled));
+  persist("surffish.newtab.showlabels", enabled);
 };
 
 export const setNewTabShowMostVisited = (enabled: boolean) => {
   newTabShowMostVisited.set(enabled);
-  persist("surffish.newtab.showmostvisited", String(enabled));
+  persist("surffish.newtab.showmostvisited", enabled);
 };
 
 export const setNewTabIconSize = (size: number) => {
   newTabIconSize.set(size);
-  persist("surffish.newtab.iconsize", String(size));
+  persist("surffish.newtab.iconsize", size);
 };
 
 export const setNewTabLinksPerRow = (count: number) => {
   newTabLinksPerRow.set(count);
-  persist("surffish.newtab.linksperrow", String(count));
+  persist("surffish.newtab.linksperrow", count);
 };
 
 export const newTabPage = signal<NewTabPageId>("quick-links");
@@ -809,13 +815,13 @@ export const newTabClockVerticalPosition = signal(25);
 
 export const setNewTabClockVerticalPosition = (percent: number) => {
   newTabClockVerticalPosition.set(Math.min(100, Math.max(0, percent)));
-  persist("surffish.newtab.clockverticalposition", String(percent));
+  persist("surffish.newtab.clockverticalposition", percent);
 };
 
 export const setNewTabVerticalPosition = (percent: number) => {
   const clamped = Math.min(100, Math.max(0, percent));
   newTabVerticalPosition.set(clamped);
-  persist("surffish.newtab.verticalposition", String(clamped));
+  persist("surffish.newtab.verticalposition", clamped);
 };
 
 // Speculative origin warm-up while typing (src/shared/preconnect.ts):
@@ -891,7 +897,7 @@ export const commandPaletteEnabled = signal(true);
 export const setCommandPaletteEnabled = (enabled: boolean) => {
   commandPaletteEnabled.set(enabled);
   if (!enabled) paletteOpen.set(false);
-  persist("surffish.commandpalette", String(enabled));
+  persist("surffish.commandpalette", enabled);
 };
 
 export const paletteQuery = signal("");
@@ -1025,6 +1031,27 @@ export function persist(key: string, value: unknown): void {
   void Storage.setItem(key, JSON.stringify(value)).catch(() => undefined);
 }
 
+/** Coerces a persisted flag back to a boolean. `persist` JSON-encodes and
+ *  older profiles stored `String(flag)`, which decodes to the string
+ *  "true"/"false" — both shapes mean the same thing. */
+export function decodeFlag(raw: unknown, fallback: boolean): boolean {
+  if (typeof raw === "boolean") return raw;
+  if (raw === "true" || raw === 1) return true;
+  if (raw === "false" || raw === 0) return false;
+  return fallback;
+}
+
+/** The number twin of `decodeFlag`: legacy `String(number)` profiles and
+ *  plain numbers both mean the same thing. */
+export function decodeNumber(raw: unknown, fallback: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) return value;
+  }
+  return fallback;
+}
+
 export async function hydrate(): Promise<void> {
   const [
     themeRaw,
@@ -1040,6 +1067,9 @@ export async function hydrate(): Promise<void> {
     retentionRaw,
     bookmarkBarRaw,
     railRaw,
+    frameLayoutRaw,
+    widePinnedRaw,
+    wideWidthRaw,
     pinnedSitesRaw,
     adExceptionsRaw,
     homepageRaw,
@@ -1111,6 +1141,9 @@ export async function hydrate(): Promise<void> {
     Storage.getItem("surffish.retention"),
     Storage.getItem("surffish.bookmarkbar"),
     Storage.getItem("surffish.rail"),
+    Storage.getItem("surffish.framelayout"),
+    Storage.getItem("surffish.widepinned"),
+    Storage.getItem("surffish.widewidth"),
     Storage.getItem("surffish.pinnedsites"),
     Storage.getItem("surffish.adexceptions"),
     Storage.getItem("surffish.homepage"),
@@ -1194,7 +1227,9 @@ export async function hydrate(): Promise<void> {
   httpsExceptions.set(normalizeHttpsExceptions(parse(httpsExceptionsRaw, [])));
   retention.set(parse<RetentionId>(retentionRaw, "never"));
   bookmarkBar.set(parse(bookmarkBarRaw, false));
-  railPinned.set(parse(railRaw, false));
+  // Carry over the active sidebar from the short-lived layout preview once.
+  const wasWide = parse<string>(frameLayoutRaw, "") === "sidebar";
+  railPinned.set(wasWide ? parse(widePinnedRaw, true) : parse(railRaw, false));
   pinnedSites.set(parse(pinnedSitesRaw, []));
   adExceptions.set(parse(adExceptionsRaw, {}));
   externalApps.set(parse(externalAppsRaw, {}));
@@ -1277,13 +1312,33 @@ export async function hydrate(): Promise<void> {
   );
   railPanelWidth.set(
     clampWidth(
-      parse(railWidthRaw, RAIL_PANEL_WIDTH),
+      parse(wasWide ? wideWidthRaw : railWidthRaw, RAIL_PANEL_WIDTH),
       RAIL_MIN_WIDTH,
       RAIL_MAX_WIDTH,
     ),
   );
+  if (frameLayoutRaw != null) {
+    const saveRail = wasWide
+      ? Promise.all([
+          Storage.setItem("surffish.rail", JSON.stringify(railPinned())),
+          Storage.setItem(
+            "surffish.railwidth",
+            JSON.stringify(railPanelWidth()),
+          ),
+        ])
+      : Promise.resolve();
+    void saveRail
+      .then(() => Storage.removeItem("surffish.framelayout"))
+      .then(() =>
+        Promise.all([
+          Storage.removeItem("surffish.widepinned"),
+          Storage.removeItem("surffish.widewidth"),
+        ]),
+      )
+      .catch(() => undefined);
+  }
   glanceEnabled.set(parse(glanceRaw, true));
-  commandPaletteEnabled.set(parse(commandPaletteRaw, true));
+  commandPaletteEnabled.set(decodeFlag(parse(commandPaletteRaw, true), true));
   const storedSshTarget = parse<unknown>(sshTargetRaw, "");
   if (sshTargetRaw !== null)
     sshTarget.set(typeof storedSshTarget === "string" ? storedSshTarget : "");
@@ -1316,7 +1371,7 @@ export async function hydrate(): Promise<void> {
         .slice(-200),
     ),
   );
-  preconnectEnabled.set(parse(preconnectRaw, true));
+  preconnectEnabled.set(decodeFlag(parse(preconnectRaw, true), true));
   speechVoice.set(parse(speechVoiceRaw, ""));
   const loadedOpacity = parse(frameOpacityRaw, 1);
   frameOpacity.set(
@@ -1395,8 +1450,10 @@ export async function hydrate(): Promise<void> {
   feedIntervals.set(parse<Record<string, number>>(feedIntervalsRaw, {}));
   feedPaused.set(parse<Record<string, boolean>>(feedPausedRaw, {}));
   watcherPaused.set(parse<Record<string, boolean>>(watcherPausedRaw, {}));
-  quickUnlockEnabled.set(parse(quickUnlockEnabledRaw, true));
-  quickUnlockBiometryOnly.set(parse(quickUnlockBiometryOnlyRaw, true));
+  quickUnlockEnabled.set(decodeFlag(parse(quickUnlockEnabledRaw, true), true));
+  quickUnlockBiometryOnly.set(
+    decodeFlag(parse(quickUnlockBiometryOnlyRaw, true), true),
+  );
   for (const feed of loadedFeeds) refreshFeed(feed.url);
   bookmarks.set(parse(bookmarksRaw, []));
   bookmarkFolders.set(parse(bookmarkFoldersRaw, []));
@@ -1485,6 +1542,7 @@ let settingsJumpSeq = 0;
 
 export function endShelfResize(): void {
   shelfResizeDrag = null;
+  shelfResizing.set(false);
 }
 
 export function endRailResize(): void {

@@ -31,7 +31,8 @@ use nsh_platform_macos::{
     objc2_app_kit::{
         NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
         NSBitmapImageFileType, NSBitmapImageRep, NSGraphicsContext, NSEvent, NSEventMask,
-        NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView, NSOpenPanel,
+        NSEventModifierFlags, NSEventPhase, NSEventSwipeTrackingOptions, NSImage, NSImageView,
+        NSMagnificationGestureRecognizer, NSGestureRecognizerState, NSOpenPanel,
         NSBitmapImageRepPropertyKey, NSRunningApplication, NSView, NSWorkspace, NSTextField,
     },
     objc2_foundation::{
@@ -76,7 +77,7 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub use extensions::{bramble_unlock, forget_bramble};
+pub use extensions::{bramble_unlock, forget_bramble, popup_shown};
 
 /// The product's icon (`src/resources/icons/surffish-256.png`), embedded so
 /// a host built from a bare executable — the development host, which has no
@@ -793,6 +794,10 @@ struct TabNavIvars {
     /// Bumped on every navigation commit: a favicon read scheduled for an
     /// older generation is discarded when it answers.
     favicon_generation: Cell<u64>,
+    /// The page zoom a pinch gesture started from: the running gesture's
+    /// `magnification` is a factor of it, so every change multiplies the
+    /// start instead of compounding.
+    magnify_start: Cell<f64>,
 }
 
 impl TabNavDelegate {
@@ -800,6 +805,7 @@ impl TabNavDelegate {
         let this = Self::alloc(mtm).set_ivars(TabNavIvars {
             context,
             favicon_generation: Cell::new(0),
+            magnify_start: Cell::new(1.0),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -865,6 +871,46 @@ define_class!(
 
     unsafe impl NSObjectProtocol for TabNavDelegate {}
 
+    impl TabNavDelegate {
+        /// The trackpad pinch: WKWebView has no built-in pinch zoom, so
+        /// the page zooms live on the web view and the finished factor
+        /// goes to the frame, which persists the per-origin zoom. Not a
+        /// `WKNavigationDelegate` method — the magnification gesture
+        /// recognizer on the web view targets this delegate directly.
+        #[unsafe(method(magnifyGesture:))]
+        unsafe fn magnify_gesture(&self, gesture: &NSMagnificationGestureRecognizer) {
+            let Some(view) = gesture.view() else {
+                return;
+            };
+            let Ok(web_view) = view.downcast::<WKWebView>() else {
+                return;
+            };
+            let state = gesture.state();
+            if state == NSGestureRecognizerState::Began {
+                let start = unsafe { f64::from(web_view.pageZoom()) };
+                self.ivars().magnify_start.set(start);
+                self.ivars().context.emit(
+                    "magnify",
+                    json!({
+                        "factor": start,
+                        "phase": "begin",
+                    }),
+                );
+            }
+            let factor = (self.ivars().magnify_start.get()
+                * f64::from(gesture.magnification()))
+            .clamp(0.25, 3.0);
+            unsafe { web_view.setPageZoom(factor) };
+            if state == NSGestureRecognizerState::Ended
+                || state == NSGestureRecognizerState::Cancelled
+            {
+                self.ivars()
+                    .context
+                    .emit("magnify", json!({ "factor": factor, "phase": "end" }));
+            }
+        }
+    }
+
     unsafe impl WKNavigationDelegate for TabNavDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         unsafe fn decide_policy(
@@ -873,6 +919,39 @@ define_class!(
             navigation_action: &WKNavigationAction,
             decision_handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            // ⌘+click opens the link behind the current tab: report the
+            // request to the frame and keep this page where it is. The
+            // same modifier on a `target=_blank` link arrives through
+            // `create_web_view` instead.
+            let modifiers = unsafe { navigation_action.modifierFlags() };
+            if modifiers.contains(NSEventModifierFlags::Command) {
+                let url = unsafe { navigation_action.request().URL() };
+                let scheme = url
+                    .as_ref()
+                    .and_then(|url| url.scheme())
+                    .map(|scheme| scheme.to_string().to_lowercase())
+                    .unwrap_or_default();
+                if matches!(
+                    scheme.as_str(),
+                    "http" | "https" | "file" | "about" | "data" | "blob"
+                ) {
+                    let target = url
+                        .and_then(|url| url.absoluteString())
+                        .map(|url| url.to_string())
+                        .unwrap_or_default();
+                    self.ivars().context.emit(
+                        "openTab",
+                        json!({
+                            "url": target,
+                            "active": false,
+                            "request": 0,
+                            "background": true,
+                        }),
+                    );
+                    decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
+            }
             // The page schemes load in the tab (WebKit also loads data:,
             // blob: and javascript: itself). `webkit-extension:` is an
             // extension's own page — its options page, for instance —
@@ -1512,6 +1591,14 @@ impl TabWebView {
             let ui_delegate = TabUIDelegate::new(mtm, self.context.clone());
             // The web view outlives the call; WebKit keeps the delegate.
             web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate)));
+            // The trackpad pinch: the navigation delegate (made per tab,
+            // above) answers the gesture and reports the finished factor.
+            let magnify = NSMagnificationGestureRecognizer::initWithTarget_action(
+                NSMagnificationGestureRecognizer::alloc(mtm),
+                Some(&**delegate),
+                Some(sel!(magnifyGesture:)),
+            );
+            web_view.addGestureRecognizer(&magnify);
             // The HTML5 fullscreen state (the page's videos going
             // fullscreen): the web view's `fullscreenState` property is the
             // documented observation point, and the frame hears every flip.
@@ -2026,7 +2113,12 @@ define_class!(
                 .and_then(|url| url.absoluteString())
                 .map(|url| url.to_string())
                 .unwrap_or_else(|| "about:blank".to_owned());
-            self.ivars().context.emit("openTab", json!({ "request": request, "url": url, "active": true }));
+            // ⌘+click on a `target=_blank` link: a background tab, like
+            // the browser's own cmd-click; without it the frame's Glance
+            // sheet decides.
+            let command = unsafe { action.modifierFlags() }
+                .contains(NSEventModifierFlags::Command);
+            self.ivars().context.emit("openTab", json!({ "request": request, "url": url, "active": true, "background": command }));
             Some(view)
         }
 

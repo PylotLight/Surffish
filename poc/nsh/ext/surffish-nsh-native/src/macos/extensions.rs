@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ptr::{self, NonNull},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use block2::{DynBlock, RcBlock};
@@ -15,19 +16,22 @@ use nsh_platform_macos::{
         runtime::{AnyObject, NSObject, ProtocolObject},
     },
     objc2_app_kit::{
-        NSAlert, NSAlertSecondButtonReturn, NSApplication, NSPopover, NSPopoverBehavior, NSView,
+        NSAlert, NSAlertSecondButtonReturn, NSApplication, NSPopover, NSPopoverBehavior,
+        NSPopoverDelegate, NSView,
     },
     objc2_foundation::{
-        NSArray, NSDate, NSDictionary, NSError, NSLocalizedDescriptionKey, NSObjectProtocol,
-        NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSTimer, NSURL, NSURLRequest,
+        NSArray, NSDate, NSDictionary, NSError, NSLocalizedDescriptionKey, NSNotification,
+        NSObjectProtocol, NSPoint, NSRect, NSRectEdge, NSSet, NSSize, NSString, NSTimer, NSURL,
+        NSURLRequest,
     },
 };
 use objc2_web_kit::{
+    WKUserScript, WKUserScriptInjectionTime,
     WKWebExtensionAction, WKWebExtensionContext, WKWebExtensionController,
-    WKWebExtensionControllerDelegate, WKWebExtensionMatchPattern, WKWebExtensionMessagePort,
-    WKWebExtensionPermission, WKWebExtensionTab, WKWebExtensionTabChangedProperties,
-    WKWebExtensionTabConfiguration, WKWebExtensionWindow, WKWebView,
-    WKWebViewConfiguration,
+    WKWebExtensionControllerDelegate,
+    WKWebExtensionMatchPattern, WKWebExtensionMessagePort, WKWebExtensionPermission,
+    WKWebExtensionTab, WKWebExtensionTabChangedProperties, WKWebExtensionTabConfiguration,
+    WKWebExtensionWindow, WKWebView, WKWebViewConfiguration,
 };
 use serde_json::json;
 
@@ -54,10 +58,59 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("WebKit runs on the main thread")
 }
 
+/// WebAuthn from an extension page: WebKit authorizes only an RP ID the
+/// document's own origin covers, and an extension page's origin is its
+/// `chrome-extension://` ID — so a page registering `rp.id = "bramble.sh"`
+/// (Bramble's vault key) was refused. At document start, retry a refused
+/// `create`/`get` without the relying-party ID, which WebKit then defaults
+/// to the caller's domain.
+const EXTENSION_WEBAUTHN_RELAX_JS: &str = r#"
+(() => {
+  const credentials = navigator.credentials;
+  if (!credentials) return;
+  const refused = (error) =>
+    /RP ID|relying party/i.test(String(error && error.message ? error.message : error));
+  const withoutRp = (options) => {
+    if (!options || !options.publicKey || !options.publicKey.rp) return options;
+    const publicKey = { ...options.publicKey };
+    delete publicKey.rp.id;
+    return { ...options, publicKey };
+  };
+  const retry = async (name, options) => {
+    try {
+      return await credentials[name].call(credentials, options);
+    } catch (error) {
+      if (!refused(error)) throw error;
+      return await credentials[name].call(credentials, withoutRp(options));
+    }
+  };
+  const create = credentials.create.bind(credentials);
+  const get = credentials.get.bind(credentials);
+  credentials.create = (options) => retry("create", options);
+  credentials.get = (options) => retry("get", options);
+})();
+"#;
+
 fn make_controller() -> Retained<WKWebExtensionController> {
     // WebKit holds its delegate weakly. The main-thread DELEGATE owns it.
     unsafe {
-        let controller = WKWebExtensionController::new(main_thread());
+        let mtm = main_thread();
+        let controller = WKWebExtensionController::new(mtm);
+        // The controller's own configuration carries the extension
+        // pages' web configuration: give its user content controller the
+        // document-start WebAuthn retry script. Mutating it in place
+        // avoids the configuration's copy-on-set path, which traps on
+        // this SDK.
+        let configuration = controller.configuration();
+        let web_configuration = configuration.webViewConfiguration();
+        let scripts = web_configuration.userContentController();
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(EXTENSION_WEBAUTHN_RELAX_JS),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        scripts.addUserScript(&script);
         DELEGATE
             .with(|delegate| controller.setDelegate(Some(ProtocolObject::from_ref(&**delegate))));
         controller
@@ -409,6 +462,46 @@ fn close_popup() {
     if let Some(popover) = popup {
         popover.close();
     }
+    POPUP_ACTIVE.store(false, Ordering::SeqCst);
+}
+
+/// Whether a popup popover is on screen right now (a transient popover
+/// reports `shown` false once it dismisses), for the frame's cleanup of
+/// the blank tab it materialised as the popover's anchor.
+pub fn popup_shown() -> bool {
+    // The flag, not the popover's TLS: module calls arrive on whatever
+    // thread the runtime asks them on, and the popover lives on main.
+    POPUP_ACTIVE.load(Ordering::SeqCst)
+}
+
+static POPUP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+define_class!(
+    /// Clears the popup flag when the transient popover dismisses.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SurffishExtensionPopupCloser"]
+    struct PopupCloseDelegate;
+
+    unsafe impl NSObjectProtocol for PopupCloseDelegate {}
+
+    unsafe impl NSPopoverDelegate for PopupCloseDelegate {
+        #[unsafe(method(popoverDidClose:))]
+        fn popover_did_close(&self, _notification: &NSNotification) {
+            POPUP_ACTIVE.store(false, Ordering::SeqCst);
+        }
+    }
+);
+
+impl PopupCloseDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![super(Self::alloc(mtm).set_ivars(())), init] }
+    }
+}
+
+thread_local! {
+    static POPUP_DELEGATE: RefCell<Option<Retained<PopupCloseDelegate>>> =
+        const { RefCell::new(None) };
 }
 
 /// Temporarily prevent the transient extension popover from auto-closing
@@ -719,7 +812,14 @@ define_class!(
                     NSSize::new(1.0, 1.0),
                 );
                 popover.setBehavior(NSPopoverBehavior::Transient);
+                // The delegate clears the popup flag when the transient
+                // popover dismisses; this thread's TLS holds it alive.
+                let closer = PopupCloseDelegate::new(main_thread());
+                let closer_proto = ProtocolObject::from_retained(closer.clone());
+                popover.setDelegate(Some(&closer_proto));
+                POPUP_DELEGATE.with(|held| *held.borrow_mut() = Some(closer));
                 popover.showRelativeToRect_ofView_preferredEdge(rect, &anchor, edge);
+                POPUP_ACTIVE.store(true, Ordering::SeqCst);
                 if anchor_is_host {
                     schedule_lower_host_view(anchor.clone());
                 }

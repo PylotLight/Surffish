@@ -108,6 +108,13 @@ impl WebExtensions {
     pub fn forget_bramble() {
         macos::forget_bramble();
     }
+
+    /// Whether an extension's popup popover is on screen right now — the
+    /// frame tidies the blank tab it materialised as the popover's anchor
+    /// once the popup is gone.
+    pub fn popup_shown() -> bool {
+        macos::popup_shown()
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -156,6 +163,10 @@ impl WebExtensions {
     }
 
     pub fn forget_bramble() {}
+
+    pub fn popup_shown() -> bool {
+        false
+    }
 }
 
 #[cfg(target_os = "macos")]

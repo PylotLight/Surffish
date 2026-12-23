@@ -207,20 +207,6 @@ export function ExtensionButton(props: {
         transitionDuration: 120,
       }}
     >
-      {props.hasUpdate ? (
-        <View
-          style={{
-            position: "absolute",
-            top: 4,
-            right: 4,
-            width: 7,
-            height: 7,
-            borderRadius: 4,
-            backgroundColor: pal().accent,
-            pointerEvents: "none",
-          }}
-        />
-      ) : null}
       {props.info.identifier === BRAMBLE_ID ||
       props.info.name.toLowerCase().includes("bramble") ? (
         <Image
@@ -272,11 +258,17 @@ export function TabMark(props: {
       }}
     >
       {props.tab.page === "settings" ? (
-        <SymbolIcon name="gearshape" size={16} color={pal().muted} />
+        <SymbolIcon
+          name="gearshape"
+          size={16}
+          color={pal().muted}
+          style={{ width: 16, height: 16, pointerEvents: "none" }}
+        />
       ) : props.tab.page === "newtab" ? (
         <SymbolIcon
-          name="safari"
-          size={17}
+          name="globe"
+          size={16}
+          style={{ width: 17, height: 17, pointerEvents: "none" }}
           color={props.selected ? pal().accent : pal().muted}
         />
       ) : props.tab.favicon?.startsWith("data:image/png;base64,") ? (
@@ -369,21 +361,38 @@ export function TabStrip(props: {
     const out: StripRow[] = [];
     const emitted = new Set<string>();
     let hidden = false;
+    // The pinned cluster ends at the first unpinned tab: a hairline
+    // between them, as the browser's own strips draw.
+    let sawPinned = false;
+    let dividerDrawn = false;
     for (const tab of list) {
+      const place = (row: StripRow) => {
+        if (
+          row.kind === "tab" &&
+          !row.tab.pinned &&
+          sawPinned &&
+          !dividerDrawn
+        ) {
+          out.push({ kind: "divider" });
+          dividerDrawn = true;
+        }
+        if (row.kind === "tab" && row.tab.pinned) sawPinned = true;
+        out.push(row);
+      };
       if (tab.groupId && groups[tab.groupId]) {
         if (!emitted.has(tab.groupId)) {
           emitted.add(tab.groupId);
-          out.push({
+          place({
             kind: "header",
             groupId: tab.groupId,
             count: list.filter((entry) => entry.groupId === tab.groupId).length,
           });
           hidden = groups[tab.groupId].collapsed;
         }
-        if (!hidden) out.push({ kind: "tab", tab });
+        if (!hidden) place({ kind: "tab", tab });
       } else {
         hidden = false;
-        out.push({ kind: "tab", tab });
+        place({ kind: "tab", tab });
       }
     }
     return out;
@@ -407,7 +416,11 @@ export function TabStrip(props: {
         <Each
           of={rows()}
           key={(row) =>
-            row.kind === "header" ? `group:${row.groupId}` : row.tab.id
+            row.kind === "header"
+              ? `group:${row.groupId}`
+              : row.kind === "divider"
+                ? "pinned-divider"
+                : row.tab.id
           }
         >
           {(row) =>
@@ -427,6 +440,26 @@ export function TabStrip(props: {
                     (row() as Extract<StripRow, { kind: "header" }>).groupId,
                     color,
                   )
+                }
+              />
+            ) : row().kind === "divider" ? (
+              <View
+                testID="tab-strip-pinned-divider"
+                style={
+                  horizontal()
+                    ? {
+                        width: 1,
+                        height: 22,
+                        alignSelf: "center",
+                        marginHorizontal: 2,
+                        backgroundColor: pal().hairline,
+                      }
+                    : {
+                        height: 1,
+                        marginVertical: 3,
+                        marginHorizontal: 8,
+                        backgroundColor: pal().hairline,
+                      }
                 }
               />
             ) : (
@@ -552,13 +585,18 @@ function GroupHeader(props: {
               label: "Rename group…",
               onSelect: () => openGroupRename(props.groupId),
             },
-            ...TAB_GROUP_COLORS.map((entry) => ({
-              label:
-                entry.color === group()?.color
-                  ? `Colour: ${entry.name} ✓`
-                  : `Colour: ${entry.name}`,
-              onSelect: () => props.onColor(entry.color),
-            })),
+            { type: "separator" },
+            {
+              label: "Colour",
+              submenu: TAB_GROUP_COLORS.map((entry) => ({
+                label:
+                  entry.color === group()?.color
+                    ? `${entry.name} ✓`
+                    : entry.name,
+                onSelect: () => props.onColor(entry.color),
+              })),
+            },
+            { type: "separator" },
             {
               label: "Ungroup",
               onSelect: () => props.onColor(null),
@@ -638,6 +676,10 @@ function TabRow(props: {
       onDrop={(event) => {
         if (typeof event.value === "number") props.onDropTab(event.value);
       }}
+      // Grouped like the browser's own tab menus: navigation actions,
+      // then pin/bookmark, then the Group and Volume submenus, then
+      // window/archive actions, then the close pair — separators between
+      // the groups instead of one flat list of everything.
       onContextMenu={(event) =>
         void Menu.popup(
           [
@@ -653,10 +695,12 @@ function TabRow(props: {
               label: "Duplicate",
               onSelect: () => props.onDuplicate(),
             },
+            { type: "separator" },
             {
               label: props.tab.pinned ? "Unpin tab" : "Pin tab",
               onSelect: () => props.onPin(),
             },
+            { type: "separator" },
             {
               label: bookmarks().some(
                 (entry) => entry.url === cleanLinkUrl(props.tab.url),
@@ -669,34 +713,49 @@ function TabRow(props: {
               label: "Copy link address",
               onSelect: () => props.onCopyUrl(),
             },
-            ...TAB_GROUP_COLORS.map((entry) => ({
-              label:
-                entry.color === props.tab.groupColor
-                  ? `Group: ${entry.name} ✓`
-                  : `Group: ${entry.name}`,
-              onSelect: () => props.onGroupColor(entry.color),
-            })),
+            { type: "separator" },
             {
-              label: "No group",
-              onSelect: () => props.onGroupColor(null),
+              label: "Group",
+              submenu: [
+                ...TAB_GROUP_COLORS.map((entry) => ({
+                  label:
+                    entry.color === props.tab.groupColor
+                      ? `${entry.name} ✓`
+                      : entry.name,
+                  onSelect: () => props.onGroupColor(entry.color),
+                })),
+                { type: "separator" },
+                {
+                  label: "No group",
+                  onSelect: () => props.onGroupColor(null),
+                },
+              ],
             },
             {
               label: "Split with this tab",
               onSelect: () => props.onSplitWith(),
             },
-            ...[0, 0.25, 0.5, 0.75, 1].map((level) => ({
-              label:
-                (tabVolumes()[props.tab.id] ?? 1) === level
-                  ? `Volume: ${Math.round(level * 100)}% ✓`
-                  : `Volume: ${Math.round(level * 100)}%`,
-              onSelect: () => props.onSetVolume(level),
-            })),
+            { type: "separator" },
             {
-              label: mutedTabs()[props.tab.id]
-                ? "Unmute this tab"
-                : "Mute this tab",
-              onSelect: () => props.onToggleMute(),
+              label: "Volume",
+              submenu: [
+                ...[0, 0.25, 0.5, 0.75, 1].map((level) => ({
+                  label:
+                    (tabVolumes()[props.tab.id] ?? 1) === level
+                      ? `Volume: ${Math.round(level * 100)}% ✓`
+                      : `Volume: ${Math.round(level * 100)}%`,
+                  onSelect: () => props.onSetVolume(level),
+                })),
+                { type: "separator" },
+                {
+                  label: mutedTabs()[props.tab.id]
+                    ? "Unmute this tab"
+                    : "Mute this tab",
+                  onSelect: () => props.onToggleMute(),
+                },
+              ],
             },
+            { type: "separator" },
             {
               label: "Pop Out to Mini Window",
               onSelect: () => props.onPopOut(),
@@ -705,6 +764,7 @@ function TabRow(props: {
               label: "Archive tab",
               onSelect: () => props.onArchive(),
             },
+            { type: "separator" },
             {
               label: "Close other tabs",
               onSelect: () => props.onCloseOthers(),
@@ -733,13 +793,7 @@ function TabRow(props: {
           : props.selected
             ? pal().chromeSelection
             : "transparent",
-        borderRadius: 11,
-        backgroundImage: props.selected
-          ? "linear-gradient(115deg, #78f5e826, #65aeff09)"
-          : undefined,
-        boxShadow: props.selected
-          ? "inset 0 1px 0 #ffffff20, 0 2px 10px #00000024"
-          : undefined,
+        borderRadius: 9,
         transitionProperty: "colors",
         transitionDuration: 120,
       }}
@@ -1058,7 +1112,12 @@ export function DiagnosticsTabRow(props: {
  *  swipe signal is read per JSX attribute: a value computed in the body
  *  would go stale (the Each-row quirk). */
 export function SwipeHintBadge(props: { tabId: number }) {
-  const shown = (): boolean => swipeHint()?.tabId === props.tabId;
+  // The settling tail (the page easing back to rest) hides the card:
+  // the gesture is over once the fingers lift.
+  const shown = (): boolean => {
+    const hint = swipeHint();
+    return hint?.tabId === props.tabId && !hint.settling;
+  };
   const back = (): boolean => swipeHint()?.direction === "back";
   const progress = (): number => swipeHint()?.progress ?? 0;
   return (

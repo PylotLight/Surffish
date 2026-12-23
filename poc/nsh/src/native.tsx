@@ -9,7 +9,16 @@ export const TabWeb = nativeComponent<
   {
     navigation: Navigation;
     locationChange: { url: string };
-    openTab: { url: string; active: boolean; request: number };
+    openTab: {
+      url: string;
+      active: boolean;
+      request: number;
+      /** ⌘+click (or a background request): open behind the current tab. */
+      background?: boolean;
+    };
+    /** The trackpad pinch: the live page-zoom factor; `end` carries the
+     *  finished one for the per-origin zoom store. */
+    magnify: { factor: number; phase: "begin" | "end" };
     /** An extension's options page: opens as a fresh tab, whose web
      *  view is built from the extension context's configuration. */
     openExtensionPage: { url: string };
@@ -73,6 +82,7 @@ export const TabWeb = nativeComponent<
     "navigation",
     "locationChange",
     "openTab",
+    "magnify",
     "openExtensionPage",
     "find",
     "download",

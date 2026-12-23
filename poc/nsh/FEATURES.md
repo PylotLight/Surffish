@@ -35,7 +35,7 @@ Electron: `src/renderer/src/views/browser/{Sidebar,SidebarRail}.tsx`, `views/too
 `src/main/sidebar-{native-frame,motion,reveal-guard}.ts`, `src/shared/toolbar-layout.ts`.
 NSH: `App.tsx` (`FrameButton`, `TabMark`, `toolbarGeometry`, `rail-panel`), `App.test.tsx`, `ext/surffish-nsh-native/src/macos.rs`.
 
-- ✅ Move the window using blank chrome. The 37pt band matches the native title bar and keeps plain drag spacers between the controls. Navigation starts at the traffic-light inset. The address field expands on focus, and the suggestions share its position and width. Extra actions remain in the overflow menu and extensions in the puzzle menu. The original band was hand-dragged on 2026-12-21. Dragging over the New Tab photo still needs a device check.
+- ✅ Move the window using blank chrome. The toolbar matches the native 37pt title bar. Back, Forward and Reload sit beside the address field, leaving drag space after the window controls. The field expands on focus and suggestions follow it.
 - ✅ Hover rail to reveal tabs, docking the page against the panel (380 ms ease-in-out slide via the fractional `railProgress` signal); pin keeps it docked; resize the panel and retain its width.
 - ✅ Select an inactive tab, reveal its close control on hover, close it; pinned sites and pinned tabs are separate concepts.
 - ✅ Tab identity: site image or host initial; active, loading, audio and private marks. The collapsed rail shows the first pinned site plus a `+N` chip that reveals the panel; only the fly-morph is missing.
@@ -59,7 +59,7 @@ Electron: `src/renderer/src/views/{Browser.tsx,new-tab/,settings/}`, `src/shared
 - ✅ Open New Tab from the main or mini window; both use the same New Tab view.
 - ✅ Choose one of the two bundled CC0 photos by 15-minute wall-clock slot; show creator, title, licence and source. Cached Commons collection refresh and a manual "Refresh photos" button are implemented (below).
 - ✅ Discover new photos from Wikimedia Commons (generator=search), validate thumbnail host/type, persist the discovered set in Storage, refresh at most hourly, and refresh on demand from the New Tab "Refresh photos" button.
-- ✅ Show pinned bookmarks and recent visits; open a tile. Pinned and Most visited are separate one-row groups (host de-duplicated, visits ranked by count, capped at links-per-row), with an "+ Add a site" button between them. Custom tiles are added, removed and reordered in Settings → Appearance (persisted, shown first).
+- ✅ Show pinned bookmarks and recent visits in groups that wrap. The plus button adds a site. Custom tiles are added, removed and reordered in Settings → Appearance (persisted, shown first).
 - ✅ Display local time, date and world clocks; change 12/24-hour format, clock size, New Tab font and tint.
   - ✅ Independently hide the clock or date and toggle seconds (Settings → Appearance → New Tab clock), choose a date format (long/short/ISO) and toggle AM/PM-only.
   - ✅ Position the clock (center/left/right), change its weight (light/regular/semibold), show a time-of-day greeting, and switch to monospaced digits.
@@ -162,14 +162,13 @@ The replacement browser's shell: one continuous surface, slim top and left,
 clean pop-out motion.
 
 - ✅ Hidden title bar and native window controls; the red close button quits the app (`application.quitMode: lastWindowClosed` in `nsh.json` plus `Application.setQuitMode`). See the dedicated grip check above.
-- ✅ Vibrancy/backdrop material on the frame (`macos` backdrop, "sidebar")
+- ✅ Native Liquid Glass on macOS 26+, with sidebar vibrancy on older systems.
 - ✅ **Material system** — glass surfaces (glassEffect with blur fallback),
   gradients, inset highlights and elevation shadows across floating frame
   surfaces; SF Symbol icons via a native component
-- ✅ **Floating toolbar** — navigation, search and site actions have individual
-  glass surfaces. The New Tab photo extends behind them and the compact
-  update notice. Web pages, split views and inline prompts keep the band
-  in flow. The input stays mounted through navigation.
+- ✅ **Frame layout** — one toolbar stays above the page as the sidebar
+  expands and collapses. The input stays mounted through navigation. Available updates
+  share a single dot on ⋯ with review and dismissal in the menu.
 - ✅ **Left rail and tabs panel** — a flush single-surface swap, with hover
   reveal (380 ms slide) or a persisted keep-open pin. Tab marks use
   decodable favicons or host monograms and state badges. The collapsed

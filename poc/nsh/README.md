@@ -16,8 +16,12 @@ unverified behavior.
 ## What it is
 
 - **Frame (TSX, `App.tsx`):** a tinted AppKit surface with native window
-  controls and a left tab rail that expands into a sidebar. Glass toolbar
-  controls float over the New Tab photo. Website content starts below
+  controls and one sidebar. Hover the icon rail to reveal tab titles,
+  pin the sidebar to keep it expanded, and drag its edge to resize it.
+  The default expanded width is 252 pt. The frame uses Liquid Glass on
+  macOS 26 and later and sidebar vibrancy on earlier versions.
+  The [sidebar preview](fixtures/frame-comparison.html) shows both states.
+  Website content starts below
   the toolbar. The address field expands on focus and each web tab keeps
   its `surffish.tab` page mounted as the layout changes.
 - **`surffish.tab` (Rust, `ext/surffish-nsh-native`):** a `WKWebView`
@@ -109,9 +113,19 @@ In the app:
   **pinning** (⌘⇧P) and **drag reordering** tabs; the toolbar panel button
   pins it open. Marks show favicons or monograms with state badges. The swap
   fades rather than performing Electron's individual mark fly-morph.
-  Right-clicking Back/Forward opens the navigation-history menus.
+  Right-clicking Back/Forward opens the navigation-history menus. A
+  tab's right-click menu is grouped like the browser's own: navigation
+  actions, pin, bookmark/copy, then the Group and Volume submenus, then
+  window/archive and the close pair. A hairline separates the pinned
+  cluster from the tabs behind it.
 - The right-hand rail toggles the **shelf**: extensions, notes, bookmarks,
-  history, downloads and the reading list — with hover pop-out.
+  history, downloads and the reading list — with hover pop-out, and its own
+  band button ("Shelf toggle", shown by default) so it is one press away
+  without hovering. The shelf's left edge shows a grip while it is hovered
+  or dragged: that edge resizes the panel.
+- **⌘+click** opens a link in a background tab, as the browser's own
+  cmd-click does; a plain new-window request opens the Glance sheet while
+  Glance is on, and the sheet's ⧉ button promotes it to a real tab.
 - **⌘K** opens the command palette; **⌘⇧A** the tab overview; **⌘⇧B** the
   bookmark bar; **⌘F** find-in-page; **⌘+/⌘−/⌘0** per-origin zoom;
   **Shift+Esc** the diagnostics section.
@@ -120,8 +134,11 @@ In the app:
   screen-share ask ("… wants to share your screen", Share / Don't share —
   the sharing tab is marked ⧉).
 - A two-finger horizontal **trackpad swipe** over a page navigates its
-  history (an edge card shows the direction and progress); a page's
-  **fullscreen** video clears the rail and shelf out of its way;
+  history: the page drags with the gesture toward the direction it would
+  go and eases back (or settles as the navigation loads) when the fingers
+  lift, while an edge card shows the direction and progress. A trackpad
+  **pinch** zooms the page, becoming its per-origin zoom like ⌘+/−;
+  a page's **fullscreen** video clears the rail and shelf out of its way;
   `mailto:`/`tel:` links open in the OS, and other app links ask once per
   site (Settings → Privacy resets the choices).
 - The **⋯ menu** groups library and page actions with toolbar controls.
@@ -135,7 +152,9 @@ In the app:
   hides and reorders the toolbar's buttons; tabs, library stores, theme,
   zoom, the toolbar layout, the kill switch, the site routes and the
   session itself — with non-private tabs' wake snapshots (scroll and form
-  state restored when a slept tab wakes) — persist.
+  state restored when a slept tab wakes, or when the app restarts; a poll
+  sweep and the quit keep the snapshots current, so a restored tab wakes
+  where it actually was) — persist.
 
 ### SSH SOCKS5 proxy
 
@@ -247,9 +266,13 @@ opens **Extensions**. Choose **Bramble** there or press
 its pinned icon to open the vault for the active tab. The menu also lets
 people show or hide toolbar icons and open **Manage extensions…** in
 Settings. The Rust delegate presents
-WebKit's native popover and closes it when the active tab changes. The
-delegate also forwards `tabs.create` and options-page requests to the TSX
-frame and returns the native tab after it mounts. Extension pages use the
+WebKit's native popover and closes it when the active tab changes. A press
+from a page with no mounted web view materializes a blank tab as the
+popover's anchor; when the popover dismisses and that tab never loaded
+anything, the tab closes itself and the focus returns where it was, so
+opening Bramble leaves no stray page behind. The delegate also forwards
+`tabs.create` and options-page requests to the TSX frame and returns the
+native tab after it mounts. Extension pages use the
 requesting context's WebKit configuration, including its storage. That
 configuration must be chosen before `WKWebView` creation, so the NSH native
 component mounts an empty AppKit container first and creates the web view

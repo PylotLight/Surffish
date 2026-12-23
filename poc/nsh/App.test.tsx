@@ -78,9 +78,8 @@ test("hovering the rail opens the panel and docks the page against it", async ()
   const compactRail = app.layout("id:vertical-tabs")!;
   const compactPin = app.layout("id:rail-pin")!;
   const back = app.layout("id:toolbar-back")!;
-  // The nav cluster starts at the window-controls inset, directly
-  // against the traffic lights — no floating spacer before it.
-  expect(back.x).toBe(82);
+  const reload = app.layout("id:toolbar-reload")!;
+  expect(app.layout("id:address-wrap")!.x - (reload.x + reload.width)).toBe(8);
   // Centered in the static 37pt band: (37 - 27) / 2.
   expect(back.y).toBe(5);
   expect(compactPin.x + compactPin.width).toBeLessThanOrEqual(initialPage.x);
@@ -373,8 +372,7 @@ test("tabs switch and the shelf pops out without replacing the pages", async () 
     path: "/Users/x/Downloads/surffish-shot.png",
   });
   expect(app.shows("id:toolbar-overflow")).toBe(true);
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment downloads");
   expect(app.texts()).toContain("surffish-shot.png");
 
@@ -671,8 +669,7 @@ test("the shelf and rail panels resize", async () => {
   const app = await open("./App.tsx", desktop);
 
   // The shelf: dragging its left edge widens the panel.
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   const before = app.layout("id:shelf-panel")?.width ?? 0;
   expect(before).toBeGreaterThan(0);
   await app.drag("id:shelf-resize", { x: -60 });
@@ -875,8 +872,7 @@ test("extensions live in the toolbar and Settings, not the shelf", async () => {
   await app.press("label:Close settings");
 
   // The shelf has no Extensions segment any more.
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   expect(app.shows("label:Segment extensions")).toBe(false);
   expect(app.shows("label:Segment ai")).toBe(true);
   await app.press("label:Close shelf");
@@ -1214,8 +1210,7 @@ test("a tab mutes its media", async () => {
 test("the star in the address bar bookmarks the active tab", async () => {
   const app = await openWebTab();
 
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
   // The shelf opens on AI; extensions live in the toolbar and Settings.
   expect(app.texts()).toContain(
@@ -1305,8 +1300,7 @@ test("bookmark folders group the shelf's bookmarks", async () => {
   await app.keyboard.press("mod+shift+p");
   await app.press("label:Bookmark this tab");
 
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment bookmarks");
   await app.press("id:new-bookmark-folder");
   const before = app.texts();
@@ -1337,8 +1331,7 @@ test("bookmark bar folders open as menus", async () => {
   expect(app.shows("label:Bookmark Org")).toBe(true);
 
   // Move it into a new folder via the shelf's context menu.
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment bookmarks");
   await app.press("id:new-bookmark-folder");
   await app.rightClick("label:Open Org");
@@ -1379,8 +1372,7 @@ test("history groups by host in the shelf", async () => {
     canGoForward: false,
   });
 
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment history");
   const texts = app.texts();
   // Both hosts render as group headers (a flat list would show only titles).
@@ -1409,13 +1401,13 @@ test("tabs can be grouped by colour", async () => {
   // Right-clicking the tab offers the group palette.
   await app.rightClick("label:Org");
   const labels = app.menu()?.map((entry) => entry.label) ?? [];
-  expect(labels).toContain("Group: Blue");
-  expect(labels).toContain("No group");
-  await app.chooseMenuItem("Group: Blue");
+  expect(labels).toContain("Group > Blue");
+  expect(labels).toContain("Group > No group");
+  await app.chooseMenuItem("Group > Blue");
 
   // Re-opening shows the chosen colour checked.
   await app.rightClick("label:Org");
-  const chosen = app.menu()?.find((entry) => entry.label === "Group: Blue ✓");
+  const chosen = app.menu()?.find((entry) => entry.label === "Group > Blue ✓");
   expect(chosen).toBeTruthy();
 });
 
@@ -1433,7 +1425,7 @@ test("a grouped tab draws a header that collapses and expands it", async () => {
     canGoForward: false,
   });
   await app.rightClick("label:Org");
-  await app.chooseMenuItem("Group: Blue");
+  await app.chooseMenuItem("Group > Blue");
 
   // The run leads with a header naming the colour; the group persists.
   expect(app.texts()).toContain("Blue group");
@@ -1549,8 +1541,7 @@ test("the rail footer reaches the archive, settings and quit", async () => {
 test("the shelf's AI echoes a prompt", async () => {
   const app = await open("./App.tsx", desktop);
 
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment ai");
   await app.type("id:ai-input", "hello");
   await app.press("label:Send AI message");
@@ -1599,8 +1590,7 @@ test("the feeds panel fetches and opens a feed", async () => {
     },
   });
 
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment feeds");
   await app.type("id:feed-input", "https://example.org/feed.xml");
   await app.press("id:feed-add");
@@ -1795,8 +1785,7 @@ test("tracking parameters are stripped from stored links", async () => {
   expect(app.value(input)).toBe("https://example.org/a?q=keep");
 
   // History stores the clean link: opening the entry loads it.
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment history");
   await app.press("label:Open Tracked");
   await app.keyboard.press("mod+l");
@@ -1826,6 +1815,8 @@ test("toolbar buttons hide, reorder and persist", async () => {
   expect(app.shows("id:toolbar-overflow")).toBe(true);
   expect(app.shows("id:toolbar-reading")).toBe(false);
   expect(app.shows("id:toolbar-mute")).toBe(false);
+  // The shelf toggle is its own band button by default.
+  expect(app.shows("id:shelf-toggle")).toBe(true);
 
   const storedNav = (): string[] => {
     try {
@@ -1885,7 +1876,6 @@ test("toolbar buttons hide, reorder and persist", async () => {
     "mute",
     "history",
     "downloads",
-    "shelf",
     "split",
     "settings",
   ]);
@@ -2371,8 +2361,7 @@ test("a fullscreen page clears the frame's overlays out of its way", async () =>
   });
 
   expect(app.shows("id:vertical-tabs")).toBe(true);
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   expect(app.layout("id:shelf-panel")?.width ?? 0).toBeGreaterThan(0);
 
   // The page's video goes fullscreen: the rail and the shelf step aside
@@ -2455,6 +2444,86 @@ test("a committed trackpad swipe navigates the tab's history", async () => {
   await app.keyboard.press("shift+escape");
   await app.type("id:settings-search", "diagnostics");
   expect(app.texts()).toContain("Swipes · 1 committed trackpad navigations");
+});
+
+test("cmd-click opens a background tab behind the current one", async () => {
+  const app = await openWebTab();
+  const url = app.value("id:omnibox");
+
+  // The native ⌘+click path: a background request. The new tab joins
+  // the session while the omnibox keeps the page the user is on.
+  await app.nativeEvent("id:page-1", "openTab", {
+    url: "https://example.org/behind",
+    active: false,
+    request: 0,
+    background: true,
+  });
+  await app.waitUntil(
+    () => (app.storage()["surffish.session"] ?? "").includes("behind"),
+    { timeout: 2000 },
+  );
+  expect(app.value("id:omnibox")).toBe(url);
+});
+
+test("the pinned cluster is separated from the tabs behind it", async () => {
+  const app = await openWebTab();
+
+  // A second tab behind the pinned one: the divider draws between the
+  // pinned cluster and the tabs behind it.
+  await app.keyboard.press("mod+t");
+  await app.keyboard.press("mod+shift+p");
+  await app.hover("id:vertical-tabs");
+  expect(app.shows("id:tab-strip-pinned-divider")).toBe(true);
+
+  // Unpinning leaves no cluster, so the divider goes with it.
+  await app.keyboard.press("mod+shift+p");
+  await app.wait(150);
+  expect(app.shows("id:tab-strip-pinned-divider")).toBe(false);
+});
+
+test("the shelf edge shows its resize grip and the shelf toggle is a band button", async () => {
+  const app = await openWebTab();
+
+  expect(app.shows("id:shelf-toggle")).toBe(true);
+  await app.press("id:shelf-toggle");
+  expect(app.shows("id:shelf-resize-grip")).toBe(true);
+  await app.press("id:shelf-toggle");
+  await app.wait(450);
+  expect(app.shows("id:shelf-resize-grip")).toBe(false);
+});
+
+test("a swipe's card tracks the gesture and clears when the fingers lift", async () => {
+  const app = await openWebTab();
+
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "begin",
+  });
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "progress",
+    progress: 0.25,
+  });
+  const narrow = app.layout("id:swipe-hint-fill-1")?.width ?? 0;
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "progress",
+    progress: 0.9,
+  });
+  const wide = app.layout("id:swipe-hint-fill-1")?.width ?? 0;
+  expect(wide).toBeGreaterThan(narrow);
+
+  await app.nativeEvent("id:page-1", "swipe", {
+    direction: "back",
+    phase: "end",
+    committed: false,
+    peak: 0.9,
+  });
+  // The dragged page eases back to rest during the settle; the card
+  // hides as soon as the fingers lift. The slide itself is the host's
+  // transform — the Visual capture shows it mid-drag.
+  await app.wait(400);
+  expect(app.shows("id:swipe-hint-1")).toBe(false);
 });
 
 test("site data lists and clears what each site keeps", async () => {
@@ -2608,8 +2677,7 @@ test("browser import previews and merges into the library", async () => {
 
   // The library shows the imported folders; history took the entries.
   await app.press("label:Close settings");
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment bookmarks");
   expect(app.texts()).toContain("Imported from Chrome / Bookmarks Bar / Dev");
   expect(app.shows("label:Open Rust")).toBe(true);
@@ -2626,8 +2694,7 @@ test("browser import previews and merges into the library", async () => {
       "surffish.history": app.storage()["surffish.history"] ?? "[]",
     },
   });
-  await app2.press("id:toolbar-overflow");
-  await app2.chooseMenuItem("Toggle shelf");
+  await app2.press("id:shelf-toggle");
   await app2.press("label:Segment bookmarks");
   expect(app2.shows("label:Open Rust")).toBe(true);
   await app2.press("label:Segment history");
@@ -2905,8 +2972,7 @@ test("shelf history rows have a right-click menu that removes the entry", async 
     canGoBack: false,
     canGoForward: false,
   });
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment history");
   await app.rightClick("label:Open Org");
   const labels = app.menu()?.map((entry) => entry.label) ?? [];
@@ -2976,8 +3042,7 @@ test("pausing a feed stops its poll refresh", async () => {
       },
     },
   });
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment feeds");
   await app.type("id:feed-input", "https://example.org/feed.xml");
   await app.press("id:feed-add");
@@ -3016,9 +3081,9 @@ test("quick unlock defaults to Touch ID only and can be disabled", async () => {
   await app.chooseMenuItem("Settings");
   await app.type("id:settings-search", "bramble quick unlock");
   await app.press("label:Quick unlock Touch ID only");
-  expect(app.storage()["surffish.quickunlock.biometryonly"]).toBe('"false"');
+  expect(app.storage()["surffish.quickunlock.biometryonly"]).toBe("false");
   await app.press("label:Quick unlock enabled");
-  expect(app.storage()["surffish.quickunlock.enabled"]).toBe('"false"');
+  expect(app.storage()["surffish.quickunlock.enabled"]).toBe("false");
   expect(app.shows("id:quick-unlock")).toBe(false);
 });
 
@@ -3037,8 +3102,7 @@ test("clear finished downloads keeps live ones and opens the folder", async () =
     state: "downloading",
     progress: 0.5,
   });
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment downloads");
   await app.press("label:Clear finished downloads");
   expect(app.texts()).toContain("live.zip");
@@ -3062,8 +3126,7 @@ test("feed discovery finds the active page's advertised feeds", async () => {
   await app.type("id:omnibox", "https://example.org/");
   await app.submit("id:omnibox");
   await app.waitUntil(() => app.shows("id:page-1"));
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.press("label:Segment feeds");
   await app.press("label:Discover feeds on this page");
   await app.waitUntil(() => app.texts().includes("Example Feed"));
@@ -3137,7 +3200,7 @@ test("the AM/PM toggle hides the period on a 12-hour clock", async () => {
   await app.chooseMenuItem("Settings");
   await app.type("id:settings-search", "clock");
   await app.press("label:Show AM/PM on clock");
-  expect(app.storage()["surffish.newtab.showampm"]).toBe('"false"');
+  expect(app.storage()["surffish.newtab.showampm"]).toBe("false");
 });
 
 test("the collapsed space switcher has a right-click menu", async () => {
@@ -3153,7 +3216,7 @@ test("the New Tab customize panel toggles clock visibility", async () => {
   await app.waitUntil(() => app.shows("id:newtab-clock"));
   await app.press("id:newtab-customize");
   await app.press("label:Customize Hide clock");
-  expect(app.storage()["surffish.newtab.hideclock"]).toBe('"true"');
+  expect(app.storage()["surffish.newtab.hideclock"]).toBe("true");
   await app.wait(300);
   expect(app.shows("id:newtab-clock")).toBe(false);
 });
@@ -3187,7 +3250,7 @@ test("forecast days and world-clock differences persist", async () => {
   expect(app.storage()["surffish.newtab.forecastdays"]).toBe("7");
   await app.type("id:settings-search", "time zone");
   await app.press("label:Show world-clock differences");
-  expect(app.storage()["surffish.newtab.showdifferences"]).toBe('"true"');
+  expect(app.storage()["surffish.newtab.showdifferences"]).toBe("true");
 });
 
 test("vertical position is a percentage and restores", async () => {
@@ -3196,7 +3259,7 @@ test("vertical position is a percentage and restores", async () => {
   await app.chooseMenuItem("Settings");
   await app.type("id:settings-search", "vertical position");
   await app.press("label:New Tab vertical position 75%");
-  expect(app.storage()["surffish.newtab.verticalposition"]).toBe('"75"');
+  expect(app.storage()["surffish.newtab.verticalposition"]).toBe("75");
 });
 
 test("weather position and size persist", async () => {
@@ -3244,7 +3307,7 @@ test("ad-block and SSH settings persist", async () => {
   await app.chooseMenuItem("Settings");
   await app.type("id:settings-search", "ad blocking");
   await app.press("label:Ad blocking setting");
-  expect(app.storage()["surffish.blocking"]).toBe('"false"');
+  expect(app.storage()["surffish.blocking"]).toBe("false");
   await app.type("id:settings-search", "ssh proxy");
   await app.type("label:SSH target", "proxy.example.com");
   expect(app.storage()["surffish.sshtarget"]).toBe('"proxy.example.com"');
@@ -3285,7 +3348,7 @@ test("a tab group can be renamed from its header", async () => {
     canGoForward: false,
   });
   await app.rightClick("label:Org");
-  await app.chooseMenuItem("Group: Blue");
+  await app.chooseMenuItem("Group > Blue");
   expect(app.texts()).toContain("Blue group");
 
   await app.rightClick("label:Group Blue group (1 tabs)");
@@ -3331,7 +3394,7 @@ test("the clock vertical position persists independently", async () => {
   await app.chooseMenuItem("Settings");
   await app.type("id:settings-search", "clock vertical position");
   await app.press("label:New Tab clock vertical position 75%");
-  expect(app.storage()["surffish.newtab.clockverticalposition"]).toBe('"75"');
+  expect(app.storage()["surffish.newtab.clockverticalposition"]).toBe("75");
 });
 
 test("the new tab page setting changes what a fresh tab opens", async () => {

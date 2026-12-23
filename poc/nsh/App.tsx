@@ -107,6 +107,7 @@ import {
   commandPaletteEnabled,
   crashRecords,
   customAdRules,
+  decodeFlag,
   defaultBrowserState,
   disabledRules,
   discoveredFeeds,
@@ -184,6 +185,7 @@ import {
   setToolbarLayoutState,
   settingsJump,
   shelfResizeFrom,
+  shelfResizing,
   shelfWidth,
   siteStorage,
   siteStorageByHost,
@@ -212,7 +214,13 @@ import {
   watchers,
   zoomByOrigin,
 } from "./src/state";
-import { chromeSurface, glassSurface, pal, scrimStyle } from "./src/theme";
+import {
+  frameSurface,
+  glassSurface,
+  nativeFrameGlass,
+  pal,
+  scrimStyle,
+} from "./src/theme";
 import type {
   AdRule,
   Bookmark,
@@ -316,10 +324,8 @@ function App() {
   const activeId = signal(first.id);
   const draft = signal<string | null>(null);
   const addressFocused = signal(false);
-  // The address bar is a small host pill until it is used: focused, typed
-  // into, or the page is loading. ⌘L (or pressing the pill) expands it.
+  // ⌘L expands the field before the native input receives focus.
   const addressExpanded = signal(false);
-  const toolbarBandHeight = (): number => TOOLBAR_HEIGHT;
   const toolbarButtonSize = (): number => TOOLBAR_BUTTON_SIZE + 3;
   const focusAddress = () => {
     addressExpanded.set(true);
@@ -351,6 +357,7 @@ function App() {
   };
   const shelfOpenSig = signal(false);
   const shelfHoverSig = signal(false);
+  const shelfResizeHover = signal(false);
   const shelfPanel = signal<ShelfPanel>("ai");
   const historyQuery = signal("");
   // Installed extensions: the registry is Surffish's source of truth
@@ -738,13 +745,14 @@ function App() {
   // Restore the persisted ad-block toggle (native defaults to on).
   effect(() => {
     void Storage.getItem("surffish.blocking").then((raw) => {
-      let stored = true;
+      // Legacy profiles stored String(enabled): decode both shapes.
+      let stored: unknown = true;
       try {
-        stored = JSON.parse(raw ?? "true") as boolean;
+        stored = JSON.parse(raw ?? "true");
       } catch {
-        stored = raw === "false";
+        stored = true;
       }
-      if (stored === false) {
+      if (!decodeFlag(stored, true)) {
         blocking.set(false);
         command("setBlocking", { enabled: false });
         for (const tab of tabs()) applySiteBlocking(tab.id, tab.url);
@@ -1451,14 +1459,19 @@ function App() {
               onOpenTab={(event) => {
                 // Glance applies from the mini window too: the sheet
                 // floats over the main window's page.
-                if (glanceEnabled() && glanceTarget() === null) {
-                  glanceTarget.set({
-                    url: event.url,
-                    request: event.request,
-                  });
-                  return;
-                }
-                addTab(event.url, false, event.request);
+                openRequestedTab(event);
+              }}
+              onMagnify={(event) => {
+                if (event.phase !== "end") return;
+                const origin = originOf(
+                  tabs().find((t) => t.id === id)?.url ?? "",
+                );
+                if (!origin) return;
+                zoomByOrigin.update((map) => {
+                  const next = { ...map, [origin]: event.factor };
+                  persist("surffish.zoom", next);
+                  return next;
+                });
               }}
               onOpenExtensionPage={(event) => addTab(event.url)}
               onDownload={(item) => recordDownload(item)}
@@ -1604,6 +1617,27 @@ function App() {
     );
     tabs.update((current) => [...current, tab]);
     selectTab(tab.id);
+  };
+  // A new-window request from a page or the native menu: ⌘+click (or
+  // any background request) opens behind the current tab, the browser's
+  // own cmd-click behaviour; otherwise Glance's sheet takes it while
+  // Glance is on, and a fresh tab takes it otherwise.
+  const openRequestedTab = (event: {
+    url: string;
+    request?: number;
+    background?: boolean;
+  }) => {
+    if (event.background) {
+      const previous = activeId();
+      addTab(event.url, false, event.request);
+      selectTab(previous);
+      return;
+    }
+    if (glanceEnabled() && glanceTarget() === null) {
+      glanceTarget.set({ url: event.url, request: event.request });
+      return;
+    }
+    addTab(event.url, false, event.request);
   };
   const browseStore = (store: Store) => addTab(STORE_URLS[store]);
   const addTabPage = () => {
@@ -2332,13 +2366,14 @@ function App() {
   // the panel opens.
   const pageLeft = (): number => railLaneWidth();
   const frameWidth = signal(1100);
-  // Reserve room for both menus and any pinned extensions before fitting
-  // optional actions. The flex spacers share the remaining width equally.
+  // Keep the URL centered when both button groups fit. In narrow windows
+  // move it just enough to clear navigation and pinned actions.
   const toolbarGeometry = computed(() => {
     const nav = toolbarSideButtons("nav");
     const actions = toolbarSideButtons("actions");
     const step = toolbarButtonSize() + 2;
     const fixed = 2 + Number(quickUnlockEnabled() && quickUnlockArmed());
+
     const room =
       frameWidth() -
       WINDOW_CONTROLS_WIDTH -
@@ -2362,15 +2397,16 @@ function App() {
       (visibleActions.length + fixed) * step +
       pins.length * 32 -
       2;
-    const available = frameWidth() - left - right;
-    const width = Math.min(
-      addressExpanded() ? 560 : 380,
-      available - 4 * TOOLBAR_GAP,
-    );
+    const minX = left + 2 * TOOLBAR_GAP;
+    const end = frameWidth() - right - 2 * TOOLBAR_GAP;
+    const maxWidth = end - minX;
+    const width = Math.min(addressExpanded() ? 560 : 380, maxWidth);
+    const x = Math.max(minX, Math.min((frameWidth() - width) / 2, end - width));
     return {
       pins,
       width,
-      x: left + (available - width) / 2,
+      x,
+      leadingSpace: x - left - TOOLBAR_GAP,
       nav: visibleNav,
       actions: visibleActions,
       overflow: [
@@ -2386,6 +2422,22 @@ function App() {
   const extensionButtons = new Map<string, ViewRef>();
   let extensionsMenuButton: ViewRef | undefined;
   let extensionActionPending = false;
+  // The blank tab a fresh-launch press materialises as the popover's
+  // anchor: once the popup is gone and the tab never loaded anything,
+  // close it and hand the focus back where it was.
+  let blankAnchorId: number | undefined;
+  let blankAnchorPrev = 0;
+  const watchBlankAnchor = (blankId: number, previous: number) => {
+    const stop = setInterval(() => {
+      if (WebExtensions.popupShown()) return;
+      clearInterval(stop);
+      const blank = tabs().find((tab) => tab.id === blankId);
+      if (!blank || blank.url !== "about:blank") return;
+      closeTab(blankId);
+      if (activeId() !== previous && tabs().some((tab) => tab.id === previous))
+        selectTab(previous);
+    }, 400);
+  };
   const performExtensionAction = (
     identifier: string,
     quickUnlock?: (x: number, y: number) => Promise<void>,
@@ -2405,6 +2457,8 @@ function App() {
       if (quickUnlock) return quickUnlock(x, y);
       const perform = () => WebExtensions.performAction(identifier, x, y);
       await perform().catch(() => perform().catch(() => undefined));
+      if (blankAnchorId !== undefined)
+        watchBlankAnchor(blankAnchorId, blankAnchorPrev);
     };
     // Dispatch directly only when the ACTIVE tab is a web tab. A
     // background web tab is display:none and cannot anchor a popup
@@ -2417,10 +2471,12 @@ function App() {
     }
     extensionActionPending = true;
     const before = new Set(tabs().map((tab) => tab.id));
+    blankAnchorPrev = activeId();
     addTab("about:blank");
     const freshId = tabs().find(
       (tab) => tab.page === "web" && !tab.mini && !before.has(tab.id),
     )?.id;
+    blankAnchorId = freshId;
     // Dispatch only once the new TabWeb is mounted (its ref is set on
     // mount, before/at native page creation); a fixed 400 ms raced the
     // mount on slower real clicks and the popup anchored to nothing.
@@ -2571,6 +2627,23 @@ function App() {
     const available = (id: ToolbarButtonId) =>
       folded.includes(id) ||
       (layout.hidden.includes(id) && !isContextuallyVisible(id));
+    const updates = pendingUpdates();
+    if (updates.length) {
+      section([
+        ...updates.map((item) => ({
+          label: `${item.label} available`,
+          symbol: "arrow.down.circle",
+          onSelect: () => openSettings(item.section),
+        })),
+        {
+          label: "Dismiss update notice",
+          onSelect: () =>
+            dismissedUpdateKeys.update((current) => [
+              ...new Set([...current, ...updates.map((item) => item.key)]),
+            ]),
+        },
+      ]);
+    }
     section([
       {
         label: "Bookmarks",
@@ -2684,7 +2757,7 @@ function App() {
   const setBlockingEnabled = (enabled: boolean) => {
     command("setBlocking", { enabled });
     blocking.set(enabled);
-    persist("surffish.blocking", String(enabled));
+    persist("surffish.blocking", enabled);
     for (const tab of tabs()) applySiteBlocking(tab.id, tab.url);
   };
 
@@ -3783,7 +3856,20 @@ function App() {
       );
       return;
     }
-    swipeHint.update((current) => (current?.tabId === tabId ? null : current));
+    // The gesture ended: the dragged page eases back to rest — on a
+    // committed swipe it settles as the navigation loads — instead of
+    // snapping from wherever the fingers left it.
+    const dragged = swipeHint();
+    if (dragged?.tabId === tabId) {
+      swipeHint.set({ ...dragged, settling: true });
+      // The settling style carries the ease-back transition; it stays
+      // until the transition finishes so nothing snaps at the end.
+      setTimeout(() => {
+        swipeHint.update((current) =>
+          current?.tabId === tabId && current.settling ? null : current,
+        );
+      }, 260);
+    }
     if (!event.committed) return;
     if ((event.peak ?? 0) < SWIPE_MIN_COMMIT_PROGRESS) return;
     const tab = tabs().find((entry) => entry.id === tabId);
@@ -3793,6 +3879,23 @@ function App() {
     if (!canNavigate) return;
     swipeCommits.update((count) => count + 1);
     tabRefs.get(tabId)?.command(event.direction);
+  };
+
+  // The swipe drags the page itself: while the gesture runs the page
+  // follows the fingers toward the direction it would navigate; the
+  // settle eases it back to rest with a transition instead of snapping.
+  const swipePageTransform = (tabId: number) => {
+    const hint = swipeHint();
+    if (!hint || hint.tabId !== tabId) return {};
+    if (hint.settling)
+      return {
+        transform: "translateX(0px)",
+        transitionProperty: "opacity, transform",
+        transitionDuration: 220,
+      };
+    const sign = hint.direction === "back" ? 1 : -1;
+    const offset = sign * Math.min(1, hint.progress) * 96;
+    return { transform: `translateX(${offset.toFixed(1)}px)` };
   };
 
   const openHistoryMenu = (
@@ -4090,6 +4193,13 @@ function App() {
     Application.on("quit", () => {
       proxyRetryPending.set(false);
       SshProxy.stop();
+      // A quit's restore should carry each page's scroll and form state,
+      // not the last tab-leave's: snapshot the live tabs while they
+      // still are.
+      for (const tab of tabs()) {
+        if (tab.page === "web" && !tab.private && !tab.sleeping)
+          tabRefs.get(tab.id)?.command("captureState");
+      }
     });
     // The red traffic light closes the window; with no windows left the
     // app quits instead of lingering in the Dock (nsh.json agrees).
@@ -4330,6 +4440,13 @@ function App() {
         if (fullSweep && tab.id === activeId() && tab.page === "web") {
           tabRefs.get(tab.id)?.command("faviconCached");
         }
+        // The full sweep also keeps every live tab's wake snapshot
+        // current (scroll and form state), so the session on disk — and
+        // whatever a quit restores — carries where each page actually
+        // was, not where it last left the screen.
+        if (fullSweep && tab.page === "web" && !tab.private) {
+          tabRefs.get(tab.id)?.command("captureState");
+        }
       }
       // The watched pages' digests ride the same tick.
       const watched = watchers();
@@ -4477,23 +4594,7 @@ function App() {
     }
     return items;
   });
-  // Only the New Tab photo can extend under browser controls. WebKit,
-  // split panes and any inline prompts keep their full usable viewport.
-  const photoChrome = () =>
-    activeTab()?.page === "newtab" &&
-    !settingsOpen() &&
-    !splitActive() &&
-    !pageFullscreen() &&
-    !shelfVisible() &&
-    !bookmarkBar() &&
-    !currentListing() &&
-    !proxyBlocked() &&
-    !findOpen() &&
-    !permissionPrompts()[activeId()]?.length &&
-    screenShareAsk()?.tabId !== activeId() &&
-    externalAsk()?.tabId !== activeId();
-  const photoHeaderHeight = () =>
-    photoChrome() ? TOOLBAR_HEIGHT + (pendingUpdates().length ? 46 : 0) : 0;
+
   // The overlays' entrance flip: hidden at mount, visible a frame later.
   effect(() => {
     const open =
@@ -4522,52 +4623,49 @@ function App() {
       style={{
         flex: 1,
         position: "relative",
-        backgroundColor: pal().frame,
-        backgroundImage: reduceTransparency()
-          ? undefined
-          : "linear-gradient(155deg, #3a91af55, #24538422 40%, #08112288 100%)",
+        ...frameSurface(),
       }}
     >
-      {/* A single mounted toolbar keeps the native input and popup anchors
-          alive as the photo gives way to a web page. */}
+      {/* Keep the same input mounted as the sidebar opens and closes. */}
       <View
         testID="toolbar"
         desktop={{ windowDrag: true }}
         style={{
-          height: toolbarBandHeight(),
-          position: photoChrome() ? "absolute" : "relative",
-          top: 0,
-          left: 0,
-          right: 0,
-          zIndex: 31,
+          height: TOOLBAR_HEIGHT,
+          flexShrink: 0,
           flexDirection: "row",
           alignItems: "center",
           paddingLeft: WINDOW_CONTROLS_WIDTH,
           paddingRight: FRAME_INSET,
         }}
       >
-        {/* The nav cluster sits directly after the window-controls
-            inset, against the traffic lights — no spacer between them.
-            The flex spacer between the nav and the address pill is the
-            band's drag space: a plain View press walks up to the band's
-            windowDrag flag (a native view there would block the drag). */}
-        <View style={{ ...chromeSurface(13), flexDirection: "row", gap: 2 }}>
+        <View
+          testID="drag-spacer"
+          style={{
+            width: toolbarGeometry().leadingSpace,
+            alignSelf: "stretch",
+          }}
+        />
+        <View
+          style={{ flexDirection: "row", gap: 2, marginRight: TOOLBAR_GAP }}
+        >
           <Each of={toolbarGeometry().nav} key={(id) => id}>
             {(id) => toolbarButtonView(id, "nav")}
           </Each>
         </View>
-        <View testID="drag-spacer" style={{ flex: 1, minWidth: 16 }} />
-        {/* The address pill: narrow when idle, wide when focused or
-            typed into. The input stays mounted, so its value is always
-            readable; only its width changes. */}
+        {/* A translucent fill lets the frame supply the glass. Keep the
+            focus ring inside the same bounds as the toolbar buttons. */}
         <View
           testID="address-wrap"
           style={{
-            ...chromeSurface(15),
             width: toolbarGeometry().width,
-            height: 31,
+            height: toolbarButtonSize(),
+            borderRadius: 8,
+            backgroundColor: pal().chromeField,
             borderWidth: 1,
-            borderColor: addressFocused() ? pal().accent : pal().hairline,
+            borderColor: addressFocused() ? pal().accent : "transparent",
+            transitionProperty: "colors",
+            transitionDuration: 120,
             paddingHorizontal: 10,
             flexDirection: "row",
             alignItems: "center",
@@ -4631,7 +4729,13 @@ function App() {
               schedulePreconnect();
             }}
             onSubmit={(event) => submitAddress(event.text)}
-            style={{ flex: 1, minWidth: 0, color: pal().ink, fontSize: 13 }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              color: pal().ink,
+              placeholderColor: pal().muted,
+              fontSize: 13,
+            }}
           />
           {/* The bookmark star lives in the pill, on its right: always
               visible, in the slim and expanded states alike. No dragValue
@@ -4651,15 +4755,11 @@ function App() {
             <Text style={{ fontSize: 11, color: pal().muted }}>⌘L</Text>
           ) : null}
         </View>
-        <View testID="drag-spacer" style={{ flex: 1, minWidth: 16 }} />
         <View
-          style={{
-            ...chromeSurface(15),
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 2,
-          }}
-        >
+          testID="drag-spacer"
+          style={{ flex: 1, minWidth: 2 * TOOLBAR_GAP, alignSelf: "stretch" }}
+        />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <Each of={toolbarGeometry().actions} key={(id) => id}>
             {(id) => toolbarButtonView(id, "actions")}
           </Each>
@@ -4692,136 +4792,48 @@ function App() {
               />
             )}
           </Each>
-          <View style={{ position: "relative", alignSelf: "center" }}>
+          <FrameButton
+            size={toolbarButtonSize()}
+            glyph="✚"
+            icon="puzzlepiece.extension"
+            buttonRef={(node) => {
+              extensionsMenuButton = node;
+            }}
+            testID="toolbar-extensions"
+            label="Extensions"
+            onPress={extensionOverflowMenu}
+          />
+          <View style={{ position: "relative" }}>
             <FrameButton
               size={toolbarButtonSize()}
-              glyph="✚"
-              icon="puzzlepiece.extension"
-              buttonRef={(node) => {
-                extensionsMenuButton = node;
-              }}
-              testID="toolbar-extensions"
-              label="Extensions"
-              onPress={extensionOverflowMenu}
+              glyph="…"
+              icon="ellipsis"
+              testID="toolbar-overflow"
+              label={
+                pendingUpdates().length
+                  ? "More toolbar actions, updates available"
+                  : "More toolbar actions"
+              }
+              onPress={openToolbarOverflow}
             />
-            {extensionUpdates().some((update) => update.updateAvailable) ? (
+            {pendingUpdates().length > 0 ? (
               <View
-                testID="toolbar-extensions-update-dot"
+                testID="toolbar-update-dot"
                 style={{
                   position: "absolute",
-                  top: 4,
-                  right: 4,
-                  width: 7,
-                  height: 7,
-                  borderRadius: 4,
+                  top: 3,
+                  right: 2,
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
                   backgroundColor: pal().accent,
                   pointerEvents: "none",
                 }}
               />
             ) : null}
           </View>
-          <FrameButton
-            size={toolbarButtonSize()}
-            glyph="…"
-            icon="ellipsis"
-            testID="toolbar-overflow"
-            label="More toolbar actions"
-            onPress={openToolbarOverflow}
-          />
         </View>
       </View>
-      {pendingUpdates().length > 0 && !pageFullscreen() ? (
-        <View
-          testID="update-banner"
-          style={{
-            ...chromeSurface(16),
-            ...(photoChrome()
-              ? {
-                  position: "absolute" as const,
-                  top: TOOLBAR_HEIGHT + 8,
-                  right: FRAME_INSET + 10,
-                  width: Math.min(390, frameWidth() - pageLeft() - 32),
-                  zIndex: 31,
-                }
-              : {
-                  marginLeft: pageLeft(),
-                  marginRight: FRAME_INSET,
-                  marginBottom: 5,
-                }),
-            flexDirection: "row",
-            alignItems: "center",
-            paddingHorizontal: 9,
-            paddingVertical: 3,
-            borderWidth: 1,
-            borderColor: pal().hairline,
-            gap: 6,
-          }}
-        >
-          <SymbolIcon name="arrow.down.circle" size={16} color={pal().accent} />
-          <Text
-            style={{
-              flex: 1,
-              minWidth: 0,
-              numberOfLines: 1,
-              fontSize: 12,
-              color: pal().ink,
-            }}
-          >
-            {pendingUpdates().length === 1
-              ? `${pendingUpdates()[0].label} available`
-              : `${pendingUpdates()
-                  .map((item) => item.label)
-                  .join(", ")} available`}
-          </Text>
-          <View
-            role="button"
-            testID="update-banner-view"
-            accessibilityLabel="View updates"
-            onPress={() => {
-              const target = pendingUpdates().some(
-                (item) => item.section === "extensions",
-              )
-                ? "extensions"
-                : "about";
-              openSettings(target);
-            }}
-            hoverStyle={{ backgroundColor: pal().rowHover }}
-            style={{
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              borderRadius: 7,
-              backgroundColor: pal().rowSelected,
-            }}
-          >
-            <Text
-              style={{ fontSize: 12, fontWeight: "600", color: pal().accent }}
-            >
-              View updates
-            </Text>
-          </View>
-          <View
-            role="button"
-            testID="update-banner-dismiss"
-            accessibilityLabel="Dismiss update notice"
-            onPress={() => {
-              dismissedUpdateKeys.update((current) => [
-                ...new Set([
-                  ...current,
-                  ...pendingUpdates().map((item) => item.key),
-                ]),
-              ]);
-            }}
-            hoverStyle={{ backgroundColor: pal().rowHover }}
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 7,
-            }}
-          >
-            <Text style={{ fontSize: 12, color: pal().muted }}>Dismiss</Text>
-          </View>
-        </View>
-      ) : null}
       {currentListing() && !pageFullscreen() ? (
         <View
           testID="store-listing"
@@ -5015,7 +5027,7 @@ function App() {
           testID="omnibox-suggestions"
           style={{
             position: "absolute",
-            top: toolbarBandHeight() - 3,
+            top: TOOLBAR_HEIGHT,
             left: Math.round(toolbarGeometry().x),
             width: toolbarGeometry().width,
             zIndex: 35,
@@ -5814,7 +5826,6 @@ function App() {
           // against it. Only the rail-unavailable state (Settings /
           // page fullscreen) keeps the bare frame inset.
           paddingLeft: railAvailable() ? 0 : FRAME_INSET,
-          paddingTop: photoChrome() ? FRAME_INSET : 0,
           paddingRight: FRAME_INSET,
           paddingBottom: FRAME_INSET,
           position: "relative",
@@ -5853,7 +5864,7 @@ function App() {
                 alignItems: "flex-start",
                 gap: 3,
                 paddingLeft: FRAME_INSET,
-                paddingTop: photoChrome() ? TOOLBAR_HEIGHT : 6,
+                paddingTop: 3,
                 opacity: 1 - railProgress(),
                 display: railProgress() > 0.5 ? "none" : "flex",
               }}
@@ -5987,20 +5998,16 @@ function App() {
                           height: 32,
                           alignItems: "center",
                           justifyContent: "center",
-                          borderRadius: 11,
+                          borderRadius: 9,
                           borderWidth: 1,
                           borderColor:
                             tab().id === activeId()
-                              ? pal().accent
+                              ? pal().hairline
                               : "transparent",
                           backgroundColor:
                             tab().id === activeId()
                               ? pal().chromeSelection
                               : "transparent",
-                          boxShadow:
-                            tab().id === activeId()
-                              ? "inset 0 1px 0 #ffffff22, 0 2px 8px #00000028"
-                              : undefined,
                         }}
                       >
                         <TabMark
@@ -6067,15 +6074,7 @@ function App() {
                 onPress={() => toggleRailPin()}
               />
             </View>
-            {/* The rail panel, in flow in the left lane beside the
-                page column: it starts directly under the band (this
-                row is the first thing below it) and the page resizes
-                as its width opens, so band, panel and page share one
-                continuous frame. No painted background or blur
-                anywhere here — the root view's frame colour over the
-                window's single native `sidebar` backdrop shows
-                through, so there is no tone step at the band/panel
-                junction. */}
+            {/* Both sidebar states show the window's shared material. */}
             <View
               testID="rail-panel"
               accessibilityElementsHidden={!(railProgress() > 0.5)}
@@ -6102,14 +6101,10 @@ function App() {
                   width: railPanelWidth(),
                   flex: 1,
                   gap: 7,
-                  paddingTop: photoChrome() ? TOOLBAR_HEIGHT : 8,
+                  paddingTop: 3,
                   paddingBottom: 8,
                   paddingLeft: 10,
                   paddingRight: 12,
-                  // No painted background, glass, blur, or vertical divider:
-                  // the surface shows the root view's frame colour through
-                  // the window's single native backdrop, exactly as the band
-                  // above it does. The rounded page inset defines the edge.
                   borderWidth: 0,
                 }}
               >
@@ -6555,7 +6550,7 @@ function App() {
                 flexDirection: splitActive() ? "row" : "column",
                 // The frame provides the material. The page is a clean
                 // rounded sheet framed inside the continuous glass shell.
-                borderRadius: 16,
+                borderRadius: 12,
                 borderWidth: 1,
                 borderColor: pal().hairline,
                 backgroundColor: pal().card,
@@ -6630,7 +6625,6 @@ function App() {
                       }}
                     >
                       <NewTabView
-                        headerInset={photoHeaderHeight()}
                         onSettings={() => openSettings("appearance")}
                         bookmarks={bookmarks()}
                         recent={history()}
@@ -6641,6 +6635,7 @@ function App() {
                     </View>
                   ) : (
                     <View
+                      testID={`web-surface-${tab().id}`}
                       style={{
                         flex: paneFlex(tab().id),
                         minWidth: 0,
@@ -6654,6 +6649,7 @@ function App() {
                         opacity: tab().loading ? 0.85 : 1,
                         transitionProperty: "opacity",
                         transitionDuration: 240,
+                        ...swipePageTransform(tab().id),
                       }}
                     >
                       <TabWeb
@@ -6672,15 +6668,23 @@ function App() {
                         active={tab().id === activeId()}
                         onOpenTab={(event) => {
                           // With Glance on, a new-window request becomes a
-                          // floating sheet over the page instead of a tab.
-                          if (glanceEnabled() && glanceTarget() === null) {
-                            glanceTarget.set({
-                              url: event.url,
-                              request: event.request,
-                            });
-                            return;
-                          }
-                          addTab(event.url, false, event.request);
+                          // floating sheet over the page instead of a tab;
+                          // ⌘+click bypasses it for a background tab.
+                          openRequestedTab(event);
+                        }}
+                        onMagnify={(event) => {
+                          // The pinch's finished factor becomes the
+                          // page's per-origin zoom, as ⌘+/⌘− would.
+                          if (event.phase !== "end") return;
+                          const origin = originOf(
+                            tabs().find((t) => t.id === tab().id)?.url ?? "",
+                          );
+                          if (!origin) return;
+                          zoomByOrigin.update((map) => {
+                            const next = { ...map, [origin]: event.factor };
+                            persist("surffish.zoom", next);
+                            return next;
+                          });
                         }}
                         onOpenExtensionPage={(event) => addTab(event.url)}
                         onFind={(result) => {
@@ -8103,9 +8107,16 @@ function App() {
                 ) : null}
               </Scroll>
             </View>
-            {/* The left edge drags the panel's width. */}
+            {/* The left edge drags the panel's width, and shows its grip:
+                a faint line at rest, lit while hovered or dragged, so the
+                edge reads as resizable before anyone grabs it. */}
             <View
               testID="shelf-resize"
+              onMouseEnter={() => shelfResizeHover.set(true)}
+              onMouseLeave={() => {
+                shelfResizeHover.set(false);
+                endShelfResize();
+              }}
               onMouseMove={(event) => {
                 if (event.pressedButton === "left") {
                   shelfResizeFrom(event.pagePosition.x);
@@ -8125,7 +8136,27 @@ function App() {
                 bottom: 0,
                 width: 24,
               }}
-            />
+            >
+              <View
+                testID="shelf-resize-grip"
+                style={{
+                  position: "absolute",
+                  left: 9,
+                  top: "50%",
+                  marginTop: -14,
+                  width: 3,
+                  height: 28,
+                  borderRadius: 2,
+                  backgroundColor:
+                    shelfResizing() || shelfResizeHover()
+                      ? pal().accent
+                      : pal().hairline,
+                  opacity: shelfResizing() || shelfResizeHover() ? 1 : 0.8,
+                  transitionProperty: "colors, opacity",
+                  transitionDuration: 120,
+                }}
+              />
+            </View>
           </View>
         </View>
       </View>
@@ -8138,7 +8169,8 @@ mount(() => (
     id="main"
     title="Surffish NSH"
     titleBar={{ style: "hidden", height: TOOLBAR_HEIGHT, controls: "system" }}
-    backdrop="sidebar"
+    transparent
+    backdrop={nativeFrameGlass ? "none" : "sidebar"}
     defaultSize={{ width: 1100, height: 760 }}
     minSize={{ width: 710, height: 420 }}
   >

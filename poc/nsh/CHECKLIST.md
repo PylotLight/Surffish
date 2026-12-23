@@ -27,26 +27,18 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   (`application.quitMode: lastWindowClosed`) + `Application.setQuitMode`.
   Remaining: none (verified in settings/menu wiring; the red button quitting
   is a human click, no injection).
-- ✅ **Vibrancy / backdrop material on the frame** — `macos` backdrop.
-  Remaining: none.
+- ✅ **Frame material** — a transparent window with one Liquid Glass
+  surface on macOS 26+, sidebar vibrancy on earlier systems, and an
+  opaque frame when Reduce Transparency is enabled.
 - ✅ **Glass material system** (glassEffect + blur fallback, gradients,
   inset highlights, elevation shadows; SF Symbols via native component) —
   `chromeSurface()` and `glassSurface()` in `src/theme.ts`, `SymbolIcon` in `macos.rs` (cached,
   `setAnimates(false)`). Remaining: none.
-- ✅ **Static top band** — fixed 37pt (`TOOLBAR_HEIGHT`, midpoint of the
-  old 28/46 pair; native `titleBar.height` matches, so the lights center
-  in it); nav cluster starts at x=82 directly against the traffic-light
-  inset. The address pill stays mounted and widens on focus. The toolbar
-  floats over the New Tab photo when no shelf or inline bars are open.
-  Headless test pins 37pt band / 380pt pill / 27pt buttons, unchanged on
-  hover and page-enter. Remaining: visual sign-off pending (human).
-- ✅ **Flush full-height rail** (no card/radius/flyout fill), page as
-  rounded inset. Band, collapsed rail and expanded panel share the
-  window's single native `sidebar` backdrop with no painted background
-  on any of them, so the band/panel junction is one continuous
-  material (an overlay panel over the page rendered in a different
-  tone, and a painted band/panel darkened the frame).
-  Remaining: none.
+- ✅ **Frame layout** — one 37pt toolbar and one resizable sidebar.
+  The address field stays mounted, centered at 27pt high on every page,
+  and expands horizontally on focus. Navigation sits immediately to
+  its left, with drag space next to the window controls. Both sidebar
+  states share the same window material. Remaining: visual review on macOS.
 - ✅ **Hover rail to reveal tabs, docking the page against the panel**;
   pin keeps it docked, closing returns the page; panel is in-flow in
   the row below the band (width 0 → `railPanelWidth()`, overflow
@@ -57,16 +49,21 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   Remaining: none.
 - ✅ **Right shelf** (ai/notes/bookmarks/history/downloads/reading/feeds)
   with hover pop-out grace + pinned toggle; width persisted and
-  drag-resizable. Extensions live in the toolbar and Settings, not the
-  shelf. Remaining: none.
+  drag-resizable, and its own band button ("Shelf toggle", shown by
+  default since layout version 6) so opening it is one press without
+  hovering. The resize edge shows a grip while hovered or dragged.
+  Extensions live in the toolbar and Settings, not the shelf.
+  Remaining: none.
 - ✅ **Rail footer** — ARCHIVED section + settings + quit; collapsed rail
   keeps its pin. Remaining: none.
 - ✅ **Menu bar** (File/Edit/Tab/Bookmarks/History/View/Window) via NSH
   `Menu`. Remaining: none.
-- ✅ **Toolbar right actions**: ad-block shield, one icon button per loaded
-  extension, and settings visible by default (`TOOLBAR_LAYOUT_VERSION` 4);
+- ✅ **Toolbar right actions**: ad-block shield, the shelf toggle and one
+  icon button per loaded
+  extension visible by default (`TOOLBAR_LAYOUT_VERSION` 6 — version 5's
+  stored layouts reset, the shelf join is the reason);
   the bookmark star lives
-  inside the address pill, and theme/shelf/split and the rest live in the
+  inside the address pill, and theme/split and the rest live in the
   `⋯` overflow. Bookmark and theme buttons were removed entirely; light
   mode coerces to dark. (Electron has no profile switcher or avatar row
   either; the earlier "missing" note was wrong.)
@@ -128,9 +125,11 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
 - ✅ **Navigation history menus** on back/forward right-click.
 - ✅ **Tab right-click menu** — Open, Reload, Duplicate, Pin/Unpin,
   Bookmark/Remove bookmark, Copy link address (native `Clipboard`),
-  group colours, Split with this tab, per-tab volume, Mute, Pop out to
-  mini window, Archive tab, Close other tabs, Close tab. Headless test
-  covers the menu entries and Duplicate.
+  group colours and per-tab volume as submenus, Split with this tab,
+  Mute, Pop out to mini window, Archive tab, Close other tabs, Close tab,
+  separated into groups like the browser's own menu; a hairline separates
+  the pinned cluster from the tabs behind it in the strip. Headless test
+  covers the menu entries, Duplicate and the divider.
 - ✅ **Shelf right-click menus** — history (Open / new tab / Bookmark /
   Copy / Remove), downloads (Cancel / Reveal / Remove), bookmarks
   (Open / new tab / Copy / Remove / Move), reading (Open / new tab /
@@ -144,7 +143,10 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   Remaining: WebKit reports no reason code, so every crash reads "the page
   crashed" (platform limit, documented).
 - ✅ **Find in page** (count, next/prev, Escape).
-- ✅ **Page zoom per origin** (⌘+/⌘−/⌘0, persisted, re-applied on nav).
+- ✅ **Page zoom per origin** (⌘+/⌘−/⌘0, persisted, re-applied on nav) —
+  and a trackpad **pinch** (an `NSMagnificationGestureRecognizer` on each
+  web view; the page zooms live and the finished factor becomes the
+  per-origin zoom, clamped like the keys').
 - ✅ **Audio/mute indicator per tab** (polled `playbackState`).
 - ✅ **Tab archive — manual** (⌘⇧E / Tab menu; persisted list; overview
   ARCHIVED section; restore). 500-entry cap; space, group colour and
@@ -160,7 +162,10 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
 - ✅ **Wake snapshots** — scroll + form fields captured on tab-leave,
   restored on first finished load after waking, persisted for regular tabs;
   a PNG "last picture" bitmap (native `snapshotBitmap` → base64) backs
-  the slept placeholder with an opacity cross-fade. Remaining: none core.
+  the slept placeholder with an opacity cross-fade. The full poll sweep
+  and the quit re-capture every live tab's snapshot, so a restarted
+  session restores where each page actually was, not its last
+  tab-leave's. Remaining: none core.
 - ✅ **Session restore** (regular tabs, page kind, selection; private
   excluded). Remaining: multi-window restore is not a thing in NSH
   (single window); Electron's session windows/tabs not restored from
@@ -229,12 +234,11 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
   difference toggle, vertical position as a real 0–100% of the free
   space (measured root/column heights; legacy top/center/bottom
   migrated), weather position Below/Corner + size, IP locate;
-  an on-page Customize gear panel (hide clock/date, seconds, site
+  an on-page Customize panel (hide clock/date, seconds, site
   labels, photo dim/blur).
 - ✅ **Quick-link tiles** — two groups that wrap at narrower widths:
-  Pinned (custom tiles + pinned bookmarks) under a "Pinned" label, an
-  "+ Add a site" button (URL + label form writing the custom-tile
-  store) between, then "Most visited" under its own label. Both groups
+  Pinned (custom tiles + pinned bookmarks) and Most visited. The first
+  group ends with an Add a site button. Both groups are
   de-duplicated by host (`www.` stripped) and capped at
   `links-per-row`; Most visited is ranked by visit count over recent
   history (ties by first seen) and never repeats a Pinned host; real
@@ -421,7 +425,13 @@ limitation stated — do not upgrade a row on a passing press alone. Counts:
 - ◐ **WebExtensions** — load any folder/ZIP (`WKWebExtension` with a
   resource base URL), per-extension toolbar icons (native action icon),
   popup views, tab requests (openTab), options pages, unload, and
-  OMS `update_url` check/update. Remaining: Chrome Web Store installation,
+  OMS `update_url` check/update. A press whose page has no mounted web
+  view materialises a blank tab as the popover's anchor and closes it
+  again once the popover dismisses untouched (`popupShown`, fed by the
+  popover's delegate); a document-start script in the controller's web
+  configuration retries a refused `credentials.create`/`get` without the
+  relying-party ID — WebKit's "origin not authorized for the RP ID"
+  refusal on an extension page. Remaining: Chrome Web Store installation,
   Chromium service-worker shim, `chrome.*` coverage beyond what
   WKWebExtension provides, persistent native messaging.
 - ◐ **Bramble quick unlock** — session-only master-password enrollment
@@ -593,9 +603,12 @@ origin of the document is not authorized for the relying party` on
   File/View/Tab menus.
 - ◐ **Two-finger swipe navigation** — native scroll monitor + intent
   thresholds (Electron's `DEFAULT_SWIPE_INTENT`), edge hint card, commit
-  navigates. Electron's swipe is history-only, so no page slide, scroll
-  edge yield, space switching or overview stepping exists there either.
-  Remaining: physical trackpad verification only.
+  navigates; the page itself drags with the gesture toward the direction
+  it would navigate and eases back (or settles as the navigation loads)
+  when the fingers lift, on a transform with a transition. Electron's
+  swipe is history-only, so no page slide, scroll edge yield, space
+  switching or overview stepping exists there either. Remaining: physical
+  trackpad verification only.
 - ◐ **Diagnostics** — tabs/library/proxy state. Remaining: per-tab
   CPU/memory (WebKit exposes no process metrics) — Diagnostics reports
   frame state only.

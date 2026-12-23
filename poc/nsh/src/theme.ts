@@ -1,4 +1,4 @@
-import type { ViewStyle } from "nsh";
+import { platform, type ViewStyle } from "nsh";
 import brambleDark, { brambleLight } from "../assets/bramble-icon";
 import {
   entranceFlip,
@@ -15,19 +15,19 @@ export const brambleIcon = () =>
 const PALETTES: Record<Theme, Palette> = {
   dark: {
     ink: "#f2f7fc",
-    muted: "#b2c3d6",
+    muted: "#c3c6ce",
     accent: "#7ee8da",
     rowHover: "#ffffff18",
     rowSelected: "#7ee8da2c",
-    frame: "#08182eb0",
+    frame: "#11121768",
     field: "#ffffff12",
     panel: "#c8e0ff10",
     card: "#101c2d8f",
     hairline: "#ffffff24",
-    chromeField: "#213650b8",
-    chromeSelection: "#77dbff31",
+    chromeField: "#ffffff17",
+    chromeSelection: "#ffffff27",
     flyout: "#182433d8",
-    glassTint: "#85c9ff20",
+    glassTint: "#ffffff0b",
     shadow: "#00000052",
   },
   light: {
@@ -70,7 +70,7 @@ export const pal = (): Palette => {
       field: theme() === "dark" ? "#243549" : opaque(base.field),
       panel: theme() === "dark" ? "#192939" : opaque(base.panel),
       card: opaque(base.card),
-      chromeField: opaque(base.chromeField),
+      chromeField: theme() === "dark" ? "#34363d" : opaque(base.chromeField),
       glassTint: opaque(base.glassTint),
     };
   }
@@ -87,8 +87,29 @@ export const pal = (): Palette => {
   };
 };
 
-// The frame stays translucent. Only controls over the photo need their
-// own material and a minimum contrast against bright skies.
+// NSH's window backdrop sits behind the entire view tree. Leave it clear
+// when AppKit can draw Liquid Glass, otherwise use window sidebar vibrancy.
+export const nativeFrameGlass =
+  platform.os === "macos" && Number.parseInt(platform.version, 10) >= 26;
+
+export const frameSurface = (): Partial<ViewStyle> => {
+  if (reduceTransparency()) {
+    return { glassEffect: "none", backgroundColor: pal().frame };
+  }
+  return {
+    glassEffect: nativeFrameGlass ? "regular" : "none",
+    borderRadius: 16,
+    backgroundColor: nativeFrameGlass
+      ? withAlpha(
+          theme() === "dark" ? "#10141c26" : "#ffffff26",
+          frameOpacity(),
+        )
+      : pal().frame,
+    boxShadow: "inset 0 1px 0 #ffffff30, inset 0 0 0 1px #ffffff10",
+  };
+};
+
+// Controls over the New Tab photo need contrast against bright skies.
 export const chromeSurface = (radius: number): Partial<ViewStyle> => {
   const p = pal();
   const solid = reduceTransparency();
@@ -97,7 +118,7 @@ export const chromeSurface = (radius: number): Partial<ViewStyle> => {
     backgroundColor: solid
       ? p.chromeField
       : theme() === "dark"
-        ? "#0a20399e"
+        ? "#17191d80"
         : "#edf7ffcf",
     ...(solid
       ? {}
@@ -106,11 +127,11 @@ export const chromeSurface = (radius: number): Partial<ViewStyle> => {
           glassTintColor: p.glassTint,
           backdropFilter: "blur(22px) saturate(1.4)",
           backgroundImage:
-            "linear-gradient(155deg, #c9eeff1c, #ffffff03 60%, #93beff0c)",
+            "linear-gradient(155deg, #ffffff10, #ffffff03 60%, #ffffff08)",
         }),
     boxShadow: solid
       ? undefined
-      : "0 4px 14px #020e222e, inset 0 1px 0 #ffffff30",
+      : "0 3px 12px #00000021, inset 0 1px 0 #ffffff22",
   };
 };
 
@@ -173,6 +194,6 @@ export const newTabGlow = (): string => {
       ? "linear-gradient(180deg, rgba(8,14,24,0.48) 0%, rgba(8,14,24,0.14) 50%, rgba(8,14,24,0.52) 100%)"
       : "radial-gradient(circle at 50% 5%, #a8b8d04a, #ffffff00 70%)";
   return dark
-    ? "linear-gradient(180deg, #05183188 0%, #0a203657 35%, #081d3640 55%, #050f23dc 100%)"
+    ? "linear-gradient(180deg, #10131b14 0%, #080b1338 32%, #080b1320 55%, #080910ac 100%)"
     : "radial-gradient(circle at 50% 10%, #a9c5ff55, #ffffff00 70%)";
 };

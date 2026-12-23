@@ -50,14 +50,12 @@ test("capture frame, rail panel and new tab", async () => {
   );
   await app.press("label:Close settings");
   await app.wait(300);
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.wait(400);
   await app.screenshot(
     "/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/visual-shelf.png",
   );
-  await app.press("id:toolbar-overflow");
-  await app.chooseMenuItem("Toggle shelf");
+  await app.press("id:shelf-toggle");
   await app.keyboard.press("mod+l");
   await app.type("id:omnibox", "https://example.org");
   await app.submit("id:omnibox");
@@ -65,6 +63,17 @@ test("capture frame, rail panel and new tab", async () => {
   await app.screenshot(
     "/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/visual-web.png",
   );
+  // The mid-swipe slide itself needs the native gesture (headless
+  // `nativeEvent` drives it in the suite); the store check follows.
+  // The Chrome Web Store opens from the puzzle piece and stays on its
+  // own domain — the myaccount redirect the old build hit is a failure.
+  await app.press("id:toolbar-extensions");
+  await app.chooseMenuItem("Chrome Web Store");
+  await app.wait(3000);
+  await app.screenshot(
+    "/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/visual-store-live.png",
+  );
+  expect(app.value("id:omnibox") ?? "").toContain("chromewebstore.google.com");
   expect(app.layout("id:toolbar")).toBeTruthy();
 });
 

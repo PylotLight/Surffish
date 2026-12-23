@@ -16,7 +16,7 @@ import {
 } from "../../../src/shared/quick-links-backgrounds";
 import forestLake from "../assets/forest-lake.webp";
 import mountainLake from "../assets/tranquil-mountain-lake.webp";
-import { StyledSwitch } from "./components";
+import { FrameButton, StyledSwitch } from "./components";
 import {
   addCustomQuickLink,
   clockScaleOf,
@@ -35,6 +35,8 @@ import {
 import {
   bookmarks,
   customQuickLinks,
+  decodeFlag,
+  decodeNumber,
   newTabAmPmOnly,
   newTabClockPosition,
   newTabClockVerticalPosition,
@@ -90,7 +92,6 @@ import {
 const offlinePhotos = [forestLake, mountainLake];
 
 export function NewTabView(props: {
-  headerInset?: number;
   onSettings: () => void;
   bookmarks: Bookmark[];
   recent: HistoryEntry[];
@@ -187,8 +188,10 @@ export function NewTabView(props: {
         const parsedDays = parse<number>(forecastDaysRaw, 0);
         if ([2, 4, 5, 7].includes(parsedDays))
           newTabForecastDays.set(parsedDays);
-        newTabShowDifferences.set(parse(showDifferencesRaw, false));
-        newTabShowAmPm.set(parse(showAmPmRaw, true));
+        newTabShowDifferences.set(
+          decodeFlag(parse(showDifferencesRaw, false), false),
+        );
+        newTabShowAmPm.set(decodeFlag(parse(showAmPmRaw, true), true));
         const dProvider = parse<string>(weatherProviderRaw, "");
         if (
           dProvider === "open-meteo" ||
@@ -197,9 +200,9 @@ export function NewTabView(props: {
           dProvider === "open-weather"
         )
           newTabWeatherProvider.set(dProvider);
-        newTabHideClock.set(parse(clock, false));
-        newTabHideDate.set(parse(date, false));
-        newTabSeconds.set(parse(seconds, false));
+        newTabHideClock.set(decodeFlag(parse(clock, false), false));
+        newTabHideDate.set(decodeFlag(parse(date, false), false));
+        newTabSeconds.set(decodeFlag(parse(seconds, false), false));
         const dPosition = parse<string>(position, "");
         if (
           dPosition === "left" ||
@@ -210,7 +213,7 @@ export function NewTabView(props: {
         const dWeight = parse<string>(weight, "");
         if (dWeight === "200" || dWeight === "400" || dWeight === "600")
           newTabClockWeight.set(dWeight);
-        newTabGreeting.set(parse(greeting, false));
+        newTabGreeting.set(decodeFlag(parse(greeting, false), false));
         const dDateFormat = parse<string>(dateFormat, "");
         if (
           dDateFormat === "long" ||
@@ -219,7 +222,9 @@ export function NewTabView(props: {
           dDateFormat === "iso"
         )
           newTabDateFormat.set(dDateFormat);
-        newTabWeatherEnabled.set(parse(weatherEnabledRaw, true));
+        newTabWeatherEnabled.set(
+          decodeFlag(parse(weatherEnabledRaw, true), true),
+        );
         try {
           const parsed = JSON.parse(worldClocksRaw ?? "null") as unknown;
           if (
@@ -241,8 +246,8 @@ export function NewTabView(props: {
         }
         const dUnits = parse<string>(weatherUnitsRaw, "");
         if (dUnits === "c" || dUnits === "f") newTabWeatherUnits.set(dUnits);
-        newTabAmPmOnly.set(parse(amPmOnly, false));
-        newTabMonoDigits.set(parse(monoDigits, true));
+        newTabAmPmOnly.set(decodeFlag(parse(amPmOnly, false), false));
+        newTabMonoDigits.set(decodeFlag(parse(monoDigits, true), true));
         let savedLinks: CustomQuickLink[] = [];
         try {
           const parsed: unknown = customLinksRaw
@@ -257,9 +262,9 @@ export function NewTabView(props: {
             (link) => typeof link.url === "string" && link.url.length > 0,
           ),
         );
-        const parsedDim = parse<number>(photoDimRaw, 0);
+        const parsedDim = decodeNumber(parse(photoDimRaw, 0), 0);
         if (parsedDim >= 0 && parsedDim <= 0.7) newTabPhotoDim.set(parsedDim);
-        const parsedBlur = parse<number>(photoBlurRaw, 0);
+        const parsedBlur = decodeNumber(parse(photoBlurRaw, 0), 0);
         if (parsedBlur >= 0 && parsedBlur <= 12)
           newTabPhotoBlur.set(parsedBlur);
         const dPrimaryTz = parse<string>(primaryTz, "local");
@@ -268,13 +273,15 @@ export function NewTabView(props: {
           worldClocks().some((zone) => zone.tz === dPrimaryTz)
         )
           newTabPrimaryTz.set(dPrimaryTz);
-        newTabShowOffsets.set(parse(showOffsets, false));
-        newTabShowLabels.set(parse(showLabels, false));
-        newTabShowMostVisited.set(parse(showMostVisited, true));
-        const parsedSize = parse<number>(iconSize, 0);
+        newTabShowOffsets.set(decodeFlag(parse(showOffsets, false), false));
+        newTabShowLabels.set(decodeFlag(parse(showLabels, false), false));
+        newTabShowMostVisited.set(
+          decodeFlag(parse(showMostVisited, true), true),
+        );
+        const parsedSize = decodeNumber(parse(iconSize, 0), 0);
         if ([28, 36, 44, 52].includes(parsedSize))
           newTabIconSize.set(parsedSize);
-        const parsedLinks = parse<number>(linksPerRow, 0);
+        const parsedLinks = decodeNumber(parse(linksPerRow, 0), 0);
         if ([3, 4, 6, 8, 12].includes(parsedLinks))
           newTabLinksPerRow.set(parsedLinks);
         const legacyPosition: Record<string, number> = {
@@ -283,29 +290,23 @@ export function NewTabView(props: {
           bottom: 100,
         };
         const parsedPosition = parse<number | string>(verticalPosition, "");
-        if (
-          typeof parsedPosition === "number" &&
-          Number.isFinite(parsedPosition)
-        )
+        const numericPosition = decodeNumber(parsedPosition, Number.NaN);
+        if (Number.isFinite(numericPosition))
           newTabVerticalPosition.set(
-            Math.min(100, Math.max(0, parsedPosition)),
+            Math.min(100, Math.max(0, numericPosition)),
           );
         else if (
           typeof parsedPosition === "string" &&
           parsedPosition in legacyPosition
         )
           newTabVerticalPosition.set(legacyPosition[parsedPosition]!);
-        const parsedClockPosition = parse<number | string>(
-          clockVerticalPosition,
+        const parsedClockPosition = decodeNumber(
+          parse(clockVerticalPosition, 25),
           25,
         );
-        if (
-          typeof parsedClockPosition === "number" &&
-          Number.isFinite(parsedClockPosition)
-        )
-          newTabClockVerticalPosition.set(
-            Math.min(100, Math.max(0, parsedClockPosition)),
-          );
+        newTabClockVerticalPosition.set(
+          Math.min(100, Math.max(0, parsedClockPosition)),
+        );
       },
     );
   });
@@ -494,7 +495,9 @@ export function NewTabView(props: {
             100,
         )
       : 0;
-  const tileWidth = () => (newTabShowLabels() ? 92 : newTabIconSize() + 18);
+  const tileWidth = () => (newTabShowLabels() ? 92 : newTabIconSize() + 10);
+  const worldClockWidth = () =>
+    newTabSeconds() || newTabShowAmPm() ? 176 : 145;
   // Weather: Open-Meteo current conditions for a persisted preset city.
   const city = signal<WeatherCity>(WEATHER_CITIES[0]);
   const weather = signal<{ temp: number; code: number } | null>(null);
@@ -1095,9 +1098,10 @@ export function NewTabView(props: {
     >
       <View
         style={{
-          ...chromeSurface(15),
-          width: newTabIconSize() + 12,
-          height: newTabIconSize() + 12,
+          width: newTabIconSize() + 6,
+          height: newTabIconSize() + 6,
+          backgroundColor: "#11151e55",
+          borderRadius: 12,
           alignItems: "center",
           justifyContent: "center",
         }}
@@ -1109,8 +1113,8 @@ export function NewTabView(props: {
             src={props.favicons[host(tileLink.url)]}
             fadeDuration={120}
             style={{
-              width: newTabIconSize() * 0.75,
-              height: newTabIconSize() * 0.75,
+              width: newTabIconSize() * 0.68,
+              height: newTabIconSize() * 0.68,
             }}
           />
         ) : (
@@ -1118,9 +1122,9 @@ export function NewTabView(props: {
           // (initial on a tinted square), not a bare letter.
           <View
             style={{
-              width: newTabIconSize(),
-              height: newTabIconSize(),
-              borderRadius: Math.max(8, newTabIconSize() / 4),
+              width: newTabIconSize() * 0.75,
+              height: newTabIconSize() * 0.75,
+              borderRadius: Math.max(6, newTabIconSize() / 5),
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: monogramTint(tileLink.url),
@@ -1155,35 +1159,62 @@ export function NewTabView(props: {
       ) : null}
     </View>
   );
-  const renderTileGroup = (label: string, tiles: TileLink[]) => (
+  const renderTileGroup = (
+    label: string,
+    tiles: TileLink[],
+    allowAdd: boolean,
+  ) => (
     <View style={{ alignItems: "center", gap: 8 }}>
-      <Text
-        style={{
-          fontSize: 11,
-          fontWeight: "600",
-          letterSpacing: 1,
-          color: pal().ink,
-          textShadow: [{ x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" }],
-          fontFamily: newTabFont(),
-        }}
-      >
-        {label}
-      </Text>
+      {pinnedTiles().length > 0 && visitedTiles().length > 0 ? (
+        <Text
+          style={{
+            fontSize: 11,
+            fontWeight: "600",
+            letterSpacing: 1,
+            color: pal().ink,
+            textShadow: [{ x: 0, y: 1, blur: 8, color: "rgba(0,0,0,0.55)" }],
+            fontFamily: newTabFont(),
+          }}
+        >
+          {label}
+        </Text>
+      ) : null}
       <View
         style={{
           flexDirection: "row",
           flexWrap: "wrap",
-          gap: 10,
+          gap: 8,
           justifyContent: "center",
           width: Math.min(
             viewportWidth(),
-            tiles.length * (tileWidth() + 10) - 10,
+            (tiles.length + Number(allowAdd)) * (tileWidth() + 8) - 8,
           ),
         }}
       >
         <Each of={tiles} key={(link) => link.url}>
           {(link) => renderTile(link())}
         </Each>
+        {allowAdd ? (
+          <View
+            role="button"
+            testID="newtab-add-site"
+            accessibilityLabel="Add a site"
+            onPress={() => addSiteOpen.set(!addSiteOpen())}
+            hoverStyle={{ backgroundColor: "#ffffff30" }}
+            style={{
+              width: tileWidth(),
+              height: newTabIconSize() + 6,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "#11151e55",
+              borderRadius: 12,
+            }}
+          >
+            <Text style={{ fontSize: 21, color: "#ffffff" }}>
+              {addSiteOpen() ? "×" : "+"}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -1228,94 +1259,61 @@ export function NewTabView(props: {
             newTabPhotoBlur() > 0 ? `blur(${newTabPhotoBlur()}px)` : undefined,
         }}
       />
-      {/* Photo credit: plain text, bottom-left (Electron's placement);
-          the Refresh/Next controls stay bottom-right as bare text. */}
-      <Text
-        role="link"
-        onPress={() => props.onOpen(photoCredit().sourceUrl)}
+      <View
         style={{
           position: "absolute",
           left: 16,
-          bottom: 12,
-          width: Math.max(0, viewportWidth() - 220),
-          numberOfLines: 1,
-          color: "#ffffff",
-          fontSize: 11,
-          textShadow: [{ x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.55)" }],
-        }}
-      >
-        {`${photoCredit().title} \u00b7 ${photoCredit().creator} \u00b7 ${photoCredit().licenseName}`}
-      </Text>
-      <View
-        style={{
-          position: "absolute",
-          right: 16,
-          bottom: 12,
+          right: 12,
+          bottom: 8,
           flexDirection: "row",
-          gap: 16,
-        }}
-      >
-        <View
-          role="button"
-          accessibilityLabel="Refresh New Tab photos"
-          onPress={() => photoRefreshNonce.set(photoRefreshNonce() + 1)}
-          hoverStyle={{ opacity: 0.7 }}
-        >
-          <Text
-            style={{
-              color: "#ffffff",
-              fontSize: 11,
-              textShadow: [{ x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.55)" }],
-            }}
-          >
-            Refresh photos
-          </Text>
-        </View>
-        <View
-          role="button"
-          accessibilityLabel="Next New Tab photo"
-          onPress={() => photoOffset.set(photoOffset() + 1)}
-          hoverStyle={{ opacity: 0.7 }}
-        >
-          <Text
-            style={{
-              color: "#ffffff",
-              fontSize: 11,
-              textShadow: [{ x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.55)" }],
-            }}
-          >
-            Next photo
-          </Text>
-        </View>
-      </View>
-      {/* Customize: an on-page panel for the everyday New Tab knobs,
-          mirroring Electron's gear. Settings → Appearance has the rest. */}
-      <View
-        role="button"
-        testID="newtab-customize"
-        accessibilityLabel="Customize New Tab"
-        onPress={() => newTabCustomizeOpen.set(!newTabCustomizeOpen())}
-        hoverStyle={{ opacity: 0.7 }}
-        style={{
-          position: "absolute",
-          right: 16,
-          bottom: 42,
-          zIndex: 4,
-          width: 32,
-          height: 32,
-          ...chromeSurface(16),
           alignItems: "center",
-          justifyContent: "center",
+          gap: 4,
         }}
       >
-        <Text style={{ fontSize: 16, color: "#ffffff" }}>⚙</Text>
+        <Text
+          role="link"
+          onPress={() => props.onOpen(photoCredit().sourceUrl)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            color: "#ffffffc9",
+            fontSize: 11,
+            textShadow: [{ x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.55)" }],
+          }}
+        >
+          {`${photoCredit().title} · ${photoCredit().creator} · ${photoCredit().licenseName}`}
+        </Text>
+        <FrameButton
+          label="Refresh New Tab photos"
+          glyph="↻"
+          icon="arrow.clockwise"
+          size={28}
+          onPress={() => photoRefreshNonce.set(photoRefreshNonce() + 1)}
+        />
+        <FrameButton
+          label="Next New Tab photo"
+          glyph="›"
+          icon="photo.on.rectangle"
+          size={28}
+          onPress={() => photoOffset.set(photoOffset() + 1)}
+        />
+        <FrameButton
+          testID="newtab-customize"
+          label="Customize New Tab"
+          icon="slider.horizontal.3"
+          glyph="⚙"
+          size={28}
+          selected={newTabCustomizeOpen()}
+          onPress={() => newTabCustomizeOpen.set(!newTabCustomizeOpen())}
+        />
       </View>
       {newTabCustomizeOpen() ? (
         <View
           style={{
             position: "absolute",
             right: 16,
-            bottom: 80,
+            bottom: 46,
             zIndex: 5,
             width: 260,
             padding: 14,
@@ -1484,10 +1482,9 @@ export function NewTabView(props: {
           minHeight: 0,
           marginHorizontal: 20,
           marginTop:
-            (props.headerInset ?? 0) +
-            (newTabWeatherEnabled() && newTabWeatherPosition() === "corner"
+            newTabWeatherEnabled() && newTabWeatherPosition() === "corner"
               ? 50
-              : 18),
+              : 18,
           marginBottom: 44,
         }}
       >
@@ -1548,7 +1545,7 @@ export function NewTabView(props: {
                     testID="newtab-clock"
                     style={{
                       fontSize: Math.min(
-                        78 * clockScaleOf(),
+                        68 * clockScaleOf(),
                         viewportWidth() / (newTabSeconds() ? 5.8 : 4.5),
                       ),
                       fontWeight: newTabClockWeight() as "200" | "400" | "600",
@@ -1606,7 +1603,10 @@ export function NewTabView(props: {
             {worldClocks().length > 0 ? (
               <View
                 style={{
-                  width: Math.min(viewportWidth(), worldClocks().length * 136),
+                  width: Math.min(
+                    viewportWidth(),
+                    worldClocks().length * worldClockWidth(),
+                  ),
                   flexDirection: "row",
                   flexWrap: "wrap",
                   justifyContent: "center",
@@ -1629,66 +1629,33 @@ export function NewTabView(props: {
                       .join(" \u00b7 ");
                     return (
                       <View
-                        style={{ alignItems: "center", gap: 2, width: 124 }}
+                        style={{
+                          alignItems: "center",
+                          gap: 3,
+                          width: worldClockWidth() - 12,
+                        }}
                       >
                         <Text
                           style={{
-                            fontSize: Math.min(28, 21 * clockScaleOf()),
-                            fontWeight: "500",
-                            letterSpacing: -0.4,
-                            color: pal().ink,
-                            textShadow: [
-                              {
-                                x: 0,
-                                y: 2,
-                                blur: 18,
-                                color: "rgba(0,0,0,0.58)",
-                              },
-                              {
-                                x: 0,
-                                y: 1,
-                                blur: 4,
-                                color: "rgba(0,0,0,0.45)",
-                              },
-                            ],
-                            fontFamily: newTabMonoDigits()
-                              ? "SF Mono"
-                              : newTabFont(),
-                          }}
-                        >
-                          {zoneTime(now(), current.tz)}
-                        </Text>
-                        <Text
-                          style={{
                             fontSize: 13,
-                            letterSpacing: 0.4,
-                            color: pal().ink,
+                            fontWeight: "500",
+                            color: "#ffffff",
                             textShadow: [
-                              {
-                                x: 0,
-                                y: 1,
-                                blur: 8,
-                                color: "rgba(0,0,0,0.55)",
-                              },
+                              { x: 0, y: 1, blur: 6, color: "#000000a8" },
                             ],
                             fontFamily: newTabFont(),
                           }}
                         >
-                          {current.name}
+                          {`${current.name}  ${zoneTime(now(), current.tz)}`}
                         </Text>
                         {detail ? (
                           <Text
                             style={{
                               fontSize: 11,
-                              letterSpacing: 0.4,
-                              color: pal().ink,
+                              textAlign: "center",
+                              color: "#ffffffce",
                               textShadow: [
-                                {
-                                  x: 0,
-                                  y: 1,
-                                  blur: 8,
-                                  color: "rgba(0,0,0,0.55)",
-                                },
+                                { x: 0, y: 1, blur: 5, color: "#000000a8" },
                               ],
                               fontFamily: newTabFont(),
                             }}
@@ -1728,7 +1695,7 @@ export function NewTabView(props: {
           {newTabWeatherEnabled() && newTabWeatherPosition() === "below" ? (
             <View
               style={{
-                ...chromeSurface(22),
+                ...chromeSurface(16),
                 width: Math.min(viewportWidth(), 172 + forecast().length * 104),
                 flexDirection: "row",
                 flexWrap: "wrap",
@@ -1736,8 +1703,6 @@ export function NewTabView(props: {
                 alignItems: "center",
                 padding: 10,
                 gap: 8,
-                borderWidth: 1,
-                borderColor: pal().hairline,
               }}
             >
               <View
@@ -1924,8 +1889,15 @@ export function NewTabView(props: {
             </View>
           ) : null}
           {/* Shortcuts wrap when a split pane or the sidebar narrows the page. */}
-          {pinnedTiles().length > 0
-            ? renderTileGroup("Pinned", pinnedTiles())
+          {pinnedTiles().length > 0 || !visitedTiles().length
+            ? renderTileGroup("Pinned", pinnedTiles(), true)
+            : null}
+          {visitedTiles().length > 0
+            ? renderTileGroup(
+                "Most visited",
+                visitedTiles(),
+                !pinnedTiles().length,
+              )
             : null}
           {addSiteOpen() ? (
             <View
@@ -2002,48 +1974,14 @@ export function NewTabView(props: {
                 </Text>
               </View>
             </View>
-          ) : (
-            <View
-              role="button"
-              testID="newtab-add-site"
-              accessibilityLabel="Add a site"
-              onPress={() => addSiteOpen.set(true)}
-              hoverStyle={{ opacity: 0.85 }}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                ...chromeSurface(14),
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderWidth: 1,
-                borderColor: pal().hairline,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 12,
-                  color: pal().ink,
-                  textShadow: [
-                    { x: 0, y: 1, blur: 6, color: "rgba(0,0,0,0.5)" },
-                  ],
-                  fontFamily: newTabFont(),
-                }}
-              >
-                + Add a site
-              </Text>
-            </View>
-          )}
-          {visitedTiles().length > 0
-            ? renderTileGroup("Most visited", visitedTiles())
-            : null}
+          ) : null}
         </View>
       </Scroll>
       {newTabWeatherEnabled() && newTabWeatherPosition() === "corner" ? (
         <View
           style={{
             position: "absolute",
-            top: (props.headerInset ?? 0) + 10,
+            top: 12,
             right: 16,
             flexDirection: "row",
             alignItems: "center",

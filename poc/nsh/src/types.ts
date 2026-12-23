@@ -493,7 +493,9 @@ export interface TabGroup {
 
 export type StripRow =
   | { kind: "header"; groupId: string; count: number }
-  | { kind: "tab"; tab: Tab };
+  | { kind: "tab"; tab: Tab }
+  /** A hairline between the pinned cluster and the tabs behind it. */
+  | { kind: "divider" };
 
 export interface WeatherCity {
   id: string;

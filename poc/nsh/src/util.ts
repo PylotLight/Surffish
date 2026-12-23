@@ -139,7 +139,7 @@ export const FRAME_INSET = 8;
 
 export const RAIL_WIDTH = 48;
 
-export const RAIL_PANEL_WIDTH = 212;
+export const RAIL_PANEL_WIDTH = 252;
 
 export const RAIL_MIN_WIDTH = 140;
 
@@ -714,10 +714,9 @@ export const TOOLBAR_BUTTONS: Record<ToolbarButtonId, ToolbarButtonDef> = {
   },
   shelf: {
     label: "Shelf toggle",
-    hint: "Pins the right shelf open.",
+    hint: "Shows or hides the right shelf — its own button on the band, as easy to reach as the overflow's entry.",
     icon: "sidebar.right",
     side: "actions",
-    hiddenByDefault: true,
   },
   split: {
     label: "Split view",
@@ -763,7 +762,8 @@ const DEFAULT_HIDDEN_TOOLBAR_BUTTONS: ToolbarButtonId[] = (
   Object.keys(TOOLBAR_BUTTONS) as ToolbarButtonId[]
 ).filter((id) => TOOLBAR_BUTTONS[id].hiddenByDefault);
 
-const TOOLBAR_LAYOUT_VERSION = 5;
+// 6: the shelf toggle rides the band by default (no longer hidden).
+const TOOLBAR_LAYOUT_VERSION = 6;
 
 export const cloneToolbarLayout = (
   layout: ToolbarLayoutState,

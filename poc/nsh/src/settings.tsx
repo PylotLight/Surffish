@@ -2166,7 +2166,7 @@ export function SettingsPanel(props: {
                     accessibilityLabel="Show seconds"
                     onChange={(event) => {
                       newTabSeconds.set(event.checked);
-                      persist("surffish.newtab.seconds", String(event.checked));
+                      persist("surffish.newtab.seconds", event.checked);
                     }}
                   />
                   <Text style={{ fontSize: 12, color: pal().ink }}>
@@ -2363,7 +2363,7 @@ export function SettingsPanel(props: {
                   accessibilityLabel="Preload pages"
                   onChange={(event) => {
                     preconnectEnabled.set(event.checked);
-                    persist("surffish.preconnect", String(event.checked));
+                    persist("surffish.preconnect", event.checked);
                   }}
                 />
               </SettingRow>
