@@ -1,6 +1,7 @@
 # Implementation queue
 
-F0, F0.5 and the host skeletons are in progress. See [results](RESULTS.md).
+F0 has pending provenance and manual evidence. F0.5 passed its bounded
+headless checks. F1A is next for implementation. See [results](RESULTS.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes
@@ -54,14 +55,13 @@ link maps as well as `otool -L`. A clean link alone proves little.
 **Exit:** B01–B03. Provide replay instructions from a clean checkout.
 Stop for review on compiler failure or an unremovable Rust dependency.
 
-## F0.5 — Browser state before renderer expansion
+## F0.5 — Browser state before renderer expansion (headless checks passed)
 
-Start with `core/lib.blood` and `tests/main.swift`. Replace the four-state
-probe with typed tab state, IDs, generations and explicit commands. Keep
-the Swift control small. Test selection, close while loading, cancellation
-and delayed completion through the generated header. Add bounded `verify`
-checks for exactly one active tab in non-empty windows and no resurrection.
-Document limits and a counterexample from a deliberately broken test model.
+See `core/lib.blood`, `core/lifecycle_tests.blood` and `tests/main.swift`.
+The two reusable slots support open, select, close, begin, cancel, complete
+and rail toggle. Keep `bash lab.sh test` passing for both hosts. The Lab
+uses the generated C header, while the Swift control runs independently.
+The model bound and deliberately broken counterexample are in `RESULTS.md`.
 
 ## F1A — Blood-owned window, material and input
 

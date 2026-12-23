@@ -33,6 +33,12 @@ bundle() {
     mkdir -p "$dir/MacOS"
     "${swift[@]}" -O "$@" lab/Model.swift lab/main.swift \
         -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    finish_bundle "$target"
+}
+
+finish_bundle() {
+    local target="$1"
+    local dir="$out/$target.app/Contents"
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -89,14 +95,16 @@ case "${1:-}" in
         need_blood
         cd window
         "$blood" check
-        "$blood" build --release -o "$out/FishWindow"
+        mkdir -p "$out/FishWindow.app/Contents/MacOS"
+        "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
+        finish_bundle FishWindow
         ;;
     inspect)
-        for target in FishKitControl FishKitLab; do
+        for target in FishKitControl FishKitLab FishWindow; do
             exe="$out/$target.app/Contents/MacOS/$target"
             file "$exe"
             otool -L "$exe"
-            echo "Link map: $out/$target.map"
+            if [[ "$target" != FishWindow ]]; then echo "Link map: $out/$target.map"; fi
         done
         nm -gU "$out/libfishcore.a" | grep ' _fish_step$'
         echo "Dependency inventory only; static provenance requires separate review."

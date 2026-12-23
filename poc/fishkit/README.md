@@ -30,14 +30,17 @@ bash lab.sh doctor
 bash lab.sh test       # headless; no window launches
 bash lab.sh control    # out/FishKitControl.app, Swift only
 bash lab.sh build      # out/FishKitLab.app, Swift calls Blood
-bash lab.sh window     # out/FishWindow, standalone Blood UI; first fetch needs network
+bash lab.sh window     # out/FishWindow.app, standalone Blood UI; first fetch needs network
 bash lab.sh inspect    # inventory, not a full supply-chain audit
 ```
 
-The control also builds without bootstrap. Both `.app` bundles are locally
-ad hoc signed. Open manually in Finder. Each starts with two local pages in
+The control also builds without bootstrap. The first test run may need
+network access to fetch the locked `verify` test package. All three bundles are locally
+ad hoc signed. Open manually in Finder. Each Swift host starts with two local pages in
 an ephemeral store. Type in the page, scroll, change tabs, expand the rail
-and compare materials over the same wallpaper. Auto selects system glass
+and compare materials over the same wallpaper. Close a page with × and
+reopen with +; the replacement should start fresh. Both slots can be empty.
+The stop button cancels an in-flight navigation. Auto selects system glass
 on macOS 26+ and vibrancy on earlier systems. Reduce Transparency wins
 over all choices. Test only with disposable data. The third probe uses
 Blood's window loop with a sidebar toggle; it has no WebKit integration yet.

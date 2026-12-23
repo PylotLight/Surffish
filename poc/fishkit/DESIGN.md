@@ -158,13 +158,21 @@ release exactly once. No cross-boundary unwinding. Follow the pinned runtime's
 thread entry/trap rules. Keep deterministic fixtures for malformed payloads,
 late callbacks, duplicate completions and closure during navigation.
 
-The initial fixed two-tab ABI deliberately uses a value-only `UInt32`
-transition. Replace this probe with typed state and messages before adding
-dynamic tabs. Keep one authoritative model. Inject fake filesystem, clock
-and WebKit service results in headless tests. Use Blood `verify` on bounded
-models of tab closure, profile separation, stale rule compilation and
-disabled extension privileges. An exhaustive finite model proves only its
-specified properties under its stated bounds.
+The F0.5 ABI lends Blood a seven-word `UInt32` snapshot for one synchronous
+transition: clock, selected ID, rail flag and two `(tab ID, pending request)`
+pairs. Zero is reserved for absence. Reopening a slot allocates a fresh ID;
+a navigation consumes another generation from the same clock. Exhaustion
+rejects allocations. Swift keeps the `WKNavigation` object until completion,
+replacement or cancellation; an old object cannot claim the latest token.
+Only the `.commit` command can settle a matching completion. Closing removes
+the identity before detaching the delegate. This Lab has a two-slot limit.
+Use a versioned variable-length snapshot before lifting that limit.
+
+Keep one authoritative model. Inject fake filesystem, clock and WebKit
+service results in headless tests. Blood `verify` currently covers tab
+closure and selection; extend to profile separation, stale rule compilation
+and disabled extension privileges when those services exist. An exhaustive
+finite model proves only its specified properties under its stated bounds.
 
 ARC retains delegates for each live view. Main thread owns AppKit/WebKit.
 Answer policy callbacks exactly once, including cancellation, with deadlines

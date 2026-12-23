@@ -1,23 +1,114 @@
 namespace fishcore
 
-// Fixed two-page experiment. Wire state: bit 0 selects the second tab,
-// bit 1 expands the rail. Unknown messages leave the model unchanged.
-@export("fish_step")
-pub fn step(state: u32, message: u32) -> u32 {
-    match message {
-        1 => state & 2
-        2 => state | 1
-        3 => state ^ 2
-        _ => state
+// Two reusable page slots for the Lab. Identity and request generations
+// come from a shared monotonic clock. Zero means absent or idle.
+@derive(Copy, Eq, Hash)
+struct Tab { id: u32 = 0, pending: u32 = 0 }
+
+@derive(Copy, Eq, Hash)
+struct Browser {
+    clock: u32 = 0
+    selected: u32 = 0
+    expanded: bool = false
+    left: Tab = Tab {}
+    right: Tab = Tab {}
+}
+
+@derive(Copy, Eq, Hash)
+enum Message { Open, Select, Close, Begin, Cancel, Complete, Toggle }
+
+@derive(Copy, Eq)
+enum Command { Ignore, Render, Create, Destroy, Track, Stop, Commit }
+
+fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
+    if msg == .Toggle {
+        s.expanded = !s.expanded
+        return .Render
+    }
+    if msg == .Open {
+        if s.clock == u32.MAX || (s.left.id != 0 && s.right.id != 0) { return .Ignore }
+        s.clock += 1
+        s.selected = s.clock
+        if s.left.id == 0 { s.left = Tab { id: s.clock } }
+        else { s.right = Tab { id: s.clock } }
+        return .Create
+    }
+    if id == 0 || (s.left.id != id && s.right.id != id) { return .Ignore }
+    let left = s.left.id == id
+    let tab = if left { s.left } else { s.right }
+    match msg {
+        .Select => { s.selected = id; return .Render }
+        .Close => {
+            tab = Tab {}
+            if s.selected == id { s.selected = if left { s.right.id } else { s.left.id } }
+        }
+        .Begin => {
+            if s.clock == u32.MAX { return .Ignore }
+            s.clock += 1
+            tab.pending = s.clock
+        }
+        .Cancel | .Complete => {
+            if request == 0 || request != tab.pending { return .Ignore }
+            tab.pending = 0
+        }
+        _ => return .Ignore
+    }
+    if left { s.left = tab } else { s.right = tab }
+    match msg {
+        .Close => .Destroy
+        .Begin => .Track
+        .Cancel => .Stop
+        _ => .Commit
     }
 }
 
-test "selection and rail transitions are independent in every reachable state" {
-    for s in 0u32..4u32 {
-        assert step(s, 1) == (s & 2)
-        assert step(s, 2) == (s | 1)
-        assert step(step(s, 3), 3) == s
-        assert step(step(s, 2), 3) == step(step(s, 3), 2)
-        assert step(s, 0) == s
+fn valid_tab(t: Tab, clock: u32) -> bool {
+    t.id <= clock && (t.pending == 0 || (t.id != 0 && t.pending > t.id && t.pending <= clock))
+}
+
+fn valid(s: Browser) -> bool {
+    if !valid_tab(s.left, s.clock) || !valid_tab(s.right, s.clock) { return false }
+    if s.left.pending != 0 && (s.left.pending == s.right.id || s.left.pending == s.right.pending) { return false }
+    if s.right.pending != 0 && s.right.pending == s.left.id { return false }
+    if s.left.id == 0 && s.right.id == 0 { return s.selected == 0 }
+    s.left.id != s.right.id && s.selected != 0 && (s.selected == s.left.id || s.selected == s.right.id)
+}
+
+// Swift owns this seven-word snapshot. Reject malformed inputs before writing.
+@export("fish_step")
+pub fn step(mut words: [u32], op: u32, id: u32, request: u32) -> u32 {
+    if words.len() != 7 || words[2] > 1 { return 0 }
+    let s = Browser {
+        clock: words[0], selected: words[1], expanded: words[2] == 1
+        left: Tab { id: words[3], pending: words[4] }
+        right: Tab { id: words[5], pending: words[6] }
+    }
+    if !valid(s) { return 0 }
+    let msg: Message = match op {
+        1 => .Open
+        2 => .Select
+        3 => .Close
+        4 => .Begin
+        5 => .Cancel
+        6 => .Complete
+        7 => .Toggle
+        _ => return 0
+    }
+    let cmd = reduce(mut s, msg, id, request)
+    words[0] = s.clock
+    words[1] = s.selected
+    words[2] = if s.expanded { 1 } else { 0 }
+    words[3] = s.left.id
+    words[4] = s.left.pending
+    words[5] = s.right.id
+    words[6] = s.right.pending
+    match cmd {
+        .Ignore => 0
+        .Render => 1
+        .Create => 2
+        .Destroy => 3
+        .Track => 4
+        .Stop => 5
+        .Commit => 6
     }
 }

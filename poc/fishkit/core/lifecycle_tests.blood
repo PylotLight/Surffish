@@ -1,0 +1,87 @@
+namespace fishcore
+
+// Explore all schedules with up to four ID allocations, including stale
+// completions for retired IDs. The reducer used here is the production one.
+@derive(Copy, Eq, Hash)
+struct Snapshot { state: Browser = Browser {}, resurrected: bool = false }
+@derive(Copy, Eq, Hash)
+struct Input { msg: Message, id: u32 = 0, request: u32 = 0 }
+@derive(Copy)
+struct Harness { broken: bool = false }
+
+impl verify.Named<Input> for Harness {
+    fn action_name(_m: Self, a: Input) -> str {
+        match a.msg {
+            .Open => "open"
+            .Select => "select ${a.id}"
+            .Close => "close ${a.id}"
+            .Begin => "begin ${a.id}"
+            .Cancel => "cancel ${a.id}/${a.request}"
+            .Complete => "complete ${a.id}/${a.request}"
+            .Toggle => "toggle"
+        }
+    }
+}
+
+impl verify.Model<Snapshot, Input> for Harness {
+    fn init(_m: Self, mut out: Vec<Snapshot>) { out.push(Snapshot {}) }
+    fn actions(_m: Self, s: Snapshot, mut out: Vec<Input>) {
+        let clock = s.state.clock
+        if clock < 4 { out.push(Input { msg: .Open }) }
+        out.push(Input { msg: .Toggle })
+        for id in 1u32..(clock + 1) {
+            out.push(Input { msg: .Select, id })
+            out.push(Input { msg: .Close, id })
+            if clock < 4 { out.push(Input { msg: .Begin, id }) }
+            for request in (id + 1)..(clock + 1) {
+                out.push(Input { msg: .Complete, id, request })
+                out.push(Input { msg: .Cancel, id, request })
+            }
+        }
+    }
+    fn step(m: Self, s: Snapshot, a: Input) -> Option<Snapshot> {
+        let next = s.state
+        let cmd = reduce(mut next, a.msg, a.id, a.request)
+        let stale = a.msg == .Complete && cmd == .Ignore
+        if m.broken && stale && next.left.id == 0 && next.right.id == 0 {
+            next.left = Tab { id: a.id }
+            next.selected = a.id
+        }
+        .Some(Snapshot { state: next, resurrected: a.msg == .Complete &&
+            (next.left.id != s.state.left.id || next.right.id != s.state.right.id) })
+    }
+    fn check(_m: Self, s: Snapshot, mut broken: Vec<verify.FailureId>) {
+        if !valid(s.state) {
+            broken.push(verify.FailureId.invariant("selection", .Custom("invalid")))
+        }
+        if s.resurrected {
+            broken.push(verify.FailureId.invariant("callback", .Custom("resurrection")))
+        }
+    }
+}
+
+test "all bounded schedules preserve selection and page identity" {
+    let model = verify.spec<Harness, Snapshot, Input>(Harness {})
+    let result = model.try_explore(.{ name: "tabs", deadlock: true })
+    result.verdict.assert_proved()
+}
+
+test "late completion mutation is detected" {
+    let model = verify.spec<Harness, Snapshot, Input>(Harness { broken: true })
+    let proof = model.try_explore(.{ name: "tabs", deadlock: true }).verdict
+    verify.breaks("revive", proof, op: .Some("callback"), kind: .Some(.Custom("resurrection"))).assert_caught()
+}
+
+test "concrete witness: open, begin, close, late completion" {
+    let model = Harness { broken: true }
+    let s = Snapshot {}
+    s = model.step(s, Input { msg: .Open }) ?? s
+    s = model.step(s, Input { msg: .Begin, id: 1 }) ?? s
+    s = model.step(s, Input { msg: .Close, id: 1 }) ?? s
+    assert s.state.selected == 0 && s.state.clock == 2
+    let late = Input { msg: .Complete, id: 1, request: 2 }
+    let bad = model.step(s, late) ?? s
+    assert bad.resurrected
+    let good = Harness {}
+    assert good.step(s, late) == .Some(s)
+}
