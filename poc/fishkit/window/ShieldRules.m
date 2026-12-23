@@ -38,6 +38,38 @@ NSString *FishDefaultShieldJSON(void) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
+NSString *FishCuratedAdblockJSON(void) {
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"adblock-v1" withExtension:@"json"];
+    if (!url) {
+        url = [NSURL fileURLWithPath:@"resources/adblock-v1.json"];
+    }
+    if (!url || ![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return nil;
+    return [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+}
+
+NSString *FishCuratedAdblockVersion(void) {
+    // The version is the resource's own tag: adblock-v1.json -> "v1".
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"adblock-v1" withExtension:@"json"];
+    if (!url) url = [NSURL fileURLWithPath:@"resources/adblock-v1.json"];
+    if (!url || ![[NSFileManager defaultManager] fileExistsAtPath:url.path]) return nil;
+    return @"v1";
+}
+
+NSString *FishCombinedShieldJSON(NSString *curatedJSON) {
+    NSArray *fixture = [NSJSONSerialization
+        JSONObjectWithData:[FishDefaultShieldJSON() dataUsingEncoding:NSUTF8StringEncoding]
+                   options:0 error:nil];
+    NSArray *curated = curatedJSON.length
+        ? [NSJSONSerialization JSONObjectWithData:[curatedJSON dataUsingEncoding:NSUTF8StringEncoding]
+                                          options:0 error:nil]
+        : nil;
+    NSMutableArray *rules = [NSMutableArray array];
+    for (id rule in fixture ?: @[]) [rules addObject:rule];
+    for (id rule in curated ?: @[]) [rules addObject:rule];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
 uint64_t FishHostID(NSString *host) {
     if (!host.length) return 0;
     NSString *normalized = host.lowercaseString;
@@ -56,9 +88,10 @@ uint64_t FishHostID(NSString *host) {
 @property(nonatomic, copy) NSString *prefix;
 @property(nonatomic, copy) FishRuleCompiler compiler;
 @property(nonatomic) NSUInteger generation;
-@property(nonatomic, copy) NSString *identifier;
+@property(nonatomic, copy, nullable) NSString *identifier;
 @property(nonatomic, copy, nullable) NSString *diagnostic;
 @property(nonatomic, strong, nullable) WKContentRuleList *ruleList;
+@property(nonatomic, readwrite) NSUInteger ruleCount;
 @property(nonatomic) NSUInteger revision;
 @property(nonatomic, copy, nullable) void (^pendingCompletion)(BOOL installed);
 @end
@@ -112,6 +145,10 @@ uint64_t FishHostID(NSString *host) {
         owner.ruleList = list;
         owner.identifier = candidate;
         owner.revision += 1;
+        NSArray *rules = [NSJSONSerialization
+            JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+                       options:0 error:nil];
+        owner.ruleCount = [rules isKindOfClass:NSArray.class] ? rules.count : 0;
         owner.diagnostic = nil;
         if (pending) pending(YES);
     });

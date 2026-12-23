@@ -219,7 +219,8 @@ func probe(base: String, name: String, directory: URL) async throws -> RealResul
 }
 
 @MainActor
-func run(base: String, bramble: URL, uBlock: URL) async throws {
+func run(base: String, bramble: URL, uBlock: URL, inventory: URL) async throws {
+    try checkPinnedStoreIDs(inventory: inventory, bramble: bramble)
     let results = [
         try await probe(base: base, name: "bramble", directory: bramble),
         try await probe(base: base, name: "ubolite", directory: uBlock),
@@ -230,6 +231,37 @@ func run(base: String, bramble: URL, uBlock: URL) async throws {
     try expect(results.allSatisfy { $0.optionsLoaded }, "both fixtures must load an options page")
     try await runX09(base: base, bramble: bramble, uBlock: uBlock)
     print("Passed X05-X09 headless classification for staged Bramble and uBlock Origin Lite")
+}
+
+/// F16: the staged inventory's store IDs must match the host's pinned map,
+/// and both must produce NSH's `amo:{guid}` install key. Bramble's pin is
+/// its manifest's gecko id, which the stager asserts too — checked here
+/// against the staged manifest itself.
+@MainActor
+func checkPinnedStoreIDs(inventory: URL, bramble: URL) throws {
+    guard let data = try? Data(contentsOf: inventory),
+          let entries = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]]
+    else {
+        throw RealProbeFailure.unexpected("inventory JSON")
+    }
+    for (name, pinned) in ExtensionHost.pinnedStoreIDs {
+        try expect(entries[name] != nil, "inventory must stage \(name)")
+        try expect(entries[name]?["id"] as? String == pinned,
+                   "\(name) inventory store id must be \(pinned)")
+        try expect(ExtensionHost.storeKey(for: name) == "amo:\(pinned)",
+                   "\(name) store key must key on the pinned id")
+    }
+    let manifestURL = bramble.appendingPathComponent("manifest.json")
+    guard let manifestData = try? Data(contentsOf: manifestURL),
+          let manifest = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+          let settings = manifest["browser_specific_settings"] as? [String: Any],
+          let gecko = settings["gecko"] as? [String: Any],
+          let geckoID = gecko["id"] as? String
+    else {
+        throw RealProbeFailure.unexpected("bramble manifest gecko id")
+    }
+    try expect(geckoID == ExtensionHost.pinnedStoreIDs["bramble"],
+               "bramble's pinned store id must be its manifest gecko id")
 }
 
 @MainActor
@@ -289,14 +321,15 @@ struct RealExtensions {
     @MainActor
     static func main() async {
         let arguments = CommandLine.arguments
-        guard arguments.count == 4 else {
-            print("Usage: check-real-extensions BASE_URL BRAMBLE_DIR UBOLITE_DIR")
+        guard arguments.count == 5 else {
+            print("Usage: check-real-extensions BASE_URL BRAMBLE_DIR UBOLITE_DIR INVENTORY_JSON")
             exit(2)
         }
         do {
             try await run(base: arguments[1],
                           bramble: URL(fileURLWithPath: arguments[2], isDirectory: true),
-                          uBlock: URL(fileURLWithPath: arguments[3], isDirectory: true))
+                          uBlock: URL(fileURLWithPath: arguments[3], isDirectory: true),
+                          inventory: URL(fileURLWithPath: arguments[4]))
         } catch {
             print("Real extension probe failed: \(error)")
             exit(1)

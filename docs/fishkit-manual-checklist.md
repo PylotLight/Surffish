@@ -110,7 +110,9 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **X06** — Website passkey vs extension-origin registration vs PRF;
       record OS, signing, origin and sanitized error names.
 - [ ] **X07** — App-managed Touch ID key, session quick unlock and native
-      messaging; blocked unless separately implemented and reviewed.
+      messaging. F16 ports the stack and wires the Swift hosts; run it via
+      **X11** below. FishWindow keeps the generic app-reply (recorded
+      deferral — its binary carries no Swift).
 - [ ] **X08** — uBlock Origin Lite alone with the native shield off. Find or
       add an owned resource matched by an enabled packaged rule; otherwise
       blocking remains unverified.
@@ -130,6 +132,24 @@ still manual pending — none has been run in a real window yet.**
       `fishkit-downloads` folder and the diagnostics shelf counts it
       (in flight → done). In FishWindow, confirm the line updates on the
       next shelf open or message (the recorded deferral).
+
+## F16 extension parity (manual outcomes)
+
+- [ ] **X11** — Real-window Bramble unlock (X07): launch FishKitLab with
+      `FISHKIT_EXTENSION_DIR` pointing at the staged Bramble (re-stage with
+      `bash lab.sh stage-extensions`; the directory is
+      `poc/nsh/extensions/bramble`), then click the extension action. The
+      diagnostics shelf's Bramble line starts `off`: with no stored session
+      secret the body waits for the vault form's trusted submit and reports
+      `enrolled` once the master password is sealed; the next action reports
+      `unlocked` (or `rejected` for a wrong secret). Record which gate fired
+      and whether the Touch ID quick-unlock sheet appears — the ceremony is
+      a real-window-only surface. The fixture popup stays `off` (no vault
+      form); confirm that too.
+- [ ] **X12** — Curated shield list: the Swift hosts' diagnostics shelf
+      reads `Native rules ready — 24 rules (curated v1)` and FishWindow's
+      Page Details reports the rule count. The guard fixture still blocks
+      with the combined list loaded (A01–A03 pin this headlessly).
 
 ## F7 menu-bar utility
 

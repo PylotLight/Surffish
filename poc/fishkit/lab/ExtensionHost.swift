@@ -77,11 +77,31 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
     var onPopupRequest: ((_ action: WKWebExtension.Action) -> Void)?
     /// Fired when the worker opens a tab through the controller.
     var onOpenTab: ((_ url: URL?) -> Void)?
+    /// F16: the `com.pylotlight.surffish.touchid` channel NSH's
+    /// bramble_touch_id.js sends on; the host answers with the {id, value} /
+    /// {error} dicts the wrapper expects.
+    var onTouchID: (@MainActor ([String: Any]) async -> [String: Any])?
 
     var isLoaded: Bool { context?.isLoaded ?? false }
     var actionBadge: String? { context?.action(for: nil)?.badgeText }
     var actionLabel: String? { context?.action(for: nil)?.label }
     var optionsURL: URL? { context?.optionsPageURL }
+
+    /// F16: NSH keys store installs `amo:{guid}` (firefox_store.rs) and pins
+    /// the context identifier so storage and update checks key on the ID the
+    /// store knows. The bundled extensions carry their store IDs here; the
+    /// real-extension probe cross-checks them against the staged inventory.
+    /// Loads keep minting fresh identifiers because WebKit breaks a recycled
+    /// one (probe X04); the store feed consumes these pins when it lands.
+    static let pinnedStoreIDs: [String: String] = [
+        "bramble": "firefox@bramble.app",
+        "uBOLite": "uBOLiteRedux@raymondhill.net",
+    ]
+
+    /// NSH's install key for a pinned extension: `amo:{guid}`.
+    static func storeKey(for name: String) -> String? {
+        pinnedStoreIDs[name].map { "amo:\($0)" }
+    }
 
     /// Loads the fixture (or any directory) with app-granted patterns and
     /// permissions. `nil` permissions grant exactly what the manifest
@@ -160,6 +180,35 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
         return context?.action(for: tab)?.popupWebView
     }
 
+    /// The ported bramble_unlock.js body: bundled in a real window, read
+    /// from the repo path when running bare like the probes.
+    static func brambleUnlockBody() -> String? {
+        if let url = Bundle.main.url(forResource: "bramble_unlock", withExtension: "js"),
+           let body = try? String(contentsOf: url, encoding: .utf8) {
+            return body
+        }
+        return try? String(contentsOfFile: "resources/bramble_unlock.js", encoding: .utf8)
+    }
+
+    /// F16: runs the unlock body over a page in a private content world —
+    /// NSH's bramble_unlock.rs equivalent. The reply is "" (no vault form or
+    /// no trusted submit), "unlocked", "rejected" or "enroll:<secret>".
+    func unlockBramble(in view: WKWebView, expected: String, secret: String) async -> String {
+        guard let body = Self.brambleUnlockBody() else { return "" }
+        // The page world, not a named client world: the body is a wrapped
+        // function that leaks no globals. WebKit loses the first completion
+        // of a fresh document ("no longer reachable" while the body dies
+        // early), so retry once — NSH's poll loop hid the same quirk.
+        for _ in 0..<2 {
+            let reply = try? await view.callAsyncJavaScript(body,
+                                                        arguments: ["expected": expected,
+                                                                    "secret": secret],
+                                                        contentWorld: .page)
+            if let reply = reply as? String { return reply }
+        }
+        return ""
+    }
+
     func unloadAll() {
         guard let controller else { return }
         for tab in window.tabs { tabs[tab.id] = nil }
@@ -196,7 +245,13 @@ final class ExtensionHost: NSObject, WKWebExtensionControllerDelegate {
                                 sendMessage message: Any,
                                 toApplicationWithIdentifier identifier: String?,
                                 for context: WKWebExtensionContext) async throws -> Any? {
-        ["type": "app-reply"]
+        // F16: the Touch ID channel answers with the key dicts; every other
+        // app message keeps the fixture's app-reply round trip.
+        if identifier == "com.pylotlight.surffish.touchid",
+           let message = message as? [String: Any], let onTouchID {
+            return await onTouchID(message)
+        }
+        return ["type": "app-reply"]
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,

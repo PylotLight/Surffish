@@ -22,6 +22,11 @@ const UBLOCK_URL =
   `${UBLOCK_TAG}/uBOLite_${UBLOCK_TAG}.safari.zip`;
 const UBLOCK_SHA256 =
   "53a276b05d2e1201ba235427c2ebbf4a0b55f6c15e63b390407fe751a00a075f";
+// F16: the store IDs NSH keys installs on (`amo:{guid}`, firefox_store.rs).
+// Bramble's is its manifest's gecko id; uBOLite ships as a Safari build
+// without one, so its addon-store guid is pinned here instead.
+const BRAMBLE_STORE_ID = "firefox@bramble.app";
+const UBLOCK_STORE_ID = "uBOLiteRedux@raymondhill.net";
 
 type Manifest = Record<string, unknown>;
 
@@ -105,11 +110,22 @@ async function main(): Promise<void> {
   }
   if (isFile(brambleManifest)) {
     const b = manifest(bramble);
+    const gecko = b["browser_specific_settings"] as
+      Record<string, unknown> | undefined;
+    const id = (gecko?.["gecko"] as Record<string, unknown> | undefined)?.[
+      "id"
+    ];
+    if (id !== BRAMBLE_STORE_ID) {
+      throw new Error(
+        `bramble gecko id is ${JSON.stringify(id)}, expected ${BRAMBLE_STORE_ID}`,
+      );
+    }
     inventory["bramble"] = {
       path: path.relative(path.join(ROOT, ".."), bramble),
       name: displayName(bramble, b["name"]),
       version: b["version"],
       manifest_version: b["manifest_version"],
+      id: BRAMBLE_STORE_ID,
       sha256: digest(brambleManifest),
     };
   }
@@ -121,6 +137,7 @@ async function main(): Promise<void> {
     name: displayName(ublock, u["name"]),
     version: u["version"],
     manifest_version: u["manifest_version"],
+    id: UBLOCK_STORE_ID,
     source: UBLOCK_URL,
     sha256: digest(path.join(ublock, "manifest.json")),
   };

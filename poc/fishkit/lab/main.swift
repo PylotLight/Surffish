@@ -45,6 +45,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private var profile = Profile.ephemeral
     private var store = WKWebsiteDataStore.nonPersistent()
     private let rules = FishRuleManager()
+    // F16: what the compiled shield list contains, for the diagnostics
+    // shelf; set when the combined compile starts.
+    private var rulesSource = ""
     private let shieldSettings = FishShieldSettings(defaults: .standard)
     private var shieldEnabled = FishShieldSettings(defaults: .standard).enabled
     private var shieldExceptions: [UInt64] = FishShieldSettings(defaults: .standard).exceptions
@@ -55,6 +58,14 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     // F12: the extension registry, its toolbar action and the diagnostics
     // shelf controls. The registry owns every WebKit extension object.
     private let extensions = ExtensionHost()
+    // F16: Bramble's app-managed unlock. The key store answers the popup's
+    // touchid channel (NSH's bramble_touch_id.m port), and the process-local
+    // session slot holds the master password the unlock body seals from the
+    // first trusted submit — NSH's bramble_unlock.rs Slot. FishWindow's
+    // native adapter defers the ceremony: its binary carries no Swift.
+    private let brambleKeys = BrambleKeys()
+    private var brambleSecret: String?
+    private var brambleNote = "off"
     private var extensionBadge = ""
     private var extensionLabel = ""
     private lazy var extensionButton = button("puzzlepiece", "Extension action", #selector(extensionAction))
@@ -249,11 +260,22 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                 guard let self, let url else { return }
                 self.openExtensionTab(url)
             }
+            // F16: the touchid channel the real Bramble popup sends; the
+            // fixture never sends it, so the wiring is harmless there.
+            self.extensions.onTouchID = { [brambleKeys] message in
+                await brambleKeys.handle(message)
+            }
             await self.loadExtensions()
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let installed = await self.rules.compileRulesJSON(FishDefaultShieldJSON())
+            // F16: fixture rules plus the bundled curated adblock list.
+            let curated = FishCuratedAdblockJSON()
+            self.rulesSource = curated != nil
+                ? "curated \(FishCuratedAdblockVersion() ?? "v1")"
+                : "fixture only"
+            let installed = await self.rules
+                .compileRulesJSON(FishCombinedShieldJSON(curated ?? ""))
             guard !self.closing else { return }
             if installed { self.applyShieldToPages() }
             self.refresh()
@@ -727,10 +749,46 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                     popover.show(relativeTo: self.extensionButton.bounds,
                                  of: self.extensionButton, preferredEdge: .maxY)
                     self.refresh()
+                    self.unlockBramblePopup(popup)
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
+        }
+    }
+
+    /// F16: NSH's bramble_unlock flow over the real Bramble popup — the
+    /// first run waits for the user's trusted submit and seals the master
+    /// password into the session slot; later runs auto-fill it and submit.
+    /// The quick-unlock touchid channel is answered separately by the key
+    /// store wired at load time.
+    private func unlockBramblePopup(_ popup: WKWebView) {
+        Task { @MainActor [weak self] in
+            guard let self,
+                  self.extensions.context?.webExtension.displayName?
+                      .lowercased().contains("bramble") == true
+            else { return }
+            // The body compares location.href against `expected`, so wait
+            // for the popup document to commit before running it.
+            for _ in 0..<100 {
+                if popup.url != nil { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let expected = popup.url?.absoluteString else { return }
+            let outcome = await self.extensions.unlockBramble(
+                in: popup, expected: expected, secret: self.brambleSecret ?? "")
+            switch outcome {
+            case let outcome where outcome.hasPrefix("enroll:"):
+                self.brambleSecret = String(outcome.dropFirst("enroll:".count))
+                self.brambleNote = "enrolled"
+            case "unlocked":
+                self.brambleNote = "unlocked"
+            case "rejected":
+                self.brambleNote = "rejected"
+            default:
+                if self.brambleNote == "off" { self.brambleNote = "gated" }
+            }
+            self.refresh()
         }
     }
 
@@ -787,7 +845,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         let excepted = identified && shieldExceptions.contains(FishHostID(host!))
         exceptionButton.title = excepted ? "Allow this site" : "Protect this site"
         exceptionButton.state = excepted ? .on : .off
-        ruleLabel.stringValue = rules.diagnostic ?? (rules.ruleList != nil ? "Native rules ready" : "Compiling rules…")
+        ruleLabel.stringValue = rules.diagnostic ?? (rules.ruleList != nil
+            ? "Native rules ready — \(rules.ruleCount) rules (\(rulesSource))"
+            : "Compiling rules…")
         updateDetails()
     }
 
@@ -806,12 +866,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Observers   \(observations.values.reduce(0) { $0 + $1.count })
         Layout      \(layoutRevision)
         Shield      \(shieldEnabled ? "on" : "off")
-        Rules       \(rules.ruleList != nil ? "ready" : (rules.diagnostic != nil ? "failed" : "compiling"))
+        Rules       \(rules.ruleList != nil ? "ready · \(rules.ruleCount)" : (rules.diagnostic != nil ? "failed" : "compiling"))
         Exceptions  \(shieldExceptions.count)
         Downloads   \(downloads.total) · \(downloads.running) in flight · \(downloads.done) done · \(downloads.failed) failed
         Certificate \(challengeCount == 0 ? "none" : "\(challengeCount) · \(challengeLabel)")
         Permission  \(permissionCount == 0 ? "none" : "\(permissionCount) · \(permissionLabel)")
         Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
+        Bramble     \(brambleNote)\(brambleSecret == nil ? "" : " · session secret sealed")
         \(clearing ? "Clearing site data…" : "")
         """
     }

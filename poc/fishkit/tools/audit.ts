@@ -164,6 +164,7 @@ const SWIFT_SOURCES = [
   "History",
   "Downloads",
   "ExtensionHost",
+  "BrambleKeys",
   "main",
 ];
 const NATIVE_MARKERS = [
@@ -289,6 +290,18 @@ function bundle(target: string): BundleAudit {
   ]);
   if (target !== "FishStatus") {
     files.add("Resources/page.html");
+    files.add("Resources/bramble_unlock.js");
+    files.add("Resources/adblock-v1.json");
+    check(
+      digest(path.join(resources, "bramble_unlock.js")) ===
+        digest(path.join(ROOT, "resources", "bramble_unlock.js")),
+      "Wrong bramble_unlock.js",
+    );
+    check(
+      digest(path.join(resources, "adblock-v1.json")) ===
+        digest(path.join(ROOT, "resources", "adblock-v1.json")),
+      "Wrong adblock-v1.json",
+    );
     const fixture = path.join(ROOT, "fixtures", "test-ext");
     for (const entry of walk(fixture)) {
       if (isFile(path.join(fixture, entry)))

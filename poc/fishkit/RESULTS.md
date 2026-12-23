@@ -425,6 +425,72 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
 - The fixtures gain `/challenge` and `/capture` with `test-fixtures`
   assertions for both.
 
+## F16 — Extension parity port: Bramble native stack, adblock list, store IDs
+
+- **BrambleKeys** (`lab/BrambleKeys.swift`) ports NSH's `bramble_touch_id.m`:
+  the SFT1 key contract (36-byte id = "SFT1" + a base64 32-byte salt; the
+  released secret is a base64 32-byte value), a `BrambleSecretStore`
+  protocol with a keychain implementation, and the enroll/open/cancel and
+  validation flows. NSH prefers LARightStore and falls back to LAContext +
+  the login keychain when the build lacks the Data Protection entitlement;
+  the FishKit builds are ad-hoc signed, so the port treats that fallback as
+  the primary path. The authorizer and the secret store are injected, so
+  headless probes exercise enroll, open, cancel and validation without
+  biometrics.
+- **Touch ID channel routing:** `ExtensionHost.onTouchID` answers the
+  `com.pylotlight.surffish.touchid` messages NSH's `bramble_touch_id.js`
+  sends with the `{id, value}` / `{error}` dicts the wrapper expects; other
+  app messages keep the app-reply round trip. Both Swift hosts wire the
+  channel at start-up — the fixture never sends it. FishWindow defers: its
+  binary carries no Swift (Blood + the ObjC adapter), so its native
+  sendMessage keeps the generic app-reply and records the deferral in the
+  adapter comment.
+- **Unlock body** (`resources/bramble_unlock.js`) is NSH's
+  `bramble_unlock.js` with the same contract — the `masterPassword` field
+  selector, the trusted-submit capture, the multi-locale submit-label
+  whitelist — and three recorded deviations. NSH's completion block reads
+  WebKit's undefined completion as `""`, so the body ends with an explicit
+  `return result;`. WebKit loses the first completion of a fresh document
+  ("Completion handler for function call is no longer reachable"), so the
+  host retries once — NSH's poll loop hid the same quirk. A named client
+  world also lost the completion, so the body runs in the page world; it is
+  a wrapped function that leaks no globals.
+- **App ceremony (Swift hosts):** the extension action now runs the unlock
+  flow over the real Bramble popup. The first run waits for the user's
+  trusted submit and seals the master password into a process-local session
+  slot — NSH's `bramble_unlock.rs` Slot minus the ring seal; later runs
+  auto-fill it and `requestSubmit`. The diagnostics shelf reports
+  `Bramble off / gated / enrolled / unlocked / rejected`. With
+  `FISHKIT_EXTENSION_DIR` pointing at the staged Bramble, X07 becomes
+  real-window-testable.
+- **Curated adblock list:** NSH's 21-rule `adblock.json` ships as the
+  versioned `resources/adblock-v1.json` and is bundled into every browser
+  target. Both hosts compile `FishCombinedShieldJSON` — the 3 fixture rules
+  followed by the 21 curated rules, 24 in total — instead of the fixture
+  list alone; bad or missing curated JSON degrades to the fixture list.
+  `FishRuleManager` gains `ruleCount`, the FishKitLab shelf line reads
+  `Native rules ready — 24 rules (curated v1)` and FishWindow's Page
+  Details reports the count. `test-blocking` pins the 21-rule list, the
+  version tag and the combined compile.
+- **Pinned store IDs:** the stager records each extension's store id in
+  `inventory.json` — Bramble's is its manifest gecko id `firefox@bramble.app`
+  (asserted against the manifest at staging time), and uBlock Origin Lite's
+  is the addon-store guid `uBOLiteRedux@raymondhill.net` because its Safari
+  build ships no gecko id. `ExtensionHost.pinnedStoreIDs` and
+  `storeKey(for:)` reproduce NSH's `amo:{guid}` install key
+  (`firefox_store.rs`), and the real-extension probe cross-checks the
+  inventory against the map against Bramble's manifest. Loads keep minting
+  fresh identifiers (X04); the store feed consumes the pins when it lands.
+- **Budget and audit:** LocalAuthentication and Security join the allowed
+  Swift frameworks; `BrambleKeys.swift` enters the pure-logic backlog — key
+  and secret storage plus validation are pure logic, only the injected
+  authorizer and secret-store protocols touch Apple surfaces. The audit
+  learns the new link input and digests the bundled `adblock-v1.json`.
+- `bash lab.sh test-bramble` compiles the real adapters and proves the key
+  flows through an injected gate and store, both channel round trips and
+  the unlock body over a synthetic vault form (stored secret unlocks; a
+  non-whitelisted submit label gates). Three consecutive runs passed.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

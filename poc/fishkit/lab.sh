@@ -58,6 +58,8 @@ finish_bundle() {
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
         rm -rf "$dir/Resources/test-ext"
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
+        cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
+        cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"
     fi
     if [[ "$target" != FishKitControl && "$target" != FishStatus ]]; then
         mkdir -p "$dir/Resources/Blood"
@@ -173,7 +175,7 @@ case "${1:-}" in
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
             -c window/ShieldRules.m -o out/ShieldRules.o
         "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
-            tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
+            lab/ExtensionHost.swift tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
         bun tools/real-extensions.ts
         ;;
     test-js)
@@ -254,6 +256,11 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
+    test-bramble)
+        "${swift[@]}" -parse-as-library lab/BrambleKeys.swift lab/ExtensionHost.swift \
+            tests/Bramble.swift -o out/check-bramble
+        out/check-bramble "$project/fixtures"
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -266,7 +273,7 @@ case "${1:-}" in
     cost) bun tools/cost.ts ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session test-downloads test-diagnostics control build window status audit budget cost report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session test-downloads test-diagnostics test-bramble control build window status audit budget cost report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -300,7 +307,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-downloads|test-diagnostics|test-bramble|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac

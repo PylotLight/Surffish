@@ -8,7 +8,7 @@
 //
 // Enforced invariants: exactly one blood-backed file, native-glue must really
 // import a UI framework, pure-logic files must be listed in the backlog and
-// nothing imports outside the five allowed frameworks.
+// nothing imports outside the allowed frameworks.
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -19,6 +19,10 @@ const ALLOWED = new Set([
   "QuartzCore",
   "CoreGraphics",
   "Foundation",
+  // F16: BrambleKeys ports NSH's bramble_touch_id.m — the biometric
+  // ceremony and keychain secret store are Apple-object surfaces.
+  "LocalAuthentication",
+  "Security",
 ]);
 const UI = new Set(["AppKit", "WebKit", "QuartzCore"]);
 const BACKLOG = new Set([
@@ -27,6 +31,9 @@ const BACKLOG = new Set([
   "Session.swift",
   "Perf.swift",
   "Downloads.swift",
+  // F16: key/secret storage and validation are pure logic; only the
+  // injected authorizer and secret-store protocols touch Apple surfaces.
+  "BrambleKeys.swift",
 ]);
 const BLOOD_BACKED = new Set(["Model.swift"]);
 

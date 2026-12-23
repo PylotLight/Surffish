@@ -185,11 +185,11 @@ static void fishPerf(NSString *name) {
     NSViewController *controller = [NSViewController new];
     controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 206)];
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · rev %lu\nSite exception: %@\nExtension: %@",
+        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · %lu rules · rev %lu\nSite exception: %@\nExtension: %@",
         _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
         _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count,
         _shield ? @"On" : @"Off",
-        _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.revision,
+        _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.ruleCount, (unsigned long)_rules.revision,
         _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None"),
         _extContext.loaded ? _extIdentifier : (_extDiagnostic.length ? _extDiagnostic : @"Not loaded")]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
@@ -332,7 +332,8 @@ static void fishPerf(NSString *name) {
     }
     _extTabs = [NSMutableDictionary dictionary];
     __weak FishPages *weakSelf = self;
-    [_rules compileRulesJSON:FishDefaultShieldJSON() completion:^(BOOL installed) {
+    [_rules compileRulesJSON:FishCombinedShieldJSON(FishCuratedAdblockJSON())
+        completion:^(BOOL installed) {
         FishPages *owner = weakSelf;
         (void)installed;
         if (!owner || owner.detached) return;
@@ -1174,6 +1175,9 @@ static NSString *fishSessionKey(BOOL persistent) {
       toApplicationWithIdentifier:(NSString *)applicationIdentifier
             forExtensionContext:(WKWebExtensionContext *)extensionContext
                    replyHandler:(void (^)(id, NSError *))replyHandler {
+    // F16 deferral: the real Bramble's touchid quick-unlock channel is
+    // answered by the Swift key store in the lab hosts; this binary carries
+    // no Swift, so every message keeps the generic app-reply round trip.
     [self.appMessages addObject:[NSString stringWithFormat:@"%@:%@",
                                  applicationIdentifier ?: @"nil", [message description] ?: @""]];
     replyHandler(@{ @"type": @"app-reply" }, nil);

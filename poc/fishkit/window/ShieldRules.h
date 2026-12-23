@@ -7,6 +7,15 @@ typedef void (^FishRuleCompiler)(NSString *identifier, NSString *json,
     void (^done)(WKContentRuleList * _Nullable list, NSError * _Nullable error));
 
 FOUNDATION_EXPORT NSString *FishDefaultShieldJSON(void);
+/// F16: the bundled curated adblock list (resources/adblock-v1.json, NSH's
+/// 21 rules), or nil when neither the bundle nor the repo path has it.
+FOUNDATION_EXPORT NSString * _Nullable FishCuratedAdblockJSON(void);
+/// F16: the curated list's version tag ("v1" for adblock-v1.json), or nil
+/// when the list is absent.
+FOUNDATION_EXPORT NSString * _Nullable FishCuratedAdblockVersion(void);
+/// F16: fixture rules followed by the curated rules, as one rule-array JSON;
+/// bad or missing curated JSON degrades to the fixture list alone.
+FOUNDATION_EXPORT NSString *FishCombinedShieldJSON(NSString *curatedJSON);
 FOUNDATION_EXPORT uint64_t FishHostID(NSString * _Nullable host);
 
 // Owns the compiled WebKit rule list and the last-good revision. A compile
@@ -16,6 +25,9 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, copy, readonly) NSString *identifier;
 @property(nonatomic, copy, readonly, nullable) NSString *diagnostic;
 @property(nonatomic, strong, readonly, nullable) WKContentRuleList *ruleList;
+/// F16: how many rules the installed list was compiled from; 0 until the
+/// first successful compile.
+@property(nonatomic, readonly) NSUInteger ruleCount;
 @property(nonatomic, readonly) NSUInteger revision;
 - (instancetype)init;
 - (instancetype)initWithIdentifierPrefix:(NSString *)prefix

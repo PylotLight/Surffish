@@ -219,6 +219,22 @@ func run(base: String, alternate: String) async throws {
     let reloadedOn = try await ledger(base)
     precondition(count(reloadedOn, "a03nav", "/guard/ad.js") == count(reloadedOff, "a03nav", "/guard/ad.js"))
     precondition(offAd >= 0)
+
+    // F16: the curated adblock list (NSH's 21 rules) compiles together with
+    // the fixture rules into one installed list.
+    guard let curated = FishCuratedAdblockJSON() else {
+        preconditionFailure("the curated adblock list must ship with the repo")
+    }
+    guard let curatedRules = (try? JSONSerialization.jsonObject(with: Data(curated.utf8))) as? [Any] else {
+        preconditionFailure("the curated adblock list must be a rule array")
+    }
+    precondition(curatedRules.count == 21, "the curated list must carry NSH's 21 rules")
+    precondition(FishCuratedAdblockVersion() == "v1", "the curated list must report its version")
+    let combinedManager = FishRuleManager()
+    try await waitForCompile(combinedManager, FishCombinedShieldJSON(curated))
+    precondition(combinedManager.ruleList != nil && combinedManager.diagnostic == nil)
+    precondition(combinedManager.ruleCount == 3 + curatedRules.count)
+    print("Compiled combined shield: \(combinedManager.ruleCount) rules (3 fixture + \(curatedRules.count) curated v1)")
     print("Passed A03 bad JSON retention, stale compile rejection and navigation toggle/reload")
 }
 

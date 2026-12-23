@@ -86,7 +86,15 @@ async function main(): Promise<void> {
   const server = spawn("bun", ["tools/fixtures.ts"], { cwd: ROOT });
   try {
     const base = await fixtureUrl(server);
-    await runProbe([base, bramble, ublock], 300);
+    await runProbe(
+      [
+        base,
+        bramble,
+        ublock,
+        path.join(ROOT, "out", "extensions", "inventory.json"),
+      ],
+      300,
+    );
   } finally {
     await stop(server);
   }

@@ -33,23 +33,23 @@ Foundation.
 
 ## NSH checklist mapping
 
-| NSH area                                | FishKit evidence                                                                                            | Remaining work                                                                                                |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| §1 window, frame & chrome               | R01–R05; FishWindow Metal toolbar/rail/shelf; materials; DragBand                                           | Toolbar customization, shelf contents, rail footer, FLIP/backdrop morph, VoiceOver and live resize evidence.  |
-| §2 dragging                             | R05/W02; native drag band and field presses                                                                 | Manual drag checks across hosts.                                                                              |
-| §3 tabs                                 | F0.5 reducer; W01–W05; dynamic FishWindow tabs; Swift hover/pin/reorder controls; F13 find-in-page and zoom | Ordered tab collection, duplicate/reopen, overview, audio, archive, sleep, wake snapshots and private tabs.   |
-| §4 omnibox & search                     | W02/W03 address policy and navigation                                                                       | Suggestions, search keywords, clean links, HTTPS-only, preconnect, prerender and external-protocol routing.   |
-| §5 New Tab                              | None yet                                                                                                    | Photos, clock, quick links, weather and treatments are future product work.                                   |
-| §6 settings                             | FishStatus S01 reads shared settings; profile/shelf controls                                                | Full settings UI, schema, defaults and migration from NSH data.                                               |
-| §7 storage, session & trust             | W05 isolated profiles; persistent test stores; F10 session restore and omnibox history                      | History and bookmark UI, imports/exports and site-data management.                                            |
-| §8 network & proxy                      | None yet                                                                                                    | SSH/SOCKS, kill switch, site routes, network log and Chromium DNR/webRequest parity.                          |
-| §9 ad blocking & content rules          | A01–A03; native `WKContentRuleList`, shield, exceptions                                                     | Rule subscriptions, larger filter subset, per-host ledger UI and manual app-level A checks.                   |
-| §10 extensions & Bramble                | X01–X09 headless probes and pinned classification; F12 extension action UI in both host families (X10)      | Quick unlock, Touch ID/native messaging, website passkey vs extension PRF, store install/update.              |
-| §11 libraries                           | W02 history-backed suggestions; F13 download ledger (W07)                                                   | Bookmarks, reading list, a downloads library UI, feeds and page watchers.                                     |
-| §12 page tools                          | F13 find-in-page and page zoom (W06)                                                                        | Reader, Read Aloud, translate, PDF, screenshots, cast, Glance, certificates, permissions and screen share.    |
-| §13 spaces, groups, split, mini         | None yet                                                                                                    | Spaces, named groups, split view and mini windows.                                                            |
-| §14 platform, diagnostics & performance | B01–B03; P01/P03 harnesses; S01; F14 cost harness (P02 process side)                                        | P02 human review, P04 frame-time workloads, NSH comparison, command palette, auto-update and idle-CPU policy. |
-| §15 explicitly not ported               | Recorded in NSH                                                                                             | Re-evaluate only after the browser gates close.                                                               |
+| NSH area                                | FishKit evidence                                                                                                                                                                                    | Remaining work                                                                                                |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| §1 window, frame & chrome               | R01–R05; FishWindow Metal toolbar/rail/shelf; materials; DragBand                                                                                                                                   | Toolbar customization, shelf contents, rail footer, FLIP/backdrop morph, VoiceOver and live resize evidence.  |
+| §2 dragging                             | R05/W02; native drag band and field presses                                                                                                                                                         | Manual drag checks across hosts.                                                                              |
+| §3 tabs                                 | F0.5 reducer; W01–W05; dynamic FishWindow tabs; Swift hover/pin/reorder controls; F13 find-in-page and zoom                                                                                         | Ordered tab collection, duplicate/reopen, overview, audio, archive, sleep, wake snapshots and private tabs.   |
+| §4 omnibox & search                     | W02/W03 address policy and navigation                                                                                                                                                               | Suggestions, search keywords, clean links, HTTPS-only, preconnect, prerender and external-protocol routing.   |
+| §5 New Tab                              | None yet                                                                                                                                                                                            | Photos, clock, quick links, weather and treatments are future product work.                                   |
+| §6 settings                             | FishStatus S01 reads shared settings; profile/shelf controls                                                                                                                                        | Full settings UI, schema, defaults and migration from NSH data.                                               |
+| §7 storage, session & trust             | W05 isolated profiles; persistent test stores; F10 session restore and omnibox history                                                                                                              | History and bookmark UI, imports/exports and site-data management.                                            |
+| §8 network & proxy                      | None yet                                                                                                                                                                                            | SSH/SOCKS, kill switch, site routes, network log and Chromium DNR/webRequest parity.                          |
+| §9 ad blocking & content rules          | A01–A03; native `WKContentRuleList`, shield, exceptions; F16 curated 21-rule `adblock-v1` list compiled with the fixture rules                                                                      | Rule subscriptions, larger filter subset, per-host ledger UI and manual app-level A checks.                   |
+| §10 extensions & Bramble                | X01–X09 headless probes and pinned classification; F12 extension action UI in both host families (X10); F16 Bramble keys, touchid channel, unlock body and session ceremony (X07), pinned store IDs | Website passkey vs extension PRF, store install/update, FishWindow touchid ceremony.                          |
+| §11 libraries                           | W02 history-backed suggestions; F13 download ledger (W07)                                                                                                                                           | Bookmarks, reading list, a downloads library UI, feeds and page watchers.                                     |
+| §12 page tools                          | F13 find-in-page and page zoom (W06)                                                                                                                                                                | Reader, Read Aloud, translate, PDF, screenshots, cast, Glance, certificates, permissions and screen share.    |
+| §13 spaces, groups, split, mini         | None yet                                                                                                                                                                                            | Spaces, named groups, split view and mini windows.                                                            |
+| §14 platform, diagnostics & performance | B01–B03; P01/P03 harnesses; S01; F14 cost harness (P02 process side)                                                                                                                                | P02 human review, P04 frame-time workloads, NSH comparison, command palette, auto-update and idle-CPU policy. |
+| §15 explicitly not ported               | Recorded in NSH                                                                                                                                                                                     | Re-evaluate only after the browser gates close.                                                               |
 
 ## Missing adapters, estimated from measured changes
 
@@ -68,13 +68,20 @@ Foundation.
    the TCC context). Playback state (`requestMediaPlaybackState` plus an
    autoplay-policy decision), geolocation (macOS 27) and fullscreen remain
    separate delegates/observations, not reducer changes.
-3. **Content-rule subscriptions** — the compiled list and ledger exist;
-   subscriptions, filter parsing and diagnostics need a versioned rule source.
+3. **Content-rule subscriptions** — the compiled list and ledger exist and
+   F16 added a versioned curated source (`adblock-v1.json`, NSH's 21 rules,
+   compiled with the fixture rules and reported by count and version);
+   subscriptions, filter parsing and a richer per-host ledger still need
+   work.
 4. **Extension registry and action UI** — done in the F12 pass: registry,
    app-granted match patterns and permissions, action button, popup
    presentation, options tab and unload in both host families
-   (`a5099db`, `800e89c`). The anchored popover and options-tab sanity in
-   a real window stay manual (X03/X10).
+   (`a5099db`, `800e89c`). F16 ports the Bramble native stack on top: key
+   store, touchid channel, unlock body and the session ceremony in the Swift
+   hosts (X07), the curated adblock list and the pinned `amo:{guid}` store
+   IDs. The anchored popover and options-tab sanity in a real window stay
+   manual (X03/X10); the FishWindow touchid ceremony is a recorded deferral
+   because that binary carries no Swift.
 5. **Settings/schema migration** — FishStatus proves shared reads; a versioned
    store and NSH import are still needed.
 6. **Performance/process evidence** — launch marks and the lifecycle
@@ -84,11 +91,12 @@ Foundation.
 
 ## Proposed next bounded port
 
-**Settings/schema migration (F15).** FishStatus proves shared reads; the
-browser hosts still hard-code their own defaults, the shield store and the
-new per-profile zoom. A versioned FishKit settings store plus an NSH import
-is pure logic — a strong blood-backlog candidate — and unblocks the §6
+**Settings/schema migration.** FishStatus proves shared reads; the browser
+hosts still hard-code their own defaults, the shield store and the new
+per-profile zoom. A versioned FishKit settings store plus an NSH import is
+pure logic — a strong blood-backlog candidate — and unblocks the §6
 settings UI without taking on New Tab, libraries or proxy work. The
-delegate-surface remainder (playback state, permissions, fullscreen,
-certificates) is the alternative if the settings migration needs product
-input first.
+extension remainder is the alternative: the store feed (install/update on
+the pinned `amo:` IDs), the FishWindow touchid ceremony (an ObjC key port
+or a bridge decision) and the delegate-surface tail (playback state,
+fullscreen) all have F16-shaped, probe-first slices.
