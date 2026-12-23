@@ -98,7 +98,7 @@ case "${1:-}" in
         xcrun --show-sdk-version
         xcrun swiftc --version
         xcrun --find clang
-        python3 --version
+        bun --version
         command -v bun || echo "Bun missing: fixtures and verify require it."
         need_blood
         "$blood" -V
@@ -128,19 +128,19 @@ case "${1:-}" in
             -c window/ShieldRules.m -o out/ShieldRules.o
         "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
             tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
-        python3 tools/blocking.py
+        bun tools/blocking.ts
         ;;
     test-extensions)
         "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
-        python3 tools/extensions.py
+        bun tools/extensions.ts
         ;;
-    stage-extensions) python3 tools/stage-extensions.py ;;
+    stage-extensions) bun tools/stage-extensions.ts ;;
     test-real-extensions)
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
             -c window/ShieldRules.m -o out/ShieldRules.o
         "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
             tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
-        python3 tools/real-extensions.py
+        bun tools/real-extensions.ts
         ;;
     test-js)
         bun tools/tsx.ts
@@ -166,12 +166,12 @@ case "${1:-}" in
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
-        python3 tools/stores.py
+        bun tools/stores.ts
         ;;
-    audit) python3 tools/audit.py ;;
+    audit) bun tools/audit.ts ;;
     budget) bun tools/swift-budget.ts ;;
-    report) python3 tools/report.py ;;
-    perf) python3 tools/perf.py ;;
+    report) bun tools/report.ts ;;
+    perf) bun tools/perf.ts ;;
     verify)
         # Sequential: test and build share the generated archive and header.
         for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores test-session control build window status audit budget report; do
