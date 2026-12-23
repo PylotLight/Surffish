@@ -453,7 +453,29 @@ func run(base: String, fixtures: URL) async throws {
     let disabledMarker = try await text(disabled, "document.documentElement.dataset.fishkitMarker ?? \"missing\"")
     try expect(disabledMarker == "missing", "a page without the extension must stay unmarked")
     try fresh.unloadAll()
-    print("Passed X04 unload, reload and disabled-page repeat")
+
+    // Reusing an identifier after its context unloaded. The content script
+    // still runs, but WebKit starts the new worker without the `chrome`
+    // and `browser` namespaces, so nothing answers. The extension registry
+    // must mint a fresh identifier for every load, not recycle one.
+    let reusedHost = ProbeHost()
+    let reused = try reusedHost.load(webExtension, identifier: "fishkit-probe",
+                                     grant: ["http://127.0.0.1/*"], deny: ["http://localhost/*"],
+                                     permissions: webExtension.requestedPermissions)
+    let (reusedTab, reusedPage) = reusedHost.open(at: URL(string: "\(base)/ext/allowed?run=zeta")!)
+    reusedHost.activate(reusedTab, previous: nil)
+    try await until("reused identifier page finishes") { reusedPage.url != nil && !reusedPage.isLoading }
+    try await until("reused identifier worker failure") {
+        reused.errors.contains { $0.localizedDescription.contains("background content failed") }
+    }
+    let reusedMarker = try await text(reusedPage, "document.documentElement.dataset.fishkitMarker ?? \"missing\"")
+    try expect(reusedMarker == "content", "a reused identifier must still inject: \(reusedMarker)")
+    let reusedReply = try await text(reusedPage, "document.documentElement.dataset.fishkitReply ?? \"none\"")
+    try expect(reusedReply == "none", "a reused identifier must not reach its worker: \(reusedReply)")
+    try expect(reused.errors.contains { $0.localizedDescription.contains("background content failed") },
+               "a reused identifier must report the worker failure: \(reused.errors)")
+    try reusedHost.unloadAll()
+    print("Passed X04 unload, reload, reused identifier and disabled-page repeat")
 }
 
 @main
