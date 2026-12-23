@@ -189,25 +189,59 @@ already is).
 
 ## 7. Language watchlist
 
-### blood (anomalyco/blood, 2.6k★)
+### blood (anomalyco/blood, 3.8k★, 2026-12-23)
 
 A safe systems language: **zero `unsafe`**, typed effects and capabilities
 (`needs`/`fails`: `Fs`, `Net`, `Tasks`, `Arena`), value semantics with
 lexical ownership, incremental definition-addressed compiler, self-hosting.
-The compiler source drops "next week" — the repo is two commits with no
-source yet. Live pure-blood CLI tools already benchmark hard: `bgrep`
-(faster than ripgrep multi-core), `bfd` (1.88× fd at 3.58× less RAM), `bdu`,
-`bjq` (7.28× jaq), `bawk`.
+The compiler is open-sourced and self-hosting (3.6M lines; a one-line
+compiler change checks in ~0.2s); commits land daily (v0.0.19 as of
+2026-12-23). Live pure-blood CLI tools benchmark hard: `bgrep` (faster
+than ripgrep multi-core), `bfd`, `bdu`, `bjq`, `bawk`.
 
-**What it could replace here**: the crate's FFI glue is our unsafe surface
-(`msg_send!`, objc2 lifetimes) — blood's whole pitch is that surface without
-`unsafe`. Its capability model also maps onto what the crate does by hand:
-thread-local globals (`DATA_STORE`, `RULES`, `LIVE_CONTROLLERS`), the
-kill-switch state machine, the proxy's Net/Fs split.
+**The FFI story is now real** (`docs/guide/ffi.md`): `extern service`
+imports declare C symbols _and Objective-C classes/selectors_;
+`@objc_block` builds blocks; `@export`/`@c_fn` emit C-ABI exports;
+`@repr(C)`/`abi.C` give C shapes; `blood build --emit cdylib|staticlib
+--emit-header` produces loadable libraries with generated headers;
+macOS arm64 and iOS/tvOS/visionos/watchos targets exist. That meets the
+old triggers (open-sourced compiler + ObjC interop).
 
-**Triggers to revisit**: compiler open-sourced; a macOS arm64 target; a C/
-ObjC interop example (our crate is all ObjC FFI); otherwise its CLI tools
-are a free win for scripts and agent tooling regardless of the language.
+**Why it still cannot replace the crate wholesale**: the boundary that
+matters is NSH's module ABI, not the language. An nshm is a _Rust crate_
+registered through `#[native_module]`/`#[module]` proc macros and
+statically compiled into the host (`nsh-core` has `autolib = false`, no
+dlopen; `nsh add` takes crates.io/Git/directories only — all Rust).
+Blood emits C-ABI libraries, which NSH 0.10.1 has no way to load. The
+WKWebView/ObjC delegate layer (154 `unsafe` in `macos.rs`: objc2
+protocols, blocks, thread-locals, tokio) therefore stays Rust until NSH
+grows a C-ABI module ABI — the cheapest path is probably a generated C
+header + dlopen, which is NSH work, not Blood work.
+
+**What Blood can take now, without touching the nshm boundary**:
+
+1. **The pure compute slice as a staticlib.** `build.rs` already compiles
+   Objective-C via `cc`; a Blood `staticlib` with `@export`ed C functions
+   slots in the same way, needing no new cargo deps (the offline cache
+   stays intact). Candidates, all pure and unit-tested today: the OMSA
+   store XML parsing and CRX3/CRX2 stripping, the Chrome/Brave/Edge/Arc
+   and Safari import parsers, the ssh `desired_config`/route logic. The
+   0-`unsafe` modules (`browser_import.rs`, `ssh_proxy.rs`) are the
+   natural first ports — they are Rust today precisely because the crate
+   is Rust.
+2. **Tooling** (already ranked #1 in §8): `bgrep`/`bjq`/`bfd` in scripts
+   and the agent workflow. Trigger: none.
+3. **A future full rewrite**, if NSH ever loads a C-ABI module: blood's
+   whole pitch is the unsafe ObjC surface without `unsafe`, and its
+   capability model maps onto the crate's hand-rolled state
+   (`DATA_STORE`, `RULES`, `LIVE_CONTROLLERS`, the kill-switch state
+   machine, the proxy's Net/Fs split).
+
+**Caveats that keep this a watch-and-port, not a migration**: pre-alpha,
+no backward compatibility before 1.0, ownership-checker gaps listed in
+SECURITY.md, crypto/TLS unaudited ("do not use in production"). A
+partial port keeps the blast radius at the pure slice; the crate's
+ObjC/tokio surface stays Rust regardless.
 
 ### rattle (anthropics/rattle, 22.9k★)
 
@@ -245,7 +279,10 @@ and the one to check first.
 3. **Pure logic proofs** (rattle): port the pure modules, prove contracts.
    Trigger: arm64 target or maintained rattle.
 4. **FFI glue** (blood): rewrite `macos.rs`'s unsafe surface in zero-unsafe
-   blood. Trigger: open-sourced compiler + ObjC interop demo.
+   blood. Trigger: open-sourced compiler + ObjC interop demo — **both met
+   (2026-12-23)**; the remaining blocker is NSH's Rust-only nshm ABI, not
+   Blood. First port candidate: the pure modules (`browser_import.rs`,
+   `ssh_proxy.rs`) as a Blood staticlib linked through `build.rs`.
 5. **A headless service layer** (if the PoC ever needs one): crate today;
    node or a blood service only if the frame outgrows it. Trigger: a second
    consumer of the native services appears.
