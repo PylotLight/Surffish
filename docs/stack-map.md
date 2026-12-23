@@ -243,6 +243,50 @@ SECURITY.md, crypto/TLS unaudited ("do not use in production"). A
 partial port keeps the blast radius at the pure slice; the crate's
 ObjC/tokio surface stays Rust regardless.
 
+**Boiling the ocean (2026-12-23, after v0.0.19 — Blood's first public
+pre-alpha release, 2026-12-22):**
+
+- _Our own NSH on Blood for mac apps._ Viable shape: a Blood runtime +
+  QuickJS (a C library; `nsh-core` already binds it through
+  `quickjs-jit`, so re-binding in Blood is ordinary FFI) + a Blood-side
+  component runtime implementing the nsh surface Surffish actually uses
+  (signals, View/Text/Each/Scroll, keymap, Storage, menus) + the
+  AppKit/WKWebView layer. **Not** a port of all of `nsh-core`
+  (352k lines) plus `nsh-platform-macos` (91k) — that is the biggest
+  ocean and only pays if nsh itself goes Blood.
+- _The window question, the real fork._ Two strategies:
+  1. **Blood `ui`** — GPU-drawn (wgpu), layout, text, controls, screen
+     reader, animation, headless `FakeShell` tests, `ui.app`
+     multi-window, `ui.desktop` dialogs/notifications, and a **window
+     host ABI** (`ui_host_abi.h`, `window_host_tests.blood`) that is a
+     seam for custom hosts. Browser-shaped gaps today: left mouse
+     button only on desktop, canvas stroke/triangle caps, single-line
+     fields mangle control characters. Embedding a WKWebView inside a
+     GPU-drawn window is unproven.
+  2. **AppKit-via-FFI in Blood (own thin framework)** — NSWindow/
+     NSView/msg_send + WKWebView, mirroring today's
+     `nsh-platform-macos` in zero-unsafe Blood. Native traffic lights,
+     menus, popovers and WKWebView embedding stay natural; the cost is
+     hand-writing the framework subset.
+     For Surffish — a browser whose product _is_ WKWebView inside AppKit
+     chrome — (2) is the honest first move; (1) is the cross-platform
+     future if `ui` matures (right-click, embedding, canvas caps).
+- _Update/port nsh._ The cheapest high-leverage change is not a port:
+  NSH grows a C-ABI module ABI (generated header + dlopen), and Blood
+  modules plug into today's NSH with nothing ported. A full nsh→Blood
+  port only makes sense if nsh becomes a Blood project.
+- _Cadence._ Blood moves daily (commits through 2026-12-23). Re-check
+  per release, not ad hoc: watch the 1.0 compat promise, the `ui` host
+  ABI maturing, ownership-checker gaps, and the TLS audit (0.0.19
+  says production TLS should link an audited native library over FFI —
+  which is exactly what our rustls path already is, Rust-side).
+- _Ranked:_ (1) pure-slice staticlib port + CLI tools now (no risk);
+  (2) one spike — embed a WKWebView in a Blood window, trying the `ui`
+  host ABI first, else AppKit-FFI — which answers "own NSH on Blood"
+  for Surffish; (3) if the spike wins, port the nsh surface Surffish
+  uses and keep the TSX app code unchanged; (4) full nsh port or an
+  NSH C-ABI only if the ecosystem demands it.
+
 ### rattle (anthropics/rattle, 22.9k★)
 
 A research-preview, dependently-typed Rust-like language: `requires`/
