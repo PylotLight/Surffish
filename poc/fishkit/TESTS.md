@@ -74,6 +74,7 @@ as behavior references, not runnable FishKit tests or proof of functionality.
 | X07 | App-managed local Touch ID key, session quick unlock, native messaging                             | Separate design/approval gates. Initially blocked unless separately implemented and reviewed. Later test consent, cancel, relock, restart and recovery independently.                                                      |
 | X08 | Pinned uBlock Origin Lite alone, native shield off                                                 | Record manifest/DNR errors and ruleset status. Use an owned resource matched by a verified enabled packaged rule with a control and extension-off repeat. If no safe matching fixture exists, blocking remains unverified. |
 | X09 | Both real extensions, then toggle native blocking; separately classify store install/update        | Detect action collisions, grants and attribution. Store UI, download, integrity verification, activation and update rollback each require separate evidence; deferred by default.                                          |
+| X10 | Host registries: app grants, denial, both app channels, popup identity, reload identifier          | Headless probes compile the shipping adapters; the anchored popover and options-tab sanity stay manual.                                                                                                                    |
 
 Use a second owned extension with a tiny deterministic DNR rule if the real
 package is unavailable. Its pass establishes only that rule on that WebKit

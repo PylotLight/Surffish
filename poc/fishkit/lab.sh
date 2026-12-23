@@ -56,6 +56,8 @@ finish_bundle() {
     mkdir -p "$dir/Resources"
     if [[ "$target" != FishStatus ]]; then
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+        rm -rf "$dir/Resources/test-ext"
+        cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
     fi
     if [[ "$target" != FishKitControl && "$target" != FishStatus ]]; then
         mkdir -p "$dir/Resources/Blood"
@@ -134,6 +136,11 @@ case "${1:-}" in
         "${swift[@]}" -parse-as-library tests/Extensions.swift -o out/check-extensions
         bun tools/extensions.ts
         ;;
+    test-host-extensions)
+        "${swift[@]}" -parse-as-library lab/ExtensionHost.swift tests/HostExtension.swift \
+            -o out/check-host-extensions
+        bun tools/host-extensions.ts
+        ;;
     stage-extensions) bun tools/stage-extensions.ts ;;
     test-real-extensions)
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
@@ -174,7 +181,7 @@ case "${1:-}" in
     perf) bun tools/perf.ts ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores test-session control build window status audit budget report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-js test-stores test-session control build window status audit budget report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -208,7 +215,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac

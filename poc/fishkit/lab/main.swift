@@ -52,6 +52,14 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private lazy var shieldButton = button("shield", "Toggle native shield", #selector(toggleShield))
     private let exceptionButton = NSButton(title: "Protect this site", target: nil, action: nil)
     private let ruleLabel = NSTextField(wrappingLabelWithString: "")
+    // F12: the extension registry, its toolbar action and the diagnostics
+    // shelf controls. The registry owns every WebKit extension object.
+    private let extensions = ExtensionHost()
+    private var extensionBadge = ""
+    private var extensionLabel = ""
+    private lazy var extensionButton = button("puzzlepiece", "Extension action", #selector(extensionAction))
+    private let extensionOptions = NSButton(title: "Extension options", target: nil, action: nil)
+    private var extensionPopover: NSPopover?
     private var clearing = false
     private var closing = false
     private var switching = false
@@ -100,6 +108,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         materials.action = #selector(updateMaterial)
         shieldButton.state = shieldEnabled ? .on : .off
         rightTools.addArrangedSubview(shieldButton)
+        rightTools.addArrangedSubview(extensionButton)
         rightTools.addArrangedSubview(materials)
         rightTools.addArrangedSubview(button("sidebar.right", "Show lab diagnostics", #selector(toggleShelf)))
         status.textColor = .secondaryLabelColor
@@ -120,6 +129,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         shelf.addArrangedSubview(ruleLabel)
         let clear = NSButton(title: "Clear test site data", target: self, action: #selector(clearData))
         shelf.addArrangedSubview(clear)
+        extensionOptions.target = self
+        extensionOptions.action = #selector(openExtensionOptions)
+        shelf.addArrangedSubview(extensionOptions)
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 8
@@ -182,6 +194,20 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         updateMaterial()
         render()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.extensions.onActionUpdate = { [weak self] badge, label in
+                guard let self else { return }
+                self.extensionBadge = badge ?? ""
+                self.extensionLabel = label ?? ""
+                self.refresh()
+            }
+            self.extensions.onOpenTab = { [weak self] url in
+                guard let self, let url else { return }
+                self.openExtensionTab(url)
+            }
+            await self.loadExtensions()
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let installed = await self.rules.compileRulesJSON(FishDefaultShieldJSON())
@@ -391,11 +417,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         let id = model.selected
         let config = supplied ?? WKWebViewConfiguration()
         config.websiteDataStore = store
+        if let controller = extensions.controller { config.webExtensionController = controller }
         rules.apply(to: config.userContentController, protected: protectedHost(nil))
         let page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self
         page.uiDelegate = self
         pages[id] = page
+        if extensions.isLoaded { extensions.attach(id: id, view: page) }
         fill(page, in: container)
         observations[id] = [
             observe(page, \.title, id: id), observe(page, \.url, id: id),
@@ -440,6 +468,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         errors[id] = nil
         retries[id] = nil
         observations.removeValue(forKey: id)?.forEach { $0.invalidate() }
+        extensions.detach(id)
         let page = pages.removeValue(forKey: id)
         page?.navigationDelegate = nil
         page?.uiDelegate = nil
@@ -458,6 +487,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         switching = false
         profile = profile == .persistent ? .ephemeral : .persistent
         store = profile.identifier.map { WKWebsiteDataStore(forIdentifier: $0) } ?? .nonPersistent()
+        extensions.unloadAll()
         shelfOpen = true
         // F10: switching restores the incoming profile's saved session; without
         // one, keep today's single fresh tab.
@@ -465,6 +495,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             restoreSession(saved)
         } else {
             openTab()
+        }
+        Task { @MainActor [weak self] in
+            await self?.loadExtensions()
         }
     }
 
@@ -499,6 +532,71 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             self?.clearing = false
             self?.openTab()
+        }
+    }
+
+    // F12: load the bundled fixture with app-granted patterns and attach every
+    // live page. Pages created before the load completes are reloaded here so
+    // the content script sees the extension; the registry mints a fresh
+    // identifier per load, so profile switches reload cleanly.
+    private func loadExtensions() async {
+        guard let fixture = Bundle.main.resourceURL?.appendingPathComponent("test-ext") else {
+            extensionLabel = "fixture missing"
+            refresh()
+            return
+        }
+        do {
+            _ = try await extensions.load(baseURL: fixture, identifier: "fishkit-lab",
+                                          grant: ["http://127.0.0.1/*", "http://localhost/*"],
+                                          deny: [])
+            extensionLabel = ""
+            attachExtensionPages()
+        } catch {
+            extensionLabel = "load failed"
+        }
+        refresh()
+    }
+
+    private func attachExtensionPages() {
+        for (id, page) in pages.sorted(by: { $0.key < $1.key }) {
+            extensions.attach(id: id, view: page)
+            page.reload()
+        }
+        extensions.activate(model.selected)
+    }
+
+    private func openExtensionTab(_ url: URL) {
+        guard let page = makePage(using: nil) else { return }
+        page.load(URLRequest(url: url))
+    }
+
+    @objc private func openExtensionOptions() {
+        guard let url = extensions.optionsURL else { return }
+        openExtensionTab(url)
+    }
+
+    @objc private func extensionAction() {
+        guard extensions.isLoaded else { return }
+        let id = model.selected
+        extensions.performAction(for: id)
+        // The popup web view exists once WebKit answers the request.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for _ in 0..<40 {
+                if let popup = self.extensions.popupWebView(for: id) {
+                    let popover = self.extensionPopover ?? NSPopover()
+                    self.extensionPopover = popover
+                    let controller = NSViewController()
+                    controller.view = popup
+                    popover.contentViewController = controller
+                    popover.behavior = .transient
+                    popover.show(relativeTo: self.extensionButton.bounds,
+                                 of: self.extensionButton, preferredEdge: .maxY)
+                    self.refresh()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
         }
     }
 
@@ -574,6 +672,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Shield      \(shieldEnabled ? "on" : "off")
         Rules       \(rules.ruleList != nil ? "ready" : (rules.diagnostic != nil ? "failed" : "compiling"))
         Exceptions  \(shieldExceptions.count)
+        Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
         \(clearing ? "Clearing site data…" : "")
         """
     }

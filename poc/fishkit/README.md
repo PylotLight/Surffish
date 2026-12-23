@@ -49,6 +49,7 @@ bash lab.sh test-session # headless PageHost session save/load probe
 bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
 bash lab.sh test-blocking # offscreen WebKit A01-A03 blocking probe against loopback fixtures
 bash lab.sh test-extensions # offscreen WebKit X01-X04 local extension probe
+bash lab.sh test-host-extensions # Swift-host registry probe against the fixture
 bash lab.sh test-real-extensions # stage and classify pinned Bramble + uBlock Origin Lite
 bash lab.sh test-js      # QuickJS bridge: J01 counter, J02 NSH component port + cost report
 bash lab.sh status     # out/FishStatus.app, menu-bar-only F7 utility

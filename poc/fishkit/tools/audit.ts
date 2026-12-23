@@ -162,6 +162,7 @@ const SWIFT_SOURCES = [
   "Perf",
   "Session",
   "History",
+  "ExtensionHost",
   "main",
 ];
 const NATIVE_MARKERS = [
@@ -285,7 +286,14 @@ function bundle(target: string): BundleAudit {
     "_CodeSignature/CodeResources",
     `MacOS/${target}`,
   ]);
-  if (target !== "FishStatus") files.add("Resources/page.html");
+  if (target !== "FishStatus") {
+    files.add("Resources/page.html");
+    const fixture = path.join(ROOT, "fixtures", "test-ext");
+    for (const entry of walk(fixture)) {
+      if (isFile(path.join(fixture, entry)))
+        files.add(`Resources/test-ext/${entry}`);
+    }
+  }
   if (target !== "FishKitControl" && target !== "FishStatus") {
     for (const name of [
       "LICENSE",
@@ -320,6 +328,15 @@ function bundle(target: string): BundleAudit {
         digest(path.join(ROOT, "fixtures", "page.html")),
       "Stale HTML fixture",
     );
+    const fixture = path.join(ROOT, "fixtures", "test-ext");
+    for (const entry of walk(fixture)) {
+      if (!isFile(path.join(fixture, entry))) continue;
+      check(
+        digest(path.join(resources, "test-ext", entry)) ===
+          digest(path.join(fixture, entry)),
+        "Stale extension fixture",
+      );
+    }
   }
   const info = JSON.parse(
     run(

@@ -93,7 +93,11 @@ still manual pending — none has been run in a real window yet.**
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the
       content marker, worker round trip, action/popup/options and clean
-      unload/reload in a real window.
+      unload/reload in a real window. The anchored popover and its dismissal
+      are part of X03.
+- [ ] **X10** — F12 app surfaces: the toolbar action popover anchors and
+      dismisses, "Extension options" opens the options tab cleanly, and a
+      profile switch reloads the fixture with no residual markers.
 
 ## F5 real extensions (manual outcomes)
 

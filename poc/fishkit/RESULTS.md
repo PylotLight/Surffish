@@ -273,6 +273,25 @@ timing or WebKit process failures.
 - Full `lab.sh verify` — fifteen steps including `test-session` and `budget`
   — is green at `93d5c23` with no Python in any step.
 
+## F12 — Extension action UI in the apps
+
+- `lab/ExtensionHost.swift` is the shipping Swift-host registry: one
+  controller per load, app-granted match patterns and permissions (a `nil`
+  grant set means exactly the manifest's request), tab adapters identical to
+  the F4 probe, the native-messaging one-shot and port channels, and popup
+  and options accessors. `bash lab.sh test-host-extensions` compiles that
+  real adapter file against the fixture and proves grants, denial, both app
+  channels, popup identity and a fresh identifier after reload.
+- The Swift hosts load the bundled fixture at launch and again on profile
+  switch (fresh identifier, because WebKit breaks a recycled one), attach
+  and reload live pages once the registry is ready, and expose a toolbar
+  action button with an NSPopover popup, an "Extension options" shelf button
+  and an `Extension loaded / badge` line in the diagnostics shelf. Pages
+  created after the load carry the controller in their configuration.
+- The fixture ships in every browser bundle at `Resources/test-ext`; the
+  audit digests every bundled fixture file against `fixtures/test-ext` and
+  the Swift source sets include `ExtensionHost`.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

@@ -205,6 +205,14 @@ anywhere in the repo; `bash lab.sh budget` green and enforced; full
 `lab.sh verify` green with no Python in any step; the verdict recorded in
 RESULTS.md and MIGRATION.md.
 
+## F12 — Extension action UI
+
+**Needs:** the F4 probe and the F5 staged packages. **Own:** the host
+registries, toolbar action, popup, options page and the bundled fixture.
+**Exit:** headless registry probes for both host families; the bundle audit
+digests the fixture; real-window popover sanity stays on the manual
+checklist.
+
 ### Handoff record
 
 For each ticket append: date, owner, source revision + dirty diff identifier,
