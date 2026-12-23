@@ -14,7 +14,7 @@ def report():
     cases = re.findall(r"^\|\s*([A-Z]\d\d)\s*\|", (ROOT / "TESTS.md").read_text(), re.M)
     check(len(cases) == len(set(cases)) and len(cases) >= 32, "Duplicate or missing acceptance IDs")
     owners = inventory["targets"]
-    check(set(owners) == {"FishWindow", "FishKitControl", "FishKitLab"}, "Incomplete build inventory")
+    check(set(owners) == {"FishWindow", "FishKitControl", "FishKitLab", "FishStatus"}, "Incomplete build inventory")
     for name, data in owners.items():
         binary = OUT / f"{name}.app" / "Contents/MacOS" / name
         check(data["sha256"] == digest(binary), "Binaries changed; rerun audit")
@@ -46,12 +46,15 @@ def report():
             check(key not in results, f"Resolve duplicate verdict for {key}")
             results[key] = status
 
-    gates = [case for case in cases if case[0] in "BRWA"]
+    browser_gates = [case for case in cases if case[0] in "BRWA"]
+    status_gates = [case for case in cases if case[0] == "S"]
     for target in sorted(owners):
+        gates = status_gates if target == "FishStatus" else browser_gates
         print(target, owners[target]["sha256"])
         cohorts = sorted({(os, hw) for name, os, hw, _ in results if name == target})
         if not cohorts:
-            print(f"  No manual evidence. {len(gates)} F0–F3 checks open.")
+            label = "F7 S01" if target == "FishStatus" else "F0–F3"
+            print(f"  No manual evidence. {len(gates)} {label} checks open.")
         for os, hw in cohorts:
             statuses = {case: results.get((target, os, hw, case), "unrun") for case in gates}
             pending = [case for case, status in statuses.items() if status != "pass"]

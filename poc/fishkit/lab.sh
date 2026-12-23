@@ -54,8 +54,10 @@ finish_bundle() {
     local target="$1"
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/Resources"
-    cp "$project/fixtures/page.html" "$dir/Resources/page.html"
-    if [[ "$target" != FishKitControl ]]; then
+    if [[ "$target" != FishStatus ]]; then
+        cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+    fi
+    if [[ "$target" != FishKitControl && "$target" != FishStatus ]]; then
         mkdir -p "$dir/Resources/Blood"
         cp "$out/blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$dir/Resources/Blood/"
     fi
@@ -149,7 +151,7 @@ case "${1:-}" in
     report) python3 tools/report.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-stores control build window audit report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-stores control build window status audit report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -165,8 +167,15 @@ case "${1:-}" in
         "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
         finish_bundle FishWindow
         ;;
+    status)
+        dir="$out/FishStatus.app/Contents"
+        mkdir -p "$dir/MacOS"
+        "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
+            -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
+        finish_bundle FishStatus
+        ;;
     inspect)
-        for target in FishKitControl FishKitLab FishWindow; do
+        for target in FishKitControl FishKitLab FishWindow FishStatus; do
             exe="$out/$target.app/Contents/MacOS/$target"
             file "$exe"
             otool -L "$exe"
@@ -176,7 +185,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac

@@ -128,6 +128,20 @@ timing or WebKit process failures.
   ID/native messaging, store install/update and a uBlock fixture actually
   matched by an enabled packaged rule.
 
+## F7 — menu-bar utility (build and audit)
+
+- `examples/status/main.swift` builds `FishStatus.app`: an accessory-only
+  NSStatusItem, transient popover, launch counter, resolved material, shared
+  shield/rail/profile settings readouts, relaunch and quit. It reuses
+  `Material` and `Profile` from the browser policy layer but owns no window,
+  WebKit page, JS engine or background polling.
+- The independent audit now includes FishStatus: signed arm64, 21 system
+  libraries, zero Blood objects, no WebKit dependency, no Rust symbols and
+  only its expected Swift link inputs. It ships no HTML fixture or Blood
+  notices because it uses neither.
+- S01 remains manual: launch, toggle, dismiss, relaunch, quit and no leaked
+  status item or browser instance.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

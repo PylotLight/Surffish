@@ -100,6 +100,11 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **X09** — Both real extensions, then toggle native blocking; store
       install/update remains a separate later claim.
 
+## F7 menu-bar utility
+
+- [ ] **S01** — Launch FishStatus, toggle the popover, dismiss it, relaunch
+      and quit. Confirm no browser instance, JS engine or leaked status item.
+
 ## Recording evidence
 
 - Captures and `checks.json` go to `poc/fishkit/out/evidence/<run-id>/`

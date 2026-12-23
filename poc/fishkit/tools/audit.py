@@ -61,7 +61,9 @@ def link_inputs(target):
     text = (OUT / f"{target}.map").read_text()
     objects = re.findall(r"^\[\s*\d+\] (.+)$", text.split("# Sections:")[0], re.M)
     check(objects and "# Arch: arm64" in text, f"{target}: missing arm64 map")
-    swift = {p.stem for p in (ROOT / "lab").glob("*.swift")}
+    swift = {"Model", "Policy", "Chrome", "SiteIcon", "main"}
+    if target == "FishStatus":
+        swift = {"Model", "Policy", "main"}
     found = set()
     blood = []
     native = {}
@@ -97,7 +99,7 @@ def link_inputs(target):
         raise ValueError(f"{target}: unrecognized link input {obj}")
     check(target == "FishWindow" or found == swift, f"{target}: stale Swift source list")
     check(target != "FishWindow" or set(native) == expected, "Incomplete native host")
-    check(bool(blood) == (target != "FishKitControl"), f"{target}: unexpected Blood linkage")
+    check(bool(blood) == (target not in ("FishKitControl", "FishStatus")), f"{target}: unexpected Blood linkage")
     return {"swift": sorted(found), "blood": blood, "native": native}
 
 
@@ -106,8 +108,10 @@ def bundle(target):
     contents = app / "Contents"
     exe = contents / "MacOS" / target
     resources = contents / "Resources"
-    files = {"Info.plist", "_CodeSignature/CodeResources", f"MacOS/{target}", "Resources/page.html"}
-    if target != "FishKitControl":
+    files = {"Info.plist", "_CodeSignature/CodeResources", f"MacOS/{target}"}
+    if target != "FishStatus":
+        files.add("Resources/page.html")
+    if target not in ("FishKitControl", "FishStatus"):
         for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
             files.add(f"Resources/Blood/{name}")
             check(digest(resources / "Blood" / name) == digest(OUT / "blood" / name), f"Wrong {name}")
@@ -115,7 +119,8 @@ def bundle(target):
     check(not any(p.is_symlink() for p in entries), f"{target}: bundle symlink")
     check({str(p.relative_to(app)) for p in entries if p.is_file()} ==
           {"Contents/" + name for name in files}, f"{target}: unexpected bundle contents")
-    check(digest(resources / "page.html") == digest(ROOT / "fixtures/page.html"), "Stale HTML fixture")
+    if target != "FishStatus":
+        check(digest(resources / "page.html") == digest(ROOT / "fixtures/page.html"), "Stale HTML fixture")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     check(info["CFBundleIdentifier"] == f"com.pylotlight.fishkit.{target}" and
           info["CFBundleExecutable"] == target, f"{target}: wrong identity")
@@ -123,7 +128,8 @@ def bundle(target):
     check(run("lipo", "-archs", exe).strip() == "arm64", f"{target}: unexpected architecture")
     libs = [line.strip().split(" (compatibility")[0] for line in run("otool", "-L", exe).splitlines()[1:]]
     check(all(lib.startswith(SYSTEM) for lib in libs), f"{target}: non-system dynamic dependency")
-    check(any("/WebKit.framework/" in lib for lib in libs), f"{target}: missing WebKit")
+    check(any("/WebKit.framework/" in lib for lib in libs) == (target != "FishStatus"),
+          f"{target}: wrong WebKit dependency")
     symbols = run("nm", exe)
     check(not RUST.search(symbols), f"{target}: Rust symbol detected")
     check((" _fish_step\n" in symbols) == (target == "FishKitLab"), f"{target}: wrong reducer")
@@ -144,7 +150,7 @@ def main():
               f"Unexpected project input: {p}")
     report = {"compiler": COMPILER, "shader": SHADERS, "revision": REVISION,
               "packages": packages(), "archive": digest(OUT / "libfishcore.a"),
-              "targets": {name: bundle(name) for name in ("FishKitControl", "FishKitLab", "FishWindow")}}
+              "targets": {name: bundle(name) for name in ("FishKitControl", "FishKitLab", "FishWindow", "FishStatus")}}
     (OUT / "audit.json").write_text(json.dumps(report, indent=2) + "\n")
     print("Inventory passed. Trust boundary: Apple SDK, pinned Blood compiler/runtime and bundled shaders.")
 

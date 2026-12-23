@@ -7,7 +7,8 @@ checks in [COMPARE.md](COMPARE.md) remain open. F3's headless blocking probe (A0
 three hosts now own the shield, exceptions and diagnostics; app-level A
 checks remain manual. The owned F4 extension probe and pinned F5 Bramble /
 uBlock Origin Lite classification pass headlessly; their manual outcomes
-remain open. See [results](RESULTS.md).
+remain open. F7's menu-bar utility builds and audits without WebKit, Blood
+or Rust; S01 remains manual. See [results](RESULTS.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes
