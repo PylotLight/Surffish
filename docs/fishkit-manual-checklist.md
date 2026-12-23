@@ -188,9 +188,10 @@ still manual pending — none has been run in a real window yet.**
       process tree with `ps` after a 2 s settle and a further 2 s idle, and
       writes `out/cost.json`. Wakeups and live views have no headless
       source (`ps wq` counts workqueue threads) and the 60 s / 5 min
-      windows stay human; the Swift hosts are windowless since F10 (a
-      `TabRow` constraint exception), so their rows read one process until
-      that is fixed. Human review of the table is still open.
+      windows stay human. The F10 windowless Swift hosts were fixed in F14
+      (the `TabRow` subviews), so the harness records their real process
+      trees; F16–F20 changed what loads at start-up, so refresh the table
+      before the milestone run. Human review of the table is still open.
 - [ ] **P04** — Rail animation and page resize under load; frame-time
       distribution, refresh, missed frames and human review versus NSH.
 
