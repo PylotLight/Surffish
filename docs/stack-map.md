@@ -287,6 +287,31 @@ pre-alpha release, 2026-12-22):**
   uses and keep the TSX app code unchanged; (4) full nsh port or an
   NSH C-ABI only if the ecosystem demands it.
 
+### The JS engine landscape (2026-12-23)
+
+NSH's story today is already the "AOT" story: `nsh build` bundles the
+TSX and compiles it to **QuickJS bytecode** shipped in the app — a
+precompiled, tiny, fast-cold-start engine, with `quickjs-jit` adding an
+LLVM JIT tier. The app layer is UI glue (signals/effects driving native
+components), not number crunching; the storms we fixed were re-render
+logic, not engine-bound. So the engine question is about startup,
+memory and synergy, not peak throughput.
+
+| Engine               | Embed                                                                                   | AOT story                                      | Notes                                                                                                                                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QuickJS / quickjs-ng | C, tiny                                                                                 | bytecode (what nsh ships)                      | Status quo; quickjs-ng is the maintained fork                                                                                                                                                      |
+| **JavaScriptCore**   | system framework on macOS/iOS (FFI from Rust/Blood is trivial); bundle on Linux/Windows | bytecode caching, LLInt/Baseline/DFG/FTL tiers | **The standout for a Blood NSH**: WKWebView content already runs JSC, so the app layer and web content share one engine and one warm JIT; fast cold start (Bun's whole pitch)                      |
+| V8 (`rusty_v8`)      | C++, ~10MB+, not a system framework                                                     | code caching, WasmGC                           | Best warm throughput; overkill for glue; Chromium-parity option                                                                                                                                    |
+| Hermes               | small, AOT bytecode                                                                     | AOT, no JIT                                    | Deterministic startup, weak warm loops; RN-proven                                                                                                                                                  |
+| Bun                  | executable, not an embeddable library                                                   | —                                              | Leverage is **build-time** (bundler/transformer/test runner — already used on the Electron side), not runtime; `bun:ffi` is JS→native, so "Bun as the NSH host" is really the Electron model again |
+| WasmGC (TS→Wasm)     | any Wasm engine                                                                         | AOT-ish                                        | Engine-agnostic and watchable, but JSX/signals/native-component interop across the Wasm boundary is awkward today                                                                                  |
+
+**Recommendation:** keep QuickJS-bytecode for the current NSH. For a
+Blood-built NSH, prefer **JavaScriptCore via the system framework** on
+macOS/iOS (engine synergy with WKWebView, fast cold start, zero-size
+FFI), with quickjs-ng as the cross-platform fallback and V8 only if warm
+throughput ever matters. Bun stays build-time tooling.
+
 ### rattle (anthropics/rattle, 22.9k★)
 
 A research-preview, dependently-typed Rust-like language: `requires`/
