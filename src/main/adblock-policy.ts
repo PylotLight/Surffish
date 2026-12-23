@@ -133,16 +133,41 @@ export const FILTER_ENVIRONMENT: ReadonlyArray<readonly [string, boolean]> = [
 ];
 
 /**
+ * Filter lines the network matcher must ignore until ghostery evaluates them
+ * correctly. uBO 1.78 added a "static filter class for long patterns"
+ * (~24 regex rules carrying `match-case,to=com…` options in uAssets); ghostery
+ * 2.20.3 predates that syntax and compiles those rules badly — it drops the
+ * pattern structure and blocks far more 3p scripts/xhr than intended (plain
+ * CDN paths, hashed app chunks: github, x, youtube and most other sites broke
+ * at once when the lists refreshed). The `to=com…` option (together with
+ * from=/header=/ipaddress=/method= siblings) is what identifies the family.
+ * Quarantine it until ghostery ships 1.78-syntax support, then drop it.
+ */
+const QUARANTINED_FILTER_MARKERS: readonly string[] = ["to=com"];
+
+const REMOVED_LINE = Symbol("removed-line");
+
+/**
  * Ghostery's scriptlet wrapper runs `decodeURIComponent` on every argument
  * (its own list mirror pre-encodes them). Raw uBO lists contain literal `%`
  * in some arguments (including a YouTube rule), which would throw a URIError
  * and kill that scriptlet. Escape `%` inside `+js(...)` arguments only.
+ * Also drops quarantined lines (see QUARANTINED_FILTER_MARKERS).
  */
 export function prepareFilterListText(text: string): string {
-  if (!text.includes("+js(")) return text;
+  const quarantine = QUARANTINED_FILTER_MARKERS.some((marker) =>
+    text.includes(marker),
+  );
+  if (!quarantine && !text.includes("+js(")) return text;
   return text
     .split(/\r?\n/)
     .map((line) => {
+      if (
+        quarantine &&
+        !line.startsWith("!") &&
+        QUARANTINED_FILTER_MARKERS.some((marker) => line.includes(marker))
+      )
+        return REMOVED_LINE;
       const marker = line.indexOf("##+js(");
       const exceptionMarker = line.indexOf("#@#+js(");
       const start =
@@ -156,6 +181,7 @@ export function prepareFilterListText(text: string): string {
       if (!body.includes("%")) return line;
       return line.slice(0, start) + body.replace(/%/g, "%25");
     })
+    .filter((line) => line !== REMOVED_LINE)
     .join("\n");
 }
 

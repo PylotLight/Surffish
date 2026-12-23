@@ -145,6 +145,27 @@ test("escapes literal % only inside scriptlet arguments", () => {
   );
 });
 
+test("quarantines the over-matching hashed-CDN-asset rule", () => {
+  const raw = [
+    "/^https:\\/\\/[-a-z]{8,}\\.com\\/[f-j][-0-9A-Z_a-z]{2,}\\/[0-9A-Za-z][-\\/0-9A-Z_a-z]{115,132}$/$script,xhr,3p,match-case,to=com,method=get,header=X-Request-ID:/^[0-9a-f]{32}$/",
+    "/^https:\\/\\/[-a-z]{8,}\\.com\\/[f-j][-0-9A-Z_a-z]{2,}\\/[0-9A-Za-z][-\\/0-9A-Z_a-z]{115,132}$/$script,xhr,3p,match-case,to=com,method=get,ipaddress=/^1[7-9]2\\.2(4[03]\\.)$)/",
+    "/^https?:\\/\\/[-a-z0-9]{5,15}\\.com\\/vignette\\.min\\.js$/$script,xhr,3p,match-case,to=com,redirect-rule=noopjs",
+    "||ads.example^",
+    "! a comment mentioning header=X-Request-ID survives",
+    "example.org##.ad",
+  ].join("\n");
+  const prepared = prepareFilterListText(raw);
+  assert.equal(prepared.includes("header=X-Request-ID:/"), false);
+  assert.equal(prepared.includes("vignette"), false);
+  assert.equal(prepared.includes("||ads.example^"), true);
+  assert.equal(
+    prepared.includes("! a comment mentioning header=X-Request-ID survives"),
+    true,
+  );
+  assert.equal(prepared.includes("example.org##.ad"), true);
+  assert.equal(prepared.split("\n").length, 3);
+});
+
 test("allows googlevideo delivery hosts without allowing lookalike domains", () => {
   for (const url of [
     "https://googlevideo.com/videoplayback",
