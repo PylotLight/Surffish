@@ -6,13 +6,13 @@ manual checks live in [the tracked checklist](../../docs/fishkit-manual-checklis
 
 ## Gate decisions
 
-| Gate                 | Decision                                            | Evidence / caveat                                                                                                                                                     |
-| -------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blood UI             | **Adopt as primary route** with FishKitLab fallback | F2 host decision; unpatched Metal window, native WebKit siblings, shared reducer. Real-window R/W checks remain open.                                                 |
-| WebKit compatibility | **Viable with recorded limits**                     | Content rules A01–A03, owned extensions X01–X04, pinned packages X05–X09. DNR/webRequest parity, extension WebAuthn and process crashes still need per-case evidence. |
-| Rust removal         | **Met for the probes**                              | No project Rust, Cargo step or Rust symbols; clean replay and per-target audits pass. Compiler/runtime internals remain trusted.                                      |
-| TSX / QuickJS reuse  | **Keep optional; not started**                      | Pure Blood baseline exists, but no TSX port has justified the runtime yet. J01–J02 and the final keep/drop decision remain open.                                      |
-| Browser replacement  | **Keep NSH/Electron until gates close**             | FishKit is a feasibility foundation, not yet a full Surffish replacement.                                                                                             |
+| Gate                 | Decision                                            | Evidence / caveat                                                                                                                                                                                                               |
+| -------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blood UI             | **Adopt as primary route** with FishKitLab fallback | F2 host decision; unpatched Metal window, native WebKit siblings, shared reducer. Real-window R/W checks remain open.                                                                                                           |
+| WebKit compatibility | **Viable with recorded limits**                     | Content rules A01–A03, owned extensions X01–X04, pinned packages X05–X09. DNR/webRequest parity, extension WebAuthn and process crashes still need per-case evidence.                                                           |
+| Rust removal         | **Met for the probes**                              | No project Rust, Cargo step or Rust symbols; clean replay and per-target audits pass. Compiler/runtime internals remain trusted.                                                                                                |
+| TSX / QuickJS reuse  | **Keep optional; bridge measured**                  | J01–J02 closed headlessly: pinned QuickJS bridge with budget and clean shutdown, plus a real `TabInterstitial` port matching pure-host output. No app target links it; adoption waits for a component with signals/store state. |
+| Browser replacement  | **Keep NSH/Electron until gates close**             | FishKit is a feasibility foundation, not yet a full Surffish replacement.                                                                                                                                                       |
 
 ## NSH checklist mapping
 

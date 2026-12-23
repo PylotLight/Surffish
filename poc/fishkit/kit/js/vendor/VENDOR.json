@@ -1,0 +1,12 @@
+{
+  "engine": "QuickJS",
+  "version": "2025-04-26",
+  "source": "https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz",
+  "archive_sha256": "2f20074c25166ef6f781f381c50d57b502cb85d470d639abccebbef7954c83bf",
+  "compiler": "Apple clang 21.0.0 (clang-2100.5.3.3)",
+  "compiler_target": "arm64-apple-darwin27.3.0",
+  "memory_limit_bytes": 16777216,
+  "stack_limit_bytes": 1048576,
+  "interrupt_budget": 32,
+  "interrupt_note": "handler calls; QuickJS polls every 10000 points, so 32 calls bound a job at roughly 320k polls"
+}

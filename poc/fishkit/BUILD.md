@@ -175,6 +175,11 @@ changed lines and API gaps. Never block the Blood-only target on JS tools.
 
 **Exit:** J01–J02 and independent B03 audit. Record keep/drop decision.
 
+**Exit record:** J01–J02 pass under `bash lab.sh test-js` and the B03 audit
+stays green with no app target linking the bridge. Bundle sizes, probe-level
+interaction cost, budget behavior and the keep-optional decision are
+recorded in [RESULTS.md](RESULTS.md).
+
 ## F9 — Decision and migration inventory
 
 **Needs:** results or explicit blockers for prior tickets. Publish a short

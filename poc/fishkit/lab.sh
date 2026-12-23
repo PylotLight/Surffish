@@ -142,6 +142,20 @@ case "${1:-}" in
             tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
         python3 tools/real-extensions.py
         ;;
+    test-js)
+        bun tools/tsx.ts
+        for source in quickjs cutils libregexp libunicode dtoa; do
+            xcrun clang -Wall -Werror -std=c11 -O2 -DCONFIG_VERSION='"2025-04-26"' \
+                -mmacosx-version-min=15.4 -Ikit/js/vendor \
+                -c "kit/js/vendor/$source.c" -o "out/$source.o"
+        done
+        xcrun clang -Wall -Werror -std=c11 -O2 -mmacosx-version-min=15.4 -Ikit/js \
+            -c kit/js/FishJS.c -o out/FishJS.o
+        "${swift[@]}" -parse-as-library -import-objc-header kit/js/FishJS.h \
+            tests/QuickJS.swift out/quickjs.o out/cutils.o out/libregexp.o out/libunicode.o out/dtoa.o out/FishJS.o \
+            -o out/check-js
+        out/check-js out/counter.js out/tabnotice.js
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -152,7 +166,7 @@ case "${1:-}" in
     perf) python3 tools/perf.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-stores control build window status audit report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores control build window status audit report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -186,7 +200,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report|perf}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac

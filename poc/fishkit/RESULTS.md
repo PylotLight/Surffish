@@ -177,6 +177,33 @@ timing or WebKit process failures.
 - P01's cold/warm distinction, P02's 1/5/20-tab idle footprint and process
   attribution, and P04's frame-time distribution under load remain manual.
 
+## F8 — optional QuickJS/TSX bridge
+
+- `kit/js` pins QuickJS 2025-04-26 (archive SHA-256 in
+  `kit/js/vendor/VENDOR.json`) and compiles it beside the C bridge
+  `FishJS.c`; Bun transforms TSX with an explicit `h`/`Fragment` factory.
+  Scripts only see the injected `native.emit`; memory is capped at 16 MiB,
+  stack at 1 MiB and the interrupt budget at 32 handler calls (QuickJS
+  polls every 10,000 points), so long jobs fail as interrupted while
+  ordinary interactions never reach the bound.
+- `bash lab.sh test-js` runs J01: the trusted counter fixture keeps stable
+  identities and keyed tabs, emits exactly one action per dispatch, fails a
+  500k-iteration job on budget and leaves the context usable afterwards.
+- J02 ports the real `TabInterstitial` NSH component onto the FishKit JSX
+  factory: rendered tree, button labels, action names and busy state match
+  pure-host expectations across crashed, unresponsive and HTTPS variants,
+  including `canGoBack`.
+- Measured: bundles are 1,274 B (counter) and 2,995 B (tab notice);
+  probe-level interaction cost is 14.7 µs per dispatch+snapshot cycle
+  through the bridge versus 0.1 µs for a hand-written Swift mirror of the
+  same state machine. Shutdown frees the runtime with no outstanding GC
+  objects. No app target links the bridge, so in-product startup and
+  footprint remain unmeasured.
+- Decision: keep the bridge optional. The port reproduced a real component's
+  behavior but did not shrink it, and adoption would add vendored C plus a
+  bridge to every host; revisit when a component with real signals, effects
+  or store state demonstrates reuse.
+
 ## F9 — decision and migration inventory
 
 - [MIGRATION.md](MIGRATION.md) maps every NSH checklist area to FishKit
@@ -185,8 +212,8 @@ timing or WebKit process failures.
   areas from measured changes.
 - Proposed next bounded port: ordered tabs + session restore + omnibox
   history, paired with the manual R/W/A checklist.
-- J01–J02 remain open: QuickJS/TSX reuse stays optional until one real
-  component proves the added runtime is worth it.
+- J01–J02 closed with the optional F8 bridge: reuse stays optional until a
+  component with real signals, effects or store state proves it.
 
 ## F2 host decision
 
