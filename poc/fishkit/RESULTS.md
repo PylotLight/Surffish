@@ -107,6 +107,27 @@ timing or WebKit process failures.
   and four host-ID exception slots; the audit recognises the new object.
   App-level A01–A03 remain manual.
 
+## F5 — pinned real extensions (headless classification)
+
+- `tools/stage-extensions.py` reuses the NSH Bramble directory when present
+  and downloads the published Safari build of uBlock Origin Lite into ignored
+  `out/extensions/`. It records version, source and manifest SHA-256 in
+  `out/extensions/inventory.json`: Bramble 1.47.0 and uBlock Origin Lite
+  2026.1223.54, both MV3.
+- `bash lab.sh test-real-extensions` loads each unmodified package into an
+  offscreen WebKit controller, opens the owned loopback fixture, exercises
+  action/popup/options and reports DNR availability. Both classify with zero
+  manifest errors, an action, a popup and a loadable options page.
+  `hasContentModificationRules` is false for both in this build, so uBlock's
+  actual matching-rule blocking stays unverified rather than inferred.
+- The same probe loads both contexts on one controller: distinct stable
+  identifiers, attributable action labels, two popup requests and a native
+  shield toggle that still blocks/restores the guard fixture (X09).
+- Still manual or separately gated: Bramble vault fill on the owned form,
+  website passkey vs extension-origin registration vs PRF, app-managed Touch
+  ID/native messaging, store install/update and a uBlock fixture actually
+  matched by an enabled packaged rule.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

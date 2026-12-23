@@ -86,6 +86,20 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **A03 (app level)** — Toggle during a slow navigation, reload;
       diagnostic visible if rule compilation ever fails in-app.
 
+## F5 real extensions (manual outcomes)
+
+- [ ] **X05** — Bramble startup, popup, options, handshake and fill on the
+      owned test form with a disposable vault. Record field match as boolean.
+- [ ] **X06** — Website passkey vs extension-origin registration vs PRF;
+      record OS, signing, origin and sanitized error names.
+- [ ] **X07** — App-managed Touch ID key, session quick unlock and native
+      messaging; blocked unless separately implemented and reviewed.
+- [ ] **X08** — uBlock Origin Lite alone with the native shield off. Find or
+      add an owned resource matched by an enabled packaged rule; otherwise
+      blocking remains unverified.
+- [ ] **X09** — Both real extensions, then toggle native blocking; store
+      install/update remains a separate later claim.
+
 ## Recording evidence
 
 - Captures and `checks.json` go to `poc/fishkit/out/evidence/<run-id>/`

@@ -133,6 +133,13 @@ case "${1:-}" in
         python3 tools/extensions.py
         ;;
     stage-extensions) python3 tools/stage-extensions.py ;;
+    test-real-extensions)
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -c window/ShieldRules.m -o out/ShieldRules.o
+        "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
+            tests/RealExtensions.swift out/ShieldRules.o -o out/check-real-extensions
+        python3 tools/real-extensions.py
+        ;;
     test-stores)
         "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
             -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
@@ -169,7 +176,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac

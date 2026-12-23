@@ -44,6 +44,7 @@ bash lab.sh audit      # check all built bundles and object maps, write out/audi
 bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
 bash lab.sh test-blocking # offscreen WebKit A01-A03 blocking probe against loopback fixtures
 bash lab.sh test-extensions # offscreen WebKit X01-X04 local extension probe
+bash lab.sh test-real-extensions # stage and classify pinned Bramble + uBlock Origin Lite
 bash lab.sh report     # print current hashes and outstanding acceptance cases
 bash lab.sh fixtures   # optional loopback site for manual comparison, 15 min max
 ```
