@@ -141,6 +141,33 @@ case "${1:-}" in
             -o out/check-host-extensions
         bun tools/host-extensions.ts
         ;;
+    test-window-extensions)
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -framework AppKit -framework QuartzCore -framework WebKit \
+            tests/PageExtensions.m window/PageHost.m window/ShieldRules.m \
+            -o out/check-window-extensions
+        # The extension's granted hosts are loopback origins, so boot the
+        # fixture server, hand its URL to the probe and stop it afterwards.
+        bun tools/fixtures.ts > "$out/page-extensions.log" 2>&1 &
+        server=$!
+        base=""
+        for _ in $(seq 1 200); do
+            base=$(grep -oE 'http://127\.0\.0\.1:[0-9]+' "$out/page-extensions.log" | head -1 || true)
+            if [[ -n $base ]]; then break; fi
+            sleep 0.05
+        done
+        if [[ -z $base ]]; then
+            echo "Fixture server did not report a loopback URL" >&2
+            kill $server 2>/dev/null || true
+            wait $server 2>/dev/null || true
+            exit 1
+        fi
+        status=0
+        FISHKIT_EXTENSION_DIR="$project/fixtures/test-ext" out/check-window-extensions "$base" || status=$?
+        kill $server 2>/dev/null || true
+        wait $server 2>/dev/null || true
+        exit $status
+        ;;
     stage-extensions) bun tools/stage-extensions.ts ;;
     test-real-extensions)
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
@@ -181,7 +208,7 @@ case "${1:-}" in
     perf) bun tools/perf.ts ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-js test-stores test-session control build window status audit budget report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-host-extensions test-window-extensions test-js test-stores test-session control build window status audit budget report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -215,7 +242,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac

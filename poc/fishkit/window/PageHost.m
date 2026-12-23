@@ -27,8 +27,47 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSURL *retryURL;
 @property(nonatomic, copy) NSString *failure;
 @property(nonatomic, copy) NSString *fixture;
+// F12: the URL this page should show, independent of the committed URL.
+// The extension registry captures it when a context finishes loading late
+// and rebuilds live pages, so a restored or options page survives the swap.
+@property(nonatomic, strong) NSURL *intendedURL;
+// F12: YES when the view was built over the extension context's own
+// configuration; WebKit only serves extension base-URL navigations to those.
+@property(nonatomic) BOOL extensionView;
 @end
 @implementation FishPage
+@end
+
+// F12: native extension registry for FishWindow, mirroring the F4 probe's
+// adapters over the real FishPage views. The Blood side never manages
+// extension tabs: adapters attach inside ensurePage, detach inside removePage
+// and the selection follows syncOrder, so the rail stays the only source of
+// tab order and identity.
+@class FishPages;
+
+@interface FishExtensionTab : NSObject <WKWebExtensionTab>
+@property(nonatomic, weak) FishPages *owner;
+@property(nonatomic, strong) FishPage *page;
+@property(nonatomic) uint32_t identity;
+@property(nonatomic) BOOL selectedTab;
+@end
+
+@interface FishExtensionWindow : NSObject <WKWebExtensionWindow>
+@property(nonatomic, strong) NSMutableArray<FishExtensionTab *> *tabs;
+@property(nonatomic, weak) FishExtensionTab *activeTab;
+@end
+
+@interface FishExtensionDelegate : NSObject <WKWebExtensionControllerDelegate>
+@property(nonatomic, weak) FishPages *owner;
+// Per-load event records: retiring the registry drops the delegate, so a
+// fresh load never inherits the previous load's popup or action history.
+@property(nonatomic) NSUInteger popupRequests;
+@property(nonatomic) BOOL actionUpdated;
+@property(nonatomic, copy) NSString *badgeText;
+@property(nonatomic, copy) NSString *actionLabel;
+@property(nonatomic, strong) NSMutableArray<NSString *> *openedTabs;
+@property(nonatomic, strong) NSMutableArray<NSString *> *appMessages;
+@property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
 
 @interface FishPages : NSObject <WKNavigationDelegate, NSTextFieldDelegate> {
@@ -56,6 +95,36 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSPopover *details;
 @property(nonatomic, strong) NSArray<NSString *> *restoreQueue;
 @property(nonatomic, copy) NSString *backdropName;
+// F12 extension registry: one controller per load, granted from the bundled
+// manifest natively (no FFI strings). extLoads mints a fresh identifier for
+// every load because WebKit breaks a recycled one (probe X04).
+@property(nonatomic, strong) WKWebExtensionController *extController;
+@property(nonatomic, strong) WKWebExtensionContext *extContext;
+@property(nonatomic, strong) FishExtensionWindow *extWindow;
+@property(nonatomic, strong) FishExtensionDelegate *extDelegate;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishExtensionTab *> *extTabs;
+@property(nonatomic, copy) NSString *extIdentifier;
+@property(nonatomic, copy) NSString *extFixtureDir;
+@property(nonatomic, copy) NSString *extDiagnostic;
+@property(nonatomic) uint32_t extLoads;
+@property(nonatomic) BOOL extOptionsLatch;
+@property(nonatomic) BOOL extPersistent;
+@property(nonatomic, strong) NSPopover *extPopup;
+- (void)removePage:(NSNumber *)key;
+- (BOOL)loadExtensionFixture;
+- (void)retireExtension;
+- (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller;
+- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension;
+- (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension;
+- (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index;
+- (void)attachExtensionTab:(FishPage *)page identity:(uint32_t)identity;
+- (void)detachExtensionTab:(NSNumber *)key;
+- (void)syncExtensionSelection;
+- (void)rebuildExtensionPages;
+- (void)swapPage:(uint32_t)identity toExtension:(BOOL)extension target:(NSURL *)target;
+- (void)loadURL:(NSURL *)url;
+- (uint32_t)openExtensionOptions;
+- (uint32_t)identityAtSlot:(NSUInteger)slot;
 @end
 
 @implementation FishPages
@@ -87,14 +156,15 @@ static void fishPerf(NSString *name) {
         return;
     }
     NSViewController *controller = [NSViewController new];
-    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 190)];
+    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 206)];
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · rev %lu\nSite exception: %@",
+        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · rev %lu\nSite exception: %@\nExtension: %@",
         _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
         _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count,
         _shield ? @"On" : @"Off",
         _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.revision,
-        _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None")]];
+        _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None"),
+        _extContext.loaded ? _extIdentifier : (_extDiagnostic.length ? _extDiagnostic : @"Not loaded")]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
     label.selectable = YES;
     [controller.view addSubview:label];
@@ -163,7 +233,7 @@ static void fishPerf(NSString *name) {
 - (void)forward:(id)sender { [self.current goForward]; }
 - (void)reload:(id)sender {
     FishPage *page = self.current;
-    if (page.retryURL) [page loadRequest:[NSURLRequest requestWithURL:page.retryURL]];
+    if (page.retryURL) [self loadURL:page.retryURL];
     else if (!page.URL || [page.URL.scheme isEqual:@"about"]) [page loadHTMLString:page.fixture baseURL:nil];
     else [page reload];
 }
@@ -213,6 +283,7 @@ static void fishPerf(NSString *name) {
     for (NSNumber *id in _settings.exceptions) {
         if (id.unsignedLongLongValue) [_exceptions addObject:id];
     }
+    _extTabs = [NSMutableDictionary dictionary];
     __weak FishPages *weakSelf = self;
     [_rules compileRulesJSON:FishDefaultShieldJSON() completion:^(BOOL installed) {
         FishPages *owner = weakSelf;
@@ -233,6 +304,7 @@ static void fishPerf(NSString *name) {
 - (void)removePage:(NSNumber *)key {
     FishPage *page = _pages[key];
     [_pages removeObjectForKey:key];
+    [self detachExtensionTab:key];
     page.navigationDelegate = nil;
     page.pending = nil;
     [page stopLoading];
@@ -266,16 +338,50 @@ static NSString *fishSessionKey(BOOL persistent) {
     return persistent ? @"fishkit.session.persistent" : @"fishkit.session.ephemeral";
 }
 
-- (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index {
-    if (!identity || _pages[@(identity)]) return;
+// F12: page creation is split from the load decision so the extension
+// registry can rebuild live pages when a context finishes loading late.
+// Extension URLs need the context's own configuration — WebKit cancels a
+// base-URL navigation in any other view — so extension pages are built
+// over it and regular pages over the store + shield + controller config.
+- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension {
+    if (extension) {
+        WKWebViewConfiguration *configuration = _extContext.webViewConfiguration;
+        if (configuration) return configuration;
+    }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = _store;
+    config.webExtensionController = _extController;
     [_rules applyToController:config.userContentController protected:_shield];
-    FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:config];
+    return config;
+}
+
+- (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension {
+    FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension]];
+    page.extensionView = extension;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     page.navigationDelegate = self;
     _pages[@(identity)] = page;
     [_clip addSubview:page];
+    [self attachExtensionTab:page identity:identity];
+    return page;
+}
+
+- (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index {
+    if (!identity || _pages[@(identity)]) return;
+    // F12: an options request made with no live page latches onto the next
+    // page this host ensures; the latched page is built over the context's
+    // configuration so the options URL can commit.
+    BOOL latched = NO;
+    if (_extOptionsLatch) {
+        _extOptionsLatch = NO;
+        latched = _extContext.optionsPageURL != nil;
+    }
+    FishPage *page = [self makePage:identity extension:latched];
+    if (latched) {
+        page.intendedURL = _extContext.optionsPageURL;
+        [page loadRequest:[NSURLRequest requestWithURL:page.intendedURL]];
+        return;
+    }
     // F10: a restored tab consumes its persisted URL before falling back to
     // the bundled fixture; non-http or empty entries keep the fixture.
     if (_restoreQueue.count) {
@@ -283,6 +389,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         _restoreQueue = [_restoreQueue subarrayWithRange:NSMakeRange(1, _restoreQueue.count - 1)];
         NSURL *url = [NSURL URLWithString:next];
         if (url && allowsHTTP(url)) {
+            page.intendedURL = url;
             [page loadRequest:[NSURLRequest requestWithURL:url]];
             return;
         }
@@ -297,6 +404,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 
 - (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent {
     if (count > 8) count = 8;
+    BOOL hadStore = _store != nil;
     BOOL switching = !_store || _store.isPersistent != persistent;
     // The outgoing profile's record must survive the wipe and store swap.
     if (switching && _orderCount) [self saveSession:_store.isPersistent];
@@ -322,12 +430,17 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (switching) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
         _store = persistent ? [WKWebsiteDataStore dataStoreForIdentifier:uuid] : WKWebsiteDataStore.nonPersistentDataStore;
+        // F12: a real profile switch (a store already existed) reloads the
+        // fixture with a fresh identifier; the first store creation keeps
+        // whatever load is already in flight.
+        if (hadStore && _extController) [self loadExtensionFixture];
     }
     _selected = selected;
     // Do not create views during deletion, even if the user switches
     // profiles twice. On completion reconcile only the latest Blood IDs.
     if (_clearing) {
         [self saveSession:_store.isPersistent];
+        [self syncExtensionSelection];
         [self refresh];
         return;
     }
@@ -336,8 +449,19 @@ static NSString *fishSessionKey(BOOL persistent) {
         // Keep stacking in tab order; visibility alone selects the current page.
         for (NSNumber *key in _pages.allKeys) [_pages[key] removeFromSuperview];
         for (uint32_t i = 0; i < count; i++) [_clip addSubview:_pages[@(order[i])]];
+        // F12: keep the extension window's tab order equal to the rail order
+        // so index(in:) stays truthful for the worker.
+        if (_extWindow) {
+            NSMutableArray<FishExtensionTab *> *ordered = [NSMutableArray arrayWithCapacity:count];
+            for (uint32_t i = 0; i < count; i++) {
+                FishExtensionTab *tab = _extTabs[@(_order[i])];
+                if (tab) [ordered addObject:tab];
+            }
+            _extWindow.tabs = ordered;
+        }
     }
     [self applyShield];
+    [self syncExtensionSelection];
     [self refresh];
     [self saveSession:_store.isPersistent];
     if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
@@ -348,11 +472,26 @@ static NSString *fishSessionKey(BOOL persistent) {
     NSURL *url = [NSURL URLWithString:[s containsString:@"://"] ? s : [@"https://" stringByAppendingString:s]];
     if (allowsHTTP(url) && ![s containsString:@"\\"] &&
         [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) {
-        [self.current loadRequest:[NSURLRequest requestWithURL:url]];
+        [self loadURL:url];
         [_clip.window makeFirstResponder:self.current];
     } else {
         sender.stringValue = self.current.URL.absoluteString ?: @"";
     }
+}
+
+// F12: an extension view only serves extension base-URL navigations;
+// leaving one for an http(s) target swaps the view back to the regular
+// configuration, which WebKit requires when navigating to and from
+// extension URLs.
+- (void)loadURL:(NSURL *)url {
+    FishPage *page = self.current;
+    if (!page) return;
+    if (page.extensionView && allowsHTTP(url)) {
+        [self swapPage:_selected toExtension:NO target:url];
+        return;
+    }
+    page.intendedURL = url;
+    [page loadRequest:[NSURLRequest requestWithURL:url]];
 }
 
 - (void)recordHistory:(NSURL *)url {
@@ -439,8 +578,10 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)webView:(WKWebView *)page decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
     NSURL *url = action.request.URL;
+    // F12: webkit-extension URLs are the fixture's options page, loaded
+    // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
-        allowsHTTP(url);
+        allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
     if (allowed) {
         [_rules applyToController:((FishPage *)page).configuration.userContentController
                         protected:[self protectedHost:url.host.length ? url.host : nil]];
@@ -484,14 +625,365 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (page == self.current) [self refresh];
 }
 
+// ------------------------------------------------------------------- F12
+// The extension registry: one controller per load, match patterns and
+// permissions granted from the bundled manifest natively (the FFI carries
+// only u32/u64, so no strings cross it), adapters over the live FishPage
+// views and a fresh identifier for every load.
+
+- (BOOL)loadExtensionFixture {
+    NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
+    NSURL *fixture = override.length
+        ? [NSURL fileURLWithPath:override isDirectory:YES]
+        : [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
+    if (!fixture || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path]) {
+        _extDiagnostic = @"No bundled fixture (test-ext)";
+        return NO;
+    }
+    [self retireExtension];
+    _extLoads += 1;
+    _extIdentifier = [NSString stringWithFormat:@"fishwindow-%lu", (unsigned long)_extLoads];
+    _extFixtureDir = fixture.path;
+    WKWebExtensionController *controller = [WKWebExtensionController new];
+    FishExtensionDelegate *delegate = [FishExtensionDelegate new];
+    delegate.owner = self;
+    controller.delegate = delegate;
+    FishExtensionWindow *window = [FishExtensionWindow new];
+    window.tabs = [NSMutableArray array];
+    _extController = controller;
+    _extDelegate = delegate;
+    _extWindow = window;
+    [controller didOpenWindow:window];
+    __weak FishPages *weakSelf = self;
+    [WKWebExtension extensionWithResourceBaseURL:fixture
+                              completionHandler:^(WKWebExtension *webExtension, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            // A superseded load (profile switch or on-demand reload) is
+            // dropped; only the current controller's manifest matters.
+            if (!owner || owner.detached || owner.extController != controller) return;
+            if (!webExtension) {
+                owner.extDiagnostic = error.localizedDescription ?: @"Manifest error";
+                return;
+            }
+            [owner startContext:webExtension controller:controller];
+        });
+    }];
+    return YES;
+}
+
+- (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller {
+    if (_extController != controller) return;
+    WKWebExtensionContext *context = [WKWebExtensionContext contextForExtension:webExtension];
+    context.uniqueIdentifier = _extIdentifier;
+    context.baseURL = [NSURL URLWithString:[NSString stringWithFormat:@"webkit-extension://%@/", _extIdentifier]];
+    // Ephemeral page stores count as private; without this the context
+    // injects nothing at all (probe X01).
+    context.hasAccessToPrivateData = YES;
+    // Grant every host_permissions pattern from the bundled manifest and
+    // every requested permission (storage, tabs, nativeMessaging) natively;
+    // the worker never asks for them, and native messaging stays undefined
+    // until nativeMessaging is granted.
+    NSString *manifestPath = [_extFixtureDir stringByAppendingPathComponent:@"manifest.json"];
+    NSDictionary *manifest = nil;
+    NSData *data = [NSData dataWithContentsOfFile:manifestPath];
+    if (data) manifest = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    id patterns = manifest[@"host_permissions"];
+    for (NSString *pattern in [patterns isKindOfClass:NSArray.class] ? patterns : @[]) {
+        if (![pattern isKindOfClass:NSString.class]) continue;
+        WKWebExtensionMatchPattern *match = [WKWebExtensionMatchPattern matchPatternWithString:pattern];
+        if (match) [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forMatchPattern:match];
+    }
+    for (NSString *permission in webExtension.requestedPermissions) {
+        [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:permission];
+    }
+    NSError *error = nil;
+    if (![controller loadExtensionContext:context error:&error]) {
+        _extDiagnostic = error.localizedDescription ?: @"Context load failed";
+        return;
+    }
+    _extContext = context;
+    _extDiagnostic = nil;
+    // Pages created while the manifest was parsing carry the controller but
+    // may have missed injection; rebuild them so the loaded context owns
+    // their tabs from document start.
+    [self rebuildExtensionPages];
+}
+
+- (void)retireExtension {
+    [_extPopup close];
+    _extPopup = nil;
+    if (_extController) {
+        for (NSNumber *key in _extTabs.allKeys) [self detachExtensionTab:key];
+        [_extWindow.tabs removeAllObjects];
+        _extWindow.activeTab = nil;
+        [_extController didCloseWindow:_extWindow];
+        if (_extContext.loaded) [_extController unloadExtensionContext:_extContext error:nil];
+    }
+    _extController = nil;
+    _extContext = nil;
+    _extDelegate = nil;
+    _extWindow = nil;
+}
+
+- (void)attachExtensionTab:(FishPage *)page identity:(uint32_t)identity {
+    if (!_extController || !_extWindow) return;
+    FishExtensionTab *tab = [FishExtensionTab new];
+    tab.owner = self;
+    tab.page = page;
+    tab.identity = identity;
+    tab.selectedTab = (identity == _selected);
+    if (identity == _selected) _extWindow.activeTab = tab;
+    [_extWindow.tabs addObject:tab];
+    _extTabs[@(identity)] = tab;
+    [_extController didOpenTab:tab];
+}
+
+- (void)detachExtensionTab:(NSNumber *)key {
+    FishExtensionTab *tab = _extTabs[key];
+    if (!tab) return;
+    [_extWindow.tabs removeObject:tab];
+    if (_extWindow.activeTab == tab) _extWindow.activeTab = nil;
+    [_extTabs removeObjectForKey:key];
+    if (_extController) [_extController didCloseTab:tab windowIsClosing:NO];
+}
+
+// Reports the rail selection to the extension window. Called from syncOrder
+// after reconciliation, so new adapters never activate twice and the
+// notifications fire only when the selection actually moved.
+- (void)syncExtensionSelection {
+    if (!_extController || !_extWindow) return;
+    FishExtensionTab *active = _extTabs[@(_selected)];
+    FishExtensionTab *previous = _extWindow.activeTab;
+    if (active == previous) return;
+    for (FishExtensionTab *tab in _extWindow.tabs) tab.selectedTab = (tab == active);
+    _extWindow.activeTab = active;
+    if (_extContext) {
+        [_extController didActivateTab:active previousActiveTab:previous];
+        if (active) [_extController didSelectTabs:@[active]];
+    }
+}
+
+// The rail-order identity at a slot, for the probe's page lookups.
+- (uint32_t)identityAtSlot:(NSUInteger)slot {
+    return slot < _orderCount ? _order[slot] : 0;
+}
+
+// Captures each live page's load intent, retires the views and recreates
+// them over the loaded context. The new views carry the controller and the
+// content script runs from document start again; extension views stay
+// extension views over the fresh context's configuration.
+- (void)rebuildExtensionPages {
+    if (!_pages.count || !_extController) return;
+    // Untyped carriers: a missing URL is latched as NSNull so an empty
+    // slot never falls through to the fixture path by accident.
+    NSMutableArray *urls = [NSMutableArray arrayWithCapacity:_pages.count];
+    NSMutableArray<NSString *> *fixtures = [NSMutableArray arrayWithCapacity:_pages.count];
+    NSMutableArray<NSNumber *> *extensions = [NSMutableArray arrayWithCapacity:_pages.count];
+    for (uint32_t i = 0; i < _orderCount; i++) {
+        FishPage *page = _pages[@(_order[i])];
+        NSURL *url = page.intendedURL;
+        if (!url && page.URL && allowsHTTP(page.URL)) url = page.URL;
+        [urls addObject:url ?: [NSNull null]];
+        [fixtures addObject:page.fixture ?: @""];
+        [extensions addObject:@(page.extensionView)];
+    }
+    for (NSNumber *key in _pages.allKeys) [self removePage:key];
+    for (uint32_t i = 0; i < _orderCount; i++) {
+        FishPage *page = [self makePage:_order[i] extension:[extensions[i] boolValue]];
+        NSURL *url = urls[i];
+        if (url && url != (NSURL *)[NSNull null]) {
+            page.intendedURL = url;
+            [page loadRequest:[NSURLRequest requestWithURL:url]];
+        } else {
+            page.fixture = fixtures[i].length ? fixtures[i] : @"Missing page.html";
+            [page loadHTMLString:page.fixture baseURL:nil];
+        }
+    }
+    [self syncExtensionSelection];
+    [self refresh];
+}
+
+// Swaps the selected tab's view for one over the other configuration while
+// keeping the tab identity: WebKit requires the swap when navigating to and
+// from extension base URLs. The adapter retires and re-attaches over the
+// new view, so the worker still sees one tab.
+- (void)swapPage:(uint32_t)identity toExtension:(BOOL)extension target:(NSURL *)target {
+    FishPage *old = _pages[@(identity)];
+    if (!old) return;
+    [self detachExtensionTab:@(identity)];
+    old.navigationDelegate = nil;
+    old.pending = nil;
+    [old stopLoading];
+    [old removeFromSuperview];
+    FishPage *page = [self makePage:identity extension:extension];
+    page.intendedURL = target;
+    [page loadRequest:[NSURLRequest requestWithURL:target]];
+    [self syncExtensionSelection];
+    [self refresh];
+}
+
+// 1 = the selected page now shows the options page, 0 = latched for the
+// next ensured page, 2 = nothing loaded to navigate.
+- (uint32_t)openExtensionOptions {
+    NSURL *options = _extContext.optionsPageURL;
+    if (!options) return 2;
+    FishPage *page = self.current;
+    if (page) {
+        if (page.extensionView) {
+            page.intendedURL = options;
+            [page loadRequest:[NSURLRequest requestWithURL:options]];
+        } else {
+            [self swapPage:_selected toExtension:YES target:options];
+        }
+        return 1;
+    }
+    _extOptionsLatch = YES;
+    return 0;
+}
+
 - (void)detach {
     _detached = YES;
+    [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_details close];
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
+}
+@end
+
+// One WebKit tab adapter over a live FishPage view. The view, not the
+// adapter, owns the WebKit objects; index and selection come from the rail
+// so the worker sees the same order the user sees.
+@implementation FishExtensionTab
+
+- (id <WKWebExtensionWindow>)windowForWebExtensionContext:(WKWebExtensionContext *)context {
+    return self.owner.extWindow;
+}
+
+- (NSUInteger)indexInWindowForWebExtensionContext:(WKWebExtensionContext *)context {
+    NSUInteger at = [self.owner.extWindow.tabs indexOfObject:self];
+    return at == NSNotFound ? 0 : at;
+}
+
+- (WKWebView *)webViewForWebExtensionContext:(WKWebExtensionContext *)context { return self.page; }
+- (NSString *)titleForWebExtensionContext:(WKWebExtensionContext *)context { return self.page.title; }
+- (NSURL *)urlForWebExtensionContext:(WKWebExtensionContext *)context { return self.page.URL; }
+- (NSURL *)pendingURLForWebExtensionContext:(WKWebExtensionContext *)context { return self.page.URL; }
+- (BOOL)isLoadingCompleteForWebExtensionContext:(WKWebExtensionContext *)context { return !self.page.isLoading; }
+- (BOOL)isSelectedForWebExtensionContext:(WKWebExtensionContext *)context { return self.selectedTab; }
+
+- (void)setSelected:(BOOL)selected forWebExtensionContext:(WKWebExtensionContext *)context
+    completionHandler:(void (^)(NSError *))completionHandler {
+    self.selectedTab = selected;
+    completionHandler(nil);
+}
+
+- (void)activateForWebExtensionContext:(WKWebExtensionContext *)context
+    completionHandler:(void (^)(NSError *))completionHandler {
+    // Native selection only; Blood's rail stays the authoritative selection
+    // (the fixture never asks to activate, recorded as an F12 deferral).
+    completionHandler(nil);
+}
+
+- (void)closeForWebExtensionContext:(WKWebExtensionContext *)context
+    completionHandler:(void (^)(NSError *))completionHandler {
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached) [owner removePage:@(self.identity)];
+    completionHandler(nil);
+}
+@end
+
+@implementation FishExtensionWindow
+
+- (NSArray<id <WKWebExtensionTab>> *)tabsForWebExtensionContext:(WKWebExtensionContext *)context {
+    return self.tabs.copy;
+}
+- (id <WKWebExtensionTab>)activeTabForWebExtensionContext:(WKWebExtensionContext *)context { return self.activeTab; }
+- (WKWebExtensionWindowType)windowTypeForWebExtensionContext:(WKWebExtensionContext *)context {
+    return WKWebExtensionWindowTypeNormal;
+}
+- (BOOL)isPrivateForWebExtensionContext:(WKWebExtensionContext *)context { return NO; }
+- (CGRect)frameForWebExtensionContext:(WKWebExtensionContext *)context { return NSMakeRect(0, 0, 1100, 760); }
+@end
+
+@implementation FishExtensionDelegate
+
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _openedTabs = [NSMutableArray array];
+    _appMessages = [NSMutableArray array];
+    _portMessages = [NSMutableArray array];
+    return self;
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+    openNewTabUsingConfiguration:(WKWebExtensionTabConfiguration *)configuration
+    forExtensionContext:(WKWebExtensionContext *)extensionContext
+    completionHandler:(void (^)(id <WKWebExtensionTab>, NSError *))completionHandler {
+    // Record the request and resolve without a tab: the Blood rail stays
+    // the only source of native tab order, so the request is evidence for
+    // the diagnostics, not a new page (F12 deferral).
+    [self.openedTabs addObject:configuration.url.absoluteString ?: @""];
+    completionHandler(nil, nil);
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+               didUpdateAction:(WKWebExtensionAction *)action
+             forExtensionContext:(WKWebExtensionContext *)context {
+    self.actionUpdated = YES;
+    self.badgeText = action.badgeText;
+    self.actionLabel = action.label;
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+           presentPopupForAction:(WKWebExtensionAction *)action
+              forExtensionContext:(WKWebExtensionContext *)context
+                completionHandler:(void (^)(NSError *))completionHandler {
+    FishPages *owner = self.owner;
+    self.popupRequests += 1;
+    // WebKit's own popover carries the popup page, preloaded and sized to
+    // its content; the app owns the anchor and the transient behaviour.
+    NSPopover *popover = action.popupPopover;
+    if (popover && owner && !owner.detached && owner.clip.window) {
+        [owner.extPopup close];
+        popover.behavior = NSPopoverBehaviorTransient;
+        popover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        owner.extPopup = popover;
+        // Anchor near the clip's toolbar edge; anchoring to the exact Blood
+        // button stays a manual real-window check (F12 deferral).
+        CGFloat width = MIN(240, owner.clip.bounds.size.width);
+        CGRect anchor = NSMakeRect(MAX(0, owner.clip.bounds.size.width - width - 16),
+                                   MAX(0, owner.clip.bounds.size.height - 16), width, 12);
+        [popover showRelativeToRect:anchor ofView:owner.clip preferredEdge:NSRectEdgeMaxY];
+    }
+    completionHandler(nil);
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+                   sendMessage:(id)message
+      toApplicationWithIdentifier:(NSString *)applicationIdentifier
+            forExtensionContext:(WKWebExtensionContext *)extensionContext
+                   replyHandler:(void (^)(id, NSError *))replyHandler {
+    [self.appMessages addObject:[NSString stringWithFormat:@"%@:%@",
+                                 applicationIdentifier ?: @"nil", [message description] ?: @""]];
+    replyHandler(@{ @"type": @"app-reply" }, nil);
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+            connectUsingMessagePort:(WKWebExtensionMessagePort *)port
+                forExtensionContext:(WKWebExtensionContext *)extensionContext
+                  completionHandler:(void (^)(NSError *))completionHandler {
+    // The port retains its handler, so capture it weakly to avoid a cycle.
+    __weak WKWebExtensionMessagePort *weakPort = port;
+    port.messageHandler = ^(id message, NSError *error) {
+        (void)error;
+        [self.portMessages addObject:[message description] ?: @""];
+        [weakPort sendMessage:@{ @"type": @"port-reply" } completionHandler:nil];
+    };
+    completionHandler(nil);
 }
 @end
 
@@ -599,5 +1091,84 @@ void fish_detach(uint64_t host) {
     @autoreleasepool {
         [active detach];
         active = nil;
+    }
+}
+
+// F12: the FishWindow extension surface. The first four back the Blood
+// toolbar and diagnostics; the rest exist for tests/PageExtensions.m only.
+// The FFI carries only u32/u64, so identifiers, badges and messages stay
+// native and never cross the boundary.
+
+// 0 = load started, 1 = no host, 2 = no fixture.
+uint32_t fish_extension_load(uint64_t host, uint32_t persistent) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 1;
+    active.extPersistent = persistent != 0;
+    return [active loadExtensionFixture] ? 0 : 2;
+}
+
+// Bit 0 loaded, bit 1 popup requested, bit 2 action updated.
+uint32_t fish_extension_state(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (active.extContext.loaded ? 1u : 0u) | (active.extDelegate.popupRequests ? 2u : 0u) |
+           (active.extDelegate.actionUpdated ? 4u : 0u);
+}
+
+// Performs the selected tab's action; returns whether a popup was requested
+// (WebKit may deliver the request asynchronously, so poll the state bit).
+uint32_t fish_extension_perform(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishExtensionTab *tab = active.extTabs[@(active.selected)];
+    if (!tab || !active.extContext.loaded) return 0;
+    [active.extContext performActionForTab:tab];
+    return active.extDelegate.popupRequests ? 1 : 0;
+}
+
+// 1 = navigated the selected page, 0 = latched for the next ensured page,
+// 2 = nothing loaded to navigate.
+uint32_t fish_extension_options(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 2;
+    return [active openExtensionOptions];
+}
+
+// --- probe helpers (not part of the Blood extern service) ---------------
+
+uint32_t fish_extension_tabs(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (uint32_t)active.extTabs.count;
+}
+
+uint32_t fish_extension_loads(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.extLoads;
+}
+
+uint32_t fish_extension_opened_tabs(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (uint32_t)active.extDelegate.openedTabs.count;
+}
+
+const char *fish_extension_identifier(uint64_t host) {
+    static char buffer[96];
+    if (![NSThread isMainThread] || !active || active.host != host || !active.extIdentifier.length) return "";
+    snprintf(buffer, sizeof(buffer), "%s", active.extIdentifier.UTF8String ?: "");
+    return buffer;
+}
+
+WKWebView *fish_extension_page(uint64_t host, uint32_t slot) {
+    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.orderCount) return nil;
+    return active.pages[@([active identityAtSlot:slot])];
+}
+
+WKWebView *fish_extension_popup(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return nil;
+    FishExtensionTab *tab = active.extTabs[@(active.selected)];
+    if (!tab) return nil;
+    return [active.extContext actionForTab:tab].popupWebView;
+}
+
+void fish_extension_unload(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        [active retireExtension];
     }
 }

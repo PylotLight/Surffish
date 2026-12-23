@@ -291,6 +291,18 @@ timing or WebKit process failures.
 - The fixture ships in every browser bundle at `Resources/test-ext`; the
   audit digests every bundled fixture file against `fixtures/test-ext` and
   the Swift source sets include `ExtensionHost`.
+- FishWindow gets the same registry natively in `window/PageHost.m`: one
+  controller per load with a fresh `fishwindow-<n>` identifier,
+  manifest-granted host patterns and permissions, tab adapters the Blood
+  side never manages, the native-messaging one-shot and port channels, an
+  NSPopover popup and options navigation that swaps the selected tab onto
+  the context configuration WebKit requires for extension URLs (or latches
+  onto the next page). A profile switch reloads with a fresh identifier and
+  a late-loading context rebuilds live pages. The probe
+  `bash lab.sh test-window-extensions` compiles the real adapter against
+  the fixture and proves load, state bits, markers, nonces, both app
+  channels, popup identity, options, the switch and unload; the toolbar
+  button's badge/title and the real-window popover anchoring stay manual.
 
 ## F2 host decision
 

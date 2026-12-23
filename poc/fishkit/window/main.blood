@@ -11,12 +11,18 @@ extern service Pages {
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
     fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
+    fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
+    fn extension_state(host: u64) -> u32 = "fish_extension_state"
+    fn extension_perform(host: u64) -> u32 = "fish_extension_perform"
+    fn extension_options(host: u64) -> u32 = "fish_extension_options"
     fn detach(host: u64) = "fish_detach"
 }
 
 // Select and the two reorder messages carry a slot index, never an identity:
 // the native side reconciles against the ordered id list on every layout.
-@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Shield, Exception, Select { index: u32 }, MoveLeft { index: u32 }, MoveRight { index: u32 } }
+// Extension and ExtensionOptions are rail-independent, like the navigation
+// messages: they act on the selected page or the registry, never on the rail.
+@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Extension, ExtensionOptions, Shield, Exception, Select { index: u32 }, MoveLeft { index: u32 }, MoveRight { index: u32 } }
 @derive(Copy) pub struct State {
     host: u64
     browser: fishcore.Browser = fishcore.Browser { expanded: true }
@@ -31,6 +37,10 @@ extern service Pages {
     current: u64 = 0
     rule_ready: bool = false
     rule_error: bool = false
+    // F12: mirrors of the native registry's state bits, refreshed every sync.
+    ext_loaded: bool = false
+    ext_popup: bool = false
+    ext_action: bool = false
 }
 
 fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
@@ -74,7 +84,7 @@ fn update(mut s: State, msg: Msg) {
             }
             s.persistent = !s.persistent
         }
-        .Back | .Forward | .Reload | .Stop => {}
+        .Back | .Forward | .Reload | .Stop | .Extension | .ExtensionOptions => {}
         .Material => s.material = (s.material + 1) % 3
         .Shield => s.shield = !s.shield
         .Exception => {
@@ -97,6 +107,11 @@ fn sync(mut s: State) needs { Pages } {
     let state = Pages.rule_state(s.host)
     s.rule_ready = (state & 1u32) != 0
     s.rule_error = (state & 2u32) != 0
+    // F12: bit 0 loaded, bit 1 popup requested, bit 2 action updated.
+    let ext = Pages.extension_state(s.host)
+    s.ext_loaded = (ext & 1u32) != 0
+    s.ext_popup = (ext & 2u32) != 0
+    s.ext_action = (ext & 4u32) != 0
 }
 
 fn save(mut s: State) needs { Pages } {
@@ -140,6 +155,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.button("shield", if s.shield { "Shield on" } else { "Shield off" }, .Shield)
             v.button("material", mode, .Material)
             v.button("shelf", "Shelf", .Shelf)
+            // F12: static label — mirroring the worker's badge/title on this
+            // button is a deferred nicety; the state bits live on the shelf.
+            v.button("extension", "Extension", .Extension)
         }
         let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { 8.0 }, bottom: 8.0 }
         v.row("workspace", ui.Box.fill().with_pad(pad)) { mut v =>
@@ -185,6 +203,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         v.text("rules", if s.rule_error { "Rule compile failed — see Page Details" }
                             else if s.rule_ready { "Native rules ready" } else { "Compiling rules…" }, plain)
                     }
+                    // F12: the native registry's state bits plus the options
+                    // entry. Options navigates the selected page, or latches
+                    // onto the next page this host ensures.
+                    v.text("extension", if !s.ext_loaded { "Extension: not loaded" }
+                        else if s.ext_popup && s.ext_action { "Extension: loaded · popup ready · action updated" }
+                        else if s.ext_popup { "Extension: loaded · popup ready" }
+                        else if s.ext_action { "Extension: loaded · action updated" }
+                        else { "Extension: loaded" }, plain)
+                    v.button("extension-options", "Extension options", .ExtensionOptions)
                     v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
                     v.button("switch", "Switch profile", .Profile)
                     v.text("warning", "Closes all tabs", plain)
@@ -215,12 +242,21 @@ pub fn main() -> u8 {
         restore(mut s)
         sync(mut s)
         layout(s)
+        // F12: load the bundled fixture once at launch. A profile switch
+        // reloads it natively with a fresh identifier; the toolbar button
+        // reloads on demand and then performs the action.
+        let _ = Pages.extension_load(host, if s.persistent { 1 } else { 0 })
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             sync(mut state)
             update(mut state, msg)
             if msg == .Profile { restore(mut state) }
             if msg == .Shield || msg == .Exception { save(mut state) }
+            if msg == .Extension {
+                if state.ext_loaded { let _ = Pages.extension_perform(state.host) }
+                else { let _ = Pages.extension_load(state.host, if state.persistent { 1 } else { 0 }) }
+            }
+            if msg == .ExtensionOptions { let _ = Pages.extension_options(state.host) }
             sync(mut state)
             layout(state)
             let action: u32 = match msg { .Back => 1, .Forward => 2, .Reload => 3, .Stop => 4, _ => 0 }
@@ -333,6 +369,20 @@ test "shield toggles and per-host exceptions round-trip" {
     s.current = 11
     update(mut s, .Exception)
     assert !has_exception(s, 11) && s.e0 == 0
+}
+
+test "extension messages are rail-independent and settle into diagnostics" provide { Pages } {
+    let s = State { host: 0 }
+    update(mut s, .Open)
+    update(mut s, .Select { index: 0 })
+    let selected = s.browser.selected
+    update(mut s, .Extension)
+    update(mut s, .ExtensionOptions)
+    // The two messages touch neither the rail nor the selection.
+    assert s.browser.count == 1 && s.browser.selected == selected
+    sync(mut s)
+    // No host is attached in a test, so the registry reports idle bits.
+    assert !s.ext_loaded && !s.ext_popup && !s.ext_action
 }
 
 test "committed Metal surface agrees with the AppKit page constraints" {
