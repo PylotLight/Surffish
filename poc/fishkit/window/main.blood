@@ -2,7 +2,7 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn layout(host: u64, left: u32, right: u32, first: u32, second: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_layout"
+    fn layout(host: u64, left: u32, right: u32, count: u32, i0: u32, i1: u32, i2: u32, i3: u32, i4: u32, i5: u32, i6: u32, i7: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_layout"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
     fn enabled(host: u64) -> u32 = "fish_enabled"
     fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
@@ -12,7 +12,9 @@ extern service Pages {
     fn detach(host: u64) = "fish_detach"
 }
 
-@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Lagoon, Reef, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Shield, Exception }
+// Select and the two reorder messages carry a slot index, never an identity:
+// the native side reconciles against the ordered id list on every layout.
+@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Open, Close, Material, Profile, Back, Forward, Reload, Stop, Shield, Exception, Select { index: u32 }, MoveLeft { index: u32 }, MoveRight { index: u32 } }
 @derive(Copy) pub struct State {
     host: u64
     browser: fishcore.Browser = fishcore.Browser { expanded: true }
@@ -42,9 +44,21 @@ fn update(mut s: State, msg: Msg) {
     match msg {
         .Toggle => { let _ = fishcore.reduce(mut s.browser, .Toggle, 0, 0) }
         .Shelf => s.shelf = !s.shelf
-        .Lagoon | .Reef => {
-            let id = if msg == .Lagoon { tab_id(s.browser, 0) } else { tab_id(s.browser, 1) }
+        .Select { index } => {
+            let id = tab_id(s.browser, index)
             let _ = fishcore.reduce(mut s.browser, .Select, id, 0)
+        }
+        .MoveLeft { index } => {
+            if index > 0 {
+                let id = tab_id(s.browser, index)
+                let _ = fishcore.reduce(mut s.browser, .Move, id, index - 1)
+            }
+        }
+        .MoveRight { index } => {
+            if index + 1 < s.browser.count {
+                let id = tab_id(s.browser, index)
+                let _ = fishcore.reduce(mut s.browser, .Move, id, index + 1)
+            }
         }
         .Open => { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
         .Close => {
@@ -88,9 +102,13 @@ fn save(mut s: State) needs { Pages } {
     Pages.save(s.host, if s.shield { 1u32 } else { 0u32 }, s.e0, s.e1, s.e2, s.e3)
 }
 
+// The ordered id list is the whole rail: count plus eight fixed-arity slots.
+// Slots at or beyond the count stay zero, matching the fishcore snapshot rule.
 fn layout(s: State) needs { Pages } {
-    Pages.layout(s.host, left(s), right(s), tab_id(s.browser, 0), tab_id(s.browser, 1), s.browser.selected,
-        s.material, if s.persistent { 1 } else { 0 }, if s.shield { 1 } else { 0 }, s.e0, s.e1, s.e2, s.e3)
+    Pages.layout(s.host, left(s), right(s), s.browser.count,
+        tab_id(s.browser, 0), tab_id(s.browser, 1), tab_id(s.browser, 2), tab_id(s.browser, 3),
+        tab_id(s.browser, 4), tab_id(s.browser, 5), tab_id(s.browser, 6), tab_id(s.browser, 7),
+        s.browser.selected, s.material, if s.persistent { 1 } else { 0 }, if s.shield { 1 } else { 0 }, s.e0, s.e1, s.e2, s.e3)
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -110,15 +128,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("rail", ui.Box.fixed(left(s).to_f32(), 200.0).with_pad_all(8.0).with_gap(8.0)) { mut v =>
                 let wide = s.browser.expanded
                 if wide { v.text("section", if s.persistent { "TABS / SAVED DATA" } else { "TABS / PRIVATE" }, plain) }
-                let first = tab_id(s.browser, 0)
-                let second = tab_id(s.browser, 1)
-                if first != 0 {
-                    let active = s.browser.selected == first
-                    v.button("lagoon", if wide { if active { "•  Tab 1" } else { "Tab 1" } } else { if active { "•1" } else { "1" } }, .Lagoon)
-                }
-                if second != 0 {
-                    let active = s.browser.selected == second
-                    v.button("reef", if wide { if active { "•  Tab 2" } else { "Tab 2" } } else { if active { "•2" } else { "2" } }, .Reef)
+                // Every tab in slot order; chevrons move a tab one slot and
+                // are hidden at the edges, where the reducer would ignore them.
+                for i in 0u32..s.browser.count {
+                    let active = s.browser.selected == tab_id(s.browser, i)
+                    v.row("row$i", ui.Box.row(2.0)) { mut v =>
+                        v.button("tab$i", if wide { if active { "•  Tab ${i + 1}" } else { "Tab ${i + 1}" } } else { if active { "•${i + 1}" } else { "${i + 1}" } }, .Select { index: i })
+                        if wide && i > 0 { v.button("up$i", "‹", .MoveLeft { index: i }) }
+                        if wide && i + 1 < s.browser.count { v.button("down$i", "›", .MoveRight { index: i }) }
+                    }
                 }
                 if s.browser.count < fishcore.CAPACITY {
                     v.button("open", if wide { "+  New tab" } else { "+" }, .Open)
@@ -178,7 +196,7 @@ pub fn main() -> u8 {
         sync(mut s)
         update(mut s, .Open)
         update(mut s, .Open)
-        update(mut s, .Lagoon)
+        update(mut s, .Select { index: 0 })
         sync(mut s)
         layout(s)
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
@@ -200,7 +218,7 @@ test "panel widths stay inside the minimum window and preserve selected page" {
     let s = State { host: 0 }
     update(mut s, .Open)
     update(mut s, .Open)
-    update(mut s, .Reef)
+    update(mut s, .Select { index: 1 })
     for _i in 0u32..2u32 {
         for _j in 0u32..2u32 {
             assert left(s) + right(s) <= 408
@@ -210,6 +228,32 @@ test "panel widths stay inside the minimum window and preserve selected page" {
         update(mut s, .Toggle)
     }
     assert left(s) == 190 && right(s) == 8
+}
+
+test "the ordered rail lists every tab and reorder moves identities" {
+    let s = State { host: 0 }
+    update(mut s, .Open)
+    update(mut s, .Open)
+    update(mut s, .Open)
+    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
+    update(mut s, .MoveRight { index: 0 })
+    assert tab_id(s.browser, 0) == 2 && tab_id(s.browser, 1) == 1 && tab_id(s.browser, 2) == 3
+    update(mut s, .MoveLeft { index: 1 })
+    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
+    update(mut s, .Select { index: 2 })
+    assert s.browser.selected == 3
+    // Edge moves are ignored: the first tab cannot move left, the last right.
+    update(mut s, .MoveLeft { index: 0 })
+    assert tab_id(s.browser, 0) == 1 && tab_id(s.browser, 1) == 2 && tab_id(s.browser, 2) == 3
+    for _i in 0u32..5u32 {
+        update(mut s, .Open)
+    }
+    assert s.browser.count == fishcore.CAPACITY
+    update(mut s, .Open)
+    assert s.browser.count == fishcore.CAPACITY
+    let last = tab_id(s.browser, fishcore.CAPACITY - 1)
+    update(mut s, .MoveRight { index: fishcore.CAPACITY - 1 })
+    assert tab_id(s.browser, fishcore.CAPACITY - 1) == last
 }
 
 test "closed tabs and switched profiles retire every previous identity" {
@@ -223,7 +267,7 @@ test "closed tabs and switched profiles retire every previous identity" {
         update(mut s, .Open)
         update(mut s, .Open)
         assert s.browser.clock == clock + 3
-        update(mut s, .Lagoon)
+        update(mut s, .Select { index: 0 })
         update(mut s, .Close)
         assert s.browser.selected == clock + 2
         update(mut s, .Open)

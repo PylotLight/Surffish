@@ -25,6 +25,71 @@ final class TabButton: NSButton {
     @objc private func closeFromMenu() { close?() }
 }
 
+// One rail row: the tab button plus its two move chevrons. The host wires the
+// chevrons and resolves the row's own slot index when pressed, so selection,
+// close and reorder always act on the tab a row shows after any move.
+// Collapsing the rail hides the chevrons and hands their width back to the
+// tab button through the swapped constraint sets.
+@MainActor
+final class TabRow: NSView {
+    let tab: TabButton
+    let earlier = NSButton()
+    let later = NSButton()
+    var moveEarlier: (() -> Void)?
+    var moveLater: (() -> Void)?
+    private var expanded: [NSLayoutConstraint] = []
+    private var collapsed: [NSLayoutConstraint] = []
+    private var chevronsShown = true
+
+    init(tab: TabButton) {
+        self.tab = tab
+        super.init(frame: .zero)
+        earlier.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Move tab earlier")
+        later.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Move tab later")
+        earlier.toolTip = "Move tab earlier"
+        later.toolTip = "Move tab later"
+        earlier.target = self
+        earlier.action = #selector(moveEarlierPressed)
+        later.target = self
+        later.action = #selector(moveLaterPressed)
+        for view in [tab, earlier, later] { view.translatesAutoresizingMaskIntoConstraints = false }
+        let gap: CGFloat = 2
+        let chevronWidth: CGFloat = 23
+        let chevronHeight: CGFloat = 27
+        let edges: [NSLayoutConstraint] = [
+            tab.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tab.topAnchor.constraint(equalTo: topAnchor),
+            tab.bottomAnchor.constraint(equalTo: bottomAnchor),
+            earlier.centerYAnchor.constraint(equalTo: centerYAnchor),
+            later.centerYAnchor.constraint(equalTo: centerYAnchor),
+            earlier.widthAnchor.constraint(equalToConstant: chevronWidth),
+            later.widthAnchor.constraint(equalToConstant: chevronWidth),
+            earlier.heightAnchor.constraint(equalToConstant: chevronHeight),
+            later.heightAnchor.constraint(equalToConstant: chevronHeight),
+        ]
+        expanded = edges + [
+            tab.trailingAnchor.constraint(equalTo: earlier.leadingAnchor, constant: -gap),
+            earlier.trailingAnchor.constraint(equalTo: later.leadingAnchor, constant: -gap),
+            later.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ]
+        collapsed = edges + [tab.trailingAnchor.constraint(equalTo: trailingAnchor)]
+        NSLayoutConstraint.activate(expanded)
+    }
+    required init(coder: NSCoder) { fatalError("TabRow is built in code") }
+
+    func setChevrons(shown: Bool) {
+        guard shown != chevronsShown else { return }
+        chevronsShown = shown
+        NSLayoutConstraint.deactivate(shown ? expanded : collapsed)
+        NSLayoutConstraint.activate(shown ? collapsed : expanded)
+        earlier.isHidden = !shown
+        later.isHidden = !shown
+    }
+
+    @objc private func moveEarlierPressed() { moveEarlier?() }
+    @objc private func moveLaterPressed() { moveLater?() }
+}
+
 @MainActor
 final class HoverRail: NSView {
     var changed: ((Bool) -> Void)?

@@ -27,8 +27,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private var observations: [UInt32: [NSKeyValueObservation]] = [:]
     private var icons: [UInt32: NSImage] = [:]
     private var iconRequests = DocumentRequests()
-    private var tabs: [TabButton] = []
-    private lazy var plus = button("plus", "Open tab (two maximum)", #selector(openTab))
+    private var rows: [TabRow] = []
+    private lazy var plus = button("plus", "Open tab", #selector(openTab))
     private lazy var close = button("xmark", "Close selected tab", #selector(closeTab))
     private lazy var previous = button("chevron.left", "Back", #selector(back))
     private lazy var next = button("chevron.right", "Forward", #selector(forward))
@@ -54,10 +54,17 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private let ruleLabel = NSTextField(wrappingLabelWithString: "")
     private var clearing = false
     private var closing = false
+    private var switching = false
     private let names = ["Lagoon", "Reef"]
+    private let fixtureColors = ["257179", "9e4271", "54683a", "7d5a3c", "4a5568", "6b4a63", "375a5f", "7a4f2e"]
     private var pages: [UInt32: WKWebView] = [:]
     private var loads = LoadRegistry<WKNavigation>()
     private var current: WKWebView? { pages[model.selected] }
+
+    // Fixture names cover the first two slots; later tabs get numbered titles.
+    private func tabTitle(_ slot: Int) -> String {
+        slot < names.count ? names[slot] : "Tab \(slot + 1)"
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = "FishKit Lab"
@@ -73,7 +80,10 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         installMenu()
         let storedWidth = UserDefaults.standard.double(forKey: "railWidth")
         if (164...350).contains(storedWidth) { preferredRail = storedWidth }
-        if UserDefaults.standard.bool(forKey: "railPinned") { _ = model.send(.toggleRail) }
+        // F10: a saved session carries the rail-pinned flag. Without one, keep
+        // the legacy railPinned key so today's launch behaviour survives.
+        let savedSession = Session.load(profile)
+        if savedSession?.pinned ?? UserDefaults.standard.bool(forKey: "railPinned") { _ = model.send(.toggleRail) }
         leftTools.spacing = 7
         rightTools.spacing = 7
         leftTools.addArrangedSubview(button("sidebar.left", "Pin or unpin sidebar", #selector(toggle)))
@@ -113,20 +123,31 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 8
-        for i in 0..<2 {
-            let tab = TabButton(title: "", target: self, action: #selector(selectTab(_:)))
-            tab.tag = i
-            tab.bezelStyle = .inline
-            tab.setButtonType(.pushOnPushOff)
-            tab.alignment = .left
-            tab.lineBreakMode = .byTruncatingTail
-            tab.close = { [weak self] in
-                guard let self else { return }
-                self.closePage(self.model.slots[i].id)
+        // F10: the rail mirrors the ordered model — one row per possible tab,
+        // hidden beyond the count. Rows resolve their own slot index when
+        // pressed, so selection, close and reorder always act on the tab a
+        // row shows after any move.
+        for _ in 0..<Model.capacity {
+            let row = TabRow(tab: TabButton(title: "", target: self, action: #selector(selectTab(_:))))
+            row.tab.bezelStyle = .inline
+            row.tab.setButtonType(.pushOnPushOff)
+            row.tab.alignment = .left
+            row.tab.lineBreakMode = .byTruncatingTail
+            row.tab.close = { [weak self, weak row] in
+                guard let self, let row, let at = self.rows.firstIndex(where: { $0 === row }) else { return }
+                self.closePage(self.model.slots[at].id)
             }
-            tabs.append(tab)
-            rail.addArrangedSubview(tab)
-            tab.widthAnchor.constraint(equalTo: rail.widthAnchor).isActive = true
+            row.moveEarlier = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.moveTab(at: row, by: -1)
+            }
+            row.moveLater = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.moveTab(at: row, by: 1)
+            }
+            rows.append(row)
+            rail.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rail.widthAnchor).isActive = true
         }
         rail.addArrangedSubview(plus)
         rail.addArrangedSubview(close)
@@ -150,9 +171,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             root.addSubview(view)
         }
         layout()
-        openTab()
-        openTab()
-        _ = model.send(.select, id: model.slots[0].id)
+        if let savedSession {
+            restoreSession(savedSession)
+        } else {
+            openTab()
+            openTab()
+            _ = model.send(.select, id: model.slots[0].id)
+        }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateMaterial),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         updateMaterial()
@@ -205,7 +230,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                              width: frame.addressWidth, height: FrameMetrics.addressHeight)),
             (container, frame.page),
             (railHost, CGRect(x: 0, y: 0, width: frame.railWidth, height: top)),
-            (rail, CGRect(x: 10, y: top - 146, width: frame.railWidth - 21, height: 136)),
+            // The ordered rail spans the full height below the toolbar so up
+            // to eight tab rows plus the open/close buttons always fit.
+            (rail, CGRect(x: 10, y: 8, width: frame.railWidth - 21, height: top - 16)),
             (grip, CGRect(x: frame.railWidth - 7, y: 0, width: 7, height: top))
         ]
         let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !window.inLiveResize
@@ -222,6 +249,28 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     func windowDidResize(_ notification: Notification) { layout() }
     func controlTextDidBeginEditing(_ notification: Notification) { editing = true; layout(animated: true) }
     func controlTextDidEndEditing(_ notification: Notification) { editing = false; layout(animated: true) }
+    func controlTextDidChange(_ notification: Notification) {
+        // F10 omnibox completion: while the address field is edited, offer the
+        // profile's history entries whose URL or host starts with the typed
+        // prefix as an NSMenu below the field (History documents the bound).
+        // Choosing one loads it; dismissing the menu leaves the field as typed.
+        guard notification.object as? NSTextField === address, editing else { return }
+        let matches = History.suggestions(address.stringValue, profile: profile)
+        guard !matches.isEmpty else { return }
+        let menu = NSMenu()
+        for match in matches {
+            let item = menu.addItem(withTitle: match, action: #selector(chooseSuggestion(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = match
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: address.bounds.height + 4), in: address)
+    }
+
+    @objc private func chooseSuggestion(_ sender: NSMenuItem) {
+        guard let match = sender.representedObject as? String else { return }
+        address.stringValue = match
+        navigate()
+    }
 
     private func hover(_ inside: Bool) {
         hoverExit?.cancel()
@@ -353,6 +402,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             observe(page, \.canGoBack, id: id), observe(page, \.canGoForward, id: id)
         ]
         showSelection()
+        persistSession()
         return page
     }
 
@@ -367,7 +417,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
 
     private func loadFixture(_ page: WKWebView) {
         guard let slot = model.slots.firstIndex(where: { pages[$0.id] === page }) else { return }
-        let name = names[slot]
+        let name = tabTitle(slot)
         guard let file = Bundle.main.url(forResource: "page", withExtension: "html"),
               let html = try? String(contentsOf: file, encoding: .utf8) else {
             errors[model.slots[slot].id] = "The bundled test page is missing."
@@ -375,7 +425,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             return
         }
         let source = html.replacingOccurrences(of: "{{name}}", with: name)
-            .replacingOccurrences(of: "{{color}}", with: slot == 0 ? "257179" : "9e4271")
+            .replacingOccurrences(of: "{{color}}", with: fixtureColors[slot % fixtureColors.count])
             .replacingOccurrences(of: "{{links}}", with: "<a href=\"#end\">Dive deeper ↓</a>")
         page.loadHTMLString(source, baseURL: nil)
     }
@@ -397,15 +447,48 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         page?.removeFromSuperview()
         guard !closing else { return }
         if wasSelected { showSelection() } else { render() }
+        persistSession()
     }
 
     @objc private func switchProfile() {
         guard !clearing else { return }
+        persistSession()
+        switching = true
         for id in Array(pages.keys) { closePage(id) }
+        switching = false
         profile = profile == .persistent ? .ephemeral : .persistent
         store = profile.identifier.map { WKWebsiteDataStore(forIdentifier: $0) } ?? .nonPersistent()
         shelfOpen = true
-        openTab()
+        // F10: switching restores the incoming profile's saved session; without
+        // one, keep today's single fresh tab.
+        if let saved = Session.load(profile) {
+            restoreSession(saved)
+        } else {
+            openTab()
+        }
+    }
+
+    // F10: session capture and replay. The record is the ordered URL list, the
+    // selected slot and the rail flag; replay opens one tab per stored URL,
+    // loads each committed URL (or the fixture for an empty entry) and then
+    // selects the persisted index, clamped to the restored count.
+    private func persistSession() {
+        guard !closing, !clearing, !switching else { return }
+        Session.save(SessionRecord(
+            urls: model.slots.map { pages[$0.id]?.url?.absoluteString ?? "" },
+            selected: model.index(of: model.selected) ?? 0,
+            pinned: model.expanded), profile: profile)
+    }
+
+    private func restoreSession(_ record: SessionRecord) {
+        for url in record.urls.prefix(Model.capacity) {
+            guard let page = makePage(using: nil) else { break }
+            let restored = url.isEmpty ? nil : Navigation.address(url)
+            if let restored { page.load(URLRequest(url: restored)) } else { loadFixture(page) }
+        }
+        let index = min(max(0, record.selected), max(0, model.count - 1))
+        if model.count > 0 { _ = model.send(.select, id: model.slots[index].id) }
+        showSelection()
     }
 
     @objc private func clearData() {
@@ -432,21 +515,26 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     }
 
     private func refresh() {
+        let wide = model.expanded || hovering
         for (i, slot) in model.slots.enumerated() {
+            let row = rows[i]
+            row.isHidden = false
+            row.setChevrons(shown: wide)
+            row.earlier.isEnabled = i > 0
+            row.later.isEnabled = i + 1 < model.count
             let page = pages[slot.id]
             page?.isHidden = slot.id != model.selected || errors[slot.id] != nil
-            let tab = tabs[i]
-            tab.isHidden = slot.id == 0
-            let title = page?.title.flatMap { $0.isEmpty ? nil : $0 } ?? names[i]
+            let title = page?.title.flatMap { $0.isEmpty ? nil : $0 } ?? tabTitle(i)
             let mark = slot.pending == 0 ? "\(i + 1)" : "…"
-            tab.title = model.expanded || hovering ? "\(mark)   \(title)" : mark
-            tab.image = icons[slot.id]
-            tab.imagePosition = tab.image == nil ? .noImage : (model.expanded || hovering ? .imageLeading : .imageOnly)
-            tab.toolTip = title
-            tab.setAccessibilityLabel(title)
-            tab.state = slot.id == model.selected ? .on : .off
+            row.tab.title = wide ? "\(mark)   \(title)" : mark
+            row.tab.image = icons[slot.id]
+            row.tab.imagePosition = row.tab.image == nil ? .noImage : (wide ? .imageLeading : .imageOnly)
+            row.tab.toolTip = title
+            row.tab.setAccessibilityLabel(title)
+            row.tab.state = slot.id == model.selected ? .on : .off
         }
-        plus.isEnabled = !clearing && pages.count < 2
+        for row in rows.dropFirst(model.count) { row.isHidden = true }
+        plus.isEnabled = !clearing && model.count < Model.capacity
         close.isEnabled = current != nil
         previous.isEnabled = current?.canGoBack == true
         next.isEnabled = current?.canGoForward == true
@@ -478,6 +566,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         diagnostics.stringValue = """
         Core        \(reducer)
         Profile     \(profile.rawValue)
+        Tabs        \(model.count)/\(Model.capacity)
         Pages       \(pages.count)
         Loading     \(loads.count)
         Observers   \(observations.values.reduce(0) { $0 + $1.count })
@@ -492,6 +581,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     @objc private func toggle() {
         _ = model.send(.toggleRail)
         UserDefaults.standard.set(model.expanded, forKey: "railPinned")
+        persistSession()
         hovering = false
         render(animated: true)
     }
@@ -509,9 +599,23 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         refresh()
     }
     @objc private func selectTab(_ sender: NSButton) {
-        let id = model.slots[sender.tag].id
+        guard let at = rows.firstIndex(where: { $0.tab === sender }) else { return }
+        let id = model.slots[at].id
         guard model.send(.select, id: id) == .render else { return }
+        persistSession()
         showSelection()
+    }
+
+    // F10: the chevrons move a tab one slot; the reducer ignores a move at an
+    // edge or onto the same slot, and the buttons are disabled there anyway.
+    private func moveTab(at row: TabRow, by offset: Int) {
+        guard let from = rows.firstIndex(where: { $0 === row }) else { return }
+        let to = from + offset
+        guard to >= 0, to < model.count else { return }
+        let id = model.slots[from].id
+        guard model.send(.move, id: id, request: UInt32(to)) == .render else { return }
+        persistSession()
+        render()
     }
 
     private func showSelection() {
@@ -553,6 +657,10 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
                Navigation.permits(failed) { retries[id] = failed }
         } else if error == nil {
             Perf.firstUsable()
+            if let url = page.url, url.scheme == "http" || url.scheme == "https" {
+                History.record(url, profile: profile)
+            }
+            persistSession()
             iconRequests.begin(id, token: token)
             SiteIcon.read(page) { [weak self] image in
                 guard let self, self.iconRequests.accept(id, token: token) else { return }
@@ -591,7 +699,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard webView === current, configuration.websiteDataStore === store,
-              Navigation.popup(remaining: 2 - pages.count, userLink: action.navigationType == .linkActivated,
+              Navigation.popup(remaining: Model.capacity - pages.count, userLink: action.navigationType == .linkActivated,
                                url: action.request.url) else { return nil }
         return makePage(using: configuration)
     }
@@ -599,6 +707,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         if let id = pages.first(where: { $0.value === webView })?.key { closePage(id) }
     }
     func windowWillClose(_ notification: Notification) {
+        // F10: capture tabs, order and URLs before teardown retires them.
+        persistSession()
         closing = true
         hoverExit?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)

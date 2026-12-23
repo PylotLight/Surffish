@@ -225,6 +225,10 @@ timing or WebKit process failures.
   model-checking harness prove the invariants on both ABIs (`72ebd4e`); the
   left-move shift needed a descending loop — the model checker caught the
   forward-iteration overwrite as a duplicate-id witness.
+- FishWindow session restore is deferred to a later ticket: its ordered rail,
+  reorder and omnibox history land in this pass, but replaying a persisted
+  session across the FFI (tab-count query, URL latch and profile-switch
+  re-restore) wants its own bounded pass.
 
 ## F2 host decision
 

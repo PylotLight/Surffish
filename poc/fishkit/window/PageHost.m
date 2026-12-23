@@ -31,15 +31,17 @@ static void fishPerf(NSString *name) {
 @implementation FishPage
 @end
 
-@interface FishPages : NSObject <WKNavigationDelegate, NSTextFieldDelegate>
+@interface FishPages : NSObject <WKNavigationDelegate, NSTextFieldDelegate> {
+    // Ordered tab identities in rail order, reconciled on every layout call.
+    uint32_t _order[8];
+}
 @property(nonatomic) uint64_t host;
 @property(nonatomic) uint32_t material;
 @property(nonatomic) uint32_t selected;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishPage *> *pages;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
-@property(nonatomic) uint32_t first;
-@property(nonatomic) uint32_t second;
+@property(nonatomic) uint32_t orderCount;
 @property(nonatomic) BOOL detached;
 @property(nonatomic, strong) FishRuleManager *rules;
 @property(nonatomic, strong) FishShieldSettings *settings;
@@ -115,14 +117,14 @@ static void fishPerf(NSString *name) {
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action == @selector(clearData:)) return !_first && !_second && !_clearing && _store;
+    if (item.action == @selector(clearData:)) return !_orderCount && !_clearing && _store;
     if (item.action == @selector(back:)) return self.current.canGoBack;
     if (item.action == @selector(forward:)) return self.current.canGoForward;
     return self.current != nil;
 }
 
 - (void)clearData:(id)sender {
-    if (_first || _second || _clearing || !_store) return;
+    if (_orderCount || _clearing || !_store) return;
     _clearing = _store;
     [self refresh];
     __weak FishPages *weakSelf = self;
@@ -130,7 +132,7 @@ static void fishPerf(NSString *name) {
         FishPages *owner = weakSelf;
         if (!owner || owner.detached) return;
         owner.clearing = nil;
-        [owner syncFirst:owner.first second:owner.second selected:owner.selected persistent:owner.store.isPersistent];
+        [owner syncOrder:owner->_order count:owner.orderCount selected:owner.selected persistent:owner.store.isPersistent];
     }];
 }
 
@@ -236,7 +238,26 @@ static void fishPerf(NSString *name) {
     [page removeFromSuperview];
 }
 
-- (void)ensurePage:(uint32_t)identity first:(BOOL)first {
+static NSString *fishFixtureName(NSUInteger index) {
+    if (index == 0) return @"Lagoon";
+    if (index == 1) return @"Reef";
+    return [NSString stringWithFormat:@"Tab %lu", (unsigned long)(index + 1)];
+}
+
+static NSString *fishFixtureColor(NSUInteger index) {
+    static NSString *const colors[8] = {@"257179", @"9e4271", @"54683a", @"7d5a3c",
+                                        @"4a5568", @"6b4a63", @"375a5f", @"7a4f2e"};
+    return colors[index % 8];
+}
+
+// F10: per-profile omnibox history for this host — finished http(s)
+// navigations recorded most-recent-first, one entry per URL, capped at 200;
+// prefix completion offers at most eight matches (mirrors lab/History.swift).
+static NSString *fishHistoryKey(BOOL persistent) {
+    return persistent ? @"fishkit.history.persistent" : @"fishkit.history.ephemeral";
+}
+
+- (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index {
     if (!identity || _pages[@(identity)]) return;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = _store;
@@ -249,22 +270,32 @@ static void fishPerf(NSString *name) {
     NSURL *file = [NSBundle.mainBundle URLForResource:@"page" withExtension:@"html"];
     NSString *source = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] : nil;
     source = [source stringByReplacingOccurrencesOfString:@"{{links}}" withString:@"<a href='#end'>Dive deeper ↓</a>"];
-    source = [source stringByReplacingOccurrencesOfString:@"{{name}}" withString:first ? @"Lagoon" : @"Reef"];
-    page.fixture = [source stringByReplacingOccurrencesOfString:@"{{color}}" withString:first ? @"257179" : @"9e4271"] ?: @"Missing page.html";
+    source = [source stringByReplacingOccurrencesOfString:@"{{name}}" withString:fishFixtureName(index)];
+    page.fixture = [source stringByReplacingOccurrencesOfString:@"{{color}}" withString:fishFixtureColor(index)] ?: @"Missing page.html";
     [page loadHTMLString:page.fixture baseURL:nil];
 }
 
-- (void)syncFirst:(uint32_t)first second:(uint32_t)second selected:(uint32_t)selected persistent:(BOOL)persistent {
+- (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent {
+    if (count > 8) count = 8;
+    // Detect an order change before overwriting, so subviews are re-stacked
+    // only when the rail actually moved a tab.
+    BOOL reordered = count != _orderCount;
+    for (uint32_t i = 0; !reordered && i < count; i++) reordered = order[i] != _order[i];
+    NSMutableSet<NSNumber *> *live = [NSMutableSet setWithCapacity:count];
+    for (uint32_t i = 0; i < count; i++) {
+        _order[i] = order[i];
+        [live addObject:@(order[i])];
+    }
+    for (uint32_t i = count; i < 8; i++) _order[i] = 0;
+    _orderCount = count;
     BOOL changed = _selected != selected || (selected && !self.current);
-    _first = first;
-    _second = second;
     BOOL switching = !_store || _store.isPersistent != persistent;
     if (changed) {
         [_details close];
         [_clip.window makeFirstResponder:nil];
     }
     for (NSNumber *key in _pages.allKeys) {
-        if (switching || (key.unsignedIntValue != first && key.unsignedIntValue != second)) [self removePage:key];
+        if (switching || ![live containsObject:key]) [self removePage:key];
     }
     if (switching) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
@@ -274,8 +305,12 @@ static void fishPerf(NSString *name) {
     // Do not create views during deletion, even if the user switches
     // profiles twice. On completion reconcile only the latest Blood IDs.
     if (_clearing) { [self refresh]; return; }
-    [self ensurePage:first first:YES];
-    [self ensurePage:second first:NO];
+    for (uint32_t i = 0; i < count; i++) [self ensurePage:order[i] atIndex:i];
+    if (reordered) {
+        // Keep stacking in tab order; visibility alone selects the current page.
+        for (NSNumber *key in _pages.allKeys) [_pages[key] removeFromSuperview];
+        for (uint32_t i = 0; i < count; i++) [_clip addSubview:_pages[@(order[i])]];
+    }
     [self applyShield];
     [self refresh];
     if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
@@ -291,6 +326,51 @@ static void fishPerf(NSString *name) {
     } else {
         sender.stringValue = self.current.URL.absoluteString ?: @"";
     }
+}
+
+- (void)recordHistory:(NSURL *)url {
+    if (!url.host.length || ![@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) return;
+    NSString *key = fishHistoryKey(_store.isPersistent);
+    NSArray<NSString *> *stored = [[NSUserDefaults standardUserDefaults] arrayForKey:key];
+    NSMutableArray<NSString *> *entries = stored ? [stored mutableCopy] : [NSMutableArray array];
+    [entries removeObject:url.absoluteString];
+    [entries insertObject:url.absoluteString atIndex:0];
+    if (entries.count > 200) [entries removeObjectsInRange:NSMakeRange(200, entries.count - 200)];
+    [[NSUserDefaults standardUserDefaults] setObject:entries forKey:key];
+}
+
+- (NSArray<NSString *> *)suggestHistory:(NSString *)input {
+    NSString *prefix = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
+    if (!prefix.length) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *entry in (NSArray<NSString *> *)[[NSUserDefaults standardUserDefaults] arrayForKey:fishHistoryKey(_store.isPersistent)]) {
+        NSURL *url = [NSURL URLWithString:entry];
+        if (url && ([url.absoluteString.lowercaseString hasPrefix:prefix] ||
+                    (url.host.length && [url.host.lowercaseString hasPrefix:prefix]))) {
+            [out addObject:entry];
+            if (out.count == 8) break;
+        }
+    }
+    return out;
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object != _address) return;
+    NSArray<NSString *> *matches = [self suggestHistory:_address.stringValue];
+    if (!matches.count) return;
+    NSMenu *menu = [[NSMenu alloc] init];
+    for (NSString *match in matches) {
+        NSMenuItem *item = [menu addItemWithTitle:match action:@selector(chooseSuggestion:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = match;
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, _address.bounds.size.height + 4) inView:_address];
+}
+
+- (void)chooseSuggestion:(NSMenuItem *)item {
+    if (![item.representedObject isKindOfClass:NSString.class]) return;
+    _address.stringValue = item.representedObject;
+    [self navigate:_address];
 }
 
 - (void)webView:(WKWebView *)page decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -325,6 +405,7 @@ static void fishPerf(NSString *name) {
 }
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
+    [self recordHistory:page.URL];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -408,7 +489,9 @@ uint32_t fish_rule_state(uint64_t host) {
     return (active.rules.ruleList ? 1 : 0) | (active.rules.diagnostic ? 2 : 0);
 }
 
-void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t first, uint32_t second,
+void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
+                 uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
+                 uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                  uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
@@ -416,7 +499,8 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t first, u
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
         [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
-        [active syncFirst:first second:second selected:selected persistent:profile != 0];
+        const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
+        [active syncOrder:ids count:count selected:selected persistent:profile != 0];
         [active applyShield];
         if (material != active.material) {
             active.material = material;
