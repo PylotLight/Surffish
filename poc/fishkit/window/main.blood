@@ -22,6 +22,8 @@ extern service Pages {
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
     fn download_failed(host: u64) -> u32 = "fish_download_failed"
+    fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
+    fn permission_count(host: u64) -> u32 = "fish_permission_count"
     fn detach(host: u64) = "fish_detach"
 }
 
@@ -55,6 +57,9 @@ extern service Pages {
     dl_running: u32 = 0
     dl_done: u32 = 0
     dl_failed: u32 = 0
+    // F15: certificate challenge and media-capture permission mirrors.
+    challenges: u32 = 0
+    permissions: u32 = 0
 }
 
 fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
@@ -134,6 +139,8 @@ fn sync(mut s: State) needs { Pages } {
     s.dl_running = Pages.download_running(s.host)
     s.dl_done = Pages.download_done(s.host)
     s.dl_failed = Pages.download_failed(s.host)
+    s.challenges = Pages.challenge_count(s.host)
+    s.permissions = Pages.permission_count(s.host)
 }
 
 fn save(mut s: State) needs { Pages } {
@@ -246,6 +253,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     // message after a download settles (deferral: no
                     // native-to-Blood invalidate seam yet).
                     v.text("downloads", "Downloads · ${s.dl_total} · ${s.dl_running} in flight · ${s.dl_done} done · ${s.dl_failed} failed", plain)
+                    // F15: W03's certificate case and the permission prompt.
+                    v.text("challenge", "Certificate challenges · ${s.challenges}", plain)
+                    v.text("permission", "Media permissions · ${s.permissions}", plain)
                     v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
                     v.button("switch", "Switch profile", .Profile)
                     v.text("warning", "Closes all tabs", plain)

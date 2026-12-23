@@ -57,6 +57,10 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **W03** — New-window link (refused when the eight ordered tabs are
       full), allowed redirect, cancelled navigation, unavailable host error + Retry, denied scheme stays internal (no external prompt), bad
       certificate handling. Fixture server stopped = unavailable-host case.
+      Navigate to the fixture's `/challenge`: the Basic challenge answers and the
+      page commits; navigate to `/capture` and answer the camera prompt — the
+      Certificate and Permission diagnostics lines count both (headless probes
+      park the prompt on the TCC context).
 - [ ] **W04** — Close a tab during the 3 s slow load; reopen and confirm
       the stale response does not touch the fresh page. Stop mid-load,
       then navigate elsewhere. Kill/terminate a content process if a

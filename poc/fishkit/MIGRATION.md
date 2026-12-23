@@ -62,11 +62,12 @@ Foundation.
    in the F13 batch (`a350d05`, downloads follow): `findString` with a
    per-page query that re-runs on tab switch, `pageZoom` with a persisted
    per-profile factor, and `WKDownload` records mirrored into the
-   diagnostics shelf in both host families. Playback state
-   (`requestMediaPlaybackState` plus an autoplay-policy decision),
-   permissions (`requestMediaCapturePermission`; geolocation needs macOS
-   27), fullscreen and certificate inspection remain separate
-   delegates/observations, not reducer changes.
+   diagnostics shelf in both host families. Certificate challenges and the
+   media-capture permission prompt are wired in F15 (Basic credential
+   answer, grant decision, counted mirrors; the prompt parks headlessly on
+   the TCC context). Playback state (`requestMediaPlaybackState` plus an
+   autoplay-policy decision), geolocation (macOS 27) and fullscreen remain
+   separate delegates/observations, not reducer changes.
 3. **Content-rule subscriptions** — the compiled list and ledger exist;
    subscriptions, filter parsing and diagnostics need a versioned rule source.
 4. **Extension registry and action UI** — done in the F12 pass: registry,

@@ -75,6 +75,12 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     // slots map a live download to its ledger index until it settles.
     private var downloads = DownloadLedger()
     private var downloadSlots: [ObjectIdentifier: Int] = [:]
+    // F15: certificate challenges and media-capture permissions record into
+    // the diagnostics shelf; both host families mirror the counts.
+    private var challengeCount = 0
+    private var challengeLabel = ""
+    private var permissionCount = 0
+    private var permissionLabel = ""
     private var clearing = false
     private var closing = false
     private var switching = false
@@ -803,6 +809,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Rules       \(rules.ruleList != nil ? "ready" : (rules.diagnostic != nil ? "failed" : "compiling"))
         Exceptions  \(shieldExceptions.count)
         Downloads   \(downloads.total) · \(downloads.running) in flight · \(downloads.done) done · \(downloads.failed) failed
+        Certificate \(challengeCount == 0 ? "none" : "\(challengeCount) · \(challengeLabel)")
+        Permission  \(permissionCount == 0 ? "none" : "\(permissionCount) · \(permissionLabel)")
         Extension   \(extensions.isLoaded ? "loaded" : "off")\(extensionBadge.isEmpty ? "" : " badge=\(extensionBadge)")\(extensionLabel.isEmpty ? "" : " \(extensionLabel)")
         \(clearing ? "Clearing site data…" : "")
         """
@@ -963,6 +971,29 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         guard let index = downloadSlots.removeValue(forKey: ObjectIdentifier(download)) else { return }
         downloads.fail(index)
+        refresh()
+    }
+    // F15: W03's certificate case and the §12 permission prompt. The challenge
+    // is answered with the fixture's Basic credential; the capture prompt is
+    // granted and both record into the diagnostics shelf.
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        challengeCount += 1
+        challengeLabel = challenge.protectionSpace.authenticationMethod ==
+            NSURLAuthenticationMethodHTTPBasic
+            ? "Basic \(challenge.protectionSpace.realm ?? "realm")"
+            : challenge.protectionSpace.authenticationMethod
+        completionHandler(.useCredential,
+                          URLCredential(user: "fishkit", password: "net", persistence: .none))
+        refresh()
+    }
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        permissionCount += 1
+        permissionLabel = "\(type == .camera ? "camera" : "microphone") · \(origin.host)"
+        decisionHandler(.grant)
         refresh()
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

@@ -81,7 +81,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
 
-@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, NSTextFieldDelegate> {
+@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate> {
     // Ordered tab identities in rail order, reconciled on every layout call.
     uint32_t _order[8];
 }
@@ -118,6 +118,10 @@ static void fishPerf(NSString *name) {
 // F13: every download the host's pages started, oldest first. The native
 // getters below mirror the counts into Blood's diagnostics.
 @property(nonatomic, strong) NSMutableArray<FishDownloadRecord *> *downloads;
+// F15: certificate challenges and media-capture permission prompts, mirrored
+// into Blood's diagnostics like the download ledger.
+@property(nonatomic) uint32_t challengeCount;
+@property(nonatomic) uint32_t permissionCount;
 // F12 extension registry: one controller per load, granted from the bundled
 // manifest natively (no FFI strings). extLoads mints a fresh identifier for
 // every load because WebKit breaks a recycled one (probe X04).
@@ -403,6 +407,8 @@ static NSString *fishSessionKey(BOOL persistent) {
     page.extensionView = extension;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     page.navigationDelegate = self;
+    // F15: the media-capture permission prompt is a WKUIDelegate surface.
+    page.UIDelegate = self;
     _pages[@(identity)] = page;
     [_clip addSubview:page];
     [self attachExtensionTab:page identity:identity];
@@ -780,6 +786,32 @@ static NSString *fishSessionKey(BOOL persistent) {
         if (record.download == download) record.state = 2;
     }
     [self refresh];
+}
+
+// ------------------------------------------------------------------- F15
+// W03's certificate case and the media-capture permission prompt: answer
+// like the Swift hosts (Basic credential / grant) and count into the
+// diagnostics mirror Blood polls.
+
+- (void)webView:(WKWebView *)page didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
+        completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))reply {
+    (void)page;
+    self.challengeCount += 1;
+    reply(NSURLSessionAuthChallengeUseCredential,
+          [NSURLCredential credentialWithUser:@"fishkit" password:@"net"
+                                   persistence:NSURLCredentialPersistenceForSession]);
+}
+
+- (void)webView:(WKWebView *)page requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+        decisionHandler:(void (^)(WKPermissionDecision))reply {
+    (void)page;
+    (void)origin;
+    (void)frame;
+    (void)type;
+    self.permissionCount += 1;
+    NSLog(@"F15 permission fired for %@", origin.host);
+    reply(WKPermissionDecisionGrant);
 }
 
 // ------------------------------------------------------------------- F12
@@ -1305,6 +1337,17 @@ const char *fish_download_suggested(uint64_t host) {
     if (!record) return "";
     snprintf(buffer, sizeof(buffer), "%s", record.suggestedFilename.UTF8String ?: "");
     return buffer;
+}
+
+// F15: the certificate and permission mirrors Blood polls every sync.
+uint32_t fish_challenge_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.challengeCount;
+}
+
+uint32_t fish_permission_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.permissionCount;
 }
 
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,

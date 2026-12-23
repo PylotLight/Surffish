@@ -118,6 +118,29 @@ export function startServer() {
           },
         });
       }
+      if (pathname === "/challenge") {
+        if (!request.headers.get("Authorization")) {
+          return new Response(null, {
+            status: 401,
+            headers: {
+              "Cache-Control": "no-store",
+              "WWW-Authenticate": 'Basic realm="FishKit"',
+            },
+          });
+        }
+        record();
+        return new Response(
+          `<!doctype html><title>Challenged</title>\n<h1>Challenged</h1>`,
+          { headers },
+        );
+      }
+      if (pathname === "/capture") {
+        record();
+        return new Response(
+          `<!doctype html><title>Capture</title>\n<h1>Capture</h1>\n<script>\n  navigator.mediaDevices?.getUserMedia({ video: true }).catch(() => {});\n</script>`,
+          { headers },
+        );
+      }
       if (pathname === "/redirect") {
         return new Response(null, {
           status: 302,
@@ -184,6 +207,22 @@ if (import.meta.main) {
         ),
       );
       assert((await download.text()).includes("Caught in a FishKit net."));
+      const challenge = await fetch(
+        `http://127.0.0.1:${server.port}/challenge`,
+      );
+      assert.equal(challenge.status, 401);
+      assert(
+        (challenge.headers.get("WWW-Authenticate") ?? "").includes("FishKit"),
+      );
+      const answered = await fetch(
+        `http://127.0.0.1:${server.port}/challenge`,
+        { headers: { Authorization: "Basic ZmlzaGtpdDpuZXQ=" } },
+      );
+      assert.equal(answered.status, 200);
+      assert((await answered.text()).includes("<title>Challenged</title>"));
+      const capture = await fetch(`http://127.0.0.1:${server.port}/capture`);
+      assert.equal(capture.status, 200);
+      assert((await capture.text()).includes("getUserMedia"));
       assert.equal(
         (await fetch(new URL("/ext/absent", server.url))).status,
         404,

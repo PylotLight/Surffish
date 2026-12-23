@@ -402,6 +402,29 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   settle and 5 min idle windows stay human-sized, with the harness at
   2 s + 2 s inside its three-minute budget.
 
+## F15 — Certificate challenges and media permissions
+
+- Both host families answer WebKit's two remaining cheap delegate surfaces:
+  `didReceiveAuthenticationChallenge` replies with the fixture's Basic
+  credential and counts the challenge, and `requestMediaCapturePermission…`
+  grants the media-capture prompt and counts it. The Swift hosts print
+  `Certificate` and `Permission` diagnostics lines; FishWindow mirrors the
+  counts through `fish_challenge_count` / `fish_permission_count` into its
+  shelf, polled like the download ledger.
+- FishPages had no `UIDelegate` at all — the permission prompt is a UI
+  delegate surface, so `makePage` now sets one. Before F15 the prompt could
+  not have been answered in FishWindow even in a real window.
+- `bash lab.sh test-diagnostics` compiles the real adapter against the
+  fixture server: `/challenge` returns 401 + `WWW-Authenticate`, the
+  credential answers it and the page commits as _Challenged_; `/capture`
+  commits as _Capture_. The media query itself parks headlessly —
+  `getUserMedia` stays pending without a real window's TCC context — so the
+  probe pins the zero mirror there and the granted prompt stays manual
+  W03 evidence. The probe's `evaluateJavaScript` also never awaits promises
+  (err 5), which is why its waits read committed state, never JS results.
+- The fixtures gain `/challenge` and `/capture` with `test-fixtures`
+  assertions for both.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial
