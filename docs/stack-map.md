@@ -312,6 +312,44 @@ macOS/iOS (engine synergy with WKWebView, fast cold start, zero-size
 FFI), with quickjs-ng as the cross-platform fallback and V8 only if warm
 throughput ever matters. Bun stays build-time tooling.
 
+### The new stack for Surffish and our other mac apps (2026-12-23)
+
+**Shared base for every mac app: Blood + `ui` (+ `ui.desktop`).** Blood
+gives zero-unsafe systems code, a self-hosting compiler with ~0.2s
+incremental checks, capabilities/effects for testable services, and
+cdylib/staticlib C-ABI FFI. `ui` gives GPU-drawn windows, layout, text,
+controls, screen reader, animation, headless `FakeShell` tests, and a
+macOS-only `frost` style (native blur); `ui.desktop` adds native file
+dialogs, dock badges, notifications, clipboard and a Darwin Keychain
+shim, all over a C ABI host seam with per-OS FFI rules. For the small
+utilities and menubar apps, that is the whole stack — no QuickJS, no
+hand-written AppKit.
+
+**Correction to the AppKit framing:** AppKit-FFI is _not_ for blur or
+prettier UI (`ui` already has those on macOS). It is for the
+browser-specific platform surface `ui` lacks today: embedding a
+WKWebView (the product), right-click context menus (desktop `ui`
+delivers left button only), the native menu bar, NSPopover, and IME /
+scroll fidelity. Traffic-light window chrome is an open question the
+spike answers via `ui`'s window host ABI.
+
+**Surffish specifically: Blood + QuickJS-bytecode + an AppKit-FFI window
+shell.** The browser's product is WKWebView inside AppKit chrome and its
+UX is right-click/scroll/IME-heavy — exactly where `ui` is weakest. So
+the shell is NSWindow + WKWebView + native menus/popovers in zero-unsafe
+Blood (mirroring today's `nsh-platform-macos`), the app layer stays
+TSX-on-QuickJS-bytecode (the proven AOT story), and `ui` is adopted for
+chrome surfaces only if the WKWebView-embedding spike shows it can host
+the web view. Engine upgrade path: JSC (system framework, WKWebView
+synergy) when the app layer ever needs warm-JIT; V8 only for Chromium
+parity; Bun stays build-time tooling.
+
+**Migration shape:** new mac apps start on Blood + `ui` immediately;
+existing apps (ActionPulse, MenuBarApp, …) migrate when touched;
+Surffish's shell ports to Blood when the spike lands. The zero-unsafe
+rule retires the objc2 pain (the `msg_send!` type-code crashes, the
+`TIFFRepresentation` selector hunt) that this crate has paid for years.
+
 ### rattle (anthropics/rattle, 22.9k★)
 
 A research-preview, dependently-typed Rust-like language: `requires`/
