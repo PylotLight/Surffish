@@ -1,0 +1,23 @@
+namespace fishcore
+
+// Fixed two-page experiment. Wire state: bit 0 selects the second tab,
+// bit 1 expands the rail. Unknown messages leave the model unchanged.
+@export("fish_step")
+pub fn step(state: u32, message: u32) -> u32 {
+    match message {
+        1 => state & 2
+        2 => state | 1
+        3 => state ^ 2
+        _ => state
+    }
+}
+
+test "selection and rail transitions are independent in every reachable state" {
+    for s in 0u32..4u32 {
+        assert step(s, 1) == (s & 2)
+        assert step(s, 2) == (s | 1)
+        assert step(step(s, 3), 3) == s
+        assert step(step(s, 2), 3) == step(step(s, 3), 2)
+        assert step(s, 0) == s
+    }
+}

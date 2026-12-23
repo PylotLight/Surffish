@@ -1,0 +1,23 @@
+namespace fishwindow
+
+@derive(Copy, Eq) pub enum Msg { Toggle }
+@derive(Copy) pub struct State { expanded: bool = false }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("frame", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("toggle", "Toggle sidebar", Msg.Toggle)
+        if s.expanded {
+            v.text("tabs", "Lagoon  /  Reef", ui.StyleId.none())
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg { Msg.Toggle => s.expanded = !s.expanded }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("FishKit / Blood UI", 640.0, 420.0, State {}, draw, on)
+    }
+}

@@ -1,0 +1,108 @@
+#!/bin/bash
+# Run from anywhere. Local tools and artifacts stay in out/.
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p out
+out="$PWD/out"
+blood="$out/blood/blood"
+version=0.0.19
+digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
+bridge=(-D BLOOD -import-objc-header out/FishCore.h out/libfishcore.a)
+
+need_blood() {
+    if [[ ! -x "$blood" || "$("$blood" -V)" != "blood $version ("* ]]; then
+        echo "Run bash lab.sh bootstrap to provision Blood $version locally." >&2
+        exit 1
+    fi
+}
+
+core() {
+    need_blood
+    (
+        cd core
+        "$blood" check
+        "$blood" build fishcore --release --emit staticlib --emit-header "$out/FishCore.h" -o "$out/libfishcore.a"
+    )
+}
+
+bundle() {
+    local target="$1"
+    shift
+    local dir="$out/$target.app/Contents"
+    mkdir -p "$dir/MacOS"
+    "${swift[@]}" -O "$@" lab/Model.swift lab/main.swift \
+        -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    cat > "$dir/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.pylotlight.fishkit.$target</string>
+<key>CFBundleName</key><string>$target</string>
+<key>CFBundleExecutable</key><string>$target</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>15.4</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+EOF
+    plutil -lint "$dir/Info.plist"
+    codesign --force --sign - "$out/$target.app"
+    codesign --verify --strict "$out/$target.app"
+    echo "$out/$target.app"
+}
+
+case "${1:-}" in
+    bootstrap)
+        tmp=$(mktemp -d "$out/toolchain.XXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fLsS --max-time 180 \
+            "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
+            -o "$tmp/blood.tgz"
+        echo "$digest  $tmp/blood.tgz" | shasum -a 256 -c -
+        mkdir -p "$out/blood"
+        tar -xzf "$tmp/blood.tgz" -C "$out/blood"
+        need_blood
+        "$blood" -V
+        ;;
+    doctor)
+        uname -m
+        xcrun --show-sdk-version
+        xcrun swiftc --version
+        need_blood
+        "$blood" -V
+        ;;
+    test)
+        core
+        (cd core && "$blood" test)
+        "${swift[@]}" lab/Model.swift tests/main.swift -o out/check-swift
+        out/check-swift
+        "${swift[@]}" "${bridge[@]}" lab/Model.swift tests/main.swift -o out/check-blood
+        out/check-blood
+        ;;
+    build)
+        core
+        bundle FishKitLab "${bridge[@]}"
+        ;;
+    control) bundle FishKitControl ;;
+    window)
+        need_blood
+        cd window
+        "$blood" check
+        "$blood" build --release -o "$out/FishWindow"
+        ;;
+    inspect)
+        for target in FishKitControl FishKitLab; do
+            exe="$out/$target.app/Contents/MacOS/$target"
+            file "$exe"
+            otool -L "$exe"
+            echo "Link map: $out/$target.map"
+        done
+        nm -gU "$out/libfishcore.a" | grep ' _fish_step$'
+        echo "Dependency inventory only; static provenance requires separate review."
+        ;;
+    *)
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect}" >&2
+        exit 2
+        ;;
+esac

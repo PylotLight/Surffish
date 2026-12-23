@@ -1,0 +1,5 @@
+Package {
+    name: "fishcore"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["fish_step"] }
+}
