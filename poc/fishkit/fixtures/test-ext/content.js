@@ -1,8 +1,9 @@
 // FishKit extension fixture: content script.
 //
 // Marks the document, asks the service worker to echo the run nonce, then
-// asks it to forward one message to the host app. The probe reads these
-// data attributes back; nothing here depends on a wall-clock delay.
+// walks the two host-app channels and an extension tab request. The probe
+// reads these data attributes back; nothing here depends on a wall-clock
+// delay.
 
 (() => {
   const run = new URLSearchParams(location.search).get("run") ?? "";
@@ -16,13 +17,20 @@
       .sendMessage({ type: "marker", run })
       .then((reply) => {
         root.dataset.fishkitReply = JSON.stringify(reply ?? null);
-        return api.runtime.sendMessage({ type: "notify-app" });
+        return api.runtime.sendMessage({ type: "notify-app", run });
       })
       .then((reply) => {
         root.dataset.fishkitNotify = JSON.stringify(reply ?? null);
+        return api.runtime.sendMessage({
+          type: "open-tab",
+          url: `${location.origin}/ext/allowed?run=${run}-opened`,
+        });
+      })
+      .then((reply) => {
+        root.dataset.fishkitOpenTab = JSON.stringify(reply ?? null);
       })
       .catch((error) => {
-        root.dataset.fishkitNotify = `error:${error}`;
+        root.dataset.fishkitOpenTab = `error:${error}`;
       });
     return true;
   };

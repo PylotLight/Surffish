@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import WebKit
 
@@ -7,7 +6,17 @@ import WebKit
 // server. Every assertion compares an identity, a nonce or a recorded
 // delegate event; none compares elapsed time.
 
-enum ProbeFailure: Error { case timeout(String), unexpected(String) }
+enum ProbeFailure: Error, CustomStringConvertible {
+    case timeout(String)
+    case unexpected(String)
+
+    var description: String {
+        switch self {
+        case .timeout(let what): return "timed out waiting for \(what)"
+        case .unexpected(let what): return what
+        }
+    }
+}
 
 @MainActor
 func expect(_ condition: Bool, _ what: String) throws {
@@ -41,7 +50,6 @@ final class ProbeTab: NSObject, WKWebExtensionTab {
     let view: WKWebView
     weak var hostWindow: ProbeWindow?
     var isSelectedTab = false
-    var activationCount = 0
 
     init(_ view: WKWebView) { self.view = view }
 
@@ -61,7 +69,6 @@ final class ProbeTab: NSObject, WKWebExtensionTab {
     }
 
     func activate(for context: WKWebExtensionContext, completionHandler: ((any Error)?) -> Void) {
-        activationCount += 1
         completionHandler(nil)
     }
 
@@ -91,7 +98,8 @@ final class ProbeDelegate: NSObject, WKWebExtensionControllerDelegate {
     var popupRequests: [String] = []
     var appMessages: [String] = []
     var openedTabs: [String] = []
-    var permissionPrompts: [String] = []
+    var ports: [WKWebExtension.MessagePort] = []
+    var portMessages: [String] = []
 
     func webExtensionController(_ controller: WKWebExtensionController,
                                 openNewTabUsing configuration: WKWebExtension.TabConfiguration,
@@ -116,20 +124,23 @@ final class ProbeDelegate: NSObject, WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,
-                                promptForPermissionMatchPatterns matchPatterns: Set<WKWebExtension.MatchPattern>,
-                                in tab: (any WKWebExtensionTab)?,
-                                for context: WKWebExtensionContext,
-                                completionHandler: (Set<WKWebExtension.MatchPattern>, Date?) -> Void) {
-        permissionPrompts.append(matchPatterns.map(\.string).sorted().joined(separator: ","))
-        completionHandler(matchPatterns, nil)
-    }
-
-    func webExtensionController(_ controller: WKWebExtensionController,
                                 sendMessage message: Any,
                                 toApplicationWithIdentifier identifier: String?,
                                 for context: WKWebExtensionContext) async throws -> Any? {
-        appMessages.append(String(describing: message))
+        appMessages.append("\(identifier ?? "nil"):\(message)")
         return ["type": "app-reply"]
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController,
+                                connectUsing port: WKWebExtension.MessagePort,
+                                for context: WKWebExtensionContext,
+                                completionHandler: ((any Error)?) -> Void) {
+        ports.append(port)
+        port.messageHandler = { [weak self] message, _ in
+            self?.portMessages.append(String(describing: message ?? ""))
+            port.sendMessage(["type": "port-reply"], completionHandler: nil)
+        }
+        completionHandler(nil)
     }
 }
 
@@ -149,7 +160,9 @@ final class ProbeHost {
     }
 
     func load(_ webExtension: WKWebExtension, identifier: String,
-              grant: [String] = [], deny: [String] = []) throws -> WKWebExtensionContext {
+              grant: [String] = [], deny: [String] = [],
+              permissions: Set<WKWebExtension.Permission> = [],
+              deniedPermissions: Set<WKWebExtension.Permission> = []) throws -> WKWebExtensionContext {
         let context = WKWebExtensionContext(for: webExtension)
         context.uniqueIdentifier = identifier
         context.baseURL = URL(string: "webkit-extension://\(identifier)/")!
@@ -163,6 +176,15 @@ final class ProbeHost {
         for pattern in deny {
             context.setPermissionStatus(.deniedExplicitly,
                                         for: try WKWebExtension.MatchPattern(string: pattern))
+        }
+        // Requested permissions stay ungranted until the app says so;
+        // WebKit hides the matching JS APIs (native messaging, for one)
+        // until they are granted.
+        for permission in permissions {
+            context.setPermissionStatus(.grantedExplicitly, for: permission)
+        }
+        for permission in deniedPermissions {
+            context.setPermissionStatus(.deniedExplicitly, for: permission)
         }
         try controller.load(context)
         contexts.append(context)
@@ -179,6 +201,7 @@ final class ProbeHost {
         window.tabs.append(tab)
         tabs.append(tab)
         controller.didOpenTab(tab)
+        view.load(URLRequest(url: url))
         return (tab, view)
     }
 
@@ -196,7 +219,8 @@ final class ProbeHost {
     }
 
     func unloadAll() throws {
-        for context in contexts { try controller.unload(context) }
+        // Unloading twice reports NotLoaded; only loaded contexts unload.
+        for context in contexts where context.isLoaded { try controller.unload(context) }
         contexts.removeAll()
     }
 }
@@ -217,7 +241,10 @@ func run(base: String, fixtures: URL) async throws {
 
     let host = ProbeHost()
     let context = try host.load(webExtension, identifier: "fishkit-probe",
-                                grant: ["http://127.0.0.1/*"], deny: ["http://localhost/*"])
+                                grant: ["http://127.0.0.1/*"], deny: ["http://localhost/*"],
+                                permissions: webExtension.requestedPermissions)
+    try expect(context.currentPermissions == webExtension.requestedPermissions,
+               "granted permissions must match the request, got \(context.currentPermissions.map(\.rawValue).sorted())")
     try expect(context.uniqueIdentifier == "fishkit-probe", "identifier must be stable")
     try expect(host.controller.extensionContexts.count == 1, "exactly one loaded context")
     try expect(context.hasAccess(to: URL(string: "http://127.0.0.1/reef")!), "permitted host must be granted")
@@ -256,8 +283,28 @@ func run(base: String, fixtures: URL) async throws {
     print("Passed X01 stable identity, one context per load, explicit grant and denial")
 
     // ------------------------------------------------------------------ X02
+    // The fixture server answers both loopback hosts, so the two hosts are
+    // real origins rather than path labels.
+    let alternate = base.replacingOccurrences(of: "127.0.0.1", with: "localhost")
     let (allowedTab, allowedPage) = host.open(at: URL(string: "\(base)/ext/allowed?run=alpha")!)
     host.activate(allowedTab, previous: nil)
+
+    // Control: the same page in a context with no granted pattern at all.
+    let bare = ProbeHost()
+    _ = try bare.load(webExtension, identifier: "fishkit-ungranted")
+    let (ungrantedTab, ungrantedPage) = bare.open(at: URL(string: "\(base)/ext/allowed?run=ungranted")!)
+    bare.activate(ungrantedTab, previous: nil)
+    try await until("ungranted page finishes loading") {
+        ungrantedPage.url != nil && !ungrantedPage.isLoading
+    }
+    try await until("ungranted page stays unmarked") {
+        let value = try await text(ungrantedPage, "document.documentElement.dataset.fishkitMarker ?? \"missing\"")
+        return value == "missing" || value == "content"
+    }
+    let ungrantedMarker = try await text(ungrantedPage, "document.documentElement.dataset.fishkitMarker ?? \"missing\"")
+    try expect(ungrantedMarker == "missing", "an ungranted context must inject nothing, got \(ungrantedMarker)")
+    try bare.unloadAll()
+
     try await until("content marker on the permitted origin") {
         try await text(allowedPage, "document.documentElement.dataset.fishkitMarker ?? \"\"") == "content"
     }
@@ -270,11 +317,11 @@ func run(base: String, fixtures: URL) async throws {
     try await until("action badge reflects the nonce") { host.delegate.actionUpdates.contains("alpha") }
     try expect(context.action(for: allowedTab)?.badgeText == "alpha", "badge must carry the run nonce")
 
-    // A second tab on a denied host must not be injected, and switching to
+    // A second tab on the denied host must not be injected, and switching to
     // it must not rewrite the first tab's reply.
-    let (deniedTab, deniedPage) = host.open(at: URL(string: "\(base)/ext/denied?run=beta")!)
+    let (deniedTab, deniedPage) = host.open(at: URL(string: "\(alternate)/ext/denied?run=beta")!)
     host.activate(deniedTab, previous: allowedTab)
-    try await until("second page finishes loading") {
+    try await until("denied page finishes loading") {
         deniedPage.url != nil && !deniedPage.isLoading
     }
     try await Task.sleep(for: .milliseconds(300))
@@ -283,21 +330,50 @@ func run(base: String, fixtures: URL) async throws {
     let firstReply = try await text(allowedPage, "document.documentElement.dataset.fishkitReply ?? \"\"")
     try expect(firstReply.contains("alpha"), "switching tabs must not rewrite the first tab's reply")
 
+    // Full round trip: content script -> worker -> host app -> worker ->
+    // content script, over both app channels. WebKit reaches the app only
+    // through native messaging, so the worker uses sendNativeMessage and
+    // connectNative; both need the granted nativeMessaging permission.
     host.activate(allowedTab, previous: deniedTab)
-    try await until("worker reports ready to the app") { !host.delegate.appMessages.isEmpty }
-    try expect(host.delegate.appMessages.contains { $0.contains("worker-ready") },
-               "worker must message the host app")
+    try await until("worker sends a native message to the app") {
+        !host.delegate.appMessages.isEmpty
+    }
+    try expect(host.delegate.appMessages.contains { $0.hasPrefix("fishkit:") && $0.contains("worker-ready") },
+               "worker must message the host app as the fishkit application: \(host.delegate.appMessages)")
+    try await until("worker reports the app round trip to the page") {
+        let value = try await text(allowedPage, "document.documentElement.dataset.fishkitNotify ?? \"\"")
+        return value.contains("app-reply") && value.contains("port-reply")
+    }
+    let notification = try await text(allowedPage, "document.documentElement.dataset.fishkitNotify ?? \"\"")
+    try expect(notification.contains("\"oneShot\":\"{\\\"type\\\":\\\"app-reply\\\"}\""),
+               "worker must record the app's one-shot reply: \(notification)")
+    try expect(host.delegate.portMessages.contains { $0.contains("alpha") },
+               "the message port must carry the run nonce to the app: \(host.delegate.portMessages)")
     print("Passed X02 per-tab nonces, worker round trip, denied host and tab activation")
 
     // ------------------------------------------------------------------ X03
+    // The worker rewrote the action title with the run nonce. WebKit exposes
+    // that update through the context's action objects; the pre-load
+    // manifest label stays available on WKWebExtension.
     let action = context.action(for: allowedTab)
-    try expect(action?.label == "FishKit Probe", "action label must come from the manifest, got \(action?.label ?? "nil")")
+    try expect(action?.label == "FishKit Probe alpha",
+               "action title must reflect the worker update, got \(action?.label ?? "nil")")
+    try expect(webExtension.displayActionLabel == "FishKit Probe",
+               "manifest action label must stay readable, got \(webExtension.displayActionLabel ?? "nil")")
+    // WebKit resolves every tab's action to the context's current action
+    // properties, so the worker's title update is visible from any tab.
+    // Per-tab titles need a tabId in the worker's action call.
+    try expect(context.action(for: deniedTab)?.label == "FishKit Probe alpha",
+               "action properties are context-wide, got \(context.action(for: deniedTab)?.label ?? "nil")")
+    try expect(context.action(for: nil)?.label == "FishKit Probe alpha",
+               "the default action must show the update, got \(context.action(for: nil)?.label ?? "nil")")
     try expect(action?.presentsPopup == true, "action must declare a popup")
     try expect(action?.icon(for: CGSize(width: 16, height: 16)) != nil, "action icon must load")
     try expect(webExtension.actionIcon(for: CGSize(width: 16, height: 16)) != nil, "extension icon must load")
     context.performAction(for: allowedTab)
     try await until("popup request reaches the app") { !host.delegate.popupRequests.isEmpty }
-    try expect(host.delegate.popupRequests == ["FishKit Probe"], "popup request must name the action")
+    try expect(host.delegate.popupRequests.first?.hasPrefix("FishKit Probe") == true,
+               "popup request must name the action: \(host.delegate.popupRequests)")
     let popup = context.action(for: allowedTab)?.popupWebView
     try expect(popup != nil, "popup web view must exist")
     try await until("popup reports its identity") {
@@ -327,11 +403,16 @@ func run(base: String, fixtures: URL) async throws {
     try expect(optionsText.contains("1.0.0"), "options page must see the manifest version: \(optionsText)")
 
     // An extension-requested tab arrives through the controller delegate.
-    _ = try await allowedPage.evaluateJavaScript("""
-        (globalThis.browser ?? globalThis.chrome).tabs.create({ url: "\(base)/ext/allowed?run=gamma" })
-        """)
-    try await until("extension requests a new tab") { !host.delegate.openedTabs.isEmpty }
-    try expect(host.delegate.openedTabs.allSatisfy { $0.contains("run=gamma") },
+    // The page's main world has no chrome namespace, so the request is
+    // relayed by the content script to the worker, which owns tabs.create.
+    try await until("worker relays an extension tab request") {
+        let value = try await text(allowedPage, "document.documentElement.dataset.fishkitOpenTab ?? \"\"")
+        return !value.isEmpty
+    }
+    let openTab = try await text(allowedPage, "document.documentElement.dataset.fishkitOpenTab ?? \"\"")
+    try expect(openTab.contains("run=alpha-opened"), "extension tab request must carry its URL: \(openTab)")
+    try await until("extension tab request reaches the app") { !host.delegate.openedTabs.isEmpty }
+    try expect(host.delegate.openedTabs.allSatisfy { $0.contains("run=alpha-opened") },
                "extension tab request must carry its URL: \(host.delegate.openedTabs)")
     print("Passed X03 action icon, popup, options tab and extension-requested tab")
 
@@ -344,9 +425,12 @@ func run(base: String, fixtures: URL) async throws {
     try expect(openBeforeUnload >= 3, "probe must have exercised at least three tabs")
 
     // Reload: a fresh host, context and page must produce the marker again.
+    // The identifier must differ from the live one; two contexts sharing a
+    // uniqueIdentifier collide and the second worker never starts.
     let fresh = ProbeHost()
-    let reloaded = try fresh.load(webExtension, identifier: "fishkit-probe",
-                                  grant: ["http://127.0.0.1/*"], deny: ["http://localhost/*"])
+    let reloaded = try fresh.load(webExtension, identifier: "fishkit-probe-reload",
+                                  grant: ["http://127.0.0.1/*"], deny: ["http://localhost/*"],
+                                  permissions: webExtension.requestedPermissions)
     let (reloadedTab, reloadedPage) = fresh.open(at: URL(string: "\(base)/ext/allowed?run=delta")!)
     fresh.activate(reloadedTab, previous: nil)
     try await until("marker after reload") {
@@ -383,6 +467,9 @@ struct Extensions {
         }
         do {
             try await run(base: arguments[1], fixtures: URL(fileURLWithPath: arguments[2], isDirectory: true))
+        } catch let failure as ProbeFailure {
+            print("Extension probe failed: \(failure)")
+            exit(1)
         } catch {
             print("Extension probe failed: \(error)")
             exit(1)

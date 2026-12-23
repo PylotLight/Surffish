@@ -4,7 +4,7 @@
   "short_name": "FishProbe",
   "version": "1.0.0",
   "description": "Owned FishKit fixture: content marker, worker round trip, action badge, popup and options page.",
-  "permissions": ["storage", "tabs"],
+  "permissions": ["storage", "tabs", "nativeMessaging"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
   "content_scripts": [
     {
