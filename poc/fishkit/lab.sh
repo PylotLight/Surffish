@@ -169,11 +169,12 @@ case "${1:-}" in
         python3 tools/stores.py
         ;;
     audit) python3 tools/audit.py ;;
+    budget) bun tools/swift-budget.ts ;;
     report) python3 tools/report.py ;;
     perf) python3 tools/perf.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
-        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores test-session control build window status audit report; do
+        for step in doctor test test-fixtures test-blocking test-extensions test-js test-stores test-session control build window status audit budget report; do
             echo "== FishKit: $step =="
             bash "$project/lab.sh" "$step"
         done
@@ -207,7 +208,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac
