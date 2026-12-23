@@ -10,8 +10,8 @@ Swift 6.4.4, SDK 27.3, Blood 0.0.19 (`54f5e63e`). Run the commands in
 | F0 / B02 | Manual pending.                                                                                                                                            | Finder launch, quit, reopen, persistent setup checks.                             |
 | F0 / B03 | All three app inventories passed; no project Rust or Cargo step. Unexpected archive rejected in a disposable bundle.                                       | Compiler/runtime and Apple SDK internals remain trusted inputs.                   |
 | F0.5     | Three Blood tests passed. Both headless host variants passed lifecycle, delayed callback and material tests.                                               | Live WebKit event delivery belongs to W04.                                        |
-| F1A      | Seven locked UI packages. Unpatched native window accessor, glass control and two WebKit siblings linked. Two Blood UI tests passed.                       | Metal composition, input handoff, accessibility, contrast and live layout.        |
-| F1B / F2 | Native Swift chrome kept after checking reverse embedding. Two host variants build with profile, popup, observer and retry paths.                          | Real navigation, error handling, session persistence, screenshots and R/W matrix. |
+| F1A      | Unpatched Blood window, glass control and dynamic WebKit siblings linked from one workspace. Six Blood tests passed, including 100 tab/profile cycles.     | Metal composition, input handoff, accessibility, contrast and live layout.        |
+| F1B / F2 | Native Swift chrome kept after checking reverse embedding. Two Swift variants build with profile, popup, observer and retry paths.                         | Real navigation, error handling, session persistence, screenshots and R/W matrix. |
 
 Replayed `bootstrap`, `test`, `build`, `control`, `window` and `audit` from a temporary
 source copy excluding `out` and `.blood` with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
@@ -68,9 +68,23 @@ timing or WebKit process failures.
   leaves immediate-quit durability, app profile switching and DOM storage open.
 - `bash lab.sh verify` passed including signing and report validation.
   No windows launched. No adblock, extensions, Bramble or performance claims.
+- Workspace migration: `core` and `window` share one root `workspace.blood`
+  and `package.lock`; the native header path resolves from that root. A
+  clean copy with no `out` or `.blood` built all three signed bundles,
+  passed six Blood tests and the inventory with no Rust toolchain on PATH.
+- Dynamic FishWindow: close/reopen and profile switch retire old page
+  identities, remove the native surface when no tab is selected, and create
+  fresh WebKit views. Error/retry, stop, persistent test profile and clear
+  site data paths compile and pass strict Objective-C checks. Live behavior
+  is still pending the manual checklist.
 
-**F2 decision pending.** Follow [COMPARE.md](COMPARE.md). The Swift builds
-have broader navigation controls; FishWindow demonstrates a direct path
-to native subviews without modifying Blood. The interactive risks remain
-unresolved. Live icon rendering, actual process crash recovery, fullscreen,
-VoiceOver, multi-display and OS-specific visual evidence remain open.
+## F2 host decision
+
+**Continue with Blood-owned FishWindow as the primary route.** The initial
+UI check was positive, the workspace now shares one reducer, and the native
+adapter demonstrates page creation, teardown, profile switching and glass
+without modifying Blood. FishKitLab stays as the Swift + Blood fallback and
+comparison host. This is a route decision, not a pass of W01–W05: real
+window checks in [COMPARE.md](COMPARE.md) remain open. If they expose
+focus, IME, overlay-order, clipping or resize failures that need a renderer
+fork or competing event loop, switch to FishKitLab and record why.

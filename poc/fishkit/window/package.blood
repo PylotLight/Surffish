@@ -3,9 +3,10 @@ Package {
     entry: "fishwindow.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "fishcore", source: .Path { path: "../core" }, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["fish_attach", "fish_layout", "fish_detach"]
+        symbols: ["fish_attach", "fish_layout", "fish_navigate", "fish_detach"]
         macos: Link {
             c_sources: ["PageHost.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]

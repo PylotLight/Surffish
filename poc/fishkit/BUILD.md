@@ -1,8 +1,9 @@
 # Implementation queue
 
-F0.5 passed its bounded headless checks. F1A and Swift F2 probes now build;
-F1B retained native controls. Next: [manual comparison](COMPARE.md) and
-the F2 decision. See [results](RESULTS.md).
+F0.5 passed its bounded headless checks. F1A and Swift F2 probes build;
+F1B retained native controls. The F2 route decision is Blood-owned
+FishWindow with FishKitLab as fallback. Automated checks pass; manual
+checks in [COMPARE.md](COMPARE.md) remain open. Next: F3. See [results](RESULTS.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes

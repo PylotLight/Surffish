@@ -3,10 +3,10 @@ namespace fishcore
 // Two reusable page slots for the Lab. Identity and request generations
 // come from a shared monotonic clock. Zero means absent or idle.
 @derive(Copy, Eq, Hash)
-struct Tab { id: u32 = 0, pending: u32 = 0 }
+pub struct Tab { id: u32 = 0, pending: u32 = 0 }
 
 @derive(Copy, Eq, Hash)
-struct Browser {
+pub struct Browser {
     clock: u32 = 0
     selected: u32 = 0
     expanded: bool = false
@@ -15,12 +15,12 @@ struct Browser {
 }
 
 @derive(Copy, Eq, Hash)
-enum Message { Open, Select, Close, Begin, Cancel, Complete, Toggle }
+pub enum Message { Open, Select, Close, Begin, Cancel, Complete, Toggle }
 
 @derive(Copy, Eq)
-enum Command { Ignore, Render, Create, Destroy, Track, Stop, Commit }
+pub enum Command { Ignore, Render, Create, Destroy, Track, Stop, Commit }
 
-fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
+pub fn reduce(mut s: Browser, msg: Message, id: u32, request: u32) -> Command {
     if msg == .Toggle {
         s.expanded = !s.expanded
         return .Render

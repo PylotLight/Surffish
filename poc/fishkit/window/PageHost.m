@@ -1,6 +1,6 @@
 // C-only native window accessor from the exact ui revision in package.lock.
 // A package update must revalidate this seam against the new header.
-#include ".blood/pkgs/84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f/mac/ui_abi.h"
+#include "../.blood/pkgs/84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f/mac/ui_abi.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
@@ -11,11 +11,26 @@ static BOOL allowsHTTP(NSURL *url) {
         [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
 }
 
+@interface FishPage : WKWebView
+@property(nonatomic, strong) WKNavigation *pending;
+@property(nonatomic, strong) NSURL *retryURL;
+@property(nonatomic, copy) NSString *failure;
+@property(nonatomic, copy) NSString *fixture;
+@end
+@implementation FishPage
+@end
+
 @interface FishPages : NSObject <WKNavigationDelegate, NSTextFieldDelegate>
 @property(nonatomic) uint64_t host;
 @property(nonatomic) uint32_t material;
-@property(nonatomic) NSUInteger selected;
-@property(nonatomic, strong) NSArray<WKWebView *> *pages;
+@property(nonatomic) uint32_t selected;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishPage *> *pages;
+@property(nonatomic, strong) WKWebsiteDataStore *store;
+@property(nonatomic, strong) WKWebsiteDataStore *clearing;
+@property(nonatomic) uint32_t first;
+@property(nonatomic) uint32_t second;
+@property(nonatomic) BOOL detached;
+@property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSLayoutConstraint *left;
@@ -56,8 +71,9 @@ static BOOL allowsHTTP(NSURL *url) {
     NSViewController *controller = [NSViewController new];
     controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 126)];
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage %lu · %.0f × %.0f pt\nEphemeral WebKit store",
-        _backdropName, (unsigned long)_selected + 1, _clip.bounds.size.width, _clip.bounds.size.height]];
+        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views",
+        _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
+        _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
     label.selectable = YES;
     [controller.view addSubview:label];
@@ -77,12 +93,50 @@ static BOOL allowsHTTP(NSURL *url) {
     [menu addItemWithTitle:@"Back" action:@selector(back:) keyEquivalent:@"["].target = self;
     [menu addItemWithTitle:@"Forward" action:@selector(forward:) keyEquivalent:@"]"].target = self;
     [menu addItemWithTitle:@"Page Details" action:@selector(showDetails:) keyEquivalent:@"i"].target = self;
+    [menu addItemWithTitle:@"Clear Test Site Data (close all tabs first)" action:@selector(clearData:) keyEquivalent:@""].target = self;
 }
 
-- (void)focus:(id)sender { [_address selectText:nil]; }
-- (void)back:(id)sender { [_pages[_selected] goBack]; }
-- (void)forward:(id)sender { [_pages[_selected] goForward]; }
-- (void)reload:(id)sender { [_pages[_selected] reload]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(clearData:)) return !_first && !_second && !_clearing && _store;
+    if (item.action == @selector(back:)) return self.current.canGoBack;
+    if (item.action == @selector(forward:)) return self.current.canGoForward;
+    return self.current != nil;
+}
+
+- (void)clearData:(id)sender {
+    if (_first || _second || _clearing || !_store) return;
+    _clearing = _store;
+    [self refresh];
+    __weak FishPages *weakSelf = self;
+    [_store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast completionHandler:^{
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached) return;
+        owner.clearing = nil;
+        [owner syncFirst:owner.first second:owner.second selected:owner.selected persistent:owner.store.isPersistent];
+    }];
+}
+
+- (FishPage *)current { return _pages[@(_selected)]; }
+- (void)focus:(id)sender { if (self.current) [_address selectText:nil]; }
+- (void)back:(id)sender { [self.current goBack]; }
+- (void)forward:(id)sender { [self.current goForward]; }
+- (void)reload:(id)sender {
+    FishPage *page = self.current;
+    if (page.retryURL) [page loadRequest:[NSURLRequest requestWithURL:page.retryURL]];
+    else if (!page.URL || [page.URL.scheme isEqual:@"about"]) [page loadHTMLString:page.fixture baseURL:nil];
+    else [page reload];
+}
+
+- (void)refresh {
+    FishPage *page = self.current;
+    _clip.hidden = !page;
+    _address.enabled = page != nil;
+    _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Enter a URL";
+    if (!_address.currentEditor) _address.stringValue = (page.retryURL ?: page.URL).absoluteString ?: @"";
+    _retry.hidden = !page.failure;
+    _retry.toolTip = page.failure;
+    for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
+}
 
 - (void)attach:(NSView *)root {
     _clip = [NSView new];
@@ -110,26 +164,67 @@ static BOOL allowsHTTP(NSURL *url) {
         [_address.heightAnchor constraintEqualToConstant:27],
         [_address.widthAnchor constraintEqualToConstant:380]
     ]];
-    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    NSURL *file = [NSBundle.mainBundle URLForResource:@"page" withExtension:@"html"];
-    NSString *source = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] : nil;
-    source = [source stringByReplacingOccurrencesOfString:@"{{links}}" withString:@"<a href='#end'>Dive deeper ↓</a>"];
-    NSMutableArray *views = [NSMutableArray array];
-    for (NSString *name in @[@"Lagoon", @"Reef"]) {
-        WKWebView *page = [[WKWebView alloc] initWithFrame:_clip.bounds configuration:config];
-        page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        page.navigationDelegate = self;
-        [_clip addSubview:page];
-        [views addObject:page];
-        NSString *html = [source stringByReplacingOccurrencesOfString:@"{{name}}" withString:name];
-        html = [html stringByReplacingOccurrencesOfString:@"{{color}}" withString:views.count == 1 ? @"257179" : @"9e4271"];
-        [page loadHTMLString:html ?: @"Missing page.html" baseURL:nil];
-    }
-    _pages = views;
+    _pages = [NSMutableDictionary dictionary];
+    _retry = [NSButton buttonWithTitle:@"Page unavailable — Retry" target:self action:@selector(reload:)];
+    _retry.translatesAutoresizingMaskIntoConstraints = NO;
+    [_clip addSubview:_retry];
+    [_retry.centerXAnchor constraintEqualToAnchor:_clip.centerXAnchor].active = YES;
+    [_retry.centerYAnchor constraintEqualToAnchor:_clip.centerYAnchor].active = YES;
     [self installMenu];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(refreshBackdrop:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+}
+
+- (void)removePage:(NSNumber *)key {
+    FishPage *page = _pages[key];
+    [_pages removeObjectForKey:key];
+    page.navigationDelegate = nil;
+    page.pending = nil;
+    [page stopLoading];
+    [page removeFromSuperview];
+}
+
+- (void)ensurePage:(uint32_t)identity first:(BOOL)first {
+    if (!identity || _pages[@(identity)]) return;
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.websiteDataStore = _store;
+    FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:config];
+    page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    page.navigationDelegate = self;
+    _pages[@(identity)] = page;
+    [_clip addSubview:page];
+    NSURL *file = [NSBundle.mainBundle URLForResource:@"page" withExtension:@"html"];
+    NSString *source = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] : nil;
+    source = [source stringByReplacingOccurrencesOfString:@"{{links}}" withString:@"<a href='#end'>Dive deeper ↓</a>"];
+    source = [source stringByReplacingOccurrencesOfString:@"{{name}}" withString:first ? @"Lagoon" : @"Reef"];
+    page.fixture = [source stringByReplacingOccurrencesOfString:@"{{color}}" withString:first ? @"257179" : @"9e4271"] ?: @"Missing page.html";
+    [page loadHTMLString:page.fixture baseURL:nil];
+}
+
+- (void)syncFirst:(uint32_t)first second:(uint32_t)second selected:(uint32_t)selected persistent:(BOOL)persistent {
+    BOOL changed = _selected != selected || (selected && !self.current);
+    _first = first;
+    _second = second;
+    BOOL switching = !_store || _store.isPersistent != persistent;
+    if (changed) {
+        [_details close];
+        [_clip.window makeFirstResponder:nil];
+    }
+    for (NSNumber *key in _pages.allKeys) {
+        if (switching || (key.unsignedIntValue != first && key.unsignedIntValue != second)) [self removePage:key];
+    }
+    if (switching) {
+        NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
+        _store = persistent ? [WKWebsiteDataStore dataStoreForIdentifier:uuid] : WKWebsiteDataStore.nonPersistentDataStore;
+    }
+    _selected = selected;
+    // Do not create views during deletion, even if the user switches
+    // profiles twice. On completion reconcile only the latest Blood IDs.
+    if (_clearing) { [self refresh]; return; }
+    [self ensurePage:first first:YES];
+    [self ensurePage:second first:NO];
+    [self refresh];
+    if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
 }
 
 - (void)navigate:(NSTextField *)sender {
@@ -137,10 +232,10 @@ static BOOL allowsHTTP(NSURL *url) {
     NSURL *url = [NSURL URLWithString:[s containsString:@"://"] ? s : [@"https://" stringByAppendingString:s]];
     if (allowsHTTP(url) && ![s containsString:@"\\"] &&
         [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) {
-        [_pages[_selected] loadRequest:[NSURLRequest requestWithURL:url]];
-        [_clip.window makeFirstResponder:_pages[_selected]];
+        [self.current loadRequest:[NSURLRequest requestWithURL:url]];
+        [_clip.window makeFirstResponder:self.current];
     } else {
-        sender.stringValue = _pages[_selected].URL.absoluteString ?: @"";
+        sender.stringValue = self.current.URL.absoluteString ?: @"";
     }
 }
 
@@ -152,23 +247,46 @@ static BOOL allowsHTTP(NSURL *url) {
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
-- (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
-    if (page == _pages[_selected] && !_address.currentEditor) _address.stringValue = page.URL.absoluteString ?: @"";
+- (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    FishPage *page = (FishPage *)view;
+    page.pending = navigation;
+    page.failure = nil;
+    page.retryURL = nil;
+    if (page == self.current) [self refresh];
 }
 
+- (void)finish:(FishPage *)page navigation:(WKNavigation *)navigation error:(NSError *)error {
+    if (!navigation || page.pending != navigation) return;
+    page.pending = nil;
+    if (error && !([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
+        page.failure = error.localizedDescription;
+        NSURL *failed = error.userInfo[NSURLErrorFailingURLErrorKey];
+        if ([failed isKindOfClass:NSURL.class] && allowsHTTP(failed)) page.retryURL = failed;
+    }
+    if (page == self.current) [self refresh];
+}
+- (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
+    [self finish:(FishPage *)page navigation:navigation error:nil];
+}
+- (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self finish:(FishPage *)page navigation:navigation error:error];
+}
 - (void)webView:(WKWebView *)page didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (page == _pages[_selected] && !_address.currentEditor) _address.stringValue = page.URL.absoluteString ?: @"";
+    [self finish:(FishPage *)page navigation:navigation error:error];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    FishPage *page = (FishPage *)view;
+    page.pending = nil;
+    page.failure = @"Web content process stopped";
+    if (page == self.current) [self refresh];
 }
 
 - (void)detach {
+    _detached = YES;
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_details close];
     [_browserMenu.menu removeItem:_browserMenu];
-    for (WKWebView *page in _pages) {
-        page.navigationDelegate = nil;
-        [page stopLoading];
-        [page removeFromSuperview];
-    }
+    for (NSNumber *key in _pages.allKeys) [self removePage:key];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
 }
@@ -190,18 +308,23 @@ uint32_t fish_attach(uint64_t host) {
     }
 }
 
-void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t tab, uint32_t material) {
-    if (![NSThread isMainThread] || !active || active.host != host || tab >= active.pages.count) return;
+void fish_navigate(uint64_t host, uint32_t identity, uint32_t action) {
+    if (![NSThread isMainThread] || !identity || active.host != host || active.selected != identity) return;
+    switch (action) {
+        case 1: [active back:nil]; break;
+        case 2: [active forward:nil]; break;
+        case 3: [active reload:nil]; break;
+        case 4: active.current.pending = nil; [active.current stopLoading]; [active refresh]; break;
+    }
+}
+
+void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t first, uint32_t second,
+                 uint32_t selected, uint32_t material, uint32_t profile) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
-        BOOL changed = active.selected != tab;
-        active.selected = tab;
-        for (NSUInteger i = 0; i < active.pages.count; i++) active.pages[i].hidden = i != tab;
-        if (changed) {
-            [active.clip.window makeFirstResponder:active.pages[tab]];
-            active.address.stringValue = active.pages[tab].URL.absoluteString ?: @"";
-        }
+        [active syncFirst:first second:second selected:selected persistent:profile != 0];
         if (material != active.material) {
             active.material = material;
             [active refreshBackdrop:nil];

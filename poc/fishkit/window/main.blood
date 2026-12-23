@@ -2,33 +2,51 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn layout(host: u64, left: u32, right: u32, tab: u32, material: u32) = "fish_layout"
+    fn layout(host: u64, left: u32, right: u32, first: u32, second: u32, selected: u32, material: u32, profile: u32) = "fish_layout"
+    fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
     fn detach(host: u64) = "fish_detach"
 }
 
-@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Lagoon, Reef, Material }
+@derive(Copy, Eq) pub enum Msg { Toggle, Shelf, Lagoon, Reef, Open, Close, Material, Profile, Back, Forward, Reload, Stop }
 @derive(Copy) pub struct State {
     host: u64
-    expanded: bool = true
+    browser: fishcore.Browser = fishcore.Browser { expanded: true }
     shelf: bool = false
-    tab: u32 = 0
+    persistent: bool = false
     material: u32 = 0
 }
 
-fn left(s: State) -> u32 { if s.expanded { 190 } else { 58 } }
+fn left(s: State) -> u32 { if s.browser.expanded { 190 } else { 58 } }
 fn right(s: State) -> u32 { if s.shelf { 218 } else { 8 } }
 fn update(mut s: State, msg: Msg) {
     match msg {
-        .Toggle => s.expanded = !s.expanded
+        .Toggle => { let _ = fishcore.reduce(mut s.browser, .Toggle, 0, 0) }
         .Shelf => s.shelf = !s.shelf
-        .Lagoon => s.tab = 0
-        .Reef => s.tab = 1
+        .Lagoon | .Reef => {
+            let id = if msg == .Lagoon { s.browser.left.id } else { s.browser.right.id }
+            let _ = fishcore.reduce(mut s.browser, .Select, id, 0)
+        }
+        .Open => { let _ = fishcore.reduce(mut s.browser, .Open, 0, 0) }
+        .Close => {
+            let id = s.browser.selected
+            let _ = fishcore.reduce(mut s.browser, .Close, id, 0)
+        }
+        .Profile => {
+            let a = s.browser.left.id
+            let b = s.browser.right.id
+            let _ = fishcore.reduce(mut s.browser, .Close, a, 0)
+            let _ = fishcore.reduce(mut s.browser, .Close, b, 0)
+            s.persistent = !s.persistent
+            let _ = fishcore.reduce(mut s.browser, .Open, 0, 0)
+        }
+        .Back | .Forward | .Reload | .Stop => {}
         .Material => s.material = (s.material + 1) % 3
     }
 }
 
 fn layout(s: State) needs { Pages } {
-    Pages.layout(s.host, left(s), right(s), s.tab, s.material)
+    Pages.layout(s.host, left(s), right(s), s.browser.left.id, s.browser.right.id, s.browser.selected,
+        s.material, if s.persistent { 1 } else { 0 })
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -45,17 +63,41 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { 8.0 }, bottom: 8.0 }
         v.row("workspace", ui.Box.fill().with_pad(pad)) { mut v =>
             v.col("rail", ui.Box.fixed(left(s).to_f32(), 200.0).with_pad_all(8.0).with_gap(8.0)) { mut v =>
-                if s.expanded { v.text("section", "TABS", plain) }
-                v.button("lagoon", if s.expanded { "Lagoon" } else { "1" }, .Lagoon)
-                v.button("reef", if s.expanded { "Reef" } else { "2" }, .Reef)
+                let wide = s.browser.expanded
+                if wide { v.text("section", if s.persistent { "TABS / SAVED DATA" } else { "TABS / PRIVATE" }, plain) }
+                if s.browser.left.id != 0 {
+                    let active = s.browser.selected == s.browser.left.id
+                    v.button("lagoon", if wide { if active { "•  Tab 1" } else { "Tab 1" } } else { if active { "•1" } else { "1" } }, .Lagoon)
+                }
+                if s.browser.right.id != 0 {
+                    let active = s.browser.selected == s.browser.right.id
+                    v.button("reef", if wide { if active { "•  Tab 2" } else { "Tab 2" } } else { if active { "•2" } else { "2" } }, .Reef)
+                }
+                if s.browser.left.id == 0 || s.browser.right.id == 0 {
+                    v.button("open", if wide { "+  New tab" } else { "+" }, .Open)
+                }
+                if s.browser.selected != 0 { v.button("close", if wide { "Close tab" } else { "×" }, .Close) }
             }
-            v.surface("native", 1u32, .Fill, .Fill)
+            if s.browser.selected != 0 { v.surface("native", 1u32, .Fill, .Fill) }
+            else {
+                v.col("empty", ui.Box.fill().with_pad_all(32.0)) { mut v =>
+                    v.button("new", "Open a new tab", .Open)
+                }
+            }
             if s.shelf {
-                v.col("diagnostics", ui.Box.fixed(right(s).to_f32(), 200.0).with_pad_all(12.0).with_gap(10.0)) { mut v =>
+                v.col("diagnostics", ui.Box.fixed(right(s).to_f32(), 420.0).with_pad_all(12.0).with_gap(10.0)) { mut v =>
                     v.text("title", "FishKit Lab", plain)
                     v.text("host", "Blood UI + Metal", plain)
                     v.text("view", "Native WKWebView", plain)
-                    v.text("active", if s.tab == 0 { "01   Lagoon" } else { "02   Reef" }, plain)
+                    if s.browser.selected != 0 {
+                        v.button("back", "Back", .Back)
+                        v.button("forward", "Forward", .Forward)
+                        v.button("reload", "Reload", .Reload)
+                        v.button("stop", "Stop", .Stop)
+                    }
+                    v.text("profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, plain)
+                    v.button("switch", "Switch profile", .Profile)
+                    v.text("warning", "Closes all tabs", plain)
                 }
             }
         }
@@ -72,11 +114,16 @@ pub fn main() -> u8 {
         defer Pages.detach(host)
         let _ = sh.set_min_size(800.0, 480.0)
         let s = State { host }
+        update(mut s, .Open)
+        update(mut s, .Open)
+        update(mut s, .Lagoon)
         layout(s)
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         sh.run_with(mut scene, mut s, 16u64, draw) { mut state, move msg, move cmds =>
             update(mut state, msg)
             layout(state)
+            let action: u32 = match msg { .Back => 1, .Forward => 2, .Reload => 3, .Stop => 4, _ => 0 }
+            if action != 0 { Pages.navigate(state.host, state.browser.selected, action) }
             move cmds
         }
         0u8
@@ -85,11 +132,13 @@ pub fn main() -> u8 {
 
 test "panel widths stay inside the minimum window and preserve selected page" {
     let s = State { host: 0 }
+    update(mut s, .Open)
+    update(mut s, .Open)
     update(mut s, .Reef)
     for _i in 0u32..2u32 {
         for _j in 0u32..2u32 {
             assert left(s) + right(s) <= 408
-            assert s.tab == 1
+            assert s.browser.selected == 2
             update(mut s, .Shelf)
         }
         update(mut s, .Toggle)
@@ -97,11 +146,45 @@ test "panel widths stay inside the minimum window and preserve selected page" {
     assert left(s) == 190 && right(s) == 8
 }
 
+test "closed tabs and switched profiles retire every previous identity" {
+    let s = State { host: 0 }
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(800.0, 480.0)
+    scene.prefer(.Instant)
+    for _i in 0u32..100u32 {
+        let clock = s.browser.clock
+        update(mut s, .Open)
+        update(mut s, .Open)
+        update(mut s, .Open)
+        assert s.browser.clock == clock + 2
+        update(mut s, .Lagoon)
+        update(mut s, .Close)
+        assert s.browser.selected == clock + 2
+        update(mut s, .Open)
+        assert s.browser.left.id == clock + 3
+        // These direct updates bypass run_with's message-driven invalidation.
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.surface(1u32) is .Some(slot) && slot.visible
+        let old = s.persistent
+        update(mut s, .Profile)
+        assert s.persistent != old && s.browser.selected == clock + 4
+        assert s.browser.right.id == 0
+        update(mut s, .Close)
+        assert s.browser.selected == 0
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.surface(1u32) is .None
+    }
+}
+
 test "committed Metal surface agrees with the AppKit page constraints" {
     for width in [800.0f32, 1100.0f32, 1440.0f32] {
         for expanded in [false, true] {
             for shelf in [false, true] {
-                let state = State { host: 0, expanded, shelf }
+                let state = State { host: 0, shelf }
+                if !expanded { update(mut state, .Toggle) }
+                update(mut state, .Open)
                 let sh = ui.FakeShell {}
                 let scene = ui.Scene.new<Msg>(width, 760.0)
                 scene.prefer(.Instant)

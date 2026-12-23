@@ -7,7 +7,7 @@ macOS 26 for native glass. Verify actual SDK availability per selector and
 runtime; record unsupported configurations. No Intel promise. Pin an
 installable Blood compiler and matching packages. The skeleton uses
 [v0.0.19](https://github.com/anomalyco/blood/tree/v0.0.19), UI revision
-`2d107f137191b2c89b36998034017627a48fbf34` in `window/package.lock`.
+`2d107f137191b2c89b36998034017627a48fbf34` in the workspace `package.lock`.
 The following earlier dev snapshot informed the design. Recheck APIs
 against the lock before writing a patch. The project currently declines
 outside PRs: budget for local maintenance and retest every upgrade.

@@ -33,25 +33,25 @@ def run(*args):
 
 def packages():
     hashes = {}
-    for package in ("window", "core"):
-        lock = (ROOT / package / "package.lock").read_text()
-        for block in re.findall(r"LockedDep \{([^}]+)\}", lock):
-            fields = dict(re.findall(r'(\w+): "([^"]+)"', block))
-            check(fields["commit"] == REVISION and fields["url"] == "https://github.com/anomalyco/blood.git",
-                  f"Unreviewed dependency: {fields['name']}")
-            key = fields["hash"].removeprefix("blake3:")
-            folder = ROOT / package / ".blood/pkgs" / key
-            check(folder.is_dir(), f"Missing {fields['name']}; run tests and builds first")
-            hashes[fields["name"]] = key
-            manifest = (folder / "package.blood").read_text()
-            if fields["name"] == "ui":
-                check(digest(folder / "mac/shaders.metallib") == SHADERS, "Unreviewed Metal library")
-                native = re.search(r"macos: Link \{([^}]+)\}", manifest)
-                check(native and 'c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]'
-                      in native[1], "Unexpected macOS host sources")
-            else:
-                check("macos: Link" not in manifest and "common: Link" not in manifest,
-                      f"Additional native package: {fields['name']}")
+    lock = (ROOT / "package.lock").read_text()
+    for block in re.findall(r"LockedDep \{([^}]+)\}", lock):
+        fields = dict(re.findall(r'(\w+): "([^"]+)"', block))
+        check(fields["commit"] == REVISION and fields["url"] == "https://github.com/anomalyco/blood.git",
+              f"Unreviewed dependency: {fields['name']}")
+        key = fields["hash"].removeprefix("blake3:")
+        check(re.fullmatch("[0-9a-f]{64}", key) and fields["name"] not in hashes, "Invalid workspace lock")
+        folder = ROOT / ".blood/pkgs" / key
+        check(folder.is_dir(), f"Missing {fields['name']}; run tests and builds first")
+        hashes[fields["name"]] = key
+        manifest = (folder / "package.blood").read_text()
+        if fields["name"] == "ui":
+            check(digest(folder / "mac/shaders.metallib") == SHADERS, "Unreviewed Metal library")
+            native = re.search(r"macos: Link \{([^}]+)\}", manifest)
+            check(native and 'c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]'
+                  in native[1], "Unexpected macOS host sources")
+        else:
+            check("macos: Link" not in manifest and "common: Link" not in manifest,
+                  f"Additional native package: {fields['name']}")
     check(set(hashes) == {"abi", "ui", "ui.authority", "ui.doc", "ui.handoff", "ui.render_plan",
                           "ui.tokens", "verify"}, "Dependency inventory changed")
     return hashes
@@ -123,7 +123,7 @@ def bundle(target):
     check(not RUST.search(symbols), f"{target}: Rust symbol detected")
     check((" _fish_step\n" in symbols) == (target == "FishKitLab"), f"{target}: wrong reducer")
     if target == "FishWindow":
-        for symbol in ("_blood_mac_nswindow", "_fish_attach", "_fish_detach", "_fish_layout", "_blood_ui_set_glass"):
+        for symbol in ("_blood_mac_nswindow", "_fish_attach", "_fish_detach", "_fish_layout", "_fish_navigate", "_blood_ui_set_glass"):
             check(f" {symbol}\n" in symbols, f"Missing native integration: {symbol}")
     inventory = link_inputs(target)
     print(f"{target}: signed arm64, {len(libs)} system libraries, {len(inventory['blood'])} Blood objects")

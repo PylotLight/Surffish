@@ -90,8 +90,7 @@ case "${1:-}" in
         ;;
     test)
         core
-        (cd core && "$blood" test)
-        (cd window && "$blood" test)
+        "$blood" test
         "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
         out/check-swift
         "${swift[@]}" "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood

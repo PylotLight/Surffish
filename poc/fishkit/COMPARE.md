@@ -29,7 +29,9 @@ Always record the build, macOS version and hardware with the observations.
    The diagnostics shelf (Cmd+D) should show two pages with eight KVO
    registrations, falling to zero after closing both. Verify the rail
    width and pinned state survive relaunch. Compare Reduce Motion where
-   available. FishWindow's two slots stay open; these controls are absent.
+   available. FishWindow supports Open/Close tab and the shared reducer;
+   hover reveal, pinning, edge dragging, middle-click and diagnostics counts
+   remain Swift-only.
 
 ## Optional local site
 
@@ -44,15 +46,16 @@ origin stays constant. No SSH, accounts, network downloads or remote driver.
   The denied scheme should stay internal
   and create no external prompt. On Swift leave one slot free for New tab.
   A user-initiated popup with no free slot should be refused.
-- On Swift select Slow page and close before the three-second response.
+- Select Slow page and close before the three-second response.
   Reopen the slot and wait for the old request. Check that the fresh page
   is unchanged. Repeat with Stop, then a replacement navigation. With
   the fixture server stopped, check error display and recovery.
-- On Swift record the visit counter. Switch the test profile via Browser
-  and navigate to the same URL. Persistent and ephemeral counters are
-  independent. Relaunch, explicitly select the persistent profile, revisit,
-  clear data from the shelf and revisit again. The persistent profile
-  belongs to that app only. The Lab always starts ephemeral.
+- Record the visit counter. Switch the test profile and navigate to the
+  same URL. Persistent and ephemeral counters are independent. Relaunch,
+  explicitly select the persistent profile, revisit, clear data and revisit
+  again. Swift clears from the shelf; FishWindow closes both tabs and uses
+  Browser → Clear Test Site Data. Each app's persistent profile is separate,
+  and all three start ephemeral.
 
 ## Evidence and decision
 
@@ -82,8 +85,9 @@ other required images in the notes. Use `bash lab.sh report` to validate.
 The report groups current results by cohort, excludes old binaries and
 does not judge image content. A passing script alone never closes F2.
 
-Keep the Blood host in contention if focus, overlay order and clipping
-survive the comparison. Prefer Swift + Blood if the native integration
-requires a renderer fork. A failure in both Swift variants is a reason
-to inspect shared AppKit code and WebKit before blaming Blood. Record the
-decision in [RESULTS.md](RESULTS.md) before committing to extension work.
+The current route is Blood-owned FishWindow, with FishKitLab as fallback.
+Revisit that choice if focus, overlay order, IME or clipping fail on a live
+window. Prefer Swift + Blood if the native integration requires a renderer
+fork. A failure in both hosts is a reason to inspect shared AppKit/WebKit
+code before blaming Blood. Record the outcome in [RESULTS.md](RESULTS.md);
+an unrun manual case is not a pass.
