@@ -225,6 +225,26 @@ timing or WebKit process failures.
   model-checking harness prove the invariants on both ABIs (`72ebd4e`); the
   left-move shift needed a descending loop — the model checker caught the
   forward-iteration overwrite as a duplicate-id witness.
+- Host wiring (`0c1fd16`) puts the ordered model into all three browser
+  hosts: the Swift rail renders `model.slots` in order with per-tab
+  reorder chevrons and a `Tabs n/8` diagnostics line; FishWindow's Blood
+  rail iterates `fishcore.CAPACITY` slots with index-carrying select and
+  move messages, and `Pages.layout` / `fish_layout` now carry the ordered
+  id list so PageHost.m re-stacks its WKWebViews in tab order. A new Blood
+  test proves the rail lists every tab, reorder moves identities and edge
+  moves are ignored.
+- Session restore is per profile (`lab/Session.swift`): ordered URL
+  strings, selected index and rail pin as value-only JSON in UserDefaults;
+  launch replays `.open` per URL, loads committed URLs and selects the
+  clamped persisted index; profile switches save the outgoing session and
+  restore the incoming one. Omnibox history (`lab/History.swift`) keeps
+  200 most-recent-first URLs per profile and offers up to eight
+  case-insensitive prefix suggestions as an NSMenu completion; FishWindow
+  gets the same history natively in PageHost.m.
+- Gates at `0c1fd16`: `lab.sh test/control/build/window/status/audit` and
+  full `lab.sh verify` green; `format:check`, `typecheck` and `lint` pass.
+  Reorder, restore and completion are headless-verified only; the
+  real-window cases stay on the manual checklist (W01/W02).
 - FishWindow session restore is deferred to a later ticket: its ordered rail,
   reorder and omnibox history land in this pass, but replaying a persisted
   session across the FFI (tab-count query, URL latch and profile-switch
