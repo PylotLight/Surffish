@@ -1,8 +1,9 @@
 namespace fishkit_ui
 
-// FishKit translucent glass design tokens and controls over Blood `pkg/ui`.
-// Built to sit cleanly over continuous macOS Liquid Glass (NSGlassEffectView)
-// or vibrancy without opaque seams. Reusable across Surffish and other Fish apps.
+// FishKit translucent Liquid Glass design tokens and controls over Blood `pkg/ui`.
+// Palette and surface weights follow Surffish's dark/light glass language so
+// continuous macOS Liquid Glass (NSGlassEffectView) and vibrancy shine cleanly
+// through chrome, floating sidebars, and cards without opaque seams.
 
 @derive(Copy, Eq)
 pub enum PillKind { Ghost, Glass, Active, Accent, Danger }
@@ -28,58 +29,70 @@ pub struct FishPalette {
     pub danger: ui.Color
     pub hairline: ui.Color
     pub card_bg: ui.Color
+    pub pane_bg: ui.Color
+    pub pane_border: ui.Color
 }
 
 pub fn palette(theme: ui.tokens.Theme) -> FishPalette {
     match theme {
         ui.tokens.Theme.Dark => FishPalette {
-            text: ui.Color.from_rgb(0xf4f6f8u32, 0.96)
-            muted: ui.Color.from_rgb(0xc8d0dau32, 0.72)
-            subtle: ui.Color.from_rgb(0xa0aab8u32, 0.54)
-            glass_bg: ui.Color.from_rgb(0xffffffu32, 0.08)
-            glass_hover: ui.Color.from_rgb(0xffffffu32, 0.16)
-            glass_press: ui.Color.from_rgb(0xffffffu32, 0.24)
-            glass_border: ui.Color.from_rgb(0xffffffu32, 0.14)
-            active_bg: ui.Color.from_rgb(0xffffffu32, 0.18)
-            active_border: ui.Color.from_rgb(0xffffffu32, 0.28)
-            accent: ui.Color.from_rgb(0x38bdf8u32, 1.0)
-            accent_bg: ui.Color.from_rgb(0x38bdf8u32, 0.22)
-            ok: ui.Color.from_rgb(0x5eead4u32, 1.0)
+            text: ui.Color.from_rgb(0xf2f7fcu32, 0.96)
+            muted: ui.Color.from_rgb(0xc3c6ceu32, 0.78)
+            subtle: ui.Color.from_rgb(0x9aa4b2u32, 0.56)
+            // Alpha values calibrated for Blood's linear-light Metal compositor so
+            // translucent glass surfaces match sRGB frosted-glass weights cleanly.
+            glass_bg: ui.Color.from_rgb(0xffffffu32, 0.018)
+            glass_hover: ui.Color.from_rgb(0xffffffu32, 0.042)
+            glass_press: ui.Color.from_rgb(0xffffffu32, 0.075)
+            glass_border: ui.Color.from_rgb(0xffffffu32, 0.048)
+            active_bg: ui.Color.from_rgb(0x7ee8dau32, 0.058)
+            active_border: ui.Color.from_rgb(0x7ee8dau32, 0.18)
+            accent: ui.Color.from_rgb(0x7ee8dau32, 1.0)
+            accent_bg: ui.Color.from_rgb(0x7ee8dau32, 0.065)
+            ok: ui.Color.from_rgb(0x7ee8dau32, 1.0)
             warn: ui.Color.from_rgb(0xfbbf24u32, 1.0)
             danger: ui.Color.from_rgb(0xf87171u32, 1.0)
-            hairline: ui.Color.from_rgb(0xffffffu32, 0.12)
-            card_bg: ui.Color.from_rgb(0x0b1016u32, 0.32)
+            hairline: ui.Color.from_rgb(0xffffffu32, 0.036)
+            card_bg: ui.Color.from_rgb(0xffffffu32, 0.014)
+            pane_bg: ui.Color.from_rgb(0x0b1018u32, 0.20)
+            pane_border: ui.Color.from_rgb(0xffffffu32, 0.055)
         }
         ui.tokens.Theme.Light => FishPalette {
             text: ui.Color.from_rgb(0x111827u32, 0.94)
-            muted: ui.Color.from_rgb(0x374151u32, 0.72)
+            muted: ui.Color.from_rgb(0x374151u32, 0.74)
             subtle: ui.Color.from_rgb(0x4b5563u32, 0.56)
-            glass_bg: ui.Color.from_rgb(0x000000u32, 0.06)
-            glass_hover: ui.Color.from_rgb(0x000000u32, 0.12)
-            glass_press: ui.Color.from_rgb(0x000000u32, 0.18)
+            glass_bg: ui.Color.from_rgb(0x000000u32, 0.05)
+            glass_hover: ui.Color.from_rgb(0x000000u32, 0.10)
+            glass_press: ui.Color.from_rgb(0x000000u32, 0.16)
             glass_border: ui.Color.from_rgb(0x000000u32, 0.12)
-            active_bg: ui.Color.from_rgb(0x000000u32, 0.14)
+            active_bg: ui.Color.from_rgb(0x0d9488u32, 0.14)
             active_border: ui.Color.from_rgb(0x000000u32, 0.22)
-            accent: ui.Color.from_rgb(0x0284c7u32, 1.0)
-            accent_bg: ui.Color.from_rgb(0x0284c7u32, 0.16)
+            accent: ui.Color.from_rgb(0x0d9488u32, 1.0)
+            accent_bg: ui.Color.from_rgb(0x0d9488u32, 0.16)
             ok: ui.Color.from_rgb(0x0d9488u32, 1.0)
             warn: ui.Color.from_rgb(0xd97706u32, 1.0)
             danger: ui.Color.from_rgb(0xdc2626u32, 1.0)
             hairline: ui.Color.from_rgb(0x000000u32, 0.10)
-            card_bg: ui.Color.from_rgb(0xffffffu32, 0.45)
+            card_bg: ui.Color.from_rgb(0xffffffu32, 0.44)
+            pane_bg: ui.Color.from_rgb(0xffffffu32, 0.28)
+            pane_border: ui.Color.from_rgb(0x000000u32, 0.12)
         }
     }
 }
 
-priv fn pill_style<Msg>(mut v: ui.View<Msg>, key: str, kind: PillKind, theme: ui.tokens.Theme, pad: ui.Insets, font_pt: f32) -> ui.StyleId {
-    let p = palette(theme)
-    let (bg, hover, press, fg, border, border_w) = match kind {
-        .Ghost => (ui.Color.clear(), p.glass_hover, p.glass_press, p.text, ui.Color.clear(), 0.0f32)
+priv fn resolve_pill(kind: PillKind, p: FishPalette) -> (ui.Color, ui.Color, ui.Color, ui.Color, ui.Color, f32) {
+    match kind {
+        .Ghost => (ui.Color.clear(), p.glass_hover, p.glass_press, p.muted, ui.Color.clear(), 0.0f32)
         .Glass => (p.glass_bg, p.glass_hover, p.glass_press, p.text, p.glass_border, 1.0f32)
-        .Active => (p.active_bg, p.glass_press, p.glass_press, p.text, p.active_border, 1.0f32)
-        .Accent => (p.accent_bg, p.accent.with_alpha(0.32), p.accent.with_alpha(0.42), p.text, p.accent.with_alpha(0.45), 1.0f32)
-        .Danger => (p.danger.with_alpha(0.16), p.danger.with_alpha(0.26), p.danger.with_alpha(0.36), p.danger, p.danger.with_alpha(0.40), 1.0f32)
+        .Active => (p.active_bg, p.active_bg.with_alpha(0.09), p.glass_press, p.text, p.active_border, 1.0f32)
+        .Accent => (p.accent_bg, p.accent.with_alpha(0.10), p.accent.with_alpha(0.15), p.accent, p.accent.with_alpha(0.20), 1.0f32)
+        .Danger => (p.danger.with_alpha(0.06), p.danger.with_alpha(0.10), p.danger.with_alpha(0.15), p.danger, p.danger.with_alpha(0.18), 1.0f32)
     }
+}
+
+priv fn pill_style<Msg>(mut v: ui.View<Msg>, key: str, kind: PillKind, theme: ui.tokens.Theme, pad: ui.Insets, font_pt: f32, radius: f32) -> ui.StyleId {
+    let p = palette(theme)
+    let (bg, hover, press, fg, border, border_w) = resolve_pill(kind, p)
     let id = v.scope_id().child(key)
     v.style(ui.Style {
         font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
@@ -89,27 +102,119 @@ priv fn pill_style<Msg>(mut v: ui.View<Msg>, key: str, kind: PillKind, theme: ui
         color: .Some(fg)
         border: .Some(border)
         border_w
-        radius: 7.0
+        radius
         corners: .Rounded
         pad
         focus_for: id
     })
 }
 
+// Quiet borderless toolbar/footer icon button (28x26 pt).
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, kind: PillKind, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = palette(theme)
+    let (bg, hover, press, fg, border, border_w) = match kind {
+        .Ghost => (ui.Color.clear(), p.glass_hover, p.glass_press, p.muted, ui.Color.clear(), 0.0f32)
+        .Glass => (p.glass_bg, p.glass_hover, p.glass_press, p.text, p.glass_border, 1.0f32)
+        .Active => (p.glass_hover, p.glass_press, p.glass_press, p.text, p.glass_border, 1.0f32)
+        .Accent => (ui.Color.clear(), p.accent_bg, p.accent.with_alpha(0.26), p.accent, ui.Color.clear(), 0.0f32)
+        .Danger => (ui.Color.clear(), p.danger.with_alpha(0.18), p.danger.with_alpha(0.28), p.danger, ui.Color.clear(), 0.0f32)
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(press)
+        color: .Some(fg)
+        border: .Some(border)
+        border_w
+        radius: 7.0
+        corners: .Rounded
+        pad: ui.Insets.xy(4.0, 2.0)
+        focus_for: id
+    })
+    v.button_box(key, glyph, .Fixed { pt: 28.0 }, .Fixed { pt: 26.0 }, st, move msg)
+}
+
+// Rounded square pinned-site tile (34x32 pt) for the sidebar's top pinned strip.
+pub fn pinned_tile_button<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = palette(theme)
+    let bg = if active { p.active_bg } else { p.glass_bg }
+    let border = if active { p.active_border } else { p.glass_border }
+    let fg = if active { p.accent } else { p.text }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(p.glass_hover)
+        pressed_bg: .Some(p.glass_press)
+        color: .Some(fg)
+        border: .Some(border)
+        border_w: 1.0
+        radius: 9.0
+        corners: .Rounded
+        pad: ui.Insets.xy(4.0, 4.0)
+        focus_for: id
+    })
+    v.button_box(key, glyph, .Fixed { pt: 34.0 }, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+// Airy borderless sidebar tab row (32 pt tall); active row becomes a frosted glass pill.
+pub fn tab_row_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = palette(theme)
+    let bg = if active { p.active_bg } else { ui.Color.clear() }
+    let border = if active { p.active_border } else { ui.Color.clear() }
+    let border_w = if active { 1.0f32 } else { 0.0f32 }
+    let fg = if active { p.text } else { p.muted }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        bg: .Some(bg)
+        hover_bg: .Some(p.glass_hover)
+        pressed_bg: .Some(p.glass_press)
+        color: .Some(fg)
+        border: .Some(border)
+        border_w
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 6.0)
+        focus_for: id
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+// Equal-width segmented tab button for fixed panel headers (never clips labels).
+pub fn segment_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = palette(theme)
+    let bg = if active { p.active_bg } else { ui.Color.clear() }
+    let border = if active { p.active_border } else { ui.Color.clear() }
+    let border_w = if active { 1.0f32 } else { 0.0f32 }
+    let fg = if active { p.text } else { p.muted }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(p.glass_hover)
+        pressed_bg: .Some(p.glass_press)
+        color: .Some(fg)
+        border: .Some(border)
+        border_w
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(6.0, 4.0)
+        focus_for: id
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 26.0 }, st, move msg)
+}
+
 pub fn pill_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: PillKind, theme: ui.tokens.Theme, move msg: Msg) {
-    let st = pill_style(mut v, key, kind, theme, ui.Insets.xy(11.0, 4.0), 11.5)
-    v.button_box(key, label, .Hug, .Fixed { pt: 25.0 }, st, move msg)
+    let st = pill_style(mut v, key, kind, theme, ui.Insets.xy(11.0, 4.0), 11.5, 8.0)
+    v.button_box(key, label, .Hug, .Fixed { pt: 26.0 }, st, move msg)
 }
 
 pub fn full_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: PillKind, theme: ui.tokens.Theme, move msg: Msg) {
     let p = palette(theme)
-    let (bg, hover, press, fg, border, border_w) = match kind {
-        .Ghost => (ui.Color.clear(), p.glass_hover, p.glass_press, p.text, ui.Color.clear(), 0.0f32)
-        .Glass => (p.glass_bg, p.glass_hover, p.glass_press, p.text, p.glass_border, 1.0f32)
-        .Active => (p.active_bg, p.glass_press, p.glass_press, p.text, p.active_border, 1.0f32)
-        .Accent => (p.accent_bg, p.accent.with_alpha(0.32), p.accent.with_alpha(0.42), p.text, p.accent.with_alpha(0.45), 1.0f32)
-        .Danger => (p.danger.with_alpha(0.16), p.danger.with_alpha(0.26), p.danger.with_alpha(0.36), p.danger, p.danger.with_alpha(0.40), 1.0f32)
-    }
+    let (bg, hover, press, fg, border, border_w) = resolve_pill(kind, p)
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
@@ -119,23 +224,23 @@ pub fn full_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: PillKin
         color: .Some(fg)
         border: .Some(border)
         border_w
-        radius: 7.0
+        radius: 8.0
         corners: .Rounded
-        pad: ui.Insets.xy(8.0, 5.0)
+        pad: ui.Insets.xy(10.0, 5.0)
         focus_for: id
     })
-    v.button_box(key, label, .Fill, .Fixed { pt: 27.0 }, st, move msg)
+    v.button_box(key, label, .Fill, .Fixed { pt: 29.0 }, st, move msg)
 }
 
 pub fn compact_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: PillKind, theme: ui.tokens.Theme, move msg: Msg) {
-    let st = pill_style(mut v, key, kind, theme, ui.Insets.xy(6.0, 3.0), 11.5)
+    let st = pill_style(mut v, key, kind, theme, ui.Insets.xy(5.0, 3.0), 12.0, 6.0)
     v.button_box(key, label, .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, st, move msg)
 }
 
 pub fn section_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
     let p = palette(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
         color: .Some(p.subtle)
     })
     v.text_box(key, text, .Fill, .Hug, st)
@@ -153,7 +258,7 @@ pub fn body_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.token
 pub fn title_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
     let p = palette(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
         color: .Some(p.text)
     })
     v.text_box(key, text, .Fill, .Hug, st)
@@ -163,23 +268,23 @@ pub fn status_chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, t
     let p = palette(theme)
     let (bg, fg) = match tone {
         .Neutral => (p.glass_bg, p.muted)
-        .Ok => (p.ok.with_alpha(0.16), p.ok)
-        .Warn => (p.warn.with_alpha(0.16), p.warn)
-        .Danger => (p.danger.with_alpha(0.16), p.danger)
+        .Ok => (p.ok.with_alpha(0.055), p.ok)
+        .Warn => (p.warn.with_alpha(0.06), p.warn)
+        .Danger => (p.danger.with_alpha(0.06), p.danger)
         .Accent => (p.accent_bg, p.accent)
     }
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        radius: 5.0
+        radius: 6.0
         corners: .Rounded
-        pad: ui.Insets.xy(10.0, 3.0)
+        pad: ui.Insets.xy(10.0, 4.0)
     })
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, align: .Center }) { mut v =>
         let ts = v.style(ui.Style {
-            font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
             color: .Some(fg)
         })
-        v.text("label", label, ts)
+        v.text_box("label", label, .Fill, .Hug, ts)
     }
 }
 
@@ -198,11 +303,43 @@ pub fn glass_card<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, bo
         bg: .Some(p.card_bg)
         border: .Some(p.glass_border)
         border_w: 1.0
-        radius: 10.0
+        radius: 12.0
         corners: .Rounded
-        pad: ui.Insets.all(10.0)
+        pad: ui.Insets.all(11.0)
     })
-    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: st }) { mut v =>
+        body(mut v)
+    }
+}
+
+@inline
+pub fn glass_pane<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = palette(theme)
+    let st = v.style(ui.Style {
+        bg: .Some(p.pane_bg)
+        border: .Some(p.pane_border)
+        border_w: 1.0
+        radius: 12.0
+        corners: .Rounded
+        pad: ui.Insets.all(8.0)
+    })
+    v.col(key, ui.Box { w, h: .Fill, gap: 6.0, style: st }) { mut v =>
+        body(mut v)
+    }
+}
+
+@inline
+pub fn glass_pane_compact<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = palette(theme)
+    let st = v.style(ui.Style {
+        bg: .Some(p.pane_bg)
+        border: .Some(p.pane_border)
+        border_w: 1.0
+        radius: 12.0
+        corners: .Rounded
+        pad: ui.Insets.xy(4.0, 8.0)
+    })
+    v.col(key, ui.Box { w, h: .Fill, gap: 6.0, align: .Center, style: st }) { mut v =>
         body(mut v)
     }
 }

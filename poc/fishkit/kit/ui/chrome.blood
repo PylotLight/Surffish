@@ -5,8 +5,8 @@ namespace fishkit_ui
 
 pub const TOOLBAR_HEIGHT: f32 = 37.0
 pub const TRAFFIC_LIGHTS_W: f32 = 72.0
-pub const RAIL_COLLAPSED_W: f32 = 58.0
-pub const SHELF_OPEN_W: f32 = 240.0
+pub const RAIL_COLLAPSED_W: f32 = 60.0
+pub const SHELF_OPEN_W: f32 = 276.0
 pub const CONTENT_INSET: f32 = 8.0
 
 // Custom HostEvent kinds posted from native AppKit/WebKit adapters via

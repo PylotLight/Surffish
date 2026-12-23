@@ -144,6 +144,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *exceptions;
 @property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
+@property(nonatomic, strong) NSView *addressBox;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSLayoutConstraint *left;
 @property(nonatomic, strong) NSLayoutConstraint *right;
@@ -220,15 +221,25 @@ static void fishPerf(NSString *name) {
 
 @implementation FishPages
 - (void)refreshBackdrop:(NSNotification *)note {
-    GlassKnobs knobs = { .corner_radius = 16.0f };
+    GlassKnobs knobs = {
+        .corner_radius = 16.0f,
+        .style = GlassStyle_Regular,
+        .appearance = GlassAppearance_Dark,
+    };
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
-        if (_material == 0) knobs.glass_opacity = 1;
-        if (_material == 1) knobs.frost_opacity = 1;
+        if (_material == 0) {
+            knobs.glass_opacity = 1.0f;
+            knobs.tint_rgb = 0x0d121au;
+            knobs.tint_alpha = 0.08f;
+        }
+        if (_material == 1) knobs.frost_opacity = 1.0f;
     }
     blood_ui_set_glass(_host, &knobs, 1);
     NSWindow *window = _clip.window;
     window.opaque = !knobs.glass_opacity && !knobs.frost_opacity;
-    window.backgroundColor = window.opaque ? NSColor.windowBackgroundColor : NSColor.clearColor;
+    window.backgroundColor = window.opaque
+        ? [NSColor colorWithSRGBRed:0.07 green:0.09 blue:0.12 alpha:1.0]
+        : NSColor.clearColor;
     if (window.opaque) {
         _backdropName = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency
             ? @"Opaque · Reduce Transparency" : @"Opaque";
@@ -264,7 +275,8 @@ static void fishPerf(NSString *name) {
     _details.behavior = NSPopoverBehaviorTransient;
     _details.contentViewController = controller;
     _details.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-    [_details showRelativeToRect:_address.bounds ofView:_address preferredEdge:NSRectEdgeMinY];
+    NSView *anchorView = _addressBox ?: _address;
+    [_details showRelativeToRect:anchorView.bounds ofView:anchorView preferredEdge:NSRectEdgeMinY];
 }
 
 - (void)wakeBlood {
@@ -428,12 +440,18 @@ static void fishPerf(NSString *name) {
     _suggestions = nil;
 }
 
+- (NSString *)displayURLStringForPage:(FishPage *)page {
+    NSURL *shown = page.retryURL ?: page.URL;
+    BOOL isBlank = !shown || [shown.scheme.lowercaseString isEqualToString:@"about"];
+    return isBlank ? @"" : (shown.absoluteString ?: @"");
+}
+
 - (void)refresh {
     FishPage *page = self.current;
     _clip.hidden = !page;
     _address.enabled = page != nil;
-    _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Enter a URL";
-    if (!_address.currentEditor) _address.stringValue = (page.retryURL ?: page.URL).absoluteString ?: @"";
+    _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Search or enter address";
+    if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
     for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
@@ -441,19 +459,60 @@ static void fishPerf(NSString *name) {
     [self wakeBlood];
 }
 
+- (void)updateAddressFocusRing:(BOOL)focused {
+    if (!_addressBox.layer) return;
+    if (focused) {
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.11].CGColor;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.65].CGColor;
+    } else {
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.075].CGColor;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.18].CGColor;
+    }
+}
+
 - (void)attach:(NSView *)root {
     _clip = [NSView new];
     _clip.wantsLayer = YES;
     _clip.layer.cornerRadius = 12;
+    _clip.layer.cornerCurve = kCACornerCurveContinuous;
     _clip.layer.masksToBounds = YES;
+
+    _addressBox = [NSView new];
+    _addressBox.wantsLayer = YES;
+    _addressBox.layer.cornerRadius = 13.5;
+    _addressBox.layer.cornerCurve = kCACornerCurveContinuous;
+    _addressBox.layer.borderWidth = 1.0;
+    [self updateAddressFocusRing:NO];
+
+    NSImageView *globe = [NSImageView new];
+    globe.translatesAutoresizingMaskIntoConstraints = NO;
+    NSImage *globeImg = [NSImage imageWithSystemSymbolName:@"globe" accessibilityDescription:nil];
+    if (globeImg) {
+        globe.image = globeImg;
+        globe.contentTintColor = [NSColor colorWithSRGBRed:0.76 green:0.80 blue:0.86 alpha:0.65];
+    }
+
     _address = [NSTextField textFieldWithString:@""];
-    _address.bezelStyle = NSTextFieldRoundedBezel;
-    _address.placeholderString = @"Enter a URL";
+    _address.bordered = NO;
+    _address.drawsBackground = NO;
+    _address.focusRingType = NSFocusRingTypeNone;
+    _address.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    _address.textColor = [NSColor colorWithSRGBRed:0.95 green:0.97 blue:0.99 alpha:0.96];
+    _address.placeholderAttributedString = [[NSAttributedString alloc]
+        initWithString:@"Search or enter address"
+            attributes:@{
+                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.78 green:0.81 blue:0.86 alpha:0.55],
+                NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular],
+            }];
     _address.target = self;
     _address.action = @selector(navigate:);
     _address.delegate = self;
+    _address.translatesAutoresizingMaskIntoConstraints = NO;
     [_address setAccessibilityLabel:@"Address"];
-    for (NSView *child in @[_clip, _address]) {
+    [_addressBox addSubview:globe];
+    [_addressBox addSubview:_address];
+
+    for (NSView *child in @[_clip, _addressBox]) {
         child.translatesAutoresizingMaskIntoConstraints = NO;
         [root addSubview:child];
     }
@@ -486,20 +545,27 @@ static void fishPerf(NSString *name) {
     _findCard.translatesAutoresizingMaskIntoConstraints = NO;
     [_findCard addSubview:_findBar];
     [_clip addSubview:_findCard];
-    NSLayoutConstraint *addressCenter = [_address.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
+    NSLayoutConstraint *addressCenter = [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
     addressCenter.priority = NSLayoutPriorityDefaultLow;
-    NSLayoutConstraint *addressPreferredWidth = [_address.widthAnchor constraintEqualToConstant:380];
+    NSLayoutConstraint *addressPreferredWidth = [_addressBox.widthAnchor constraintEqualToConstant:460];
     addressPreferredWidth.priority = NSLayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:37],
         [_clip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
         addressCenter,
         addressPreferredWidth,
-        [_address.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:172],
-        [_address.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-296],
-        [_address.widthAnchor constraintLessThanOrEqualToConstant:380],
-        [_address.topAnchor constraintEqualToAnchor:root.topAnchor constant:5],
-        [_address.heightAnchor constraintEqualToConstant:27],
+        [_addressBox.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:184],
+        [_addressBox.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-178],
+        [_addressBox.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [_addressBox.topAnchor constraintEqualToAnchor:root.topAnchor constant:5],
+        [_addressBox.heightAnchor constraintEqualToConstant:27],
+        [globe.leadingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:10],
+        [globe.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
+        [globe.widthAnchor constraintEqualToConstant:13],
+        [globe.heightAnchor constraintEqualToConstant:13],
+        [_address.leadingAnchor constraintEqualToAnchor:globe.trailingAnchor constant:7],
+        [_address.trailingAnchor constraintEqualToAnchor:_addressBox.trailingAnchor constant:-10],
+        [_address.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
         [_findField.widthAnchor constraintEqualToConstant:190],
         [_findBar.topAnchor constraintEqualToAnchor:_findCard.topAnchor constant:6],
         [_findBar.bottomAnchor constraintEqualToAnchor:_findCard.bottomAnchor constant:-6],
@@ -583,7 +649,7 @@ static const void *fishMetaContext = &fishMetaContext;
     if (context == fishMetaContext) {
         if (object == self.current && !_address.currentEditor) {
             FishPage *page = (FishPage *)object;
-            _address.stringValue = (page.retryURL ?: page.URL).absoluteString ?: @"";
+            _address.stringValue = [self displayURLStringForPage:page];
         }
         [self wakeBlood];
         return;
@@ -1019,12 +1085,20 @@ static NSString *fishSessionKey(BOOL persistent) {
     _suggestPopover.contentViewController = controller;
     _suggestPopover.contentSize = NSMakeSize(width, height);
     if (!_suggestPopover.isShown) {
-        [_suggestPopover showRelativeToRect:_address.bounds ofView:_address preferredEdge:NSRectEdgeMinY];
+        NSView *anchorView = _addressBox ?: _address;
+        [_suggestPopover showRelativeToRect:anchorView.bounds ofView:anchorView preferredEdge:NSRectEdgeMinY];
     }
 }
 
+- (void)controlTextDidBeginEditing:(NSNotification *)note {
+    if (note.object == _address) [self updateAddressFocusRing:YES];
+}
+
 - (void)controlTextDidEndEditing:(NSNotification *)note {
-    if (note.object == _address) [self closeSuggestions];
+    if (note.object == _address) {
+        [self updateAddressFocusRing:NO];
+        [self closeSuggestions];
+    }
 }
 
 - (void)chooseSuggestion:(NSButton *)sender {
@@ -1258,13 +1332,33 @@ static NSString *fishSessionKey(BOOL persistent) {
     return [NSURL fileURLWithPath:staged isDirectory:YES];
 }
 
+- (NSURL *)resolveExtensionOverride:(NSString *)raw {
+    if (!raw.length) return nil;
+    NSString *expanded = raw.stringByExpandingTildeInPath;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:expanded]) return [NSURL fileURLWithPath:expanded isDirectory:YES];
+    if (![expanded hasPrefix:@"/"]) {
+        // When launched via `open FishWindow.app`, cwd is `/`; walk up from the
+        // app bundle path so repo-relative overrides like `poc/nsh/extensions/bramble` work.
+        NSString *probe = NSBundle.mainBundle.bundlePath;
+        for (int i = 0; i < 6 && probe.length > 1; i++) {
+            probe = probe.stringByDeletingLastPathComponent;
+            NSString *candidate = [probe stringByAppendingPathComponent:expanded];
+            if ([fm fileExistsAtPath:candidate]) return [NSURL fileURLWithPath:candidate isDirectory:YES];
+        }
+    }
+    return [NSURL fileURLWithPath:expanded isDirectory:YES];
+}
+
 - (BOOL)loadExtensionFixture {
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
     NSURL *fixture = override.length
-        ? [NSURL fileURLWithPath:override isDirectory:YES]
+        ? [self resolveExtensionOverride:override]
         : [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
     if (!fixture || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path]) {
-        _extDiagnostic = @"No bundled fixture (test-ext)";
+        _extDiagnostic = override.length
+            ? [NSString stringWithFormat:@"Missing extension dir: %@", override]
+            : @"No bundled fixture (test-ext)";
         return NO;
     }
     // F13: WKWebExtension misbehaves when its resource URL sits inside the
@@ -1588,6 +1682,7 @@ static BOOL fishPortListening(uint32_t port) {
     [self closeSuggestions];
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
+    [_addressBox removeFromSuperview];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
 }

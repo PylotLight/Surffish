@@ -132,7 +132,7 @@ finish_bundle() {
     local target="$1"
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/Resources"
-    if [[ "$target" != FishStatus && "$target" != FishNotes ]]; then
+    if [[ "$target" != FishStatus ]]; then
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
         rm -rf "$dir/Resources/test-ext"
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
@@ -440,14 +440,6 @@ case "${1:-}" in
         : > "$FISHKIT_CC_LOG"
         "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
         finish_bundle FishWindow
-        ;;
-    notes)
-        need_blood
-        cd examples/fish-notes
-        "$blood" check
-        mkdir -p "$out/FishNotes.app/Contents/MacOS"
-        "$blood" build --release -o "$out/FishNotes.app/Contents/MacOS/FishNotes"
-        finish_bundle FishNotes
         ;;
     cli)
         need_blood

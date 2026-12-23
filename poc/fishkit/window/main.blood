@@ -608,208 +608,222 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs
 
 fn tab_display_label(tab: fishkit_core.Tab, ix: u64) -> str {
     let base = if tab.title.is_empty() { "Tab ${ix + 1u64}" } else { tab.title.clone() }
-    let short = fishkit_ui.truncate_label(base, 18u64)
-    let prefix = if tab.pinned { "★ " }
-        else if tab.private_tab { "◌ " }
-        else if tab.loading { "◦ " }
-        else { "" }
+    let short = fishkit_ui.truncate_label(base, 19u64)
+    let badge = if tab.private_tab { "◌  " }
+        else if tab.loading { "◦  " }
+        else {
+            let m = fishkit_ui.tab_monogram(base, ix)
+            "$m  "
+        }
     let suffix = if tab.audio { " ♪" } else { "" }
-    "$prefix$short$suffix"
+    "$badge$short$suffix"
 }
 
 fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
-    v.scroll("diagnostics", ui.Box { w: .Fixed { pt: right_w(s) }, h: .Fill, gap: 10.0 }.with_pad_all(10.0)) { mut v =>
-        // Shelf mode switcher: Tools | Proxy | Library | Settings
-        v.row("shelf_tabs", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-            fishkit_ui.pill_button(mut v, "st_tools", "Tools", if s.shelf_tab == .Tools { .Active } else { .Ghost }, theme, .SetShelfTab { tab: .Tools })
-            fishkit_ui.pill_button(mut v, "st_proxy", "Proxy", if s.shelf_tab == .Proxy { .Active } else { .Ghost }, theme, .SetShelfTab { tab: .Proxy })
-            fishkit_ui.pill_button(mut v, "st_lib", "Lib", if s.shelf_tab == .Library { .Active } else { .Ghost }, theme, .SetShelfTab { tab: .Library })
-            fishkit_ui.pill_button(mut v, "st_set", "Prefs", if s.shelf_tab == .Settings { .Active } else { .Ghost }, theme, .SetShelfTab { tab: .Settings })
-        }
-
-        match s.shelf_tab {
-            .Tools => {
-                fishkit_ui.glass_card(mut v, "card_nav", theme) { mut v =>
-                    fishkit_ui.title_label(mut v, "title", "Surffish", theme)
-                    fishkit_ui.body_label(mut v, "host", "Blood UI · Metal · WKWebView", theme)
-                    if s.tabs.selected != 0u32 {
-                        v.row("nav_row", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-                            fishkit_ui.pill_button(mut v, "back", "‹", .Glass, theme, .Back)
-                            fishkit_ui.pill_button(mut v, "forward", "›", .Glass, theme, .Forward)
-                            fishkit_ui.pill_button(mut v, "reload", "↻", .Glass, theme, .Reload)
-                            fishkit_ui.pill_button(mut v, "stop", "×", .Ghost, theme, .Stop)
-                        }
-                        v.row("tools_row", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-                            fishkit_ui.pill_button(mut v, "find", "Find", .Glass, theme, .FindToggle)
-                            fishkit_ui.pill_button(mut v, "zoom-out", "−", .Glass, theme, .ZoomOut)
-                            fishkit_ui.pill_button(mut v, "zoom-reset", "${s.zoom_percent}%", .Ghost, theme, .ZoomReset)
-                            fishkit_ui.pill_button(mut v, "zoom-in", "+", .Glass, theme, .ZoomIn)
-                        }
-                        let cur_url = active_tab_url(s)
-                        let bm_label = if s.library.is_bookmarked(cur_url) { "★ Bookmarked" } else { "☆ Bookmark Page" }
-                        fishkit_ui.full_button(mut v, "bm_toggle", bm_label, .Glass, theme, .ToggleBookmark)
-                        fishkit_ui.full_button(mut v, "read_add", "+ Reading List", .Glass, theme, .AddReading)
-                        fishkit_ui.full_button(mut v, "clean", "Copy Clean Link", .Glass, theme, .CopyCleanLink)
-                    }
-                }
-
-                fishkit_ui.glass_card(mut v, "card_shield", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "sh_hdr", "SHIELD & PRIVACY", theme)
-                    if s.tabs.selected != 0u32 {
-                        if s.current_host == 0u64 {
-                            fishkit_ui.body_label(mut v, "site", "Open a page to identify its site", theme)
-                        } else {
-                            fishkit_ui.full_button(mut v, "exception", if excepted(s) { "Protect this site" } else { "Allow this site" }, .Glass, theme, .Exception)
-                            fishkit_ui.status_chip(mut v, "site_chip", if excepted(s) { "Site exception saved" } else { "Site protected" }, if excepted(s) { .Warn } else { .Ok }, theme)
-                        }
-                    }
-                    let rules_label = if s.rule_error { "Rule compile failed" }
-                        else if s.rule_ready { "Native rules ready · ${s.rule_count} rules (v1)" }
-                        else { "Compiling rules…" }
-                    fishkit_ui.body_label(mut v, "rules", rules_label, theme)
-                }
-
-                fishkit_ui.glass_card(mut v, "card_ext", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "ext_hdr", "EXTENSIONS & BRAMBLE", theme)
-                    let ext_msg = if !s.ext_loaded { "Extension: not loaded" }
-                        else if s.ext_popup && s.ext_action { "Loaded · popup · action" }
-                        else if s.ext_popup { "Loaded · popup ready" }
-                        else if s.ext_action { "Loaded · action updated" }
-                        else { "Extension: loaded" }
-                    fishkit_ui.status_chip(mut v, "ext_chip", ext_msg, if s.ext_loaded { .Ok } else { .Neutral }, theme)
-                    fishkit_ui.body_label(mut v, "bramble", "Bramble: ${s.bramble}", theme)
-                    fishkit_ui.full_button(mut v, "extension-options", "Extension options", .Glass, theme, .ExtensionOptions)
-                }
-
-                fishkit_ui.glass_card(mut v, "card_diag", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "diag_hdr", "LIVE TELEMETRY", theme)
-                    fishkit_ui.body_label(mut v, "downloads", "Downloads · ${s.dl_total} · ${s.dl_running} run · ${s.dl_done} done · ${s.dl_failed} fail", theme)
-                    fishkit_ui.body_label(mut v, "challenge", "Certificate challenges · ${s.challenges}", theme)
-                    fishkit_ui.body_label(mut v, "permission", "Media permissions · ${s.permissions}", theme)
-                    fishkit_ui.body_label(mut v, "geolocation", "Geolocation grants · ${s.geolocations}", theme)
-                    fishkit_ui.body_label(mut v, "audio", "Audio playing · ${s.audio}", theme)
-                    fishkit_ui.body_label(mut v, "fullscreen", "Fullscreen pages · ${s.fullscreen}", theme)
-                    fishkit_ui.body_label(mut v, "schema", "Settings schema v${s.settings.schema} · History ${s.history.entries.len()}", theme)
-                }
-
-                fishkit_ui.glass_card(mut v, "card_profile", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "prof_hdr", "PROFILE", theme)
-                    fishkit_ui.status_chip(mut v, "profile", if s.persistent { "Persistent test data" } else { "Ephemeral data" }, if s.persistent { .Accent } else { .Neutral }, theme)
-                    fishkit_ui.full_button(mut v, "switch", "Switch profile", .Glass, theme, .Profile)
-                    fishkit_ui.body_label(mut v, "warning", "Closes all tabs", theme)
-                }
+    let pad = ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 0.0 }
+    v.col("shelf_outer", ui.Box { w: .Fixed { pt: right_w(s) }, h: .Fill }.with_pad(pad)) { mut v =>
+        fishkit_ui.glass_pane(mut v, "shelf_pane", .Fill, theme) { mut v =>
+            // Fixed non-scrolling segmented header + close icon
+            v.row("shelf_hdr", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                fishkit_ui.segment_button(mut v, "st_lib", "Lib", s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
+                fishkit_ui.segment_button(mut v, "st_proxy", "Proxy", s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
+                fishkit_ui.segment_button(mut v, "st_tools", "Tools", s.shelf_tab == .Tools, theme, .SetShelfTab { tab: .Tools })
+                fishkit_ui.segment_button(mut v, "st_set", "Prefs", s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
+                fishkit_ui.compact_button(mut v, "st_close", "×", .Ghost, theme, .Shelf)
             }
-            .Proxy => {
-                fishkit_ui.glass_card(mut v, "card_proxy", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "px_hdr", "SSH SOCKS5 TUNNEL", theme)
-                    let phase_tone = match s.proxy_phase {
-                        .Connected => fishkit_ui.Tone.Ok
-                        .Connecting | .Retrying => fishkit_ui.Tone.Warn
-                        .Failed => fishkit_ui.Tone.Danger
-                        _ => fishkit_ui.Tone.Neutral
-                    }
-                    fishkit_ui.status_chip(mut v, "px_phase", fishkit_core.proxy_phase_label(s.proxy_phase), phase_tone, theme)
-                    let target_lbl = if s.proxy.target.is_empty() { "Host: (pick below)" } else { "Host: ${s.proxy.target}" }
-                    fishkit_ui.body_label(mut v, "px_target", target_lbl, theme)
-                    fishkit_ui.full_button(mut v, "px_port", "SOCKS5 Port: 127.0.0.1:${s.proxy.port}", .Glass, theme, .CycleProxyPort)
-                    let btn_lbl = if s.proxy_phase == .Connected || s.proxy_phase == .Connecting { "Stop SSH Tunnel" } else { "Start SSH Tunnel" }
-                    let btn_kind = if s.proxy_phase == .Connected { fishkit_ui.PillKind.Danger } else { fishkit_ui.PillKind.Accent }
-                    fishkit_ui.full_button(mut v, "px_toggle", btn_lbl, btn_kind, theme, .ToggleSshTunnel)
-                }
+            fishkit_ui.hairline(mut v, "shelf_sep", theme)
 
-                fishkit_ui.glass_card(mut v, "card_px_rules", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "pxr_hdr", "ROUTING & KILL SWITCH", theme)
-                    let ks_lbl = if s.proxy.kill_switch { "Kill Switch: ARMED (fail closed)" } else { "Kill Switch: Off" }
-                    fishkit_ui.full_button(mut v, "px_ks", ks_lbl, if s.proxy.kill_switch { .Danger } else { .Glass }, theme, .ToggleKillSwitch)
-                    let lan_lbl = if s.proxy.lan_direct { "LAN Direct: On" } else { "LAN Direct: Off" }
-                    fishkit_ui.full_button(mut v, "px_lan", lan_lbl, .Glass, theme, .ToggleLanDirect)
-                    let site_host = fishkit_core.url_host(active_tab_url(s))
-                    if !site_host.is_empty() {
-                        let is_dir = s.proxy.is_direct_host(site_host)
-                        let dir_lbl = if is_dir { "Route $site_host: Direct" } else { "Bypass Proxy for $site_host" }
-                        fishkit_ui.full_button(mut v, "px_site", dir_lbl, if is_dir { .Active } else { .Glass }, theme, .ToggleDirectSite)
-                    }
-                    fishkit_ui.body_label(mut v, "px_exc", "Direct exceptions: ${s.proxy.direct_hosts.len()}", theme)
-                }
+            v.scroll("diagnostics", ui.Box { w: .Fill, h: .Fill, gap: 9.0 }) { mut v =>
+                match s.shelf_tab {
+                    .Tools => {
+                        fishkit_ui.glass_card(mut v, "card_page", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "pg_hdr", "PAGE ACTIONS", theme)
+                            if s.tabs.selected != 0u32 {
+                                v.row("zoom_row", ui.Box.row(5.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                                    fishkit_ui.compact_button(mut v, "zoom-out", "−", .Glass, theme, .ZoomOut)
+                                    fishkit_ui.full_button(mut v, "zoom-reset", "Zoom ${s.zoom_percent}%", .Ghost, theme, .ZoomReset)
+                                    fishkit_ui.compact_button(mut v, "zoom-in", "+", .Glass, theme, .ZoomIn)
+                                }
+                                v.row("util_row", ui.Box.row(6.0).with_size(.Fill, .Hug)) { mut v =>
+                                    fishkit_ui.full_button(mut v, "find", "Find (⌘F)", .Glass, theme, .FindToggle)
+                                    fishkit_ui.full_button(mut v, "clean", "Clean Link", .Glass, theme, .CopyCleanLink)
+                                }
+                                let cur_url = active_tab_url(s)
+                                let bm_label = if s.library.is_bookmarked(cur_url) { "★ Bookmarked" } else { "☆ Bookmark Page" }
+                                fishkit_ui.full_button(mut v, "bm_toggle", bm_label, if s.library.is_bookmarked(cur_url) { .Active } else { .Glass }, theme, .ToggleBookmark)
+                                fishkit_ui.full_button(mut v, "read_add", "+ Reading List", .Glass, theme, .AddReading)
+                            } else {
+                                fishkit_ui.body_label(mut v, "no_tab", "Open a tab to use page tools.", theme)
+                            }
+                        }
 
-                fishkit_ui.glass_card(mut v, "card_ssh_hosts", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "ssh_hdr", "~/.SSH/CONFIG ALIASES", theme)
-                    if s.ssh_hosts.is_empty() {
-                        fishkit_ui.body_label(mut v, "ssh_none", "No Host aliases found in ~/.ssh/config", theme)
-                    } else {
-                        let cap = if s.ssh_hosts.len() < 8u64 { s.ssh_hosts.len() } else { 8u64 }
-                        for i in 0u64..cap {
-                            let alias = s.ssh_hosts[i]
-                            let chosen = alias == s.proxy.target
-                            fishkit_ui.full_button(mut v, "ssh_$i", alias, if chosen { .Active } else { .Glass }, theme, .SelectSshHost { index: i.to_u32() })
+                        fishkit_ui.glass_card(mut v, "card_shield", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "sh_hdr", "SHIELD & PRIVACY", theme)
+                            fishkit_ui.status_chip(
+                                mut v,
+                                "sh_chip",
+                                if s.settings.shield_enabled { "Shield active · ${s.rule_count} rules" } else { "Shield paused" },
+                                if s.settings.shield_enabled { .Ok } else { .Danger },
+                                theme,
+                            )
+                            if s.tabs.selected != 0u32 {
+                                if s.current_host == 0u64 {
+                                    fishkit_ui.body_label(mut v, "site", "Open a website to set per-site rules.", theme)
+                                } else {
+                                    fishkit_ui.full_button(mut v, "exception", if excepted(s) { "Protect this site" } else { "Allow this site" }, .Glass, theme, .Exception)
+                                    fishkit_ui.status_chip(mut v, "site_chip", if excepted(s) { "Site exception saved" } else { "Site protected" }, if excepted(s) { .Warn } else { .Ok }, theme)
+                                }
+                            }
+                            let rules_label = if s.rule_error { "Rule compile failed" }
+                                else if s.rule_ready { "Curated list v1 ready" }
+                                else { "Compiling rules…" }
+                            fishkit_ui.body_label(mut v, "rules", rules_label, theme)
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_ext", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "ext_hdr", "EXTENSIONS & BRAMBLE", theme)
+                            let ext_msg = if !s.ext_loaded { "No extension loaded" }
+                                else if s.ext_popup && s.ext_action { "Loaded · popup · action" }
+                                else if s.ext_popup { "Loaded · popup ready" }
+                                else if s.ext_action { "Loaded · action updated" }
+                                else { "Extension active" }
+                            fishkit_ui.status_chip(mut v, "ext_chip", ext_msg, if s.ext_loaded { .Ok } else { .Neutral }, theme)
+                            fishkit_ui.body_label(mut v, "bramble", "Bramble unlock: ${s.bramble}", theme)
+                            fishkit_ui.full_button(mut v, "extension-options", "Extension Options", .Glass, theme, .ExtensionOptions)
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_profile", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "prof_hdr", "SESSION PROFILE", theme)
+                            fishkit_ui.status_chip(mut v, "profile", if s.persistent { "Persistent profile" } else { "Ephemeral session" }, if s.persistent { .Accent } else { .Neutral }, theme)
+                            fishkit_ui.full_button(mut v, "switch", "Switch Profile", .Glass, theme, .Profile)
+                            fishkit_ui.body_label(mut v, "warning", "Reopens tabs in the target profile.", theme)
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_diag", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "diag_hdr", "TELEMETRY", theme)
+                            fishkit_ui.body_label(mut v, "downloads", "Downloads: ${s.dl_total} (${s.dl_done} done, ${s.dl_failed} fail)", theme)
+                            fishkit_ui.body_label(mut v, "perms", "Auth ${s.challenges} · Media ${s.permissions} · Geo ${s.geolocations}", theme)
+                            fishkit_ui.body_label(mut v, "media", "Audio ${s.audio} · Fullscreen ${s.fullscreen}", theme)
+                            fishkit_ui.body_label(mut v, "schema", "Schema v${s.settings.schema} · History ${s.history.entries.len()}", theme)
                         }
                     }
-                }
-            }
-            .Library => {
-                fishkit_ui.glass_card(mut v, "card_bm", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
-                    if s.library.bookmarks.is_empty() {
-                        fishkit_ui.body_label(mut v, "bm_empty", "No bookmarks saved yet.", theme)
-                    } else {
-                        let cap = if s.library.bookmarks.len() < 8u64 { s.library.bookmarks.len() } else { 8u64 }
-                        for i in 0u64..cap {
-                            let lbl = fishkit_ui.truncate_label(s.library.bookmarks[i].title, 22u64)
-                            fishkit_ui.full_button(mut v, "bm_$i", "★ $lbl", .Glass, theme, .OpenBookmark { index: i.to_u32() })
+                    .Proxy => {
+                        fishkit_ui.glass_card(mut v, "card_proxy", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "px_hdr", "SSH SOCKS5 TUNNEL", theme)
+                            let phase_tone = match s.proxy_phase {
+                                .Connected => fishkit_ui.Tone.Ok
+                                .Connecting | .Retrying => fishkit_ui.Tone.Warn
+                                .Failed => fishkit_ui.Tone.Danger
+                                _ => fishkit_ui.Tone.Neutral
+                            }
+                            fishkit_ui.status_chip(mut v, "px_phase", fishkit_core.proxy_phase_label(s.proxy_phase), phase_tone, theme)
+                            let target_lbl = if s.proxy.target.is_empty() { "Host: pick an alias below" } else { "Host: ${s.proxy.target}" }
+                            fishkit_ui.body_label(mut v, "px_target", target_lbl, theme)
+                            fishkit_ui.full_button(mut v, "px_port", "Port: 127.0.0.1:${s.proxy.port}", .Glass, theme, .CycleProxyPort)
+                            let btn_lbl = if s.proxy_phase == .Connected || s.proxy_phase == .Connecting { "Stop SSH Tunnel" } else { "Start SSH Tunnel" }
+                            let btn_kind = if s.proxy_phase == .Connected { fishkit_ui.PillKind.Danger } else { fishkit_ui.PillKind.Accent }
+                            fishkit_ui.full_button(mut v, "px_toggle", btn_lbl, btn_kind, theme, .ToggleSshTunnel)
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_px_rules", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "pxr_hdr", "ROUTING & KILL SWITCH", theme)
+                            let ks_lbl = if s.proxy.kill_switch { "Kill Switch: Armed (fail closed)" } else { "Kill Switch: Off" }
+                            fishkit_ui.full_button(mut v, "px_ks", ks_lbl, if s.proxy.kill_switch { .Danger } else { .Glass }, theme, .ToggleKillSwitch)
+                            let lan_lbl = if s.proxy.lan_direct { "LAN Direct: On" } else { "LAN Direct: Off" }
+                            fishkit_ui.full_button(mut v, "px_lan", lan_lbl, .Glass, theme, .ToggleLanDirect)
+                            let site_host = fishkit_core.url_host(active_tab_url(s))
+                            if !site_host.is_empty() {
+                                let is_dir = s.proxy.is_direct_host(site_host)
+                                let dir_lbl = if is_dir { "Direct: $site_host" } else { "Bypass for $site_host" }
+                                fishkit_ui.full_button(mut v, "px_site", dir_lbl, if is_dir { .Active } else { .Glass }, theme, .ToggleDirectSite)
+                            }
+                            fishkit_ui.body_label(mut v, "px_exc", "Direct exceptions: ${s.proxy.direct_hosts.len()}", theme)
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_ssh_hosts", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "ssh_hdr", "SSH CONFIG ALIASES", theme)
+                            if s.ssh_hosts.is_empty() {
+                                fishkit_ui.body_label(mut v, "ssh_none", "No Host aliases in ~/.ssh/config", theme)
+                            } else {
+                                let cap = if s.ssh_hosts.len() < 8u64 { s.ssh_hosts.len() } else { 8u64 }
+                                for i in 0u64..cap {
+                                    let alias = s.ssh_hosts[i]
+                                    let chosen = alias == s.proxy.target
+                                    fishkit_ui.full_button(mut v, "ssh_$i", alias, if chosen { .Active } else { .Glass }, theme, .SelectSshHost { index: i.to_u32() })
+                                }
+                            }
                         }
                     }
-                }
+                    .Library => {
+                        fishkit_ui.glass_card(mut v, "card_bm", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
+                            if s.library.bookmarks.is_empty() {
+                                fishkit_ui.body_label(mut v, "bm_empty", "Click ☆ in the toolbar to save pages.", theme)
+                            } else {
+                                let cap = if s.library.bookmarks.len() < 8u64 { s.library.bookmarks.len() } else { 8u64 }
+                                for i in 0u64..cap {
+                                    let lbl = fishkit_ui.truncate_label(s.library.bookmarks[i].title, 24u64)
+                                    fishkit_ui.full_button(mut v, "bm_$i", "★  $lbl", .Glass, theme, .OpenBookmark { index: i.to_u32() })
+                                }
+                            }
+                        }
 
-                fishkit_ui.glass_card(mut v, "card_rl", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "rl_hdr", "READING LIST (${s.library.unread_count()} unread)", theme)
-                    if s.library.reading_list.is_empty() {
-                        fishkit_ui.body_label(mut v, "rl_empty", "No reading list items yet.", theme)
-                    } else {
-                        let cap = if s.library.reading_list.len() < 8u64 { s.library.reading_list.len() } else { 8u64 }
-                        for i in 0u64..cap {
-                            let item = s.library.reading_list[i]
-                            let mark = if item.read { "✓ " } else { "○ " }
-                            let lbl = fishkit_ui.truncate_label(item.title, 20u64)
-                            fishkit_ui.full_button(mut v, "rl_$i", "$mark$lbl", if item.read { .Ghost } else { .Glass }, theme, .ToggleReadingDone { id: item.id })
+                        fishkit_ui.glass_card(mut v, "card_rl", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "rl_hdr", "READING LIST (${s.library.unread_count()} unread)", theme)
+                            if s.library.reading_list.is_empty() {
+                                fishkit_ui.body_label(mut v, "rl_empty", "Save articles to read later.", theme)
+                            } else {
+                                let cap = if s.library.reading_list.len() < 8u64 { s.library.reading_list.len() } else { 8u64 }
+                                for i in 0u64..cap {
+                                    let item = s.library.reading_list[i]
+                                    let mark = if item.read { "✓  " } else { "○  " }
+                                    let lbl = fishkit_ui.truncate_label(item.title, 22u64)
+                                    fishkit_ui.full_button(mut v, "rl_$i", "$mark$lbl", if item.read { .Ghost } else { .Glass }, theme, .ToggleReadingDone { id: item.id })
+                                }
+                            }
+                        }
+
+                        fishkit_ui.glass_card(mut v, "card_hist", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "hi_hdr", "RECENT HISTORY (${s.history.entries.len()})", theme)
+                            if s.history.entries.is_empty() {
+                                fishkit_ui.body_label(mut v, "hi_empty", "Visited pages appear here.", theme)
+                            } else {
+                                let cap = if s.history.entries.len() < 8u64 { s.history.entries.len() } else { 8u64 }
+                                for i in 0u64..cap {
+                                    let lbl = fishkit_ui.truncate_label(s.history.entries[i].url, 26u64)
+                                    fishkit_ui.full_button(mut v, "hi_$i", lbl, .Ghost, theme, .OpenHistory { index: i.to_u32() })
+                                }
+                            }
                         }
                     }
-                }
-
-                fishkit_ui.glass_card(mut v, "card_hist", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "hi_hdr", "RECENT HISTORY (${s.history.entries.len()})", theme)
-                    if s.history.entries.is_empty() {
-                        fishkit_ui.body_label(mut v, "hi_empty", "No visits recorded in this session.", theme)
-                    } else {
-                        let cap = if s.history.entries.len() < 8u64 { s.history.entries.len() } else { 8u64 }
-                        for i in 0u64..cap {
-                            let lbl = fishkit_ui.truncate_label(s.history.entries[i].url, 24u64)
-                            fishkit_ui.full_button(mut v, "hi_$i", lbl, .Ghost, theme, .OpenHistory { index: i.to_u32() })
+                    .Settings => {
+                        fishkit_ui.glass_card(mut v, "card_set_glass", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "gl_hdr", "WINDOW GLASS", theme)
+                            let mat_name = match s.settings.material {
+                                0u32 => "Liquid Glass (Auto)"
+                                1u32 => "Frosted Vibrancy"
+                                _ => "Solid Dark"
+                            }
+                            fishkit_ui.status_chip(mut v, "mat_chip", mat_name, if s.settings.material == 0u32 { .Accent } else { .Neutral }, theme)
+                            fishkit_ui.full_button(mut v, "set_mat", "Cycle Window Material", .Glass, theme, .Material)
+                            fishkit_ui.full_button(mut v, "set_https", if s.settings.https_only { "HTTPS-Only: On" } else { "HTTPS-Only: Off" }, if s.settings.https_only { .Active } else { .Glass }, theme, .HttpsOnly)
                         }
-                    }
-                }
-            }
-            .Settings => {
-                fishkit_ui.glass_card(mut v, "card_set_search", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "se_hdr", "SEARCH ENGINE", theme)
-                    fishkit_ui.full_button(mut v, "se_ddg", "DuckDuckGo", if s.settings.search_engine == "ddg" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 0u32 })
-                    fishkit_ui.full_button(mut v, "se_g", "Google", if s.settings.search_engine == "google" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 1u32 })
-                    fishkit_ui.full_button(mut v, "se_kagi", "Kagi", if s.settings.search_engine == "kagi" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 2u32 })
-                    fishkit_ui.full_button(mut v, "se_gh", "GitHub", if s.settings.search_engine == "github" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 3u32 })
-                }
 
-                fishkit_ui.glass_card(mut v, "card_set_sec", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "sec_hdr", "PRIVACY & MATERIALS", theme)
-                    fishkit_ui.full_button(mut v, "set_https", if s.settings.https_only { "HTTPS-Only: On" } else { "HTTPS-Only: Off" }, .Glass, theme, .HttpsOnly)
-                    let mat_name = match s.settings.material { 0u32 => "Material: Auto (Liquid Glass)", 1u32 => "Material: Frost", _ => "Material: Solid" }
-                    fishkit_ui.full_button(mut v, "set_mat", mat_name, .Glass, theme, .Material)
-                    fishkit_ui.body_label(mut v, "set_schema", "Settings store schema v${s.settings.schema}", theme)
-                }
+                        fishkit_ui.glass_card(mut v, "card_set_search", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "se_hdr", "SEARCH ENGINE", theme)
+                            fishkit_ui.full_button(mut v, "se_ddg", "DuckDuckGo", if s.settings.search_engine == "ddg" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 0u32 })
+                            fishkit_ui.full_button(mut v, "se_g", "Google", if s.settings.search_engine == "google" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 1u32 })
+                            fishkit_ui.full_button(mut v, "se_kagi", "Kagi", if s.settings.search_engine == "kagi" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 2u32 })
+                            fishkit_ui.full_button(mut v, "se_gh", "GitHub", if s.settings.search_engine == "github" { .Active } else { .Glass }, theme, .SetSearchEngine { index: 3u32 })
+                        }
 
-                fishkit_ui.glass_card(mut v, "card_set_ext", theme) { mut v =>
-                    fishkit_ui.section_label(mut v, "pin_hdr", "PINNED EXTENSIONS (AMO)", theme)
-                    for i in 0u64..s.extensions.items.len() {
-                        let e = s.extensions.items[i]
-                        fishkit_ui.body_label(mut v, "pext_$i", "${e.name} v${e.version}", theme)
+                        fishkit_ui.glass_card(mut v, "card_set_ext", theme) { mut v =>
+                            fishkit_ui.section_label(mut v, "pin_hdr", "PINNED EXTENSIONS", theme)
+                            for i in 0u64..s.extensions.items.len() {
+                                let e = s.extensions.items[i]
+                                fishkit_ui.body_label(mut v, "pext_$i", "${e.name} v${e.version}", theme)
+                            }
+                        }
                     }
                 }
             }
@@ -817,100 +831,143 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let theme = ui.tokens.Theme.Dark
-    let mode = match s.settings.material { 0u32 => "Auto", 1u32 => "Frost", _ => "Solid" }
-    let shield_kind = if s.settings.shield_enabled { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Danger }
-    let rail_kind = if s.rail_expanded { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Glass }
-    let shelf_kind = if s.shelf { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Glass }
-    let ext_kind = if s.ext_loaded { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Glass }
-
-    v.col("frame", ui.Box.fill()) { mut v =>
-        v.row("toolbar", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
-            v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
-            fishkit_ui.pill_button(mut v, "toggle", "Sidebar", rail_kind, theme, .ToggleRail)
-            v.spacer("address", .Fill, .Fill)
-            fishkit_ui.pill_button(mut v, "shield", if s.settings.shield_enabled { "Shield on" } else { "Shield off" }, shield_kind, theme, .Shield)
-            fishkit_ui.pill_button(mut v, "material", mode, .Glass, theme, .Material)
-            fishkit_ui.pill_button(mut v, "shelf", "Shelf", shelf_kind, theme, .Shelf)
-            fishkit_ui.pill_button(mut v, "extension", "Extension", ext_kind, theme, .Extension)
-        }
-
-        let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }, bottom: fishkit_ui.CONTENT_INSET }
-        v.row("workspace", ui.Box.fill().with_pad(pad)) { mut v =>
-            let rw = left_w(s)
-            v.scroll("rail", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad_all(8.0)) { mut v =>
-                let wide = s.rail_expanded
-                if wide {
-                    v.row("rail_hdr", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        fishkit_ui.section_label(mut v, "section", if s.persistent { "TABS · SAVED" } else { "TABS · PRIVATE" }, theme)
-                        v.spacer("sp", .Fill, .Hug)
-                        fishkit_ui.status_chip(mut v, "tcount", "${s.tabs.count()}", .Neutral, theme)
+fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let rw = left_w(s)
+    let wide = s.rail_expanded
+    if wide {
+        let pad = ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 0.0 }
+        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill }.with_pad(pad)) { mut v =>
+            fishkit_ui.glass_pane(mut v, "rail_pane", .Fill, theme) { mut v =>
+                // Top horizontal pinned-tabs icon strip (matching Surffish's favourite strip)
+                let pcount = s.tabs.pinned_count()
+                if pcount > 0u64 {
+                    v.row("pin_strip", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        let cap = if pcount < 5u64 { pcount } else { 5u64 }
+                        for i in 0u64..cap {
+                            let tab = s.tabs.tabs[i]
+                            let active = s.tabs.selected == tab.id
+                            let mono = fishkit_ui.tab_monogram(tab.title, i)
+                            fishkit_ui.pinned_tile_button(mut v, "pin$i", mono, active, theme, .Select { index: i.to_u32() })
+                        }
                     }
+                    fishkit_ui.hairline(mut v, "pin_sep", theme)
                 }
 
-                let pcount = s.tabs.pinned_count()
-                for i in 0u64..s.tabs.count() {
-                    if pcount > 0u64 && i == pcount {
-                        fishkit_ui.hairline(mut v, "pin_sep", theme)
-                    }
-                    let tab = s.tabs.tabs[i]
-                    let active = s.tabs.selected == tab.id
-                    let kind = if active { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Ghost }
-                    if wide {
-                        v.row("row$i", ui.Box.row(3.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                // Scrollable airy tab list + quiet New Tab row directly beneath
+                v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+                    let start = if pcount <= 5u64 { pcount } else { 5u64 }
+                    for i in start..s.tabs.count() {
+                        let tab = s.tabs.tabs[i]
+                        let active = s.tabs.selected == tab.id
+                        v.row("row$i", ui.Box.row(2.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
                             let label = tab_display_label(tab, i)
-                            fishkit_ui.full_button(mut v, "tab$i", label, kind, theme, .Select { index: i.to_u32() })
+                            fishkit_ui.tab_row_button(mut v, "tab$i", label, active, theme, .Select { index: i.to_u32() })
                             if active {
                                 fishkit_ui.compact_button(mut v, "menu$i", "⋯", .Ghost, theme, .TabMenu { id: tab.id })
                                 fishkit_ui.compact_button(mut v, "x$i", "×", .Ghost, theme, .CloseId { id: tab.id })
                             }
                         }
-                    } else {
-                        let mono = fishkit_ui.tab_monogram(tab.title, i)
-                        let lbl = if active { "•$mono" } else { move mono }
-                        fishkit_ui.full_button(mut v, "tab$i", lbl, kind, theme, .Select { index: i.to_u32() })
+                    }
+
+                    v.row("new_tab_row", ui.Box.row(2.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        fishkit_ui.tab_row_button(mut v, "open", "+  New Tab", false, theme, .Open)
+                        fishkit_ui.icon_button(mut v, "open_priv", "◌", .Ghost, theme, .OpenPrivate)
+                    }
+
+                    if !s.tabs.closed.is_empty() {
+                        fishkit_ui.tab_row_button(mut v, "reopen", "↺  Reopen (${s.tabs.closed.len()})", false, theme, .ReopenClosed)
                     }
                 }
 
-                fishkit_ui.hairline(mut v, "rail_foot_sep", theme)
-                fishkit_ui.full_button(mut v, "open", if wide { "+  New tab" } else { "+" }, .Glass, theme, .Open)
-                if wide && !s.tabs.closed.is_empty() {
-                    fishkit_ui.full_button(mut v, "reopen", "↺  Reopen (${s.tabs.closed.len()})", .Ghost, theme, .ReopenClosed)
-                }
-                if s.tabs.selected != 0u32 {
-                    fishkit_ui.full_button(mut v, "close", if wide { "Close tab" } else { "×" }, .Ghost, theme, .Close)
-                }
-                if wide {
-                    v.row("rail_resize", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        fishkit_ui.section_label(mut v, "wlabel", "${rw.to_u32()} pt", theme)
-                        v.spacer("wsp", .Fill, .Hug)
-                        fishkit_ui.compact_button(mut v, "narrow", "−", .Glass, theme, .RailNarrower)
-                        fishkit_ui.compact_button(mut v, "wider", "+", .Glass, theme, .RailWider)
-                    }
+                // Bottom pinned footer: sidebar collapse left, glass/settings right
+                fishkit_ui.hairline(mut v, "foot_sep", theme)
+                v.row("rail_footer", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                    fishkit_ui.icon_button(mut v, "toggle", "◧", .Glass, theme, .ToggleRail)
+                    fishkit_ui.compact_button(mut v, "narrow", "−", .Ghost, theme, .RailNarrower)
+                    fishkit_ui.compact_button(mut v, "wider", "+", .Ghost, theme, .RailWider)
+                    v.spacer("fsp", .Fill, .Hug)
+                    let mat_kind = if s.settings.material == 0u32 { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Ghost }
+                    fishkit_ui.icon_button(mut v, "material", "◐", mat_kind, theme, .Material)
+                    fishkit_ui.icon_button(mut v, "prefs", "⚙", if s.shelf && s.shelf_tab == .Settings { .Active } else { .Ghost }, theme, .SetShelfTab { tab: .Settings })
                 }
             }
+        }
+    } else {
+        // Collapsed compact icon rail (60 pt total: 6+6 outer pad, 4+4 inner pad -> 40 pt for 34 pt tiles)
+        let pad = ui.Insets { top: 0.0, left: 6.0, right: 6.0, bottom: 0.0 }
+        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill }.with_pad(pad)) { mut v =>
+            fishkit_ui.glass_pane_compact(mut v, "rail_pane", .Fill, theme) { mut v =>
+                v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    for i in 0u64..s.tabs.count() {
+                        let tab = s.tabs.tabs[i]
+                        let active = s.tabs.selected == tab.id
+                        let mono = fishkit_ui.tab_monogram(tab.title, i)
+                        fishkit_ui.pinned_tile_button(mut v, "tab$i", mono, active, theme, .Select { index: i.to_u32() })
+                    }
+                    fishkit_ui.icon_button(mut v, "open", "+", .Ghost, theme, .Open)
+                }
+                fishkit_ui.hairline(mut v, "cfoot_sep", theme)
+                fishkit_ui.icon_button(mut v, "toggle", "◧", .Glass, theme, .ToggleRail)
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let theme = ui.tokens.Theme.Dark
+    let cur_url = active_tab_url(s)
+    let is_bm = !cur_url.is_empty() && s.library.is_bookmarked(cur_url)
+    let is_loading = if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].loading } else { false }
+    let shield_kind = if s.settings.shield_enabled { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Danger }
+    let proxy_kind = if s.proxy_phase == .Connected { fishkit_ui.PillKind.Accent }
+        else if s.proxy.kill_switch { fishkit_ui.PillKind.Danger }
+        else { fishkit_ui.PillKind.Ghost }
+    let ext_kind = if s.ext_loaded { fishkit_ui.PillKind.Accent } else { fishkit_ui.PillKind.Ghost }
+    let shelf_kind = if s.shelf { fishkit_ui.PillKind.Active } else { fishkit_ui.PillKind.Ghost }
+
+    v.col("frame", ui.Box.fill()) { mut v =>
+        // Ultra-quiet Surffish glass toolbar: traffic lights | < > ↻ | [Address Pill] | ☆ ◉ ⇄ ❖ ◫
+        v.row("toolbar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+            v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
+            fishkit_ui.icon_button(mut v, "tb_back", "‹", .Ghost, theme, .Back)
+            fishkit_ui.icon_button(mut v, "tb_fwd", "›", .Ghost, theme, .Forward)
+            if is_loading {
+                fishkit_ui.icon_button(mut v, "tb_stop", "×", .Ghost, theme, .Stop)
+            } else {
+                fishkit_ui.icon_button(mut v, "tb_reload", "↻", .Ghost, theme, .Reload)
+            }
+            v.spacer("address", .Fill, .Fill)
+            fishkit_ui.icon_button(mut v, "tb_bm", if is_bm { "★" } else { "☆" }, if is_bm { .Accent } else { .Ghost }, theme, .ToggleBookmark)
+            fishkit_ui.icon_button(mut v, "shield", if s.settings.shield_enabled { "◉" } else { "◎" }, shield_kind, theme, .Shield)
+            fishkit_ui.icon_button(mut v, "tb_proxy", "⇄", proxy_kind, theme, .SetShelfTab { tab: .Proxy })
+            fishkit_ui.icon_button(mut v, "extension", "❖", ext_kind, theme, .Extension)
+            fishkit_ui.icon_button(mut v, "shelf", "◫", shelf_kind, theme, .Shelf)
+        }
+
+        let pad = ui.Insets { top: 0.0, left: 0.0, right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }, bottom: fishkit_ui.CONTENT_INSET }
+        v.row("workspace", ui.Box.fill().with_pad(pad)) { mut v =>
+            draw_sidebar(s, mut v, theme)
 
             if s.tabs.selected != 0u32 && !s.palette {
                 v.surface("native", 1u32, .Fill, .Fill)
             } else {
-                v.scroll("empty", ui.Box.fill().with_pad_all(32.0).with_gap(16.0)) { mut v =>
+                v.scroll("empty", ui.Box.fill().with_pad_all(36.0).with_gap(18.0)) { mut v =>
                     fishkit_ui.glass_card(mut v, "newtab_card", theme) { mut v =>
-                        fishkit_ui.title_label(mut v, "nt_title", if s.palette { "Surffish Command Palette" } else { "Surffish · Blood Native" }, theme)
-                        fishkit_ui.body_label(mut v, "nt_sub", "Zero Rust · Zero Swift · macOS Liquid Glass + WebKit + SSH SOCKS5", theme)
+                        fishkit_ui.title_label(mut v, "nt_title", if s.palette { "Command Palette" } else { "Surffish" }, theme)
+                        fishkit_ui.body_label(mut v, "nt_sub", "Search or enter an address above, or jump straight to a favourite.", theme)
                         v.row("nt_actions", ui.Box.row(8.0).with_size(.Fill, .Hug)) { mut v =>
-                            fishkit_ui.pill_button(mut v, "nt_open", "+ New Tab (⌘T)", .Accent, theme, .Open)
-                            fishkit_ui.pill_button(mut v, "nt_priv", "Private Tab (⌥⌘N)", .Glass, theme, .OpenPrivate)
+                            fishkit_ui.pill_button(mut v, "nt_open", "+ New Tab", .Accent, theme, .Open)
+                            fishkit_ui.pill_button(mut v, "nt_priv", "Private Tab", .Glass, theme, .OpenPrivate)
                             fishkit_ui.pill_button(mut v, "nt_ddg", "DuckDuckGo", .Glass, theme, .OpenQuick { preset: 1u32 })
-                            fishkit_ui.pill_button(mut v, "nt_gh", "Blood on GitHub", .Glass, theme, .OpenQuick { preset: 2u32 })
-                            fishkit_ui.pill_button(mut v, "nt_px", "SSH Proxy", .Glass, theme, .SetShelfTab { tab: .Proxy })
-                            fishkit_ui.pill_button(mut v, "nt_lib", "Bookmarks", .Glass, theme, .SetShelfTab { tab: .Library })
+                            fishkit_ui.pill_button(mut v, "nt_gh", "Blood", .Glass, theme, .OpenQuick { preset: 2u32 })
+                            fishkit_ui.pill_button(mut v, "nt_px", "Proxy", .Glass, theme, .SetShelfTab { tab: .Proxy })
+                            fishkit_ui.pill_button(mut v, "nt_lib", "Library", .Glass, theme, .SetShelfTab { tab: .Library })
                             if s.palette {
                                 fishkit_ui.pill_button(mut v, "nt_close", "Dismiss", .Ghost, theme, .Palette)
                             }
                         }
                         fishkit_ui.hairline(mut v, "nt_sep", theme)
-                        fishkit_ui.body_label(mut v, "nt_keys", "Shortcuts: ⌘L Address · ⌘F Find · ⌘K Palette · ⌘\\ Sidebar · ⌘D Shelf · ⇧⌘P Pin · ⇧⌘T Reopen", theme)
+                        fishkit_ui.body_label(mut v, "nt_keys", "⌘T New Tab · ⌘L Address · ⌘F Find · ⌘K Palette · ⌘\\ Sidebar · ⌘D Shelf · ⇧⌘P Pin", theme)
                     }
                 }
             }
