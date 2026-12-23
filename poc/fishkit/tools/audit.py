@@ -78,6 +78,11 @@ def link_inputs(target):
                   f"Unrecognized native object: {obj}")
             native[markers[0]] = obj
             continue
+        if target != "FishWindow" and obj == "out/ShieldRules.o":
+            symbols = run("nm", "-gU", ROOT / "out/ShieldRules.o")
+            check(" T _FishHostID\n" in symbols and not RUST.search(symbols), f"Unrecognized shield object: {obj}")
+            native["_FishHostID"] = obj
+            continue
         if target == "FishWindow" and re.fullmatch(r"\.blood/store-main/k2-objects/o[0-9a-f]{64}\.o", obj):
             check((ROOT / "window" / obj).is_file(), f"Missing Blood input: {obj}")
             blood.append(obj)

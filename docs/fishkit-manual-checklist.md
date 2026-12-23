@@ -75,9 +75,9 @@ still manual pending — none has been run in a real window yet.**
 - [ ] Swift tabs show teal (Lagoon) and pink (Reef) fish icons; switch
       tabs during a load and confirm the icon lands on the right tab.
 
-## F3 app integration (FishWindow wired; Swift hosts pending)
+## F3 app integration (all three hosts wired)
 
-- [ ] **A01 (app level)** — Shield off → on → off in FishWindow with a
+- [ ] **A01 (app level)** — Shield off → on → off in each host with a
       fresh `/guard/` load each time; `/guard/ledger` shows candidate
       requests only when off, control always served.
 - [ ] **A02 (app level)** — Except `localhost`, leave `127.0.0.1`

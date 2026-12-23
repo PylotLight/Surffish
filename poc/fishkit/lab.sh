@@ -9,7 +9,7 @@ blood="$out/blood/blood"
 version=0.0.19
 digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
-bridge=(-D BLOOD -import-objc-header out/FishCore.h out/libfishcore.a)
+bridge=(-D BLOOD out/libfishcore.a)
 
 need_blood() {
     if [[ ! -x "$blood" || "$("$blood" -V)" != "blood $version ("* ]]; then
@@ -27,12 +27,25 @@ core() {
     )
 }
 
+shield_headers() {
+    xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+        -c window/ShieldRules.m -o out/ShieldRules.o
+    {
+        echo "#import \"$project/window/ShieldRules.h\""
+    } > out/Shield.h
+    {
+        echo "#import \"$out/FishCore.h\""
+        echo "#import \"$project/window/ShieldRules.h\""
+    } > out/FishKitBridge.h
+}
+
 bundle() {
     local target="$1"
-    shift
+    local header="$2"
+    shift 2
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
-    "${swift[@]}" -O "$@" lab/*.swift \
+    "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift out/ShieldRules.o \
         -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
     finish_bundle "$target"
 }
@@ -93,14 +106,19 @@ case "${1:-}" in
         "$blood" test
         "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
         out/check-swift
-        "${swift[@]}" "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        shield_headers
+        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
     build)
         core
-        bundle FishKitLab "${bridge[@]}"
+        shield_headers
+        bundle FishKitLab out/FishKitBridge.h "${bridge[@]}"
         ;;
-    control) bundle FishKitControl ;;
+    control)
+        shield_headers
+        bundle FishKitControl out/Shield.h
+        ;;
     fixtures) bun tools/fixtures.ts ;;
     test-fixtures) bun tools/fixtures.ts --test ;;
     test-blocking)

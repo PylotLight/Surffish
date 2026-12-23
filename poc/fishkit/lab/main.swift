@@ -44,6 +44,14 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private let container = NSView()
     private var profile = Profile.ephemeral
     private var store = WKWebsiteDataStore.nonPersistent()
+    private let rules = FishRuleManager()
+    private let shieldSettings = FishShieldSettings(defaults: .standard)
+    private var shieldEnabled = FishShieldSettings(defaults: .standard).enabled
+    private var shieldExceptions: [UInt64] = FishShieldSettings(defaults: .standard).exceptions
+        .compactMap { $0.uint64Value == 0 ? nil : $0.uint64Value }
+    private lazy var shieldButton = button("shield", "Toggle native shield", #selector(toggleShield))
+    private let exceptionButton = NSButton(title: "Protect this site", target: nil, action: nil)
+    private let ruleLabel = NSTextField(wrappingLabelWithString: "")
     private var clearing = false
     private var closing = false
     private let names = ["Lagoon", "Reef"]
@@ -80,6 +88,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         materials.addItems(withTitles: Material.allCases.map(\.rawValue))
         materials.target = self
         materials.action = #selector(updateMaterial)
+        shieldButton.state = shieldEnabled ? .on : .off
+        rightTools.addArrangedSubview(shieldButton)
         rightTools.addArrangedSubview(materials)
         rightTools.addArrangedSubview(button("sidebar.right", "Show lab diagnostics", #selector(toggleShelf)))
         status.textColor = .secondaryLabelColor
@@ -91,6 +101,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         heading.font = .systemFont(ofSize: 16, weight: .semibold)
         diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         for item in [heading, status, diagnostics] { shelf.addArrangedSubview(item) }
+        exceptionButton.target = self
+        exceptionButton.action = #selector(toggleException)
+        exceptionButton.setButtonType(.pushOnPushOff)
+        ruleLabel.font = .systemFont(ofSize: 11)
+        ruleLabel.textColor = .secondaryLabelColor
+        shelf.addArrangedSubview(exceptionButton)
+        shelf.addArrangedSubview(ruleLabel)
         let clear = NSButton(title: "Clear test site data", target: self, action: #selector(clearData))
         shelf.addArrangedSubview(clear)
         rail.orientation = .vertical
@@ -140,6 +157,13 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         updateMaterial()
         render()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let installed = await self.rules.compileRulesJSON(FishDefaultShieldJSON())
+            guard !self.closing else { return }
+            if installed { self.applyShieldToPages() }
+            self.refresh()
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -170,10 +194,10 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         layoutRevision += 1
         band.frame = CGRect(x: 0, y: top, width: size.width, height: 37)
         leftTools.frame = CGRect(x: 86, y: top + 5, width: 143, height: 27)
-        rightTools.frame = CGRect(x: size.width - 170, y: top + 5, width: 156, height: 27)
+        rightTools.frame = CGRect(x: size.width - 199, y: top + 5, width: 185, height: 27)
         grip.isHidden = !expanded
         shelf.isHidden = !shelfOpen
-        shelf.frame = CGRect(x: size.width - 202, y: top - 282, width: 186, height: 268)
+        shelf.frame = CGRect(x: size.width - 202, y: top - 344, width: 186, height: 330)
         errorPanel.frame = CGRect(x: frame.page.midX - 160, y: frame.page.midY - 50, width: 320, height: 100)
         let targets: [(NSView, CGRect)] = [
             (address, CGRect(x: (size.width - frame.addressWidth) / 2, y: top + 5,
@@ -236,6 +260,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             ("Back", #selector(back), "["),
             ("Forward", #selector(forward), "]"),
             ("Pin or Unpin Sidebar", #selector(toggle), "s"),
+            ("Toggle Shield", #selector(toggleShield), ""),
+            ("Protect or Allow Current Site", #selector(toggleException), ""),
             ("Toggle Diagnostics", #selector(toggleShelf), "d"),
             ("Switch Test Profile (closes tabs)", #selector(switchProfile), "")
         ] {
@@ -265,6 +291,46 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         }
     }
 
+    private func protectedHost(_ host: String?) -> Bool {
+        guard shieldEnabled else { return false }
+        guard let host, !host.isEmpty else { return true }
+        return !shieldExceptions.contains(FishHostID(host))
+    }
+
+    private func applyShieldToPages() {
+        for page in pages.values {
+            rules.apply(to: page.configuration.userContentController, protected: protectedHost(page.url?.host))
+        }
+    }
+
+    private func saveShield() {
+        shieldSettings.enabled = shieldEnabled
+        shieldSettings.exceptions = Array((shieldExceptions + [0, 0, 0, 0]).prefix(4))
+            .map { NSNumber(value: $0) }
+    }
+
+    @objc private func toggleShield() {
+        shieldEnabled.toggle()
+        saveShield()
+        applyShieldToPages()
+        render()
+    }
+
+    @objc private func toggleException() {
+        guard let host = current?.url?.host, !host.isEmpty else {
+            address.selectText(nil)
+            NSSound.beep()
+            return
+        }
+        let id = FishHostID(host)
+        if let index = shieldExceptions.firstIndex(of: id) { shieldExceptions.remove(at: index) }
+        else if shieldExceptions.count < 4 { shieldExceptions.append(id) }
+        else { shieldExceptions.removeLast(); shieldExceptions.append(id) }
+        saveShield()
+        applyShieldToPages()
+        render()
+    }
+
     @objc private func openTab() {
         guard let page = makePage(using: nil) else { return }
         loadFixture(page)
@@ -275,6 +341,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         let id = model.selected
         let config = supplied ?? WKWebViewConfiguration()
         config.websiteDataStore = store
+        rules.apply(to: config.userContentController, protected: protectedHost(nil))
         let page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self
         page.uiDelegate = self
@@ -388,6 +455,16 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         if !editing { address.stringValue = (retries[model.selected] ?? current?.url)?.absoluteString ?? "" }
         errorPanel.isHidden = errors[model.selected] == nil
         errorLabel.stringValue = errors[model.selected] ?? ""
+        shieldButton.state = shieldEnabled ? .on : .off
+        shieldButton.toolTip = shieldEnabled ? "Shield on" : "Shield off"
+        shieldButton.setAccessibilityValue(shieldEnabled ? "On" : "Off")
+        let host = current?.url?.host
+        let identified = host?.isEmpty == false
+        exceptionButton.isHidden = !identified || clearing
+        let excepted = identified && shieldExceptions.contains(FishHostID(host!))
+        exceptionButton.title = excepted ? "Allow this site" : "Protect this site"
+        exceptionButton.state = excepted ? .on : .off
+        ruleLabel.stringValue = rules.diagnostic ?? (rules.ruleList != nil ? "Native rules ready" : "Compiling rules…")
         updateDetails()
     }
 
@@ -404,6 +481,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         Loading     \(loads.count)
         Observers   \(observations.values.reduce(0) { $0 + $1.count })
         Layout      \(layoutRevision)
+        Shield      \(shieldEnabled ? "on" : "off")
+        Rules       \(rules.ruleList != nil ? "ready" : (rules.diagnostic != nil ? "failed" : "compiling"))
+        Exceptions  \(shieldExceptions.count)
         \(clearing ? "Clearing site data…" : "")
         """
     }
@@ -499,7 +579,12 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(Navigation.permits(action.request.url) ? .allow : .cancel)
+        let allowed = Navigation.permits(action.request.url)
+        if allowed {
+            rules.apply(to: webView.configuration.userContentController,
+                        protected: protectedHost(action.request.url?.host))
+        }
+        decisionHandler(allowed ? .allow : .cancel)
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

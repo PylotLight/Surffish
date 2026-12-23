@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "FishKit Extension Probe",
+  "short_name": "FishProbe",
+  "version": "1.0.0",
+  "description": "Owned FishKit fixture: content marker, worker round trip, action badge, popup and options page.",
+  "permissions": ["storage", "tabs"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*", "http://localhost/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false,
+      "match_about_blank": false
+    }
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "FishKit Probe",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" }
+  },
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" },
+  "options_ui": { "page": "options.html", "open_in_tab": true }
+}

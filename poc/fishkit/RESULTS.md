@@ -98,13 +98,14 @@ timing or WebKit process failures.
 - WebKit content-rule regexes reject alternation (`(ad.js|pixel.png)` and
   `(\?|$)` both failed compilation); the default rules use one anchored
   prefix rule per resource.
-- App integration: FishWindow owns a `FishRuleManager` and persisted
-  `FishShieldSettings`; toolbar and shelf expose Shield and per-site
-  exceptions, Blood owns shield/exception state and saves it through the
-  native adapter, and Page Details reports rule readiness and the exact
-  diagnostic. The seven-word layout ABI now carries shield and four host-ID
-  exception slots. The audit recognises the new native object. The two Swift
-  hosts still need the same wiring; app-level A01–A03 remain manual.
+- App integration: all three hosts own a `FishRuleManager` and persisted
+  `FishShieldSettings`. FishWindow keeps shield/exception state in Blood and
+  saves it through the native adapter; the Swift hosts own the same state in
+  AppKit. Toolbar and shelf expose Shield and per-site exceptions, navigation
+  applies the compiled list before each top-level request, and diagnostics
+  report rule readiness and the exact failure. The layout ABI carries shield
+  and four host-ID exception slots; the audit recognises the new object.
+  App-level A01–A03 remain manual.
 
 ## F2 host decision
 

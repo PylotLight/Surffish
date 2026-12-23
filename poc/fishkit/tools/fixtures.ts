@@ -98,6 +98,16 @@ export function startServer() {
           },
         });
       }
+      if (pathname === "/ext/allowed" || pathname === "/ext/denied") {
+        record();
+        const name = pathname === "/ext/allowed" ? "Allowed" : "Denied";
+        const query = encodeURIComponent(run);
+        return new Response(
+          `<!doctype html><title>${name}</title>
+<h1>${name}</h1><p>Run ${query}</p>`,
+          { headers },
+        );
+      }
       if (pathname === "/redirect") {
         return new Response(null, {
           status: 302,
@@ -143,6 +153,23 @@ if (import.meta.main) {
       assert.equal(local.status, 200);
       const page = await local.text();
       assert(page.includes("cosmetic-ad") && page.includes("/guard/ad.js"));
+      const allowed = await fetch(
+        `http://127.0.0.1:${server.port}/ext/allowed?run=ext`,
+      );
+      assert.equal(allowed.status, 200);
+      assert.equal(allowed.headers.get("Cache-Control"), "no-store");
+      const allowedText = await allowed.text();
+      assert(allowedText.includes("<title>Allowed</title>"));
+      assert(allowedText.includes("Run ext"));
+      assert(!allowedText.includes("{{"));
+      const denied = await fetch(
+        `http://127.0.0.1:${server.port}/ext/denied?run=ext`,
+      );
+      assert((await denied.text()).includes("<title>Denied</title>"));
+      assert.equal(
+        (await fetch(new URL("/ext/absent", server.url))).status,
+        404,
+      );
       const ledger = await (
         await fetch(new URL("/guard/ledger", server.url))
       ).json();

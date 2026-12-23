@@ -69,7 +69,8 @@ Data. FishWindow always starts ephemeral.
 
 **FishKitLab** and **FishKitControl** use the same Swift views with different
 reducers. They add close/reopen, hover and pin, resizing, retry, a diagnostics
-shelf, and opt-in persistent test profiles. Browser → Switch Test Profile
+shelf, native shield on/off with per-site exceptions, and opt-in persistent
+test profiles. Browser → Switch Test Profile
 closes all tabs; reselect persistent after relaunch to reopen that store.
 The diagnostics shelf clears only the selected test store.
 
