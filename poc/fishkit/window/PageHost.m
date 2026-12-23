@@ -94,6 +94,15 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMenuItem *browserMenu;
 @property(nonatomic, strong) NSPopover *details;
 @property(nonatomic, strong) NSArray<NSString *> *restoreQueue;
+// F13: the native find-in-page bar and its query state. The bar lives over
+// the page like the address field; the count label reports WKFindResult's
+// hit flag because WebKit returns no match count.
+@property(nonatomic, strong) NSTextField *findField;
+@property(nonatomic, strong) NSTextField *findCount;
+@property(nonatomic, strong) NSStackView *findBar;
+@property(nonatomic, copy) NSString *findQuery;
+@property(nonatomic) BOOL findOpen;
+@property(nonatomic) BOOL findBackwards;
 @property(nonatomic, copy) NSString *backdropName;
 // F12 extension registry: one controller per load, granted from the bundled
 // manifest natively (no FFI strings). extLoads mints a fresh identifier for
@@ -267,13 +276,32 @@ static void fishPerf(NSString *name) {
     }
     _left = [_clip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor];
     _right = [_clip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor];
+    _findField = [NSTextField textFieldWithString:@""];
+    _findField.placeholderString = @"Find in page";
+    _findField.target = self;
+    _findField.action = @selector(findFromField:);
+    [_findField setAccessibilityLabel:@"Find in page"];
+    _findCount = [NSTextField labelWithString:@""];
+    _findCount.textColor = NSColor.secondaryLabelColor;
+    NSButton *findPrev = [NSButton buttonWithTitle:@"‹" target:self action:@selector(findPrevious:)];
+    NSButton *findNext = [NSButton buttonWithTitle:@"›" target:self action:@selector(findNext:)];
+    NSButton *findClose = [NSButton buttonWithTitle:@"×" target:self action:@selector(closeFind:)];
+    _findBar = [NSStackView stackViewWithViews:@[_findField, _findCount, findPrev, findNext, findClose]];
+    _findBar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _findBar.spacing = 6;
+    _findBar.hidden = YES;
+    _findBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [_clip addSubview:_findBar];
     [NSLayoutConstraint activateConstraints:@[
         _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:37],
         [_clip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
         [_address.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
         [_address.topAnchor constraintEqualToAnchor:root.topAnchor constant:5],
         [_address.heightAnchor constraintEqualToConstant:27],
-        [_address.widthAnchor constraintEqualToConstant:380]
+        [_address.widthAnchor constraintEqualToConstant:380],
+        [_findField.widthAnchor constraintEqualToConstant:190],
+        [_findBar.topAnchor constraintEqualToAnchor:_clip.topAnchor constant:8],
+        [_findBar.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
     ]];
     _pages = [NSMutableDictionary dictionary];
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
@@ -445,6 +473,8 @@ static NSString *fishSessionKey(BOOL persistent) {
         return;
     }
     for (uint32_t i = 0; i < count; i++) [self ensurePage:order[i] atIndex:i];
+    // F13: the find query survives tab switches and re-runs on the new page.
+    if (_findOpen && _findQuery.length) [self runFind:_findBackwards];
     if (reordered) {
         // Keep stacking in tab order; visibility alone selects the current page.
         for (NSNumber *key in _pages.allKeys) [_pages[key] removeFromSuperview];
@@ -573,6 +603,52 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (![item.representedObject isKindOfClass:NSString.class]) return;
     _address.stringValue = item.representedObject;
     [self navigate:_address];
+}
+
+// F13: find-in-page over the current page. WKFindResult reports a hit flag,
+// not a count, so the label says "match" or "no matches".
+- (void)toggleFind {
+    _findOpen = !_findOpen;
+    _findBar.hidden = !_findOpen;
+    if (_findOpen) {
+        _findField.stringValue = _findQuery ?: @"";
+        [_findField.window makeFirstResponder:_findField];
+        [self runFind:_findBackwards];
+    } else {
+        [_findField.window makeFirstResponder:self.current];
+    }
+}
+
+- (void)findFromField:(NSTextField *)sender { (void)sender; [self runFind:_findBackwards]; }
+- (void)findPrevious:(NSButton *)sender { (void)sender; [self runFind:YES]; }
+- (void)findNext:(NSButton *)sender { (void)sender; [self runFind:NO]; }
+- (void)closeFind:(NSButton *)sender {
+    (void)sender;
+    _findOpen = NO;
+    _findBar.hidden = YES;
+    [_findField.window makeFirstResponder:self.current];
+}
+
+- (void)runFind:(BOOL)backwards {
+    _findQuery = _findField.stringValue ?: @"";
+    _findBackwards = backwards;
+    WKWebView *page = self.current;
+    if (!page || !_findQuery.length) {
+        _findCount.stringValue = @"";
+        return;
+    }
+    WKFindConfiguration *config = [WKFindConfiguration new];
+    config.backwards = backwards;
+    __weak typeof(self) weakSelf = self;
+    [page findString:_findQuery withConfiguration:config completionHandler:^(WKFindResult *result) {
+        weakSelf.findCount.stringValue = result.matchFound ? @"match" : @"no matches";
+    }];
+}
+
+- (void)changeZoom:(double)factor {
+    WKWebView *page = self.current;
+    if (!page) return;
+    page.pageZoom = (CGFloat)MIN(3.0, MAX(0.5, page.pageZoom * factor));
 }
 
 - (void)webView:(WKWebView *)page decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -1062,6 +1138,49 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return [active sessionSelected:persistent != 0];
+}
+
+// F13: the native find bar and page zoom. The probe helpers sit outside
+// ffi.symbols like the other PageHost test seams.
+uint32_t fish_find_toggle(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active toggleFind];
+    return active.findOpen ? 1 : 0;
+}
+
+uint32_t fish_zoom_percent(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    WKWebView *page = active.current;
+    return page ? (uint32_t)llround(page.pageZoom * 100) : 0;
+}
+
+uint32_t fish_zoom(uint64_t host, uint32_t direction) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active changeZoom:direction == 1 ? 1.2 : (1 / 1.2)];
+    return fish_zoom_percent(host);
+}
+
+void fish_find_set(uint64_t host, const char *query) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    active.findQuery = [NSString stringWithUTF8String:query];
+    active.findField.stringValue = active.findQuery;
+}
+
+uint32_t fish_find_run(uint64_t host, uint32_t backwards) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    active.findCount.stringValue = @"";
+    [active runFind:backwards != 0];
+    return 1;
+}
+
+uint32_t fish_find_settled(uint64_t host) {
+    if (!active || active.host != host) return 0;
+    return active.findCount.stringValue.length ? 1 : 0;
+}
+
+uint32_t fish_find_hit(uint64_t host) {
+    if (!active || active.host != host) return 0;
+    return [active.findCount.stringValue isEqual:@"match"] ? 1 : 0;
 }
 
 void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,

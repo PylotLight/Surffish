@@ -17,6 +17,13 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                  uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3);
 uint32_t fish_session_count(uint64_t host, uint32_t persistent);
+uint32_t fish_find_toggle(uint64_t host);
+void fish_find_set(uint64_t host, const char *query);
+uint32_t fish_find_run(uint64_t host, uint32_t backwards);
+uint32_t fish_find_settled(uint64_t host);
+uint32_t fish_find_hit(uint64_t host);
+uint32_t fish_zoom(uint64_t host, uint32_t direction);
+uint32_t fish_zoom_percent(uint64_t host);
 uint32_t fish_extension_load(uint64_t host, uint32_t persistent);
 uint32_t fish_extension_state(uint64_t host);
 uint32_t fish_extension_perform(uint64_t host);
@@ -220,6 +227,19 @@ int main(void) {
         CHECK(gama != nil, 38);
         CHECK(waitAttr(gama, @"fishkitMarker", @"content"), 39);
         CHECK(waitAttr(gama, @"fishkitRun", @"gama"), 40);
+        // F13: find-in-page and page zoom act on the selected page.
+        CHECK(fish_find_toggle(1) == 1, 45);
+        fish_find_set(1, "Allowed");
+        fish_find_run(1, 0);
+        CHECK(settle(@"find forward", 10, ^BOOL { return fish_find_settled(1) != 0; }), 46);
+        CHECK(fish_find_hit(1) == 1, 47);
+        fish_find_run(1, 1);
+        CHECK(settle(@"find backward", 10, ^BOOL { return fish_find_settled(1) != 0; }), 48);
+        CHECK(fish_find_hit(1) == 1, 49);
+        CHECK(fish_find_toggle(1) == 0, 50);
+        CHECK(fish_zoom(1, 1) == 120, 51);
+        CHECK(fish_zoom(1, 1) == 144, 52);
+        CHECK(fish_zoom(1, 0) == 120, 53);
 
         // --- unload retires the registry; the detached host refuses loads.
         fish_extension_unload(1);

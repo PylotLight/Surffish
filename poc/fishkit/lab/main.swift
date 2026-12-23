@@ -60,6 +60,17 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     private lazy var extensionButton = button("puzzlepiece", "Extension action", #selector(extensionAction))
     private let extensionOptions = NSButton(title: "Extension options", target: nil, action: nil)
     private var extensionPopover: NSPopover?
+    // F13: find-in-page bar over the current page and the page-zoom controls.
+    private let findBar = NSStackView()
+    private let findField = NSTextField()
+    private let findCount = NSTextField(labelWithString: "")
+    private var findOpen = false
+    private var findQuery = ""
+    private var findBackwards = false
+    private lazy var findButton = button("magnifyingglass", "Find in page", #selector(toggleFind))
+    private let zoomOut = NSButton(title: "Zoom −", target: nil, action: nil)
+    private let zoomIn = NSButton(title: "Zoom +", target: nil, action: nil)
+    private let zoomLabel = NSTextField(labelWithString: "")
     private var clearing = false
     private var closing = false
     private var switching = false
@@ -109,6 +120,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         shieldButton.state = shieldEnabled ? .on : .off
         rightTools.addArrangedSubview(shieldButton)
         rightTools.addArrangedSubview(extensionButton)
+        rightTools.addArrangedSubview(findButton)
         rightTools.addArrangedSubview(materials)
         rightTools.addArrangedSubview(button("sidebar.right", "Show lab diagnostics", #selector(toggleShelf)))
         status.textColor = .secondaryLabelColor
@@ -132,6 +144,27 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         extensionOptions.target = self
         extensionOptions.action = #selector(openExtensionOptions)
         shelf.addArrangedSubview(extensionOptions)
+        findBar.orientation = .horizontal
+        findBar.spacing = 6
+        findField.placeholderString = "Find in page"
+        findField.target = self
+        findField.action = #selector(runFindFromField)
+        findField.setAccessibilityLabel("Find in page")
+        findField.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        findCount.textColor = .secondaryLabelColor
+        for item in [findField, findCount, button("chevron.up", "Previous match", #selector(findPrev)),
+                     button("chevron.down", "Next match", #selector(findNext)),
+                     button("xmark", "Close find", #selector(closeFind))] {
+            findBar.addArrangedSubview(item)
+        }
+        findBar.isHidden = true
+        zoomOut.target = self
+        zoomOut.action = #selector(shrinkZoom)
+        zoomIn.target = self
+        zoomIn.action = #selector(growZoom)
+        zoomLabel.font = .systemFont(ofSize: 11)
+        zoomLabel.textColor = .secondaryLabelColor
+        for item in [zoomOut, zoomLabel, zoomIn] { shelf.addArrangedSubview(item) }
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 8
@@ -179,7 +212,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         errorPanel.spacing = 14
         errorPanel.addArrangedSubview(errorLabel)
         errorPanel.addArrangedSubview(NSButton(title: "Retry", target: self, action: #selector(reload)))
-        for view in [band, railHost, container, shelf, leftTools, rightTools, address, errorPanel] {
+        for view in [band, railHost, container, shelf, leftTools, rightTools, address, errorPanel, findBar] {
             root.addSubview(view)
         }
         layout()
@@ -259,7 +292,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             // The ordered rail spans the full height below the toolbar so up
             // to eight tab rows plus the open/close buttons always fit.
             (rail, CGRect(x: 10, y: 8, width: frame.railWidth - 21, height: top - 16)),
-            (grip, CGRect(x: frame.railWidth - 7, y: 0, width: 7, height: top))
+            (grip, CGRect(x: frame.railWidth - 7, y: 0, width: 7, height: top)),
+            (findBar, CGRect(x: size.width - 420, y: top - 40, width: 404, height: 32))
         ]
         let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !window.inLiveResize
         NSAnimationContext.runAnimationGroup { context in
@@ -332,6 +366,9 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             ("New Tab", #selector(openTab), "t"),
             ("Close Tab", #selector(closeTab), "w"),
             ("Open Location", #selector(focusAddress), "l"),
+            ("Find in Page", #selector(toggleFind), "f"),
+            ("Zoom In", #selector(growZoom), "+"),
+            ("Zoom Out", #selector(shrinkZoom), "-"),
             ("Reload", #selector(reload), "r"),
             ("Back", #selector(back), "["),
             ("Forward", #selector(forward), "]"),
@@ -424,6 +461,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         let page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self
         page.uiDelegate = self
+        let storedZoom = UserDefaults.standard.double(forKey: "pageZoom.\(profile.rawValue)")
+        if storedZoom > 0 { page.pageZoom = CGFloat(storedZoom) }
         pages[id] = page
         if extensions.isLoaded { extensions.attach(id: id, view: page) }
         fill(page, in: container)
@@ -583,6 +622,58 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         openExtensionTab(url)
     }
 
+    // F13: find-in-page runs against the current page; the query survives tab
+    // switches and re-runs there, matching NSH's per-page find behaviour.
+    @objc private func toggleFind() {
+        findOpen.toggle()
+        findBar.isHidden = !findOpen
+        if findOpen {
+            findField.stringValue = findQuery
+            window.makeFirstResponder(findField)
+            runFindFromField()
+        } else {
+            window.makeFirstResponder(current)
+        }
+        render()
+    }
+
+    @objc private func runFindFromField() { runFind(backwards: findBackwards) }
+    @objc private func findPrev() { runFind(backwards: true) }
+    @objc private func findNext() { runFind(backwards: false) }
+
+    @objc private func closeFind() {
+        findOpen = false
+        findBar.isHidden = true
+        render()
+    }
+
+    private func runFind(backwards: Bool) {
+        findQuery = findField.stringValue
+        findBackwards = backwards
+        guard let page = current, !findQuery.isEmpty else {
+            findCount.stringValue = ""
+            return
+        }
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        page.find(findQuery, configuration: configuration) { [weak self] result in
+            guard let self else { return }
+            // WKFindResult reports a hit, not a count; the label says so.
+            self.findCount.stringValue = result.matchFound ? "match" : "no matches"
+        }
+    }
+
+    @objc private func growZoom() { changeZoom(1.2) }
+    @objc private func shrinkZoom() { changeZoom(1 / 1.2) }
+
+    private func changeZoom(_ factor: Double) {
+        guard let page = current else { return }
+        let zoom = min(3, max(0.5, Double(page.pageZoom) * factor))
+        page.pageZoom = CGFloat(zoom)
+        UserDefaults.standard.set(zoom, forKey: "pageZoom.\(profile.rawValue)")
+        refresh()
+    }
+
     @objc private func extensionAction() {
         guard extensions.isLoaded else { return }
         let id = model.selected
@@ -653,6 +744,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         shieldButton.state = shieldEnabled ? .on : .off
         shieldButton.toolTip = shieldEnabled ? "Shield on" : "Shield off"
         shieldButton.setAccessibilityValue(shieldEnabled ? "On" : "Off")
+        findBar.isHidden = !findOpen
+        zoomLabel.stringValue = "\(Int(((current?.pageZoom ?? 1) * 100).rounded()))%"
         let host = current?.url?.host
         let identified = host?.isEmpty == false
         exceptionButton.isHidden = !identified || clearing
@@ -731,6 +824,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         window.makeFirstResponder(nil)
         editing = false
         render()
+        if findOpen && !findQuery.isEmpty { runFindFromField() }
         if let page = current, !page.isHidden { window.makeFirstResponder(page) }
     }
     @objc private func back() { current?.goBack() }

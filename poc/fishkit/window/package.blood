@@ -6,7 +6,7 @@ Package {
         Dep { name: "fishcore", source: .Path { path: "../core" }, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["fish_attach", "fish_layout", "fish_navigate", "fish_detach", "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_session_count", "fish_session_selected", "fish_extension_load", "fish_extension_state", "fish_extension_perform", "fish_extension_options"]
+        symbols: ["fish_attach", "fish_layout", "fish_navigate", "fish_detach", "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_session_count", "fish_session_selected", "fish_extension_load", "fish_extension_state", "fish_extension_perform", "fish_extension_options", "fish_find_toggle", "fish_zoom", "fish_zoom_percent"]
         macos: Link {
             c_sources: ["PageHost.m", "ShieldRules.m"]
             // The extension APIs need 15.4; the app minimum is 15.4 but the
