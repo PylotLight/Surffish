@@ -4,21 +4,26 @@
 Swift 6.4.4, SDK 27.3, Blood 0.0.19 (`54f5e63e`). Run the commands in
 [README](README.md) from this directory. Generated artifacts live under `out/`.
 
-| Probe    | Observed                                                                                                                                                   | Still open                                                                                                   |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| F0 / B01 | Generated C header + Apple arm64 static archive. Swift-only, Swift/Blood and standalone Blood UI bundles compiled and locally signed. Clean replay passed. | Independent machine replication.                                                                             |
-| F0 / B02 | Manual pending.                                                                                                                                            | Finder launch, quit, reopen, persistent setup checks.                                                        |
-| F0 / B03 | No application Rust source or Cargo build step.                                                                                                            | Full static provenance and independent dependency audit for each target.                                     |
-| F0.5     | Three Blood tests passed. Both headless host variants passed lifecycle, delayed callback and material tests.                                               | Live WebKit event delivery belongs to W04.                                                                   |
-| F1A      | Standalone Blood `ui.app` toggle compiled with eight locked packages.                                                                                      | Visual check, whole-window glass, native child API and WebKit integration.                                   |
-| F1B / F2 | Swift shells compile with the material selector and two nonpersistent WebKit views.                                                                        | Runtime behavior, screenshots, embedded Blood surface feasibility, navigation lifecycle and full R/W matrix. |
+| Probe    | Observed                                                                                                                                                   | Still open                                                                        |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| F0 / B01 | Generated C header + Apple arm64 static archive. Swift-only, Swift/Blood and standalone Blood UI bundles compiled and locally signed. Clean replay passed. | Independent machine replication.                                                  |
+| F0 / B02 | Manual pending.                                                                                                                                            | Finder launch, quit, reopen, persistent setup checks.                             |
+| F0 / B03 | All three app inventories passed; no project Rust or Cargo step. Unexpected archive rejected in a disposable bundle.                                       | Compiler/runtime and Apple SDK internals remain trusted inputs.                   |
+| F0.5     | Three Blood tests passed. Both headless host variants passed lifecycle, delayed callback and material tests.                                               | Live WebKit event delivery belongs to W04.                                        |
+| F1A      | Seven locked UI packages. Unpatched native window accessor, glass control and two WebKit siblings linked. Two Blood UI tests passed.                       | Metal composition, input handoff, accessibility, contrast and live layout.        |
+| F1B / F2 | Native Swift chrome kept after checking reverse embedding. Two host variants build with profile, popup, observer and retry paths.                          | Real navigation, error handling, session persistence, screenshots and R/W matrix. |
 
-Replayed `bootstrap`, `test`, `build`, `control` and `window` from a temporary
+Replayed `bootstrap`, `test`, `build`, `control`, `window` and `audit` from a temporary
 source copy excluding `out` and `.blood` with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 Neither Cargo nor rustc was available on that PATH. All commands passed,
 including archive checksum and signature checks. Machine-level caches remained
 available. `otool -L` showed only system libraries for all three executables.
-This does not establish the provenance of every static object.
+`tools/audit.py` checks compiler and Metal library digests, package origins,
+Swift and Blood link input categories, four native host object markers,
+signatures, resources, linked frameworks and common Rust symbols. It
+rejects unknown object categories. It cannot prove the source language of
+every byte or detect tampering by a compromised compiler. Reproduce this
+on a second system before drawing distribution conclusions.
 
 ## F0.5 — bounded state checks
 
@@ -39,7 +44,33 @@ broken test model recreates ID 1 and trips the invariant. The production
 model leaves the empty snapshot unchanged. This does not test real input,
 timing or WebKit process failures.
 
-No app windows launched during automated checks. All remaining acceptance
-cases are unrun. No adblock, extension, Bramble or performance claims.
-Next owner: investigate the F1A native child seam in the pinned Blood host
-while awaiting human checks. Keep the F2 host decision open.
+## F1 and F2 — what actually ran
+
+- Blood `ui.FakeShell` and `ui.OutlineText`: all 12 committed page slots
+  matched expected x/y/width/height for 800, 1100 and 1440 pt widths and
+  four sidebar/shelf states. This checks the Metal scene's intended rect;
+  the AppKit child must still be compared on screen.
+- Swift and Swift + Blood: 36 frame layouts per target, typed URL and popup
+  policy, material selection, and 1,000 request-double lifecycles each.
+  Superseded loads did not consume the new token. Closed and cancelled
+  handles released. Isolated-world favicon callbacks reject stale document
+  generations. These are headless tests, not the real WebKit soak.
+- Loopback fixture server: no-store pages, redirect, invalid method and
+  missing route tested; server stopped after the test. Visit counter,
+  popup, clipboard, focus and slow page behavior remain manual.
+- `test-stores` exercised real `WKHTTPCookieStore` instances without a
+  window. Clearing one ephemeral store preserved the other's cookie. An
+  initial unbundled immediate-exit probe missed the persistent cookie and
+  crashed during removal; the generated store was subsequently removed.
+  With a dedicated probe identifier, three seconds after each mutation
+  and WebKit initialized before cleanup, separate processes observed the
+  cookie, cleared it, confirmed absence and removed the UUID store. This
+  leaves immediate-quit durability, app profile switching and DOM storage open.
+- `bash lab.sh verify` passed including signing and report validation.
+  No windows launched. No adblock, extensions, Bramble or performance claims.
+
+**F2 decision pending.** Follow [COMPARE.md](COMPARE.md). The Swift builds
+have broader navigation controls; FishWindow demonstrates a direct path
+to native subviews without modifying Blood. The interactive risks remain
+unresolved. Live icon rendering, actual process crash recovery, fullscreen,
+VoiceOver, multi-display and OS-specific visual evidence remain open.

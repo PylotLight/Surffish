@@ -70,12 +70,17 @@ may orchestrate builds and tests; the base `.app` must run without it.
 
 ## 3. Window and rendering decision
 
-**A — Blood-owned window.** Run the upstream Mac host with a Blood scene.
-Check the pinned public API for whole-window glass, transparency, native
-child placement and secondary clicks. Inspect the host ABI before changing
-it. If necessary, keep a small reproducible, version-checked patch in the
-Lab exposing an owned child container and native event hooks. Check upstream
-licensing before redistribution. Never retrieve windows by title, rely on
+**A — Blood-owned window.** The pinned package provides the required
+accessor in `mac/ui_abi.h`. `window/main.blood` opens `ui.Window`, reserves
+the page with `View.surface` and passes `host_handle()` into `PageHost.m`.
+`blood_mac_nswindow` returns an autoreleased object under a host borrow.
+The adapter attaches the native siblings on the main thread and detaches
+them before host shutdown. `blood_ui_set_glass` drives the actual macOS
+host. Sibling hit testing and responder routing exist in `shell_mac.m`;
+their live behavior still needs verification. The app compiles with zero
+upstream modifications. On a lock change review the header path, native
+view order, geometry, accessibility and event delivery together. Check
+upstream licensing before redistribution. Never retrieve windows by title, rely on
 `keyWindow`, use test-only setters, swizzle classes or edit the global SDK.
 
 **B — Swift-owned window, Blood core.** Begin with the working static-library
@@ -83,7 +88,11 @@ boundary and native AppKit controls. Probe the reverse direction: render a
 single Blood sidebar inside a Swift-owned child view next to WebKit. Require
 one event loop, explicit sizing and invalidation, accessibility and safe
 teardown. If no supported surface exists, keep native chrome and the Blood
-reducer. Never run `ui.app.run` inside `NSApplication.run`.
+reducer. Never run `ui.app.run` inside `NSApplication.run`. On 0.0.19,
+`Window.adopt` resolves an existing Blood shell via `blood_ui_adopt`.
+`present_offscreen` skips the window drawable; neither API creates a live
+interactive Blood view in a Swift-owned NSWindow. F1B therefore uses the
+native control fallback with no renderer fork.
 
 **C — Pure Swift control.** Same views, data and OS, no Blood code linked.
 Keep this deliberately tiny. Its purpose is to isolate ABI issues from

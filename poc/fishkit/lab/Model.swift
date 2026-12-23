@@ -70,6 +70,53 @@ struct Model {
     }
 }
 
+// Retain only the current native request per live tab. Compare object
+// identity before asking the reducer to consume its generation. A late
+// callback must never inherit a newer request's token.
+struct LoadRegistry<Handle: AnyObject> {
+    private var active: [UInt32: (handle: Handle, token: UInt32)] = [:]
+    var count: Int { active.count }
+    func contains(_ id: UInt32) -> Bool { active[id] != nil }
+
+    mutating func start(_ handle: Handle, id: UInt32, model: inout Model) -> Bool {
+        guard model.send(.begin, id: id) == .track else { return false }
+        active[id] = (handle, model.pending(id))
+        return true
+    }
+
+    mutating func complete(_ handle: Handle, id: UInt32, model: inout Model) -> Bool {
+        guard let load = active[id], load.handle === handle,
+              model.send(.complete, id: id, request: load.token) == .commit else { return false }
+        active[id] = nil
+        return true
+    }
+
+    mutating func cancel(_ id: UInt32, model: inout Model) -> Bool {
+        guard let load = active[id], model.send(.cancel, id: id, request: load.token) == .stop else { return false }
+        active[id] = nil
+        return true
+    }
+
+    mutating func close(_ id: UInt32, model: inout Model) -> Bool {
+        guard model.send(.close, id: id) == .destroy else { return false }
+        active[id] = nil
+        return true
+    }
+}
+
+// Document-scoped async work (icons) may outlive its navigation. Starting
+// another load or releasing the page invalidates the old completion.
+struct DocumentRequests {
+    private var generations: [UInt32: UInt32] = [:]
+    mutating func begin(_ id: UInt32, token: UInt32) { generations[id] = token }
+    mutating func invalidate(_ id: UInt32) { generations[id] = nil }
+    mutating func accept(_ id: UInt32, token: UInt32) -> Bool {
+        guard token != 0, generations[id] == token else { return false }
+        generations[id] = nil
+        return true
+    }
+}
+
 func withRuntime(_ body: () -> Void) {
     #if BLOOD
     precondition(blood_thread_enter() == 0)

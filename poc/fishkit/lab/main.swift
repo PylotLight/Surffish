@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 @MainActor
-final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, WKNavigationDelegate, WKUIDelegate {
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -13,13 +13,42 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     private let address = NSTextField()
     private let materials = NSPopUpButton()
     private let status = NSTextField(labelWithString: "")
-    private var width: NSLayoutConstraint!
+    private let leftTools = NSStackView()
+    private let rightTools = NSStackView()
+    private let railHost = HoverRail()
+    private let grip = RailGrip()
+    private let band = DragBand()
+    private let shelf = NSStackView()
+    private let diagnostics = NSTextField(wrappingLabelWithString: "")
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let errorPanel = NSStackView()
+    private var errors: [UInt32: String] = [:]
+    private var retries: [UInt32: URL] = [:]
+    private var observations: [UInt32: [NSKeyValueObservation]] = [:]
+    private var icons: [UInt32: NSImage] = [:]
+    private var iconRequests = DocumentRequests()
+    private var tabs: [TabButton] = []
+    private lazy var plus = button("plus", "Open tab (two maximum)", #selector(openTab))
+    private lazy var close = button("xmark", "Close selected tab", #selector(closeTab))
+    private lazy var previous = button("chevron.left", "Back", #selector(back))
+    private lazy var next = button("chevron.right", "Forward", #selector(forward))
+    private lazy var reloadButton = button("arrow.clockwise", "Reload", #selector(reload))
+    private lazy var stop = button("stop.circle", "Stop loading", #selector(cancelLoad))
+    private var shelfOpen = false
+    private var hovering = false
+    private var editing = false
+    private var preferredRail: CGFloat = 190
+    private var layoutRevision = 0
+    private var hoverExit: Task<Void, Never>?
     private var model = Model()
     private let container = NSView()
-    private let store = WKWebsiteDataStore.nonPersistent()
+    private var profile = Profile.ephemeral
+    private var store = WKWebsiteDataStore.nonPersistent()
+    private var clearing = false
+    private var closing = false
     private let names = ["Lagoon", "Reef"]
     private var pages: [UInt32: WKWebView] = [:]
-    private var loads: [UInt32: (navigation: WKNavigation, token: UInt32)] = [:]
+    private var loads = LoadRegistry<WKNavigation>()
     private var current: WKWebView? { pages[model.selected] }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,61 +60,79 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 800, height: 480)
         window.contentView = root
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.delegate = self
         fill(backdrop, in: root)
         installMenu()
-        let bar = NSStackView()
-        bar.spacing = 8
-        bar.addArrangedSubview(button("sidebar.left", "Toggle sidebar", #selector(toggle)))
-        bar.addArrangedSubview(button("chevron.left", "Back", #selector(back)))
-        bar.addArrangedSubview(button("chevron.right", "Forward", #selector(forward)))
-        bar.addArrangedSubview(button("stop.circle", "Stop loading", #selector(cancelLoad)))
+        let storedWidth = UserDefaults.standard.double(forKey: "railWidth")
+        if (164...350).contains(storedWidth) { preferredRail = storedWidth }
+        if UserDefaults.standard.bool(forKey: "railPinned") { _ = model.send(.toggleRail) }
+        leftTools.spacing = 7
+        rightTools.spacing = 7
+        leftTools.addArrangedSubview(button("sidebar.left", "Pin or unpin sidebar", #selector(toggle)))
+        for item in [previous, next, reloadButton, stop] { leftTools.addArrangedSubview(item) }
         address.placeholderString = "Enter a URL"
         address.bezelStyle = .roundedBezel
         address.target = self
         address.action = #selector(navigate)
-        address.heightAnchor.constraint(equalToConstant: 27).isActive = true
-        address.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        bar.addArrangedSubview(address)
+        address.delegate = self
+        address.setAccessibilityLabel("Address")
+        address.alignment = .center
         materials.addItems(withTitles: Material.allCases.map(\.rawValue))
         materials.target = self
         materials.action = #selector(updateMaterial)
-        bar.addArrangedSubview(materials)
+        rightTools.addArrangedSubview(materials)
+        rightTools.addArrangedSubview(button("sidebar.right", "Show lab diagnostics", #selector(toggleShelf)))
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 11)
-        bar.addArrangedSubview(status)
+        shelf.orientation = .vertical
+        shelf.alignment = .leading
+        shelf.spacing = 14
+        let heading = NSTextField(labelWithString: "FishKit Lab")
+        heading.font = .systemFont(ofSize: 16, weight: .semibold)
+        diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        for item in [heading, status, diagnostics] { shelf.addArrangedSubview(item) }
+        let clear = NSButton(title: "Clear test site data", target: self, action: #selector(clearData))
+        shelf.addArrangedSubview(clear)
         rail.orientation = .vertical
         rail.alignment = .leading
         rail.spacing = 8
         for i in 0..<2 {
-            let tab = NSButton(title: "", target: self, action: #selector(selectTab(_:)))
+            let tab = TabButton(title: "", target: self, action: #selector(selectTab(_:)))
             tab.tag = i
             tab.bezelStyle = .inline
+            tab.setButtonType(.pushOnPushOff)
+            tab.alignment = .left
+            tab.lineBreakMode = .byTruncatingTail
+            tab.close = { [weak self] in
+                guard let self else { return }
+                self.closePage(self.model.slots[i].id)
+            }
+            tabs.append(tab)
             rail.addArrangedSubview(tab)
+            tab.widthAnchor.constraint(equalTo: rail.widthAnchor).isActive = true
         }
-        rail.addArrangedSubview(button("plus", "Open tab (two maximum)", #selector(openTab)))
-        rail.addArrangedSubview(button("xmark", "Close selected tab", #selector(closeTab)))
+        rail.addArrangedSubview(plus)
+        rail.addArrangedSubview(close)
+        railHost.addSubview(rail)
+        railHost.addSubview(grip)
+        railHost.changed = { [weak self] inside in self?.hover(inside) }
+        grip.resize = { [weak self] width in
+            guard let self else { return }
+            self.preferredRail = min(350, max(164, width))
+            UserDefaults.standard.set(Double(self.preferredRail), forKey: "railWidth")
+            self.layout()
+        }
         container.wantsLayer = true
         container.layer?.cornerRadius = 12
         container.layer?.masksToBounds = true
-        for view in [bar, rail, container] {
-            view.translatesAutoresizingMaskIntoConstraints = false
+        errorPanel.orientation = .vertical
+        errorPanel.spacing = 14
+        errorPanel.addArrangedSubview(errorLabel)
+        errorPanel.addArrangedSubview(NSButton(title: "Retry", target: self, action: #selector(reload)))
+        for view in [band, railHost, container, shelf, leftTools, rightTools, address, errorPanel] {
             root.addSubview(view)
         }
-        width = rail.widthAnchor.constraint(equalToConstant: 160)
-        NSLayoutConstraint.activate([
-            width, bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 86),
-            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            bar.topAnchor.constraint(equalTo: root.topAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 37),
-            rail.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
-            rail.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            container.leadingAnchor.constraint(equalTo: rail.trailingAnchor, constant: 8),
-            container.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            container.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
-            container.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8)
-        ])
+        layout()
         openTab()
         openTab()
         _ = model.send(.select, id: model.slots[0].id)
@@ -109,7 +156,61 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                               target: self, action: selector)
         button.isBordered = false
         button.toolTip = label
+        button.widthAnchor.constraint(equalToConstant: 23).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 27).isActive = true
         return button
+    }
+
+    private func layout(animated: Bool = false) {
+        let size = root.bounds.size
+        let expanded = model.expanded || hovering
+        let frame = FrameMetrics(size: size, preferredRail: preferredRail, expanded: expanded,
+                                 shelfOpen: shelfOpen, focused: editing)
+        let top = size.height - FrameMetrics.toolbar
+        layoutRevision += 1
+        band.frame = CGRect(x: 0, y: top, width: size.width, height: 37)
+        leftTools.frame = CGRect(x: 86, y: top + 5, width: 143, height: 27)
+        rightTools.frame = CGRect(x: size.width - 170, y: top + 5, width: 156, height: 27)
+        grip.isHidden = !expanded
+        shelf.isHidden = !shelfOpen
+        shelf.frame = CGRect(x: size.width - 202, y: top - 282, width: 186, height: 268)
+        errorPanel.frame = CGRect(x: frame.page.midX - 160, y: frame.page.midY - 50, width: 320, height: 100)
+        let targets: [(NSView, CGRect)] = [
+            (address, CGRect(x: (size.width - frame.addressWidth) / 2, y: top + 5,
+                             width: frame.addressWidth, height: FrameMetrics.addressHeight)),
+            (container, frame.page),
+            (railHost, CGRect(x: 0, y: 0, width: frame.railWidth, height: top)),
+            (rail, CGRect(x: 10, y: top - 146, width: frame.railWidth - 21, height: 136)),
+            (grip, CGRect(x: frame.railWidth - 7, y: 0, width: 7, height: top))
+        ]
+        let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !window.inLiveResize
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animate ? 0.38 : 0
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            for (view, rect) in targets {
+                if animate { view.animator().frame = rect } else { view.frame = rect }
+            }
+        }
+        updateDetails()
+    }
+
+    func windowDidResize(_ notification: Notification) { layout() }
+    func controlTextDidBeginEditing(_ notification: Notification) { editing = true; layout(animated: true) }
+    func controlTextDidEndEditing(_ notification: Notification) { editing = false; layout(animated: true) }
+
+    private func hover(_ inside: Bool) {
+        hoverExit?.cancel()
+        guard !model.expanded else { return }
+        if inside {
+            hovering = true
+            render(animated: true)
+        } else {
+            hoverExit = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                self?.hovering = false
+                self?.render(animated: true)
+            }
+        }
     }
 
     private func installMenu() {
@@ -125,6 +226,21 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 submenu.addItem(withTitle: label, action: NSSelectorFromString(action), keyEquivalent: key)
             }
         }
+        let browser = NSMenu(title: "Browser")
+        menu.addItem(withTitle: "Browser", action: nil, keyEquivalent: "").submenu = browser
+        for (label, action, key) in [
+            ("New Tab", #selector(openTab), "t"),
+            ("Close Tab", #selector(closeTab), "w"),
+            ("Open Location", #selector(focusAddress), "l"),
+            ("Reload", #selector(reload), "r"),
+            ("Back", #selector(back), "["),
+            ("Forward", #selector(forward), "]"),
+            ("Pin or Unpin Sidebar", #selector(toggle), "s"),
+            ("Toggle Diagnostics", #selector(toggleShelf), "d"),
+            ("Switch Test Profile (closes tabs)", #selector(switchProfile), "")
+        ] {
+            browser.addItem(withTitle: label, action: action, keyEquivalent: key).target = self
+        }
         NSApp.mainMenu = menu
     }
 
@@ -134,7 +250,9 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let mode = Material.allCases[materials.indexOfSelectedItem].resolved(
             hasGlass: supported, reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
         backdrop.subviews.forEach { $0.removeFromSuperview() }
-        status.stringValue = mode.rawValue
+        window.isOpaque = mode == .opaque
+        window.backgroundColor = window.isOpaque ? .windowBackgroundColor : .clear
+        status.stringValue = "Material: \(mode.rawValue)"
         if mode == .glass, #available(macOS 26, *) {
             let glass = NSGlassEffectView()
             glass.cornerRadius = 16
@@ -144,121 +262,260 @@ final class Lab: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             blur.blendingMode = .behindWindow
             blur.material = .sidebar
             fill(blur, in: backdrop)
-        } else {
-            let solid = NSView()
-            solid.wantsLayer = true
-            solid.layer?.backgroundColor = NSColor(white: 0.13, alpha: 1).cgColor
-            fill(solid, in: backdrop)
         }
     }
 
     @objc private func openTab() {
-        guard model.send(.open) == .create else { return }
+        guard let page = makePage(using: nil) else { return }
+        loadFixture(page)
+    }
+
+    private func makePage(using supplied: WKWebViewConfiguration?) -> WKWebView? {
+        guard !closing, !clearing, model.send(.open) == .create else { return nil }
         let id = model.selected
-        let name = names[model.slots.firstIndex { $0.id == id }!]
-        let config = WKWebViewConfiguration()
+        let config = supplied ?? WKWebViewConfiguration()
         config.websiteDataStore = store
         let page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self
+        page.uiDelegate = self
         pages[id] = page
         fill(page, in: container)
-        page.loadHTMLString("""
-            <style>body{color:#efffff;background:\(name == "Lagoon" ? "#123b42" : "#352c49");
-            font:18px system-ui;padding:12%;height:140vh}h1{font-size:3em}input{font:inherit}</style>
-            <small>FISHKIT LAB / WEBKIT</small><h1>\(name)</h1>
-            <p>Switch tabs to check selection, focus and scroll position.</p>
-            <input placeholder="Type a test value">
-            """, baseURL: nil)
-        render()
+        observations[id] = [
+            observe(page, \.title, id: id), observe(page, \.url, id: id),
+            observe(page, \.canGoBack, id: id), observe(page, \.canGoForward, id: id)
+        ]
+        showSelection()
+        return page
     }
 
-    @objc private func closeTab() {
-        let id = model.selected
-        guard model.send(.close, id: id) == .destroy else { return }
-        loads[id] = nil
+    private func observe<T>(_ page: WKWebView, _ key: KeyPath<WKWebView, T>, id: UInt32) -> NSKeyValueObservation {
+        page.observe(key, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.pages[id] != nil else { return }
+                self.refresh()
+            }
+        }
+    }
+
+    private func loadFixture(_ page: WKWebView) {
+        guard let slot = model.slots.firstIndex(where: { pages[$0.id] === page }) else { return }
+        let name = names[slot]
+        guard let file = Bundle.main.url(forResource: "page", withExtension: "html"),
+              let html = try? String(contentsOf: file, encoding: .utf8) else {
+            errors[model.slots[slot].id] = "The bundled test page is missing."
+            refresh()
+            return
+        }
+        let source = html.replacingOccurrences(of: "{{name}}", with: name)
+            .replacingOccurrences(of: "{{color}}", with: slot == 0 ? "257179" : "9e4271")
+            .replacingOccurrences(of: "{{links}}", with: "<a href=\"#end\">Dive deeper ↓</a>")
+        page.loadHTMLString(source, baseURL: nil)
+    }
+
+    @objc private func closeTab() { closePage(model.selected) }
+
+    private func closePage(_ id: UInt32) {
+        let wasSelected = model.selected == id
+        guard loads.close(id, model: &model) else { return }
+        iconRequests.invalidate(id)
+        icons[id] = nil
+        errors[id] = nil
+        retries[id] = nil
+        observations.removeValue(forKey: id)?.forEach { $0.invalidate() }
         let page = pages.removeValue(forKey: id)
         page?.navigationDelegate = nil
+        page?.uiDelegate = nil
         page?.stopLoading()
         page?.removeFromSuperview()
+        guard !closing else { return }
+        if wasSelected { showSelection() } else { render() }
+    }
+
+    @objc private func switchProfile() {
+        guard !clearing else { return }
+        for id in Array(pages.keys) { closePage(id) }
+        profile = profile == .persistent ? .ephemeral : .persistent
+        store = profile.identifier.map { WKWebsiteDataStore(forIdentifier: $0) } ?? .nonPersistent()
+        shelfOpen = true
+        openTab()
+    }
+
+    @objc private func clearData() {
+        guard !clearing else { return }
+        clearing = true
+        for id in Array(pages.keys) { closePage(id) }
         render()
-        window.makeFirstResponder(current)
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
+            self?.clearing = false
+            self?.openTab()
+        }
     }
 
     @objc private func cancelLoad() {
         let id = model.selected
-        guard let load = loads[id],
-              model.send(.cancel, id: id, request: load.token) == .stop else { return }
-        loads[id] = nil
+        guard loads.cancel(id, model: &model) else { return }
         current?.stopLoading()
         render()
     }
 
-    private func render() {
-        width.constant = model.expanded ? 160 : 32
-        for (i, slot) in model.slots.enumerated() {
-            pages[slot.id]?.isHidden = slot.id != model.selected
-            let tab = rail.arrangedSubviews[i] as! NSButton
-            tab.isHidden = slot.id == 0
-            tab.title = model.expanded ? "\(i + 1)   \(names[i])" : "\(i + 1)"
-            tab.state = slot.id == model.selected ? .on : .off
-        }
-        (rail.arrangedSubviews[2] as! NSButton).isEnabled = pages.count < 2
-        (rail.arrangedSubviews[3] as! NSButton).isEnabled = current != nil
-        address.isEnabled = current != nil
-        address.stringValue = current?.url?.absoluteString ?? ""
+    private func render(animated: Bool = false) {
+        refresh()
+        layout(animated: animated)
     }
 
-    @objc private func toggle() { _ = model.send(.toggleRail); render() }
+    private func refresh() {
+        for (i, slot) in model.slots.enumerated() {
+            let page = pages[slot.id]
+            page?.isHidden = slot.id != model.selected || errors[slot.id] != nil
+            let tab = tabs[i]
+            tab.isHidden = slot.id == 0
+            let title = page?.title.flatMap { $0.isEmpty ? nil : $0 } ?? names[i]
+            let mark = slot.pending == 0 ? "\(i + 1)" : "…"
+            tab.title = model.expanded || hovering ? "\(mark)   \(title)" : mark
+            tab.image = icons[slot.id]
+            tab.imagePosition = tab.image == nil ? .noImage : (model.expanded || hovering ? .imageLeading : .imageOnly)
+            tab.toolTip = title
+            tab.setAccessibilityLabel(title)
+            tab.state = slot.id == model.selected ? .on : .off
+        }
+        plus.isEnabled = !clearing && pages.count < 2
+        close.isEnabled = current != nil
+        previous.isEnabled = current?.canGoBack == true
+        next.isEnabled = current?.canGoForward == true
+        reloadButton.isEnabled = current != nil
+        stop.isEnabled = loads.contains(model.selected)
+        address.isEnabled = current != nil
+        if !editing { address.stringValue = (retries[model.selected] ?? current?.url)?.absoluteString ?? "" }
+        errorPanel.isHidden = errors[model.selected] == nil
+        errorLabel.stringValue = errors[model.selected] ?? ""
+        updateDetails()
+    }
+
+    private func updateDetails() {
+        #if BLOOD
+        let reducer = "Blood"
+        #else
+        let reducer = "Swift"
+        #endif
+        diagnostics.stringValue = """
+        Core        \(reducer)
+        Profile     \(profile.rawValue)
+        Pages       \(pages.count)
+        Loading     \(loads.count)
+        Observers   \(observations.values.reduce(0) { $0 + $1.count })
+        Layout      \(layoutRevision)
+        \(clearing ? "Clearing site data…" : "")
+        """
+    }
+
+    @objc private func toggle() {
+        _ = model.send(.toggleRail)
+        UserDefaults.standard.set(model.expanded, forKey: "railPinned")
+        hovering = false
+        render(animated: true)
+    }
+    @objc private func toggleShelf() { shelfOpen.toggle(); layout(animated: true) }
+    @objc private func focusAddress() {
+        if current == nil { openTab() }
+        address.selectText(nil)
+    }
+    @objc private func reload() {
+        guard let page = current else { return }
+        errors[model.selected] = nil
+        if let retry = retries.removeValue(forKey: model.selected) { page.load(URLRequest(url: retry)) }
+        else if page.url == nil || page.url?.scheme == "about" { loadFixture(page) }
+        else { page.reload() }
+        refresh()
+    }
     @objc private func selectTab(_ sender: NSButton) {
         let id = model.slots[sender.tag].id
         guard model.send(.select, id: id) == .render else { return }
+        showSelection()
+    }
+
+    private func showSelection() {
+        // End any field editor session for the old tab, then unhide the new
+        // page before requesting focus. Hidden views cannot take focus.
+        window.makeFirstResponder(nil)
+        editing = false
         render()
-        window.makeFirstResponder(current)
+        if let page = current, !page.isHidden { window.makeFirstResponder(page) }
     }
     @objc private func back() { current?.goBack() }
     @objc private func forward() { current?.goForward() }
     @objc private func navigate() {
-        let text = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: text.contains("://") ? text : "https://" + text),
-              url.host != nil, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
-            render()
+        guard let url = Navigation.address(address.stringValue) else {
+            address.selectText(nil)
+            NSSound.beep()
             return
         }
+        window.makeFirstResponder(current)
         current?.load(URLRequest(url: url))
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard let navigation, let id = pages.first(where: { $0.value === webView })?.key,
-              model.send(.begin, id: id) == .track else { return }
-        loads[id] = (navigation, model.pending(id))
+              loads.start(navigation, id: id, model: &model) else { return }
+        iconRequests.invalidate(id)
+        icons[id] = nil
+        errors[id] = nil
+        retries[id] = nil
+        refresh()
     }
 
-    private func finish(_ page: WKWebView, _ navigation: WKNavigation?) {
-        guard let navigation, let id = pages.first(where: { $0.value === page })?.key,
-              let load = loads[id], load.navigation === navigation,
-              model.send(.complete, id: id, request: load.token) == .commit else { return }
-        loads[id] = nil
-        if page === current && address.currentEditor() == nil {
-            address.stringValue = page.url?.absoluteString ?? ""
+    private func finish(_ page: WKWebView, _ navigation: WKNavigation?, error: Error? = nil) {
+        guard let navigation, let id = pages.first(where: { $0.value === page })?.key else { return }
+        let token = model.pending(id)
+        guard loads.complete(navigation, id: id, model: &model) else { return }
+        if let error, (error as? URLError)?.code != .cancelled {
+            errors[id] = error.localizedDescription
+            if let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+               Navigation.permits(failed) { retries[id] = failed }
+        } else if error == nil {
+            iconRequests.begin(id, token: token)
+            SiteIcon.read(page) { [weak self] image in
+                guard let self, self.iconRequests.accept(id, token: token) else { return }
+                self.icons[id] = image
+                self.refresh()
+            }
         }
+        refresh()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         finish(webView, navigation)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finish(webView, navigation)
+        finish(webView, navigation, error: error)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finish(webView, navigation)
+        finish(webView, navigation, error: error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let id = pages.first(where: { $0.value === webView })?.key else { return }
-        finish(webView, loads[id]?.navigation)
+        _ = loads.cancel(id, model: &model)
+        iconRequests.invalidate(id)
+        errors[id] = "This page stopped responding. Reload to recover."
+        refresh()
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        let scheme = action.request.url?.scheme?.lowercased() ?? ""
-        decisionHandler(["about", "http", "https"].contains(scheme) ? .allow : .cancel)
+        decisionHandler(Navigation.permits(action.request.url) ? .allow : .cancel)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === current, configuration.websiteDataStore === store,
+              Navigation.popup(remaining: 2 - pages.count, userLink: action.navigationType == .linkActivated,
+                               url: action.request.url) else { return nil }
+        return makePage(using: configuration)
+    }
+    func webViewDidClose(_ webView: WKWebView) {
+        if let id = pages.first(where: { $0.value === webView })?.key { closePage(id) }
+    }
+    func windowWillClose(_ notification: Notification) {
+        closing = true
+        hoverExit?.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        for id in Array(pages.keys) { closePage(id) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

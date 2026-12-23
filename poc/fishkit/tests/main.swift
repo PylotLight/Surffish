@@ -1,3 +1,8 @@
+import Foundation
+import CoreGraphics
+
+final class Request {}
+
 withRuntime {
     var model = Model()
     func expect(_ msg: Message, _ command: Command, _ id: UInt32 = 0, _ token: UInt32 = 0) {
@@ -57,4 +62,78 @@ withRuntime {
     precondition(Material.automatic.resolved(hasGlass: true, reduceTransparency: false) == .glass)
     precondition(Material.glass.resolved(hasGlass: false, reduceTransparency: false) == .sidebar)
     print("Passed lifecycle, delayed callback and material checks")
+
+    var state = Model()
+    var loads = LoadRegistry<Request>()
+    precondition(state.send(.open) == .create)
+    let anchor = state.selected
+    for iteration in 0..<1000 {
+        precondition(state.send(.open) == .create)
+        let page = state.selected
+        let stale = Request()
+        precondition(loads.start(stale, id: page, model: &state))
+        weak var retained: Request?
+        do {
+            let current = Request()
+            retained = current
+            precondition(loads.start(current, id: page, model: &state))
+            precondition(!loads.complete(stale, id: page, model: &state))
+            precondition(state.pending(page) > 0 && loads.count == 1)
+            switch iteration % 3 {
+            case 0: precondition(loads.cancel(page, model: &state))
+            case 1: precondition(loads.complete(current, id: page, model: &state))
+            default: break // close in flight
+            }
+            precondition(loads.close(page, model: &state))
+            precondition(!loads.complete(current, id: page, model: &state))
+            precondition(!loads.start(stale, id: page, model: &state))
+        }
+        precondition(retained == nil && loads.count == 0 && state.selected == anchor)
+    }
+    print("Passed 1,000 cycles with superseded, cancelled and closed native request doubles")
 }
+
+for invalid in ["", "  ", "file:///etc/hosts", "data:text/plain,hello", "javascript:alert(1)",
+                "mailto:hello@example.org", "webkit-extension://id", "https://name:pass@example.org",
+                "/tmp/page.html", "https://bad host", "http://localhost:70000", "https://a\nb"] {
+    precondition(Navigation.address(invalid) == nil, "accepted \(invalid)")
+}
+precondition(Navigation.address(" example.org ")?.absoluteString == "https://example.org")
+precondition(Navigation.address("http://127.0.0.1:8123/a?q=1")?.port == 8123)
+precondition(Navigation.address("localhost:8123")?.port == 8123)
+let link = URL(string: "https://example.org")
+precondition(Navigation.popup(remaining: 1, userLink: true, url: link))
+precondition(!Navigation.popup(remaining: 0, userLink: true, url: link))
+precondition(!Navigation.popup(remaining: 1, userLink: false, url: link))
+precondition(!Navigation.popup(remaining: 1, userLink: true, url: URL(string: "file:///")))
+precondition(Profile.ephemeral.identifier == nil && Profile.persistent.identifier != nil)
+for size in [CGSize(width: 800, height: 480), CGSize(width: 1100, height: 760), CGSize(width: 1440, height: 900)] {
+    for rail in [false, true] {
+        for shelf in [false, true] {
+            for preferred: CGFloat in [1, 190, 900] {
+                let metrics = FrameMetrics(size: size, preferredRail: preferred, expanded: rail,
+                                           shelfOpen: shelf, focused: false)
+                precondition(metrics.page.width >= FrameMetrics.minimumPage)
+                precondition(metrics.page.maxY == size.height - 37)
+                precondition(metrics.page.maxX == size.width - (shelf ? 218 : 8))
+                precondition(metrics.page.minX == (rail ? metrics.railWidth : 58))
+                precondition(metrics.addressWidth <= min(380, size.width - 480))
+            }
+        }
+    }
+}
+print("Passed navigation, profile isolation policy and 36 frame layouts")
+
+var icons = DocumentRequests()
+icons.begin(1, token: 2)
+icons.begin(1, token: 3)
+precondition(!icons.accept(1, token: 2))
+precondition(icons.accept(1, token: 3))
+precondition(!icons.accept(1, token: 3))
+icons.begin(1, token: 4)
+icons.invalidate(1)
+icons.begin(5, token: 6)
+precondition(!icons.accept(1, token: 4))
+precondition(!icons.accept(5, token: 4))
+precondition(icons.accept(5, token: 6))
+print("Passed stale, duplicate and detached document callback checks")

@@ -1,6 +1,6 @@
 # FishKit for macOS — Surffish feasibility study
 
-Design and implementation handoff · 2026-12-23 · **Skeleton builds; window tests pending.**
+Design and implementation handoff · 2026-12-23 · **Three WebKit probes build. Host decision pending real-window checks.**
 
 Build a small standalone Mac browser named **FishKit Lab**. Find out whether
 Blood can own the application, draw the Surffish frame over real macOS
@@ -9,7 +9,7 @@ The first deliverable is a working browser slice and a record of what broke.
 Extract reusable packages after a second small Mac app actually consumes them.
 
 1. [Design and interfaces](DESIGN.md) — what owns each object, where to extend Blood, fallback decisions.
-2. [Implementation queue](BUILD.md) — assign **one ticket at a time**, starting with F0.
+2. [Implementation queue](BUILD.md) — assign **one ticket at a time**. Review F2 before F3.
 3. [Acceptance and evidence](TESTS.md) — independent claims, negative controls, manual checks and migration criteria.
 
 ## Scope
@@ -22,16 +22,27 @@ before claiming equivalence. Keep Lab evidence in [RESULTS.md](RESULTS.md).
 
 ## Build the three probes
 
-Apple Silicon, macOS 15.4+, Swift 6 and a macOS 26+ SDK. From `poc/fishkit/`:
+Apple Silicon, macOS 15.4+, Swift 6 and a macOS 26+ SDK. The full check
+also uses Python 3.9+ and Bun for local test tooling. From `poc/fishkit/`:
 
 ```sh
 bash lab.sh bootstrap  # local, SHA-256 checked Blood 0.0.19; first use only
+bash lab.sh verify     # tests, fixtures, three signed builds, audit and report; no GUI
+```
+
+Individual commands:
+
+```sh
 bash lab.sh doctor
 bash lab.sh test       # headless; no window launches
 bash lab.sh control    # out/FishKitControl.app, Swift only
 bash lab.sh build      # out/FishKitLab.app, Swift calls Blood
 bash lab.sh window     # out/FishWindow.app, standalone Blood UI; first fetch needs network
 bash lab.sh inspect    # inventory, not a full supply-chain audit
+bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
+bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
+bash lab.sh report     # print current hashes and outstanding acceptance cases
+bash lab.sh fixtures   # optional loopback site for manual comparison, 15 min max
 ```
 
 The control also builds without bootstrap. The first test run may need
@@ -42,10 +53,22 @@ and compare materials over the same wallpaper. Close a page with × and
 reopen with +; the replacement should start fresh. Both slots can be empty.
 The stop button cancels an in-flight navigation. Auto selects system glass
 on macOS 26+ and vibrancy on earlier systems. Reduce Transparency wins
-over all choices. Test only with disposable data. The third probe uses
-Blood's window loop with a sidebar toggle; it has no WebKit integration yet.
-The two Swift apps share the same native views so their only experimental
-difference is the reducer. No renderer choice has been made.
+over all choices. Test only with disposable data.
+
+**FishWindow** owns its window through Blood `ui.Window` and draws the chrome
+in Metal. A small ARC adapter attaches two fixed WebKit pages and an address
+field to that same window. Try Sidebar, Shelf, the material cycle and
+Browser → Page Details. Its two tabs are permanent and ephemeral.
+
+**FishKitLab** and **FishKitControl** use the same Swift views with different
+reducers. They add close/reopen, hover and pin, resizing, retry, a diagnostics
+shelf, and opt-in persistent test profiles. Browser → Switch Test Profile
+closes all tabs; reselect persistent after relaunch to reopen that store.
+The diagnostics shelf clears only the selected test store.
+
+Follow [the comparison run](COMPARE.md) for keyboard, layering, screenshot
+and storage checks. The Lab is experimental: keep real credentials and
+production profiles out of all three apps.
 
 **F2 decision:** compare window ownership and input before moving to extensions.
 **First browser milestone:** one arm64 `.app`, Blood state transitions, real window,

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p out
 out="$PWD/out"
+project="$PWD"
 blood="$out/blood/blood"
 version=0.0.19
 digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
@@ -31,7 +32,7 @@ bundle() {
     shift
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
-    "${swift[@]}" -O "$@" lab/Model.swift lab/main.swift \
+    "${swift[@]}" -O "$@" lab/*.swift \
         -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
     finish_bundle "$target"
 }
@@ -39,6 +40,12 @@ bundle() {
 finish_bundle() {
     local target="$1"
     local dir="$out/$target.app/Contents"
+    mkdir -p "$dir/Resources"
+    cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+    if [[ "$target" != FishKitControl ]]; then
+        mkdir -p "$dir/Resources/Blood"
+        cp "$out/blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$dir/Resources/Blood/"
+    fi
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -75,15 +82,19 @@ case "${1:-}" in
         uname -m
         xcrun --show-sdk-version
         xcrun swiftc --version
+        xcrun --find clang
+        python3 --version
+        command -v bun || echo "Bun missing: fixtures and verify require it."
         need_blood
         "$blood" -V
         ;;
     test)
         core
         (cd core && "$blood" test)
-        "${swift[@]}" lab/Model.swift tests/main.swift -o out/check-swift
+        (cd window && "$blood" test)
+        "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
         out/check-swift
-        "${swift[@]}" "${bridge[@]}" lab/Model.swift tests/main.swift -o out/check-blood
+        "${swift[@]}" "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
     build)
@@ -91,11 +102,30 @@ case "${1:-}" in
         bundle FishKitLab "${bridge[@]}"
         ;;
     control) bundle FishKitControl ;;
+    fixtures) bun tools/fixtures.ts ;;
+    test-fixtures) bun tools/fixtures.ts --test ;;
+    test-stores)
+        "${swift[@]}" -parse-as-library tests/Stores.swift -o out/check-stores \
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker tests/Stores.plist
+        python3 tools/stores.py
+        ;;
+    audit) python3 tools/audit.py ;;
+    report) python3 tools/report.py ;;
+    verify)
+        # Sequential: test and build share the generated archive and header.
+        for step in doctor test test-fixtures test-stores control build window audit report; do
+            echo "== FishKit: $step =="
+            bash "$project/lab.sh" "$step"
+        done
+        ;;
     window)
         need_blood
         cd window
         "$blood" check
         mkdir -p "$out/FishWindow.app/Contents/MacOS"
+        install -m 755 "$project/tools/compiler.sh" "$out/fishkit-cc"
+        export BLOOD_CC="$out/fishkit-cc" FISHKIT_LINK_MAP="$out/FishWindow.map" FISHKIT_CC_LOG="$out/FishWindow.cc.log"
+        : > "$FISHKIT_CC_LOG"
         "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
         finish_bundle FishWindow
         ;;
@@ -104,13 +134,13 @@ case "${1:-}" in
             exe="$out/$target.app/Contents/MacOS/$target"
             file "$exe"
             otool -L "$exe"
-            if [[ "$target" != FishWindow ]]; then echo "Link map: $out/$target.map"; fi
+            echo "Link map: $out/$target.map"
         done
         nm -gU "$out/libfishcore.a" | grep ' _fish_step$'
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|inspect|audit|fixtures|test-fixtures|test-stores|verify|report}" >&2
         exit 2
         ;;
 esac

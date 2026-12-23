@@ -1,7 +1,8 @@
 # Implementation queue
 
-F0 has pending provenance and manual evidence. F0.5 passed its bounded
-headless checks. F1A is next for implementation. See [results](RESULTS.md).
+F0.5 passed its bounded headless checks. F1A and Swift F2 probes now build;
+F1B retained native controls. Next: [manual comparison](COMPARE.md) and
+the F2 decision. See [results](RESULTS.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes
@@ -20,11 +21,12 @@ release, signing identity changes or system setup without maintainer approval.
 > Return changed files, build inputs, exact commands, results, unresolved
 > issues and the next ticket. Update only FishKit's evidence and ticket state.
 
-## Proposed runner contract
+## Runner contract
 
 Extend `bash lab.sh <command>` from this directory. See [README](README.md)
-for implemented commands. The table describes eventual requirements;
-`audit`, `fixtures` and `report` are pending. Keep root scripts untouched.
+for implemented commands. `verify` runs the automated suite. The table
+describes goals; the audit trusts pinned toolchain internals, and the
+report requires human observations. Keep root scripts untouched.
 
 | Command    | Contract                                                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -40,7 +42,7 @@ SSH, a framework checkout or an installed Blood compiler. Provide documented
 manual scenario selection (menu or launch configuration in a test build),
 never a remote automation endpoint.
 
-## F0 — Clean build and provenance (start here)
+## F0 — Clean build and provenance
 
 **Own:** `tools/`, manifests, lock data, `.gitignore`, build guide, minimal
 `lab/`. Check available Apple tools and compiler distribution. Pin versions,

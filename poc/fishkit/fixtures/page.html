@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>{{name}}</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%23{{color}}'/%3E%3Cpath%20fill='%23a6f2d8'%20d='M4%2017Q10%207%2021%2015L28%209V24L21%2019Q10%2026%204%2017'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        --water: #123d44;
+        --deep: #081e28;
+        --foam: #a6f2d8;
+        --sun: #ffd493;
+        font:
+          16px/1.5 -apple-system,
+          sans-serif;
+        color: #fbfffe;
+        background: var(--deep);
+      }
+      body {
+        margin: 0;
+        min-height: 148vh;
+        background: linear-gradient(var(--water), var(--deep) 92vh);
+      }
+      body[data-page="Reef"] {
+        --water: #492f50;
+        --deep: #1b1933;
+        --foam: #ffc6bb;
+        --sun: #ff9b82;
+      }
+      main {
+        width: min(84%, 760px);
+        margin: auto;
+        padding-top: 10vh;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        color: var(--foam);
+        font:
+          600 11px ui-monospace,
+          monospace;
+        letter-spacing: 0.15em;
+      }
+      h1 {
+        font:
+          500 clamp(72px, 14vw, 126px)/1 Georgia,
+          serif;
+        margin: 0.45em 0 0;
+        letter-spacing: -0.055em;
+      }
+      svg {
+        width: 100%;
+        display: block;
+        margin: -1em 0 1.5em;
+      }
+      fieldset {
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+      label {
+        display: block;
+        margin-bottom: 8px;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 12px 16px;
+        border: 1px solid #ffffff40;
+        border-radius: 12px;
+        background: #0002;
+        font: inherit;
+        color: white;
+      }
+      p {
+        font-size: 14px;
+        color: #ffffffaa;
+      }
+      a {
+        color: var(--foam);
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+      footer {
+        margin-top: 38vh;
+        padding-bottom: 60px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--foam);
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body data-page="{{name}}">
+    <main id="top">
+      <header><span>FISHKIT / FIELD NOTES</span><span>WEBKIT</span></header>
+      <h1>{{name}}</h1>
+      <svg viewBox="0 0 760 190" aria-hidden="true">
+        <circle cx="621" cy="58" r="48" fill="var(--sun)" />
+        <path fill="var(--water)" d="M0 112 Q200 24 425 95 T760 86 V190 H0Z" />
+        <g fill="none" stroke="var(--foam)">
+          <path id="wave" d="M0 112 Q200 24 425 95 T760 86" />
+          <use href="#wave" y="10" opacity=".8" />
+          <use href="#wave" y="20" opacity=".65" />
+          <use href="#wave" y="30" opacity=".5" />
+          <use href="#wave" y="40" opacity=".35" />
+          <use href="#wave" y="50" opacity=".2" />
+        </g>
+      </svg>
+      <fieldset>
+        <label for="note">Tab note</label>
+        <input
+          id="note"
+          placeholder="Try typing, selecting or pasting here"
+          autocomplete="off"
+        />
+      </fieldset>
+      <p>Switch tabs, then return to check the text and scroll position.</p>
+      {{links}}
+      <footer id="end"><a href="#top">Back to the surface ↑</a></footer>
+    </main>
+  </body>
+</html>
