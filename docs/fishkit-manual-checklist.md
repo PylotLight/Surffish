@@ -5,9 +5,10 @@ automation cannot close. Authoritative criteria: [`TESTS.md`](../poc/fishkit/TES
 runbook: [`COMPARE.md`](../poc/fishkit/COMPARE.md); evidence record:
 [`RESULTS.md`](../poc/fishkit/RESULTS.md).
 
-Status at `2afcc23`: all automated gates pass (`bash lab.sh verify`,
-including the A01–A03 headless blocking probe). **Every case below is
-still manual pending — none has been run in a real window yet.**
+Status at `db5926e`: all automated gates pass (`bash lab.sh verify` —
+22 steps including the A01–A03 blocking probe, the F15–F20 delegate
+probes and the F16/F19 extension probes). **Every case below is still
+manual pending — none has been run in a real window yet.**
 
 ## Setup (once per run)
 
@@ -76,9 +77,9 @@ still manual pending — none has been run in a real window yet.**
 
 - [ ] Hover-reveal the rail, pin/unpin, drag the rail edge, middle-click
       close, right-click → Close Tab, Cmd+T for new tab, Cmd+D shelf.
-- [ ] Diagnostics shelf shows two pages / eight KVO registrations,
-      falling to zero after closing both; rail width and pinned state
-      survive relaunch.
+- [ ] Diagnostics shelf shows two pages / ten KVO registrations (the
+      fifth is F18's fullscreen observation), falling to zero after
+      closing both; rail width and pinned state survive relaunch.
 - [ ] Swift tabs show teal (Lagoon) and pink (Reef) fish icons; switch
       tabs during a load and confirm the icon lands on the right tab.
 
