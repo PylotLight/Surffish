@@ -10,7 +10,9 @@ uBlock Origin Lite classification pass headlessly; their manual outcomes
 remain open. F7's menu-bar utility builds and audits without WebKit, Blood
 or Rust; S01 remains manual. F6 adds optional launch instrumentation, a
 five-sample perf harness and a 100-transition P03 lifecycle test; P01/P02/P04
-still need human workload and process-review evidence. See [results](RESULTS.md).
+still need human workload and process-review evidence. F9's migration
+inventory maps the NSH checklist, records gate decisions and proposes the
+next bounded port. See [results](RESULTS.md) and [MIGRATION.md](MIGRATION.md).
 Work in `poc/fishkit-lab`, under `poc/fishkit/`.
 Each ticket is an assignment for one implementer. Finish or hand off the
 current ticket before starting another; only one frame owner. No changes

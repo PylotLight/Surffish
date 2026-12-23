@@ -1,0 +1,60 @@
+# FishKit migration inventory
+
+Maps the [NSH checklist](../nsh/CHECKLIST.md) to FishKit evidence and future
+work at `74e6d39`. Automated evidence lives in [RESULTS.md](RESULTS.md);
+manual checks live in [the tracked checklist](../../docs/fishkit-manual-checklist.md).
+
+## Gate decisions
+
+| Gate                 | Decision                                            | Evidence / caveat                                                                                                                                                     |
+| -------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blood UI             | **Adopt as primary route** with FishKitLab fallback | F2 host decision; unpatched Metal window, native WebKit siblings, shared reducer. Real-window R/W checks remain open.                                                 |
+| WebKit compatibility | **Viable with recorded limits**                     | Content rules A01–A03, owned extensions X01–X04, pinned packages X05–X09. DNR/webRequest parity, extension WebAuthn and process crashes still need per-case evidence. |
+| Rust removal         | **Met for the probes**                              | No project Rust, Cargo step or Rust symbols; clean replay and per-target audits pass. Compiler/runtime internals remain trusted.                                      |
+| TSX / QuickJS reuse  | **Keep optional; not started**                      | Pure Blood baseline exists, but no TSX port has justified the runtime yet. J01–J02 and the final keep/drop decision remain open.                                      |
+| Browser replacement  | **Keep NSH/Electron until gates close**             | FishKit is a feasibility foundation, not yet a full Surffish replacement.                                                                                             |
+
+## NSH checklist mapping
+
+| NSH area                                | FishKit evidence                                                                 | Remaining work                                                                                                                           |
+| --------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| §1 window, frame & chrome               | R01–R05; FishWindow Metal toolbar/rail/shelf; materials; DragBand                | Toolbar customization, shelf contents, rail footer, FLIP/backdrop morph, VoiceOver and live resize evidence.                             |
+| §2 dragging                             | R05/W02; native drag band and field presses                                      | Manual drag checks across hosts.                                                                                                         |
+| §3 tabs                                 | F0.5 reducer; W01–W05; dynamic FishWindow tabs; Swift hover/pin/reorder controls | Ordered tab collection, duplicate/reopen, overview, find, zoom, audio, archive, sleep, wake snapshots, session restore and private tabs. |
+| §4 omnibox & search                     | W02/W03 address policy and navigation                                            | Suggestions, search keywords, clean links, HTTPS-only, preconnect, prerender and external-protocol routing.                              |
+| §5 New Tab                              | None yet                                                                         | Photos, clock, quick links, weather and treatments are future product work.                                                              |
+| §6 settings                             | FishStatus S01 reads shared settings; profile/shelf controls                     | Full settings UI, schema, defaults and migration from NSH data.                                                                          |
+| §7 storage, session & trust             | W05 isolated profiles; persistent test stores                                    | History/bookmarks/reading list, imports/exports, site-data management and session restore.                                               |
+| §8 network & proxy                      | None yet                                                                         | SSH/SOCKS, kill switch, site routes, network log and Chromium DNR/webRequest parity.                                                     |
+| §9 ad blocking & content rules          | A01–A03; native `WKContentRuleList`, shield, exceptions                          | Rule subscriptions, larger filter subset, per-host ledger UI and manual app-level A checks.                                              |
+| §10 extensions & Bramble                | X01–X09 headless probes and pinned classification                                | Extension UI in the apps, quick unlock, Touch ID/native messaging, website passkey vs extension PRF, store install/update.               |
+| §11 libraries                           | None yet                                                                         | Bookmarks, history, reading list, downloads, feeds and page watchers.                                                                    |
+| §12 page tools                          | None yet                                                                         | Reader, Read Aloud, translate, PDF, screenshots, cast, Glance, certificates, permissions and screen share.                               |
+| §13 spaces, groups, split, mini         | None yet                                                                         | Spaces, named groups, split view and mini windows.                                                                                       |
+| §14 platform, diagnostics & performance | B01–B03; P01/P03 harnesses; S01                                                  | P02/P04 manual workloads, NSH comparison, command palette, auto-update and idle-CPU policy.                                              |
+| §15 explicitly not ported               | Recorded in NSH                                                                  | Re-evaluate only after the browser gates close.                                                                                          |
+
+## Missing adapters, estimated from measured changes
+
+1. **Ordered tab/session model** — replace the two-slot Fishcore model with a
+   bounded ordered collection plus persisted selection/kind; the existing
+   monotonic-ID and generation tests are the regression base.
+2. **WebKit delegate surface** — find-in-page, zoom, playback state,
+   downloads, permissions, fullscreen and certificate inspection are separate
+   delegates/observations, not reducer changes.
+3. **Content-rule subscriptions** — the compiled list and ledger exist;
+   subscriptions, filter parsing and diagnostics need a versioned rule source.
+4. **Extension registry and action UI** — the controller/delegate probe exists;
+   apps need registry, grants, action button, popup presentation and unload.
+5. **Settings/schema migration** — FishStatus proves shared reads; a versioned
+   store and NSH import are still needed.
+6. **Performance/process evidence** — launch marks and lifecycle harness exist;
+   idle footprint, process attribution and frame-time collection remain.
+
+## Proposed next bounded port
+
+**Ordered tabs + session restore + omnibox history.** It extends the already
+tested reducer/ABI, closes W01–W05 at the app level and produces the first
+NSH-parity slice without taking on New Tab, libraries or proxy work. Pair it
+with the manual R/W/A checklist so the F2 route decision gains real-window
+evidence before extension UI expands.

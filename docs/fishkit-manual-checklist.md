@@ -86,6 +86,12 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **A03 (app level)** — Toggle during a slow navigation, reload;
       diagnostic visible if rule compilation ever fails in-app.
 
+## F4 owned extension (app integration)
+
+- [ ] **X01–X04** — Load the owned fixture in each browser host, verify the
+      content marker, worker round trip, action/popup/options and clean
+      unload/reload in a real window.
+
 ## F5 real extensions (manual outcomes)
 
 - [ ] **X05** — Bramble startup, popup, options, handshake and fill on the

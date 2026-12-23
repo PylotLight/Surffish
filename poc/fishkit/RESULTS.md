@@ -107,6 +107,23 @@ timing or WebKit process failures.
   and four host-ID exception slots; the audit recognises the new object.
   App-level A01–A03 remain manual.
 
+## F4 — owned local extension (headless probe)
+
+- `fixtures/test-ext` is an owned MV3 fixture with a content script,
+  non-persistent service worker, action badge/title, popup, options page and
+  icons. `fixtures/test-ext-invalid` supplies the negative manifest case.
+- `bash lab.sh test-extensions` loads it through
+  `WKWebExtensionController` into offscreen WebKit tabs:
+  - X01: stable identity, one context per load, duplicate-load error,
+    explicit grant and denial, and invalid/missing manifest diagnostics.
+  - X02: per-tab run nonces, content → worker → app → worker → content
+    round trip, denied-host non-injection and activation without crosstalk.
+  - X03: action label/icon, popup presentation, options page in a tab and
+    an extension-requested tab through the controller delegate.
+  - X04: close/unload, fresh reload and a controller-free disabled page.
+- The probe records delegate events and identities rather than timing.
+  App-level extension UI and real-window interaction remain manual.
+
 ## F5 — pinned real extensions (headless classification)
 
 - `tools/stage-extensions.py` reuses the NSH Bramble directory when present
@@ -159,6 +176,17 @@ timing or WebKit process failures.
   to baseline each cycle.
 - P01's cold/warm distinction, P02's 1/5/20-tab idle footprint and process
   attribution, and P04's frame-time distribution under load remain manual.
+
+## F9 — decision and migration inventory
+
+- [MIGRATION.md](MIGRATION.md) maps every NSH checklist area to FishKit
+  evidence or future work, records the Blood UI / WebKit / Rust / TSX /
+  browser-replacement gate decisions and estimates the six missing adapter
+  areas from measured changes.
+- Proposed next bounded port: ordered tabs + session restore + omnibox
+  history, paired with the manual R/W/A checklist.
+- J01–J02 remain open: QuickJS/TSX reuse stays optional until one real
+  component proves the added runtime is worth it.
 
 ## F2 host decision
 

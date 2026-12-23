@@ -11,6 +11,7 @@ Extract reusable packages after a second small Mac app actually consumes them.
 1. [Design and interfaces](DESIGN.md) — what owns each object, where to extend Blood, fallback decisions.
 2. [Implementation queue](BUILD.md) — assign **one ticket at a time**. Review F2 before F3.
 3. [Acceptance and evidence](TESTS.md) — independent claims, negative controls, manual checks and migration criteria.
+4. [Migration inventory](MIGRATION.md) — NSH checklist mapping, gate decisions and the next bounded port.
 
 ## Scope
 
