@@ -167,6 +167,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        Perf.mark("first-frame")
     }
 
     private func fill(_ child: NSView, in parent: NSView) {
@@ -551,6 +552,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             if let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
                Navigation.permits(failed) { retries[id] = failed }
         } else if error == nil {
+            Perf.firstUsable()
             iconRequests.begin(id, token: token)
             SiteIcon.read(page) { [weak self] image in
                 guard let self, self.iconRequests.accept(id, token: token) else { return }
@@ -606,6 +608,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
 }
 
 withRuntime {
+    Perf.mark("start")
     let app = NSApplication.shared
     let delegate = Lab()
     app.setActivationPolicy(.regular)

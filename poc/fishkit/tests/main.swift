@@ -91,6 +91,23 @@ withRuntime {
         precondition(retained == nil && loads.count == 0 && state.selected == anchor)
     }
     print("Passed 1,000 cycles with superseded, cancelled and closed native request doubles")
+
+    var soak = Model()
+    var soakLoads = LoadRegistry<Request>()
+    var soakIcons = DocumentRequests()
+    for _ in 0..<100 {
+        if soak.selected == 0 { precondition(soak.send(.open) == .create) }
+        let page = soak.selected
+        let request = Request()
+        precondition(soakLoads.start(request, id: page, model: &soak))
+        let iconToken = soak.pending(page)
+        soakIcons.begin(page, token: iconToken)
+        precondition(soakLoads.complete(request, id: page, model: &soak))
+        precondition(soakIcons.accept(page, token: iconToken))
+        precondition(soakLoads.close(page, model: &soak))
+        precondition(soakLoads.count == 0)
+    }
+    print("Passed P03 100 open/load/complete/close transitions returning to baseline")
 }
 
 for invalid in ["", "  ", "file:///etc/hosts", "data:text/plain,hello", "javascript:alert(1)",

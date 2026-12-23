@@ -149,6 +149,7 @@ case "${1:-}" in
         ;;
     audit) python3 tools/audit.py ;;
     report) python3 tools/report.py ;;
+    perf) python3 tools/perf.py ;;
     verify)
         # Sequential: test and build share the generated archive and header.
         for step in doctor test test-fixtures test-blocking test-extensions test-stores control build window status audit report; do
@@ -185,7 +186,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|test|build|control|window|status|inspect|audit|fixtures|test-fixtures|test-blocking|test-extensions|stage-extensions|test-real-extensions|test-stores|verify|report|perf}" >&2
         exit 2
         ;;
 esac

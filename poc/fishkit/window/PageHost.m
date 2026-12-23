@@ -12,6 +12,16 @@ static BOOL allowsHTTP(NSURL *url) {
         [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
 }
 
+static NSTimeInterval fishStart;
+static BOOL fishLayoutMarked;
+static BOOL fishUsableMarked;
+
+static void fishPerf(NSString *name) {
+    if (!NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) return;
+    printf("FISHKIT_PERF %s=%f\n", name.UTF8String, NSProcessInfo.processInfo.systemUptime - fishStart);
+    fflush(stdout);
+}
+
 @interface FishPage : WKWebView
 @property(nonatomic, strong) WKNavigation *pending;
 @property(nonatomic, strong) NSURL *retryURL;
@@ -314,6 +324,7 @@ static BOOL allowsHTTP(NSURL *url) {
     if (page == self.current) [self refresh];
 }
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
+    if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -346,12 +357,14 @@ static FishPages *active;
 uint32_t fish_attach(uint64_t host) {
     if (![NSThread isMainThread] || !host || active) return 0;
     @autoreleasepool {
+        if (!fishStart) fishStart = NSProcessInfo.processInfo.systemUptime;
         NSWindow *window = (__bridge NSWindow *)blood_mac_nswindow(host);
         if (!window.contentView) return 0;
         active = [FishPages new];
         active.host = host;
         active.material = UINT32_MAX;
         [active attach:window.contentView];
+        fishPerf(@"attach");
         return 1;
     }
 }
@@ -410,6 +423,7 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t first, u
             [active refreshBackdrop:nil];
         }
         [active.clip.superview layoutSubtreeIfNeeded];
+        if (!fishLayoutMarked) { fishLayoutMarked = YES; fishPerf(@"first-layout"); }
     }
 }
 

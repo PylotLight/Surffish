@@ -61,7 +61,7 @@ def link_inputs(target):
     text = (OUT / f"{target}.map").read_text()
     objects = re.findall(r"^\[\s*\d+\] (.+)$", text.split("# Sections:")[0], re.M)
     check(objects and "# Arch: arm64" in text, f"{target}: missing arm64 map")
-    swift = {"Model", "Policy", "Chrome", "SiteIcon", "main"}
+    swift = {"Model", "Policy", "Chrome", "SiteIcon", "Perf", "main"}
     if target == "FishStatus":
         swift = {"Model", "Policy", "main"}
     found = set()

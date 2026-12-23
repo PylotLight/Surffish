@@ -105,6 +105,15 @@ still manual pending — none has been run in a real window yet.**
 - [ ] **S01** — Launch FishStatus, toggle the popover, dismiss it, relaunch
       and quit. Confirm no browser instance, JS engine or leaked status item.
 
+## F6 hardening and cost
+
+- [ ] **P01** — Five fresh launches per build; record individual samples,
+      median, cold vs warm cache and first usable page.
+- [ ] **P02** — Blank, 1, 5 and 20 tabs; quiet settle then idle. Record CPU,
+      wakeups, footprint, live views and WebKit processes with PID method.
+- [ ] **P04** — Rail animation and page resize under load; frame-time
+      distribution, refresh, missed frames and human review versus NSH.
+
 ## Recording evidence
 
 - Captures and `checks.json` go to `poc/fishkit/out/evidence/<run-id>/`

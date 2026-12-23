@@ -142,6 +142,24 @@ timing or WebKit process failures.
 - S01 remains manual: launch, toggle, dismiss, relaunch, quit and no leaked
   status item or browser instance.
 
+## F6 — hardening and cost harness
+
+- `lab/Perf.swift` plus optional Objective-C marks emit `FISHKIT_PERF` lines
+  only when `FISHKIT_PERF=1`. Swift hosts mark `start`, `first-frame` and
+  first successful page `first-usable`; FishWindow marks native `attach`,
+  first layout and first navigation completion.
+- `bash lab.sh perf` launches each browser build five times, terminates each
+  run, writes `out/perf.json` and prints medians. On this machine the
+  five-sample medians were approximately FishWindow attach 0.014 s,
+  first layout 0.106 s, first usable 0.249 s; FishKitLab first frame 0.253 s,
+  first usable 0.392 s; FishKitControl first frame 0.280 s, first usable
+  0.407 s. The staged NSH reference launched but emits no FishKit marks.
+- P03's headless portion now runs 100 open/load/complete/close transitions
+  through the real Swift model and request registry, returning live loads
+  to baseline each cycle.
+- P01's cold/warm distinction, P02's 1/5/20-tab idle footprint and process
+  attribution, and P04's frame-time distribution under load remain manual.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial
