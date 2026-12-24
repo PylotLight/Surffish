@@ -3,9 +3,9 @@ namespace fishkit_ui
 // Shared Fish macOS window geometry and custom host-event constants.
 // Used by Surffish and reusable by future Fish apps (notes, status, etc.).
 
-pub const TOOLBAR_HEIGHT: f32 = 8.0
-pub const TRAFFIC_LIGHTS_W: f32 = 66.0
-pub const RAIL_COLLAPSED_W: f32 = 76.0
+pub const TOOLBAR_HEIGHT: f32 = 44.0
+pub const TRAFFIC_LIGHTS_W: f32 = 68.0
+pub const RAIL_COLLAPSED_W: f32 = 56.0
 pub const SHELF_OPEN_W: f32 = 264.0
 pub const CONTENT_INSET: f32 = 8.0
 
@@ -34,6 +34,7 @@ pub const CMD_NEW_PRIVATE_TAB: i32 = 15i32
 pub const CMD_TOGGLE_PALETTE: i32 = 16i32
 pub const CMD_NAVIGATE_INPUT: i32 = 17i32
 pub const CMD_RESIZE_RAIL: i32 = 18i32
+pub const CMD_TOGGLE_SETTINGS: i32 = 19i32
 
 pub fn rail_width(expanded: bool, saved_width: f32) -> f32 {
     if expanded { fishkit_core.clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }

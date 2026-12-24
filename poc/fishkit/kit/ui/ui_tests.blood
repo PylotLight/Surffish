@@ -10,10 +10,10 @@ test "fishkit_ui rail and shelf geometry stay bounded across window sizes" {
     assert rail_width(true, 240.0) == 240.0
 
     let r = content_rect(1100.0, 760.0, 220.0, SHELF_OPEN_W)
-    assert r.x == 220.0 && r.y == TOOLBAR_HEIGHT && r.w == 616.0 && r.h == 744.0
+    assert r.x == 220.0 && r.y == TOOLBAR_HEIGHT && r.w == 616.0 && r.h == 708.0
 }
 
-test "fishkit_ui native SF Symbol buttons, dock tiles, and mode pills render in FakeShell" {
+test "fishkit_ui borderless SF Symbol controls and settings rows render in FakeShell" {
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<SampleMsg>(800.0, 480.0)
     scene.prefer(.Instant)
@@ -21,23 +21,18 @@ test "fishkit_ui native SF Symbol buttons, dock tiles, and mode pills render in 
         v.col("root", ui.Box.fill().with_pad_all(8.0).with_gap(6.0)) { mut v =>
             v.row("bar", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
                 symbol_button(mut v, "back", "arrow.left", "Back", .Muted, false, .Dark, .Click)
-                dock_button(mut v, "prof", "person.crop.circle", "Profile", .Muted, true, false, .Dark, .Click)
-                dock_button(mut v, "shield", "shield.fill", "Shield", .Accent, false, true, .Dark, .Click)
+                symbol_button(mut v, "shield", "shield.fill", "Shield", .Accent, true, .Dark, .Click)
                 mini_symbol_button(mut v, "close", "xmark", "Close", .Muted, .Dark, .Close)
                 rail_icon_tile(mut v, "tile", "globe", "S", true, "Surffish", true, .Dark, .Click)
             }
-            v.row("modes", ui.Box.row(4.0).with_size(.Fill, .Hug)) { mut v =>
-                mode_pill(mut v, "m0", "globe", "Browse", true, .Dark, .Click)
-                mode_pill(mut v, "m1", "slider.horizontal.3", "Panel", false, .Dark, .Click)
-            }
             hairline(mut v, "hr", .Dark)
-            section_label(mut v, "sec", "ACTIONS", .Dark)
+            section_label(mut v, "sec", "SETTINGS", .Dark)
             list_row(mut v, "r0", "star", "Bookmark Page", "", false, false, false, .Dark, .Click)
-            list_row(mut v, "r1", "checkmark.circle", "DuckDuckGo", "", true, false, false, .Dark, .Click)
-            body_label(mut v, "b1", "Floating directly on Clear Liquid Glass.", .Dark)
+            setting_row(mut v, "sr0", "Window Glass", "Native macOS Liquid Glass backdrop.", "Liquid Glass", true, false, .Dark, .Click)
+            body_label(mut v, "b1", "Zero borders, pure Liquid Glass.", .Dark)
         }
     }
-    assert scene.node_count() > 16u64
+    assert scene.node_count() > 14u64
 }
 
 test "tab monogram and truncation helpers handle ascii and empty titles" {

@@ -6,8 +6,8 @@ mkdir -p out
 out="$PWD/out"
 project="$PWD"
 blood="$out/blood/blood"
-version=0.0.19
-digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+version=0.0.21
+digest=6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
 bridge=(-D BLOOD out/libfishcore.a)
 
@@ -135,6 +135,8 @@ finish_bundle() {
     if [[ "$target" != FishStatus ]]; then
         cp "$project/fixtures/page.html" "$dir/Resources/page.html"
         cp "$project/resources/newtab.html" "$dir/Resources/newtab.html"
+        cp "$project/../nsh/assets/tranquil-mountain-lake.webp" "$dir/Resources/tranquil-mountain-lake.webp"
+        cp "$project/../nsh/assets/forest-lake.webp" "$dir/Resources/forest-lake.webp"
         rm -rf "$dir/Resources/test-ext"
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"

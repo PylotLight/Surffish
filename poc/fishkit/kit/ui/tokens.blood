@@ -1,9 +1,8 @@
 namespace fishkit_ui
 
-// FishKit native Clear Liquid Glass UI primitives over Blood `pkg/ui`.
-// Built for Zephium / Arc style full-height Liquid Glass sidebars: luminous
-// frosted pills and native macOS SF Symbols floating directly on NSGlassEffectView
-// Clear glass with zero opaque slabs or heavy card boxes.
+// FishKit borderless Liquid Glass primitives over Blood `pkg/ui`.
+// Zero boxy borders or heavy containers around icons/rows: everything floats
+// directly on macOS `NSGlassEffectView` with whisper-thin hover and active pills.
 
 @derive(Copy, Eq)
 pub enum IconTone { Muted, Primary, Accent, Danger }
@@ -15,15 +14,9 @@ pub struct FishPalette {
     pub subtle: ui.Color
     pub hover_bg: ui.Color
     pub press_bg: ui.Color
-    pub pill_bg: ui.Color
-    pub pill_border: ui.Color
     pub selected_bg: ui.Color
-    pub selected_border: ui.Color
-    pub dock_bg: ui.Color
-    pub dock_border: ui.Color
     pub accent: ui.Color
     pub accent_bg: ui.Color
-    pub accent_border: ui.Color
     pub danger: ui.Color
     pub danger_bg: ui.Color
     pub warn: ui.Color
@@ -32,44 +25,29 @@ pub struct FishPalette {
 
 pub fn palette(theme: ui.tokens.Theme) -> FishPalette {
     match theme {
-        // Linear-light alphas tuned for Blood's Metal compositor over macOS 27
-        // Clear Liquid Glass so frosted pills read cleanly over both bright
-        // sky wallpapers and dark windows.
         ui.tokens.Theme.Dark => FishPalette {
-            text: ui.Color.from_rgb(0xf6faffu32, 0.98)
-            muted: ui.Color.from_rgb(0xdee7f2u32, 0.78)
-            subtle: ui.Color.from_rgb(0xc6d4e6u32, 0.60)
-            hover_bg: ui.Color.from_rgb(0xffffffu32, 0.032)
-            press_bg: ui.Color.from_rgb(0xffffffu32, 0.068)
-            pill_bg: ui.Color.from_rgb(0xffffffu32, 0.026)
-            pill_border: ui.Color.from_rgb(0xffffffu32, 0.065)
-            selected_bg: ui.Color.from_rgb(0xffffffu32, 0.068)
-            selected_border: ui.Color.from_rgb(0xffffffu32, 0.115)
-            dock_bg: ui.Color.from_rgb(0xffffffu32, 0.048)
-            dock_border: ui.Color.from_rgb(0xffffffu32, 0.095)
+            text: ui.Color.from_rgb(0xf4f8fcu32, 0.96)
+            muted: ui.Color.from_rgb(0xd4dce6u32, 0.78)
+            subtle: ui.Color.from_rgb(0xb4c0ceu32, 0.58)
+            hover_bg: ui.Color.from_rgb(0xffffffu32, 0.018)
+            press_bg: ui.Color.from_rgb(0xffffffu32, 0.044)
+            selected_bg: ui.Color.from_rgb(0xffffffu32, 0.036)
             accent: ui.Color.from_rgb(0x7ee8dau32, 1.0)
-            accent_bg: ui.Color.from_rgb(0x7ee8dau32, 0.065)
-            accent_border: ui.Color.from_rgb(0x7ee8dau32, 0.18)
+            accent_bg: ui.Color.from_rgb(0x7ee8dau32, 0.048)
             danger: ui.Color.from_rgb(0xf87171u32, 1.0)
-            danger_bg: ui.Color.from_rgb(0xf87171u32, 0.065)
+            danger_bg: ui.Color.from_rgb(0xf87171u32, 0.048)
             warn: ui.Color.from_rgb(0xfbbf24u32, 1.0)
-            hairline: ui.Color.from_rgb(0xffffffu32, 0.045)
+            hairline: ui.Color.from_rgb(0xffffffu32, 0.024)
         }
         ui.tokens.Theme.Light => FishPalette {
             text: ui.Color.from_rgb(0x16202cu32, 0.96)
             muted: ui.Color.from_rgb(0x36485cu32, 0.78)
-            subtle: ui.Color.from_rgb(0x526478u32, 0.60)
+            subtle: ui.Color.from_rgb(0x526478u32, 0.58)
             hover_bg: ui.Color.from_rgb(0x16202cu32, 0.04)
             press_bg: ui.Color.from_rgb(0x16202cu32, 0.08)
-            pill_bg: ui.Color.from_rgb(0xffffffu32, 0.35)
-            pill_border: ui.Color.from_rgb(0x16202cu32, 0.10)
-            selected_bg: ui.Color.from_rgb(0xffffffu32, 0.55)
-            selected_border: ui.Color.from_rgb(0x16202cu32, 0.14)
-            dock_bg: ui.Color.from_rgb(0xffffffu32, 0.45)
-            dock_border: ui.Color.from_rgb(0x16202cu32, 0.12)
+            selected_bg: ui.Color.from_rgb(0x16202cu32, 0.065)
             accent: ui.Color.from_rgb(0x0e7569u32, 1.0)
             accent_bg: ui.Color.from_rgb(0x0e7569u32, 0.10)
-            accent_border: ui.Color.from_rgb(0x0e7569u32, 0.22)
             danger: ui.Color.from_rgb(0xdc2626u32, 1.0)
             danger_bg: ui.Color.from_rgb(0xdc2626u32, 0.10)
             warn: ui.Color.from_rgb(0xd97706u32, 1.0)
@@ -88,7 +66,8 @@ pub fn tone_color(tone: IconTone, theme: ui.tokens.Theme) -> ui.Color {
     }
 }
 
-// Borderless native SF Symbol action button (26x26 pt).
+// Pure borderless native SF Symbol button (28x28 pt). Zero outline at rest;
+// soft frosted highlight on hover or when active.
 pub fn symbol_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -101,61 +80,24 @@ pub fn symbol_button<Msg>(
 ) {
     let p = palette(theme)
     let bg = if selected { p.selected_bg } else { ui.Color.clear() }
-    let border = if selected { p.selected_border } else { ui.Color.clear() }
-    let border_w = if selected { 1.0f32 } else { 0.0f32 }
     let fg = tone_color(tone, theme)
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w
         radius: 8.0
         corners: .Rounded
         focus_for: id
     })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe(0u8, label)
-        v.system_symbol("ic", symbol, 15.0, 13.0, 1u8, .Color { color: fg })
+        v.system_symbol("ic", symbol, 15.0, 13.5, 1u8, .Color { color: fg })
     }
 }
 
-// Zephium-style frosted squircle/circular glass dock button (36x36 pt).
-pub fn dock_button<Msg>(
-    mut v: ui.View<Msg>,
-    key: str,
-    symbol: str,
-    label: str,
-    tone: IconTone,
-    round: bool,
-    active: bool,
-    theme: ui.tokens.Theme,
-    move msg: Msg,
-) {
-    let p = palette(theme)
-    let bg = if active { p.selected_bg } else { p.dock_bg }
-    let border = if active { p.selected_border } else { p.dock_border }
-    let fg = tone_color(tone, theme)
-    let radius = if round { 17.0f32 } else { 10.0f32 }
-    let st = v.style(ui.Style {
-        bg: .Some(bg)
-        hover_bg: .Some(p.selected_bg)
-        pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w: 1.0
-        radius
-        corners: .Rounded
-    })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(move msg)
-        v.describe(0u8, label)
-        v.system_symbol("ic", symbol, 16.0, 14.0, 1u8, .Color { color: fg })
-    }
-}
-
-// Compact 22x22 pt SF Symbol action (e.g. tab close / ellipsis).
+// Compact borderless 22x22 pt SF Symbol action (e.g. tab close / ellipsis).
 pub fn mini_symbol_button<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -181,45 +123,7 @@ pub fn mini_symbol_button<Msg>(
     }
 }
 
-// Frosted segmented pill item for the Zephium-style Browse / Panel mode switcher.
-pub fn mode_pill<Msg>(
-    mut v: ui.View<Msg>,
-    key: str,
-    symbol: str,
-    label: str,
-    active: bool,
-    theme: ui.tokens.Theme,
-    move msg: Msg,
-) {
-    let p = palette(theme)
-    let bg = if active { p.selected_bg } else { ui.Color.clear() }
-    let border = if active { p.selected_border } else { ui.Color.clear() }
-    let border_w = if active { 1.0f32 } else { 0.0f32 }
-    let fg = if active { p.text } else { p.muted }
-    let st = v.style(ui.Style {
-        bg: .Some(bg)
-        hover_bg: .Some(p.hover_bg)
-        pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w
-        radius: 9.0
-        corners: .Rounded
-        pad: ui.Insets.xy(8.0, 0.0)
-    })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(move msg)
-        v.describe(0u8, label)
-        v.system_symbol("ic", symbol, 13.0, 12.0, 1u8, .Color { color: fg })
-        let ls = v.style(ui.Style {
-            font: ui.Font.sized(12.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-            color: .Some(fg)
-            pad: ui.Insets.xy(2.0, 0.0)
-        })
-        v.text_box("lbl", "$label ", .Hug, .Hug, ls)
-    }
-}
-
-// Squircle pinned-site or collapsed-rail tile (36x36 pt).
+// Borderless collapsed-rail / pinned tile (34x34 pt). No outline; soft pill on active/hover.
 pub fn rail_icon_tile<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -232,19 +136,16 @@ pub fn rail_icon_tile<Msg>(
     move msg: Msg,
 ) {
     let p = palette(theme)
-    let bg = if active { p.selected_bg } else { p.pill_bg }
-    let border = if active { p.selected_border } else { p.pill_border }
+    let bg = if active { p.selected_bg } else { ui.Color.clear() }
     let fg = if active { p.text } else { p.muted }
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        hover_bg: .Some(p.selected_bg)
+        hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w: 1.0
-        radius: 11.0
+        radius: 9.0
         corners: .Rounded
     })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe(0u8, label)
         if use_symbol {
@@ -277,46 +178,91 @@ pub fn list_row<Msg>(
         else if accent { p.accent_bg }
         else if checked { p.selected_bg }
         else { ui.Color.clear() }
-    let border = if danger { p.danger.with_alpha(0.22) }
-        else if accent { p.accent_border }
-        else if checked { p.selected_border }
-        else { ui.Color.clear() }
-    let border_w = if danger || accent || checked { 1.0f32 } else { 0.0f32 }
     let fg = if danger { p.danger } else if accent { p.accent } else { p.text }
     let icon_fg = if danger { p.danger } else if accent || checked { p.accent } else { p.muted }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w
-        radius: 9.0
+        radius: 8.0
         corners: .Rounded
-        pad: ui.Insets.xy(9.0, 0.0)
+        pad: ui.Insets.xy(10.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 31.0 }, gap: 9.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe(0u8, label)
         v.system_symbol("ic", symbol, 15.0, 13.0, 1u8, .Color { color: icon_fg })
         let ls = v.style(ui.Style {
-            font: ui.Font.sized(12.5, if checked || accent { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+            font: ui.Font.sized(13.0, if checked || accent { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
             color: .Some(fg)
         })
         v.text_box("lbl", label, .Fill, .Hug, ls)
         if !trailing.is_empty() {
             let ts = v.style(ui.Style {
-                font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Right)
+                font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Right)
                 color: .Some(if accent { p.accent } else { p.muted })
                 pad: ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 0.0 }
             })
             v.text_box("tr", "$trailing ", .Hug, .Hug, ts)
         } else if checked {
-            v.system_symbol("chk", "checkmark", 13.0, 11.0, 2u8, .Color { color: p.accent })
+            v.system_symbol("chk", "checkmark", 13.0, 11.5, 2u8, .Color { color: p.accent })
         }
     }
 }
 
-// Subtle translucent pill segment with SF Symbol for the shelf header.
+// Borderless settings row with title, hint, and right-aligned value/toggle action.
+pub fn setting_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    hint: str,
+    value: str,
+    active: bool,
+    danger: bool,
+    theme: ui.tokens.Theme,
+    move msg: Msg,
+) {
+    let p = palette(theme)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        radius: 10.0
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, title)
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let ts = v.style(ui.Style {
+                font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+                color: .Some(p.text)
+            })
+            v.text_box("t", title, .Fill, .Hug, ts)
+            if !hint.is_empty() {
+                let hs = v.style(ui.Style {
+                    font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                    color: .Some(p.muted)
+                })
+                v.text_box("h", hint, .Fill, .Hug, hs)
+            }
+        }
+        let chip_bg = if danger { p.danger_bg } else if active { p.accent_bg } else { p.hover_bg }
+        let chip_fg = if danger { p.danger } else if active { p.accent } else { p.text }
+        let cs = v.style(ui.Style {
+            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+            bg: .Some(chip_bg)
+            color: .Some(chip_fg)
+            radius: 14.0
+            corners: .Rounded
+            pad: ui.Insets.xy(12.0, 5.0)
+        })
+        v.text_box("val", "$value ", .Hug, .Hug, cs)
+    }
+}
+
+// Borderless SF Symbol segment icon for shelf header.
 pub fn segment_icon_tab<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -328,20 +274,15 @@ pub fn segment_icon_tab<Msg>(
 ) {
     let p = palette(theme)
     let bg = if active { p.selected_bg } else { ui.Color.clear() }
-    let border = if active { p.selected_border } else { ui.Color.clear() }
-    let border_w = if active { 1.0f32 } else { 0.0f32 }
-    let fg = if active { p.text } else { p.muted }
+    let fg = if active { p.accent } else { p.muted }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.press_bg)
-        border: .Some(border)
-        border_w
-        radius: 13.0
+        radius: 12.0
         corners: .Rounded
-        pad: ui.Insets.xy(8.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(move msg)
         v.describe(0u8, label)
         v.system_symbol("ic", symbol, 13.0, 12.0, 1u8, .Color { color: fg })
@@ -351,9 +292,9 @@ pub fn segment_icon_tab<Msg>(
 pub fn section_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
     let p = palette(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
         color: .Some(p.subtle)
-        pad: ui.Insets { top: 4.0, left: 9.0, right: 9.0, bottom: 2.0 }
+        pad: ui.Insets { top: 6.0, left: 10.0, right: 10.0, bottom: 2.0 }
     })
     v.text_box(key, text, .Fill, .Hug, st)
 }
@@ -361,9 +302,9 @@ pub fn section_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.to
 pub fn body_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
     let p = palette(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
         color: .Some(p.muted)
-        pad: ui.Insets.xy(9.0, 2.0)
+        pad: ui.Insets.xy(10.0, 2.0)
     })
     v.text_box(key, text, .Fill, .Hug, st)
 }
@@ -371,7 +312,7 @@ pub fn body_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.token
 pub fn title_label<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
     let p = palette(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
         color: .Some(p.text)
     })
     v.text_box(key, text, .Fill, .Hug, st)

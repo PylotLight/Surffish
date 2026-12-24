@@ -2,21 +2,21 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], count: u32, selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
+    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
-    fn open_url(host: u64, id: u32, url: [u8], len: u64) = "fish_open_url"
-    fn tab_title(host: u64, id: u32, mut dst: [u8], cap: u64) -> u64 = "fish_tab_title"
-    fn tab_url(host: u64, id: u32, mut dst: [u8], cap: u64) -> u64 = "fish_tab_url"
+    fn open_url(host: u64, id: u32, url: [u8]) = "fish_open_url"
+    fn tab_title(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_title"
+    fn tab_url(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_url"
     fn tab_flags(host: u64, id: u32) -> u32 = "fish_tab_flags"
-    fn pending_input(host: u64, mut dst: [u8], cap: u64) -> u64 = "fish_pending_input"
-    fn copy_text(src: [u8], len: u64) = "fish_copy_text"
+    fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
+    fn copy_text(src: [u8]) = "fish_copy_text"
     fn enabled(host: u64) -> u32 = "fish_enabled"
     fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
     fn save(host: u64, enabled: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_save"
     fn host_id(host: u64, id: u32) -> u64 = "fish_host_id"
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
     fn rule_count(host: u64) -> u32 = "fish_rule_count"
-    fn bramble_status(host: u64, mut dst: [u8], cap: u64) -> u64 = "fish_bramble_status"
+    fn bramble_status(host: u64, mut dst: [u8]) -> u64 = "fish_bramble_status"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
     fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
     fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
@@ -29,11 +29,11 @@ extern service Pages {
     fn zoom_reset(host: u64) = "fish_zoom_reset"
     fn focus_address(host: u64) = "fish_focus_address"
     fn tab_menu(host: u64, id: u32, pinned: u32) = "fish_tab_menu"
-    fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8], len: u64) = "fish_proxy_apply"
-    fn ssh_start(host: u64, target: [u8], tlen: u64, port: u32) -> u32 = "fish_ssh_start"
+    fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
+    fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
     fn ssh_stop(host: u64) = "fish_ssh_stop"
     fn ssh_phase(host: u64) -> u32 = "fish_ssh_phase"
-    fn compile_custom_rules(host: u64, json: [u8], len: u64) -> u32 = "fish_compile_custom_rules"
+    fn compile_custom_rules(host: u64, json: [u8]) -> u32 = "fish_compile_custom_rules"
     fn download_total(host: u64) -> u32 = "fish_download_total"
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
@@ -50,13 +50,21 @@ extern service Pages {
 pub enum ShelfTab { Tools, Proxy, Library, Settings }
 
 @derive(Copy, Eq)
+pub enum SettingsSection { General, Appearance, Privacy, Extensions, Connection, Diagnostics, About }
+
+@derive(Copy, Eq)
 pub enum Msg {
     ToggleRail
     RailWider
     RailNarrower
+    SetRailWidth { width: u32 }
     Shelf
     CloseShelf
     SetShelfTab { tab: ShelfTab }
+    ToggleSettings
+    CloseSettings
+    SetSettingsSection { section: SettingsSection }
+    SetMaterial { mode: u32 }
     FocusAddress
     Palette
     Open
@@ -115,6 +123,8 @@ pub struct State {
     rail_expanded: bool = true
     shelf: bool = false
     shelf_tab: ShelfTab = .Tools
+    settings_open: bool = false
+    settings_section: SettingsSection = .General
     palette: bool = false
     persistent: bool = false
     current_host: u64 = 0u64
@@ -172,39 +182,39 @@ fn read_utf8_buf(n: u64, raw: [u8]) -> str {
 
 fn read_tab_title(host: u64, id: u32) -> str needs { Pages } {
     let scratch: [u8; 256] = [0u8; 256]
-    let n = Pages.tab_title(host, id, mut scratch, 256u64)
+    let n = Pages.tab_title(host, id, mut scratch)
     read_utf8_buf(n, scratch)
 }
 
 fn read_tab_url(host: u64, id: u32) -> str needs { Pages } {
     let scratch: [u8; 1024] = [0u8; 1024]
-    let n = Pages.tab_url(host, id, mut scratch, 1024u64)
+    let n = Pages.tab_url(host, id, mut scratch)
     read_utf8_buf(n, scratch)
 }
 
 fn read_bramble_status(host: u64) -> str needs { Pages } {
     let scratch: [u8; 64] = [0u8; 64]
-    let n = Pages.bramble_status(host, mut scratch, 64u64)
+    let n = Pages.bramble_status(host, mut scratch)
     let text = read_utf8_buf(n, scratch)
     if text.is_empty() { "off" } else { move text }
 }
 
 fn read_pending_input(host: u64) -> str needs { Pages } {
     let scratch: [u8; 2048] = [0u8; 2048]
-    let n = Pages.pending_input(host, mut scratch, 2048u64)
+    let n = Pages.pending_input(host, mut scratch)
     read_utf8_buf(n, scratch)
 }
 
 fn open_url_in_host(host: u64, id: u32, url: str) needs { Pages } {
     if host == 0u64 || url.is_empty() { return }
     let bytes = std.bytes.of_str(url)
-    Pages.open_url(host, id, bytes.view_of(), bytes.len())
+    Pages.open_url(host, id, bytes.view_of())
 }
 
 fn copy_to_clipboard(text: str) needs { Pages } {
     if text.is_empty() { return }
     let bytes = std.bytes.of_str(text)
-    Pages.copy_text(bytes.view_of(), bytes.len())
+    Pages.copy_text(bytes.view_of())
 }
 
 fn apply_proxy_policy(s: State) needs { Pages } {
@@ -213,13 +223,14 @@ fn apply_proxy_policy(s: State) needs { Pages } {
     let ex = fishkit_core.effective_proxy_exclusions(s.proxy)
     let csv = std.text.join(ex, ",")
     let bytes = std.bytes.of_str(csv)
-    Pages.proxy_apply(s.host, if should_route { 1u32 } else { 0u32 }, s.proxy.port, bytes.view_of(), bytes.len())
+    Pages.proxy_apply(s.host, if should_route { 1u32 } else { 0u32 }, s.proxy.port, bytes.view_of())
 }
 
 fn quick_preset_url(preset: u32) -> str {
     match preset {
         1u32 => "https://duckduckgo.com/"
         2u32 => "https://github.com/anomalyco/blood"
+        3u32 => "https://news.ycombinator.com/"
         _ => ""
     }
 }
@@ -249,24 +260,53 @@ fn update(mut s: State, msg: Msg) {
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width - 24.0)
         }
+        .SetRailWidth { width } => {
+            s.rail_expanded = true
+            s.settings.rail_pinned = true
+            s.settings.rail_width = fishkit_core.clamp_rail_width(width.to_f32())
+        }
         .Shelf => s.shelf = !s.shelf
         .CloseShelf => s.shelf = false
         .SetShelfTab { tab } => {
             s.shelf = true
             s.shelf_tab = tab
         }
+        .ToggleSettings => {
+            s.settings_open = !s.settings_open
+            if s.settings_open { s.palette = false }
+        }
+        .CloseSettings => s.settings_open = false
+        .SetSettingsSection { section } => {
+            s.settings_open = true
+            s.palette = false
+            s.settings_section = section
+        }
+        .SetMaterial { mode } => { s.settings.material = mode % 3u32 }
         .FocusAddress => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
+            s.settings_open = false
         }
-        .Palette => s.palette = !s.palette
-        .Open => { let _ = s.tabs.open("", "New Tab", false, false) }
-        .OpenPrivate => { let _ = s.tabs.open("", "Private Tab", false, true) }
+        .Palette => {
+            s.palette = !s.palette
+            if s.palette { s.settings_open = false }
+        }
+        .Open => {
+            let _ = s.tabs.open("", "New Tab", false, false)
+            s.settings_open = false
+            s.palette = false
+        }
+        .OpenPrivate => {
+            let _ = s.tabs.open("", "Private Tab", false, true)
+            s.settings_open = false
+            s.palette = false
+        }
         .OpenQuick { preset } => {
             let url = quick_preset_url(preset)
             let label = if url.is_empty() { "New Tab" } else { fishkit_core.url_host(url) }
             let _ = s.tabs.open(url, label, false, false)
             s.palette = false
+            s.settings_open = false
         }
         .OpenBookmark { index } => {
             let ix = index.to_u64()
@@ -275,6 +315,7 @@ fn update(mut s: State, msg: Msg) {
                 let t = s.library.bookmarks[ix].title.clone()
                 let _ = s.tabs.open(u, t, false, false)
                 s.palette = false
+                s.settings_open = false
             }
         }
         .OpenHistory { index } => {
@@ -284,6 +325,7 @@ fn update(mut s: State, msg: Msg) {
                 let t = s.history.entries[ix].title.clone()
                 let _ = s.tabs.open(u, t, false, false)
                 s.palette = false
+                s.settings_open = false
             }
         }
         .ToggleBookmark => {
@@ -317,7 +359,11 @@ fn update(mut s: State, msg: Msg) {
             let target = if id != 0u32 { id } else { s.tabs.selected }
             if target != 0u32 { let _ = s.tabs.duplicate(target) }
         }
-        .Select { index } => { let _ = s.tabs.select_index(index.to_u64()) }
+        .Select { index } => {
+            let _ = s.tabs.select_index(index.to_u64())
+            s.settings_open = false
+            s.palette = false
+        }
         .MoveUp { index } => {
             let ix = index.to_u64()
             if ix > 0u64 && ix < s.tabs.count() {
@@ -437,13 +483,13 @@ fn layout(s: State) needs { Pages } {
     for i in 0u64..s.tabs.count() {
         ids.push(s.tabs.tabs[i].id)
     }
+    let shown_selected = if s.palette || s.settings_open { 0u32 } else { s.tabs.selected }
     Pages.sync_tabs(
         s.host,
         left_w(s).to_u32(),
         right_w(s).to_u32(),
         ids.view_of(),
-        ids.len().to_u32(),
-        s.tabs.selected,
+        shown_selected,
         s.settings.material,
         if s.persistent { 1u32 } else { 0u32 },
         if s.settings.shield_enabled { 1u32 } else { 0u32 },
@@ -482,7 +528,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
             layout(s)
             Pages.focus_address(s.host)
         }
-        .ToggleRail | .RailWider | .RailNarrower | .Material | .Shield | .Exception | .HttpsOnly | .SetSearchEngine { .. } => {
+        .ToggleRail | .RailWider | .RailNarrower | .SetRailWidth { .. } | .Material | .SetMaterial { .. } | .Shield | .Exception | .HttpsOnly | .SetSearchEngine { .. } => {
             persist_settings(s)
         }
         .ToggleBookmark | .AddReading | .ToggleReadingDone { .. } => {
@@ -512,7 +558,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
                 s.proxy_phase = .Stopped
             } else if !s.proxy.target.is_empty() {
                 let bytes = std.bytes.of_str(s.proxy.target)
-                let _ = Pages.ssh_start(s.host, bytes.view_of(), bytes.len(), s.proxy.port)
+                let _ = Pages.ssh_start(s.host, bytes.view_of(), s.proxy.port)
                 s.proxy_phase = fishkit_core.proxy_phase_from_u32(Pages.ssh_phase(s.host))
             }
             apply_proxy_policy(s)
@@ -602,14 +648,25 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs
     } else if cmd == fishkit_ui.CMD_TOGGLE_PALETTE {
         update(mut s, .Palette)
         apply_side_effects(mut s, .Palette)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
+        update(mut s, .ToggleSettings)
+        apply_side_effects(mut s, .ToggleSettings)
+    } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {
+        if arg >= 140i32 {
+            let msg = Msg.SetRailWidth { width: arg.to_u32() }
+            update(mut s, msg)
+            apply_side_effects(mut s, msg)
+        }
     } else if cmd == fishkit_ui.CMD_NAVIGATE_INPUT {
+        s.settings_open = false
+        s.palette = false
         let raw = read_pending_input(s.host)
         let resolved = fishkit_core.resolve_omnibox(raw, s.settings.search_engine, s.settings.https_only)
         if !resolved.is_empty() {
             if s.tabs.selected == 0u32 {
                 let _ = s.tabs.open(resolved, fishkit_core.url_host(resolved), false, false)
-                layout(s)
             }
+            layout(s)
             open_url_in_host(s.host, s.tabs.selected, resolved)
             s.history.record(resolved, fishkit_core.url_host(resolved))
             sync(mut s)
@@ -617,9 +674,9 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs
     }
 }
 
-fn tab_title_clean(tab: fishkit_core.Tab, ix: u64) -> str {
+fn tab_title_clean(tab: fishkit_core.Tab, ix: u64, active: bool) -> str {
     let base = if tab.title.is_empty() { "Tab ${ix + 1u64}" } else { tab.title.clone() }
-    fishkit_ui.truncate_label(base, 22u64)
+    fishkit_ui.truncate_label(base, if active { 14u64 } else { 19u64 })
 }
 
 fn tab_symbol(tab: fishkit_core.Tab) -> str {
@@ -803,11 +860,11 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 .Settings => {
                     fishkit_ui.section_label(mut v, "gl_hdr", "APPEARANCE", theme)
                     let mat_name = match s.settings.material {
-                        0u32 => "Clear Glass"
-                        1u32 => "Regular Glass"
+                        0u32 => "Regular Glass"
+                        1u32 => "Clear Glass"
                         _ => "Frost"
                     }
-                    fishkit_ui.list_row(mut v, "set_mat", "sparkles", "Window Glass", mat_name, false, s.settings.material == 0u32, false, theme, .Material)
+                    fishkit_ui.list_row(mut v, "set_mat", "sparkles", "Window Glass", mat_name, false, s.settings.material < 2u32, false, theme, .Material)
                     fishkit_ui.list_row(mut v, "set_https", "lock.fill", "HTTPS-Only Mode", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, false, theme, .HttpsOnly)
 
                     fishkit_ui.hairline(mut v, "sep_se", theme)
@@ -829,89 +886,292 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     }
 }
 
-fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
-    let rw = left_w(s)
-    let wide = s.rail_expanded
+fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
+    v.row("settings_page", ui.Box.fill().with_pad(ui.Insets { top: 16.0, left: 20.0, right: 24.0, bottom: 16.0 }).with_gap(24.0)) { mut v =>
+        // Left Settings navigation rail (mirrors NSH/Electron settings.tsx groups)
+        v.col("set_nav", ui.Box { w: .Fixed { pt: 186.0 }, h: .Fill, gap: 4.0 }) { mut v =>
+            v.row("set_hdr", ui.Box.row(8.0).with_size(.Fill, .Hug).with_pad(ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 10.0 }).with_align(.Center)) { mut v =>
+                fishkit_ui.title_label(mut v, "set_t", "Settings", theme)
+            }
+
+            fishkit_ui.section_label(mut v, "g_br", "BROWSING", theme)
+            fishkit_ui.list_row(mut v, "nav_gen", "gearshape", "General", "", s.settings_section == .General, false, false, theme, .SetSettingsSection { section: .General })
+            fishkit_ui.list_row(mut v, "nav_app", "sparkles", "Appearance", "", s.settings_section == .Appearance, false, false, theme, .SetSettingsSection { section: .Appearance })
+
+            fishkit_ui.section_label(mut v, "g_pr", "PRIVACY", theme)
+            fishkit_ui.list_row(mut v, "nav_priv", "shield.fill", "Privacy & Shield", "", s.settings_section == .Privacy, false, false, theme, .SetSettingsSection { section: .Privacy })
+            fishkit_ui.list_row(mut v, "nav_ext", "puzzlepiece.extension", "Extensions", "", s.settings_section == .Extensions, false, false, theme, .SetSettingsSection { section: .Extensions })
+
+            fishkit_ui.section_label(mut v, "g_net", "NETWORK", theme)
+            fishkit_ui.list_row(mut v, "nav_con", "network", "Connection", "", s.settings_section == .Connection, false, false, theme, .SetSettingsSection { section: .Connection })
+
+            fishkit_ui.section_label(mut v, "g_ab", "ABOUT & HELP", theme)
+            fishkit_ui.list_row(mut v, "nav_diag", "waveform.path.ecg", "Diagnostics", "", s.settings_section == .Diagnostics, false, false, theme, .SetSettingsSection { section: .Diagnostics })
+            fishkit_ui.list_row(mut v, "nav_abt", "info.circle", "About", "", s.settings_section == .About, false, false, theme, .SetSettingsSection { section: .About })
+
+            v.spacer("nav_sp", .Fill, .Fill)
+            fishkit_ui.list_row(mut v, "nav_back", "arrow.left", "Back to Page", "Esc", false, false, false, theme, .CloseSettings)
+        }
+
+        let vsep_st = v.style(ui.Style { bg: .Some(p.hairline) })
+        v.col("set_vsep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: vsep_st }) { mut v =>
+            v.decorative()
+        }
+
+        // Right scrollable Settings content column
+        v.scroll("set_body", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 4.0, left: 4.0, right: 16.0, bottom: 24.0 })) { mut v =>
+            match s.settings_section {
+                .General => {
+                    fishkit_ui.title_label(mut v, "st_gen", "General", theme)
+                    fishkit_ui.body_label(mut v, "sd_gen", "Default search, zoom, and browsing session behaviour.", theme)
+                    fishkit_ui.hairline(mut v, "shr1", theme)
+
+                    fishkit_ui.section_label(mut v, "sh_se", "SEARCH ENGINE", theme)
+                    fishkit_ui.list_row(mut v, "se_ddg", "magnifyingglass", "DuckDuckGo", "", s.settings.search_engine == "ddg", false, false, theme, .SetSearchEngine { index: 0u32 })
+                    fishkit_ui.list_row(mut v, "se_g", "magnifyingglass", "Google", "", s.settings.search_engine == "google", false, false, theme, .SetSearchEngine { index: 1u32 })
+                    fishkit_ui.list_row(mut v, "se_kagi", "magnifyingglass", "Kagi", "", s.settings.search_engine == "kagi", false, false, theme, .SetSearchEngine { index: 2u32 })
+                    fishkit_ui.list_row(mut v, "se_gh", "magnifyingglass", "GitHub", "", s.settings.search_engine == "github", false, false, theme, .SetSearchEngine { index: 3u32 })
+
+                    fishkit_ui.hairline(mut v, "shr2", theme)
+                    fishkit_ui.section_label(mut v, "sh_sess", "SESSION & ZOOM", theme)
+                    fishkit_ui.setting_row(mut v, "sr_prof", "Session Profile", "Switch between ephemeral and persistent WebKit data stores (reopens tabs).", if s.persistent { "Persistent" } else { "Ephemeral" }, s.persistent, false, theme, .Profile)
+                    fishkit_ui.setting_row(mut v, "sr_zoom", "Page Zoom", "Click to reset the active page back to 100%.", "${s.zoom_percent}%", s.zoom_percent != 100u32, false, theme, .ZoomReset)
+                    if !s.tabs.closed.is_empty() {
+                        fishkit_ui.setting_row(mut v, "sr_reopen", "Closed Tabs", "Restore the most recently closed tab in this session.", "Reopen (${s.tabs.closed.len()})", true, false, theme, .ReopenClosed)
+                    }
+                }
+                .Appearance => {
+                    fishkit_ui.title_label(mut v, "st_app", "Appearance", theme)
+                    fishkit_ui.body_label(mut v, "sd_app", "Native macOS Liquid Glass backdrop and sidebar geometry.", theme)
+                    fishkit_ui.hairline(mut v, "ahr1", theme)
+
+                    fishkit_ui.section_label(mut v, "sh_mat", "WINDOW GLASS MATERIAL", theme)
+                    fishkit_ui.list_row(mut v, "mat_reg", "sparkles", "Liquid Glass (Regular)", "Default macOS frosted glass", s.settings.material == 0u32, false, false, theme, .SetMaterial { mode: 0u32 })
+                    fishkit_ui.list_row(mut v, "mat_clr", "drop", "Liquid Glass (Clear)", "High-clarity refractive glass", s.settings.material == 1u32, false, false, theme, .SetMaterial { mode: 1u32 })
+                    fishkit_ui.list_row(mut v, "mat_fr", "circle.lefthalf.filled", "Frost Vibrancy", "Classic macOS HUD blur", s.settings.material == 2u32, false, false, theme, .SetMaterial { mode: 2u32 })
+
+                    fishkit_ui.hairline(mut v, "ahr2", theme)
+                    fishkit_ui.section_label(mut v, "sh_rail", "SIDEBAR & SHELF", theme)
+                    let rw_now = s.settings.rail_width.to_u32()
+                    fishkit_ui.list_row(mut v, "rw_200", "sidebar.left", "Compact Sidebar", "200 pt", rw_now <= 210u32, false, false, theme, .SetRailWidth { width: 200u32 })
+                    fishkit_ui.list_row(mut v, "rw_240", "sidebar.left", "Standard Sidebar", "240 pt", rw_now > 210u32 && rw_now <= 264u32, false, false, theme, .SetRailWidth { width: 240u32 })
+                    fishkit_ui.list_row(mut v, "rw_288", "sidebar.left", "Wide Sidebar", "288 pt", rw_now > 264u32, false, false, theme, .SetRailWidth { width: 288u32 })
+                    fishkit_ui.setting_row(mut v, "sr_shelf", "Right Shelf Panel", "Show Library, Proxy, and Page Tools alongside the page.", if s.shelf { "Open" } else { "Hidden" }, s.shelf, false, theme, .Shelf)
+                }
+                .Privacy => {
+                    fishkit_ui.title_label(mut v, "st_pr", "Privacy & Shield", theme)
+                    fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
+                    fishkit_ui.hairline(mut v, "phr1", theme)
+
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Compiled native WKContentRuleList (${s.rule_count} curated rules active).", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_https", "HTTPS-Only Mode", "Upgrade bare domain navigations to HTTPS automatically.", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, theme, .HttpsOnly)
+                    if s.current_host != 0u64 {
+                        let exc = excepted(s)
+                        fishkit_ui.setting_row(mut v, "sr_exc", "Current Site Exception", "Bypass native ad blocking for the active tab's host.", if exc { "Allowed" } else { "Protected" }, !exc, false, theme, .Exception)
+                    }
+                    fishkit_ui.setting_row(mut v, "sr_clean", "Clean Link Copy", "Strip utm_*, fbclid, gclid, and tracking query parameters from the active URL.", "Copy Link", false, false, theme, .CopyCleanLink)
+                }
+                .Extensions => {
+                    fishkit_ui.title_label(mut v, "st_ext", "Extensions & Bramble", theme)
+                    fishkit_ui.body_label(mut v, "sd_ext", "Native WKWebExtension host and Bramble Touch ID quick-unlock ceremony.", theme)
+                    fishkit_ui.hairline(mut v, "ehr1", theme)
+
+                    fishkit_ui.setting_row(mut v, "sr_ext_act", "Active Extension", "Bramble unlock status: ${s.bramble}. Click to trigger popup or reload.", if s.ext_loaded { "Loaded" } else { "Load" }, s.ext_loaded, false, theme, .Extension)
+                    fishkit_ui.setting_row(mut v, "sr_ext_opt", "Extension Options", "Open the loaded extension's native options page in the active tab.", "Open Options", false, false, theme, .ExtensionOptions)
+
+                    fishkit_ui.hairline(mut v, "ehr2", theme)
+                    fishkit_ui.section_label(mut v, "sh_pin", "PINNED EXTENSIONS (AMO)", theme)
+                    for i in 0u64..s.extensions.items.len() {
+                        let e = s.extensions.items[i]
+                        fishkit_ui.body_label(mut v, "pext_$i", "${e.name} · v${e.version} (${e.store_key})", theme)
+                    }
+                }
+                .Connection => {
+                    fishkit_ui.title_label(mut v, "st_con", "Connection & SSH Proxy", theme)
+                    fishkit_ui.body_label(mut v, "sd_con", "Native Network.framework SOCKS5 proxy backed by OpenSSH dynamic forwarding.", theme)
+                    fishkit_ui.hairline(mut v, "chr1", theme)
+
+                    let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting
+                    let host_hint = if s.proxy.target.is_empty() { "Select an ~/.ssh/config host alias below first." } else { "Target host: ${s.proxy.target} via 127.0.0.1:${s.proxy.port}." }
+                    fishkit_ui.setting_row(mut v, "sr_tun", "SSH SOCKS5 Tunnel", host_hint, fishkit_core.proxy_phase_label(s.proxy_phase), s.proxy_phase == .Connected, s.proxy_phase == .Failed, theme, .ToggleSshTunnel)
+                    fishkit_ui.setting_row(mut v, "sr_port", "Local SOCKS5 Port", "Cycle loopback dynamic forward port.", "127.0.0.1:${s.proxy.port}", false, false, theme, .CycleProxyPort)
+                    fishkit_ui.setting_row(mut v, "sr_ks", "Fail-Closed Kill Switch", "Block WebKit traffic if the SSH tunnel drops instead of falling back direct.", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
+                    fishkit_ui.setting_row(mut v, "sr_lan", "Bypass LAN & Loopback", "Keep local network and localhost traffic direct.", if s.proxy.lan_direct { "On" } else { "Off" }, s.proxy.lan_direct, false, theme, .ToggleLanDirect)
+
+                    fishkit_ui.hairline(mut v, "chr2", theme)
+                    fishkit_ui.section_label(mut v, "sh_ssh", "~/.SSH/CONFIG HOST ALIASES", theme)
+                    if s.ssh_hosts.is_empty() {
+                        fishkit_ui.body_label(mut v, "ssh_none", "No concrete Host aliases found in ~/.ssh/config.", theme)
+                    } else {
+                        let cap = if s.ssh_hosts.len() < 10u64 { s.ssh_hosts.len() } else { 10u64 }
+                        for i in 0u64..cap {
+                            let alias = s.ssh_hosts[i]
+                            let chosen = alias == s.proxy.target
+                            fishkit_ui.list_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
+                        }
+                    }
+                }
+                .Diagnostics => {
+                    fishkit_ui.title_label(mut v, "st_diag", "Diagnostics", theme)
+                    fishkit_ui.body_label(mut v, "sd_diag", "Live WebKit delegate mirrors, tab inventory, and settings schema state.", theme)
+                    fishkit_ui.hairline(mut v, "dhr1", theme)
+
+                    fishkit_ui.body_label(mut v, "d_tabs", "Open tabs: ${s.tabs.count()} (${s.tabs.pinned_count()} pinned, ${s.tabs.closed.len()} closed)", theme)
+                    fishkit_ui.body_label(mut v, "d_dl", "Downloads: ${s.dl_total} total · ${s.dl_running} running · ${s.dl_done} done · ${s.dl_failed} failed", theme)
+                    fishkit_ui.body_label(mut v, "d_perm", "Auth challenges: ${s.challenges} · Media permissions: ${s.permissions} · Geolocation grants: ${s.geolocations}", theme)
+                    fishkit_ui.body_label(mut v, "d_med", "Audio playing: ${s.audio} · Fullscreen pages: ${s.fullscreen}", theme)
+                    fishkit_ui.body_label(mut v, "d_lib", "Bookmarks: ${s.library.bookmarks.len()} · Reading list: ${s.library.reading_list.len()} · Session history: ${s.history.entries.len()}", theme)
+                    fishkit_ui.body_label(mut v, "d_sch", "Settings store schema v${s.settings.schema} · Native rules: ${s.rule_count}", theme)
+                }
+                .About => {
+                    fishkit_ui.title_label(mut v, "st_abt", "About Surffish", theme)
+                    fishkit_ui.body_label(mut v, "sd_abt", "Pure Blood UI + Metal + native macOS WebKit browser. Zero Rust, zero Swift runtime in FishWindow.", theme)
+                    fishkit_ui.hairline(mut v, "bhr1", theme)
+
+                    fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
+                    fishkit_ui.body_label(mut v, "k1", "⌘T  New Tab    ·    ⌥⌘N  Private Tab    ·    ⌘W  Close Tab    ·    ⇧⌘T  Reopen Closed", theme)
+                    fishkit_ui.body_label(mut v, "k2", "⌘L  Focus Address    ·    ⌘K  Command Palette    ·    ⌘F  Find in Page    ·    ⌘,  Settings", theme)
+                    fishkit_ui.body_label(mut v, "k3", "⌘\\  Toggle Sidebar    ·    ⌘D  Toggle Shelf    ·    ⇧⌘P  Pin Tab    ·    ⌘1–9  Jump to Tab", theme)
+                    fishkit_ui.body_label(mut v, "k4", "⌘+ / ⌘− / ⌘0  Zoom    ·    ⌘[ / ⌘]  Back / Forward    ·    ⌘R  Reload    ·    ⌘I  Page Details", theme)
+                }
+            }
+        }
+    }
+}
+
+fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let is_loading = if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].loading } else { false }
+    let is_bm = s.library.is_bookmarked(active_tab_url(s))
     let shield_tone = if s.settings.shield_enabled { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Danger }
     let proxy_tone = if s.proxy_phase == .Connected { fishkit_ui.IconTone.Accent }
         else if s.proxy.kill_switch { fishkit_ui.IconTone.Danger }
         else { fishkit_ui.IconTone.Muted }
     let ext_tone = if s.ext_loaded { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Muted }
 
+    // Traditional full-width 44 pt Liquid Glass top chrome bar (Zephium + Surffish hero layout):
+    // Left: Traffic lights + sidebar toggle + back/fwd/reload
+    // Center: Native centered translucent glass address pill (_addressBox)
+    // Right: Quiet borderless SF Symbol utility icons (no text boxes or pills)
+    v.row("topbar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+        v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
+        fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", if s.rail_expanded { "Collapse Sidebar" } else { "Expand Sidebar" }, .Muted, false, theme, .ToggleRail)
+        fishkit_ui.symbol_button(mut v, "tb_back", "arrow.left", "Back", .Muted, false, theme, .Back)
+        fishkit_ui.symbol_button(mut v, "tb_fwd", "arrow.right", "Forward", .Muted, false, theme, .Forward)
+        if is_loading {
+            fishkit_ui.symbol_button(mut v, "tb_stop", "xmark", "Stop Loading", .Muted, false, theme, .Stop)
+        } else {
+            fishkit_ui.symbol_button(mut v, "tb_reload", "arrow.clockwise", "Reload", .Muted, false, theme, .Reload)
+        }
+
+        // Centered address bar zone (native AppKit translucent pill sits above this spacer)
+        v.spacer("addr_gap", .Fill, .Hug)
+
+        // Quiet right-aligned utility strip
+        fishkit_ui.symbol_button(mut v, "tb_bm", if is_bm { "star.fill" } else { "star" }, if is_bm { "Remove Bookmark" } else { "Bookmark Page" }, if is_bm { .Accent } else { .Muted }, false, theme, .ToggleBookmark)
+        fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, theme, .Shield)
+        fishkit_ui.symbol_button(mut v, "tb_proxy", "network", "SSH Proxy", proxy_tone, s.shelf && s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
+        fishkit_ui.symbol_button(mut v, "extension", "puzzlepiece.extension", "Extensions", ext_tone, false, theme, .Extension)
+        fishkit_ui.symbol_button(mut v, "shelf", "sidebar.right", "Toggle Shelf", if s.shelf { .Primary } else { .Muted }, s.shelf, theme, .Shelf)
+        fishkit_ui.symbol_button(mut v, "prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
+    }
+}
+
+fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let rw = left_w(s)
+    let wide = s.rail_expanded
+    let p = fishkit_ui.palette(theme)
+
     if wide {
-        // Zephium / Arc full-height Clear Liquid Glass sidebar — zero top bar,
-        // traffic lights + nav arrows at top, segmented mode capsule, frosted
-        // sidebar address pill, Home tabs, and frosted bottom dock.
-        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 4.0, left: 0.0, right: 0.0, bottom: 10.0 })) { mut v =>
-            // Row 1 (36 pt): Traffic lights | sidebar toggle .... ← → ↻
-            v.row("rail_top", ui.Box.row(2.0).with_size(.Fill, .Fixed { pt: 34.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
-                v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
-                fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Collapse Sidebar", .Muted, false, theme, .ToggleRail)
-                v.spacer("tsp", .Fill, .Hug)
-                fishkit_ui.symbol_button(mut v, "tb_back", "arrow.left", "Back", .Muted, false, theme, .Back)
-                fishkit_ui.symbol_button(mut v, "tb_fwd", "arrow.right", "Forward", .Muted, false, theme, .Forward)
-                if is_loading {
-                    fishkit_ui.symbol_button(mut v, "tb_stop", "xmark", "Stop Loading", .Muted, false, theme, .Stop)
-                } else {
-                    fishkit_ui.symbol_button(mut v, "tb_reload", "arrow.clockwise", "Reload", .Muted, false, theme, .Reload)
-                }
-            }
-
-            // Row 2 (32 pt): Frosted Browse | Panel segmented capsule
-            let track_st = v.style(ui.Style {
-                bg: .Some(p.pill_bg)
-                border: .Some(p.pill_border)
-                border_w: 1.0
-                radius: 11.0
+        // Calm, airy Liquid Glass sidebar flowing seamlessly beneath the top address bar:
+        // 1) Compact 4-icon Favorites row (zero borders, soft glass hover)
+        // 2) Space header ("Space" / "Personal" + quick New Tab "+")
+        // 3) Pinned + Today vertical tabs + "+ New Tab" / Private row
+        // 4) Quiet bottom footer
+        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
+            // Compact 4-icon Favorites strip (matches Surffish hero.webp)
+            let fav_st = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.015))
+                hover_bg: .Some(p.selected_bg)
+                pressed_bg: .Some(p.press_bg)
+                radius: 9.0
                 corners: .Rounded
-                pad: ui.Insets.all(2.0)
             })
-            v.row("mode_wrap", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 32.0 }).with_pad_xy(12.0, 0.0)) { mut v =>
-                v.row("mode_track", ui.Box { style: track_st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
-                    fishkit_ui.mode_pill(mut v, "m_browse", "globe", "Browse", !s.shelf, theme, .CloseShelf)
-                    fishkit_ui.mode_pill(mut v, "m_panel", "slider.horizontal.3", "Panel", s.shelf, theme, .Shelf)
+            v.row("fav_grid", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 36.0 }).with_pad_xy(12.0, 0.0)) { mut v =>
+                v.row("fav_gh", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.OpenQuick { preset: 2u32 })
+                    v.describe(0u8, "Blood on GitHub")
+                    v.system_symbol("ic", "chevron.left.forwardslash.chevron.right", 15.0, 13.0, 1u8, .Color { color: p.accent })
+                }
+                v.row("fav_ddg", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.OpenQuick { preset: 1u32 })
+                    v.describe(0u8, "DuckDuckGo")
+                    v.system_symbol("ic", "magnifyingglass", 15.0, 13.0, 1u8, .Color { color: p.text })
+                }
+                v.row("fav_hn", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.OpenQuick { preset: 3u32 })
+                    v.describe(0u8, "Hacker News")
+                    v.system_symbol("ic", "newspaper", 15.0, 13.0, 1u8, .Color { color: p.warn })
+                }
+                v.row("fav_lib", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.SetShelfTab { tab: .Library })
+                    v.describe(0u8, "Library & Bookmarks")
+                    v.system_symbol("ic", "bookmark.fill", 15.0, 13.0, 1u8, .Color { color: p.muted })
                 }
             }
 
-            // Row 3 (38 pt): Reserved slot for native frosted sidebar Address Pill (_addressBox)
-            v.spacer("address_slot", .Fill, .Fixed { pt: 38.0 })
-
-            // Row 4 (26 pt): Home section header + Private / New Tab triggers
-            v.row("tabs_hdr", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 26.0 }).with_pad_xy(12.0, 0.0).with_align(.Center)) { mut v =>
-                let hdr_st = v.style(ui.Style {
+            // Space header + quick "+" button (Zephium layout)
+            v.row("space_hdr", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 28.0 }).with_pad_xy(14.0, 0.0).with_align(.Center)) { mut v =>
+                v.system_symbol("sp_ic", if s.persistent { "house" } else { "sparkles" }, 13.0, 12.0, 1u8, .Color { color: p.accent })
+                let sp_st = v.style(ui.Style {
                     font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
                     color: .Some(p.text)
-                    pad: ui.Insets.xy(2.0, 0.0)
                 })
-                let space_name = if s.persistent { "Home  " } else { "Space  " }
-                v.text_box("space_lbl", space_name, .Hug, .Hug, hdr_st)
-                v.system_symbol("space_chev", "chevron.down", 12.0, 9.5, 1u8, .Color { color: p.muted })
-                v.spacer("hsp", .Fill, .Hug)
-                fishkit_ui.mini_symbol_button(mut v, "open_priv", "eyeglasses", "New Private Tab", .Muted, theme, .OpenPrivate)
-                fishkit_ui.mini_symbol_button(mut v, "open", "plus", "New Tab", .Muted, theme, .Open)
+                v.text_box("sp_lbl", if s.persistent { "Personal" } else { "Space" }, .Fill, .Hug, sp_st)
+                fishkit_ui.mini_symbol_button(mut v, "sp_new", "plus", "New Tab", .Muted, theme, .Open)
             }
 
-            // Row 5 (Scrollable Tab List): Clean rows with frosted-white active glass pill
-            let pcount = s.tabs.pinned_count()
-            if pcount > 0u64 {
-                v.row("pin_strip", ui.Box.row(6.0).with_size(.Fill, .Hug).with_pad_xy(12.0, 0.0).with_align(.Center)) { mut v =>
-                    let cap = if pcount < 5u64 { pcount } else { 5u64 }
-                    for i in 0u64..cap {
-                        let tab = s.tabs.tabs[i]
-                        let active = s.tabs.selected == tab.id
-                        let mono = fishkit_ui.tab_monogram(tab.title, i)
-                        fishkit_ui.rail_icon_tile(mut v, "pin$i", tab_symbol(tab), mono, false, tab.title, active, theme, .Select { index: i.to_u32() })
+            // Vertical tab list
+            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
+                let pcount = s.tabs.pinned_count()
+                for i in 0u64..pcount {
+                    let tab = s.tabs.tabs[i]
+                    let active = !s.settings_open && s.tabs.selected == tab.id
+                    let row_key = "pinrow$i"
+                    let row_id = v.scope_id().child(row_key)
+                    let hovered = v.hover_within(row_id)
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if active { p.selected_bg } else { ui.Color.clear() })
+                        hover_bg: .Some(p.hover_bg)
+                        pressed_bg: .Some(p.press_bg)
+                        radius: 9.0
+                        corners: .Rounded
+                        pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
+                    })
+                    v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 9.0, align: .Center }) { mut v =>
+                        v.on_click(.Select { index: i.to_u32() })
+                        v.describe(0u8, tab.title)
+                        v.system_symbol("ic", "pin.fill", 13.0, 11.5, 1u8, .Color { color: if active { p.accent } else { p.muted } })
+                        let ts = v.style(ui.Style {
+                            font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                            color: .Some(if active { p.text } else { p.muted })
+                        })
+                        v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
+                        if active || hovered {
+                            fishkit_ui.mini_symbol_button(mut v, "pmenu$i", "ellipsis", "Tab Menu", .Muted, theme, .TabMenu { id: tab.id })
+                        }
                     }
                 }
-            }
 
-            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
-                let start = if pcount <= 5u64 { pcount } else { 5u64 }
-                for i in start..s.tabs.count() {
+                if pcount > 0u64 {
+                    v.col("today_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 4.0, left: 6.0, right: 6.0, bottom: 4.0 })) { mut v =>
+                        fishkit_ui.hairline(mut v, "today_sep", theme)
+                    }
+                }
+
+                for i in pcount..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
-                    let active = s.tabs.selected == tab.id
+                    let active = !s.settings_open && s.tabs.selected == tab.id
                     let row_key = "row$i"
                     let row_id = v.scope_id().child(row_key)
                     let hovered = v.hover_within(row_id)
@@ -919,21 +1179,19 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         bg: .Some(if active { p.selected_bg } else { ui.Color.clear() })
                         hover_bg: .Some(p.hover_bg)
                         pressed_bg: .Some(p.press_bg)
-                        border: .Some(if active { p.selected_border } else { ui.Color.clear() })
-                        border_w: if active { 1.0f32 } else { 0.0f32 }
-                        radius: 10.0
+                        radius: 9.0
                         corners: .Rounded
-                        pad: ui.Insets { top: 0.0, left: 10.0, right: 4.0, bottom: 0.0 }
+                        pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
                     })
                     v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center }) { mut v =>
                         v.on_click(.Select { index: i.to_u32() })
                         v.describe(0u8, tab.title)
-                        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color: if active { p.text } else { p.muted } })
+                        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color: if active { p.accent } else { p.muted } })
                         let ts = v.style(ui.Style {
                             font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                             color: .Some(if active { p.text } else { p.muted })
                         })
-                        v.text_box("title", tab_title_clean(tab, i), .Fill, .Hug, ts)
+                        v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
                         if active || hovered {
                             fishkit_ui.mini_symbol_button(mut v, "menu$i", "ellipsis", "Tab Menu", .Muted, theme, .TabMenu { id: tab.id })
                             fishkit_ui.mini_symbol_button(mut v, "x$i", "xmark", "Close Tab", .Muted, theme, .CloseId { id: tab.id })
@@ -941,32 +1199,49 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
                 }
 
+                // Quiet "+ New Tab" + Private Tab trigger directly below tabs (matches hero.webp)
+                v.row("new_tab_row", ui.Box.row(2.0).with_size(.Fill, .Fixed { pt: 32.0 }).with_align(.Center)) { mut v =>
+                    let nt_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(p.hover_bg)
+                        pressed_bg: .Some(p.press_bg)
+                        radius: 9.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(8.0, 0.0)
+                    })
+                    v.row("open", ui.Box { style: nt_st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 9.0, align: .Center }) { mut v =>
+                        v.on_click(.Open)
+                        v.describe(0u8, "New Tab")
+                        v.system_symbol("ic", "plus", 14.0, 12.5, 1u8, .Color { color: p.muted })
+                        let ls = v.style(ui.Style {
+                            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                            color: .Some(p.muted)
+                        })
+                        v.text_box("lbl", "New Tab", .Fill, .Hug, ls)
+                    }
+                    fishkit_ui.symbol_button(mut v, "open_priv", "eyeglasses", "New Private Tab", .Muted, false, theme, .OpenPrivate)
+                }
+
                 if !s.tabs.closed.is_empty() {
                     fishkit_ui.list_row(mut v, "reopen", "arrow.uturn.backward", "Reopen Closed", "${s.tabs.closed.len()}", false, false, false, theme, .ReopenClosed)
                 }
             }
 
-            // Row 6 (Bottom Liquid Glass Dock — Zephium circular/squircle glass pills)
-            v.row("rail_dock", ui.Box.row(7.0).with_size(.Fill, .Fixed { pt: 38.0 }).with_pad_xy(12.0, 0.0).with_align(.Center)) { mut v =>
-                fishkit_ui.dock_button(mut v, "dock_prof", "person.crop.circle", "Profile", if s.persistent { .Accent } else { .Muted }, true, s.persistent, theme, .Profile)
-                fishkit_ui.dock_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, false, theme, .Shield)
-                fishkit_ui.dock_button(mut v, "tb_proxy", "network", "SSH Proxy", proxy_tone, false, s.shelf && s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
-                fishkit_ui.dock_button(mut v, "extension", "puzzlepiece.extension", "Extensions", ext_tone, false, false, theme, .Extension)
-                fishkit_ui.dock_button(mut v, "prefs", "gearshape", "Settings", if s.shelf && s.shelf_tab == .Settings { .Primary } else { .Muted }, false, s.shelf && s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
+            // Quiet bottom sidebar footer (matches hero.webp & Zephium)
+            v.row("rail_footer", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+                fishkit_ui.symbol_button(mut v, "f_lib", "bookmark", "Library", if s.shelf && s.shelf_tab == .Library { .Accent } else { .Muted }, s.shelf && s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
+                fishkit_ui.symbol_button(mut v, "f_hist", "clock.arrow.circlepath", "History", .Muted, false, theme, .SetShelfTab { tab: .Library })
+                v.spacer("fsp", .Fill, .Hug)
+                fishkit_ui.symbol_button(mut v, "f_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
             }
         }
     } else {
-        // Collapsed 76 pt Clear Liquid Glass rail (traffic lights sit comfortably at top)
-        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0, align: .Center }.with_pad(ui.Insets { top: 4.0, left: 0.0, right: 0.0, bottom: 10.0 })) { mut v =>
-            v.spacer("lights", .Fill, .Fixed { pt: 32.0 })
-            v.row("c_tools", ui.Box.row(4.0).with_size(.Hug, .Hug).with_align(.Center)) { mut v =>
-                fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Expand Sidebar", .Muted, false, theme, .ToggleRail)
-                fishkit_ui.symbol_button(mut v, "c_search", "magnifyingglass", "Search or Enter Address", .Muted, false, theme, .FocusAddress)
-            }
-            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
+        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0, align: .Center }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
+            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
-                    let active = s.tabs.selected == tab.id
+                    let active = !s.settings_open && s.tabs.selected == tab.id
                     let mono = fishkit_ui.tab_monogram(tab.title, i)
                     v.row("cr$i", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
                         fishkit_ui.rail_icon_tile(mut v, "tab$i", tab_symbol(tab), mono, true, tab.title, active, theme, .Select { index: i.to_u32() })
@@ -976,47 +1251,51 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.symbol_button(mut v, "open", "plus", "New Tab", .Muted, false, theme, .Open)
                 }
             }
-            fishkit_ui.dock_button(mut v, "c_prof", "person.crop.circle", "Profile", if s.persistent { .Accent } else { .Muted }, true, s.persistent, theme, .Profile)
-            fishkit_ui.dock_button(mut v, "c_prefs", "gearshape", "Settings", .Muted, false, s.shelf && s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
+            fishkit_ui.symbol_button(mut v, "c_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
         }
     }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let theme = ui.tokens.Theme.Dark
-    // Full-height Zephium / Arc Clear Liquid Glass frame — ZERO top toolbar bar.
-    v.row("workspace", ui.Box.fill()) { mut v =>
-        draw_sidebar(s, mut v, theme)
+    v.col("window_root", ui.Box.fill()) { mut v =>
+        draw_topbar(s, mut v, theme)
 
-        let stage_pad = ui.Insets {
-            top: fishkit_ui.TOOLBAR_HEIGHT
-            left: 0.0
-            right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }
-            bottom: fishkit_ui.CONTENT_INSET
-        }
-        v.col("stage", ui.Box.fill().with_pad(stage_pad)) { mut v =>
-            if s.tabs.selected != 0u32 && !s.palette {
-                v.surface("native", 1u32, .Fill, .Fill)
-            } else {
-                v.scroll("empty", ui.Box.fill().with_pad_all(40.0).with_gap(12.0)) { mut v =>
-                    fishkit_ui.title_label(mut v, "nt_title", if s.palette { "Command Palette" } else { "Surffish" }, theme)
-                    fishkit_ui.body_label(mut v, "nt_sub", "Search or enter an address in the sidebar.", theme)
-                    fishkit_ui.hairline(mut v, "nt_sep", theme)
-                    fishkit_ui.list_row(mut v, "nt_open", "plus", "New Tab", "⌘T", false, true, false, theme, .Open)
-                    fishkit_ui.list_row(mut v, "nt_priv", "eyeglasses", "Private Tab", "⌥⌘N", false, false, false, theme, .OpenPrivate)
-                    fishkit_ui.list_row(mut v, "nt_ddg", "magnifyingglass", "DuckDuckGo", "", false, false, false, theme, .OpenQuick { preset: 1u32 })
-                    fishkit_ui.list_row(mut v, "nt_gh", "chevron.left.forwardslash.chevron.right", "Blood on GitHub", "", false, false, false, theme, .OpenQuick { preset: 2u32 })
-                    fishkit_ui.list_row(mut v, "nt_px", "network", "SSH SOCKS5 Proxy", "", false, false, false, theme, .SetShelfTab { tab: .Proxy })
-                    fishkit_ui.list_row(mut v, "nt_lib", "bookmark", "Bookmarks & Reading List", "", false, false, false, theme, .SetShelfTab { tab: .Library })
-                    if s.palette {
-                        fishkit_ui.list_row(mut v, "nt_close", "xmark", "Dismiss", "Esc", false, false, false, theme, .Palette)
+        v.row("workspace", ui.Box.fill()) { mut v =>
+            draw_sidebar(s, mut v, theme)
+
+            let stage_pad = ui.Insets {
+                top: 0.0
+                left: 0.0
+                right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }
+                bottom: fishkit_ui.CONTENT_INSET
+            }
+            v.col("stage", ui.Box.fill().with_pad(stage_pad)) { mut v =>
+                if s.settings_open {
+                    draw_settings_page(s, mut v, theme)
+                } else if s.tabs.selected != 0u32 && !s.palette {
+                    v.surface("native", 1u32, .Fill, .Fill)
+                } else {
+                    v.scroll("empty", ui.Box.fill().with_pad_all(40.0).with_gap(12.0)) { mut v =>
+                        fishkit_ui.title_label(mut v, "nt_title", if s.palette { "Command Palette" } else { "Surffish" }, theme)
+                        fishkit_ui.body_label(mut v, "nt_sub", "Search or enter an address above.", theme)
+                        fishkit_ui.hairline(mut v, "nt_sep", theme)
+                        fishkit_ui.list_row(mut v, "nt_open", "plus", "New Tab", "⌘T", false, true, false, theme, .Open)
+                        fishkit_ui.list_row(mut v, "nt_priv", "eyeglasses", "Private Tab", "⌥⌘N", false, false, false, theme, .OpenPrivate)
+                        fishkit_ui.list_row(mut v, "nt_ddg", "magnifyingglass", "DuckDuckGo", "", false, false, false, theme, .OpenQuick { preset: 1u32 })
+                        fishkit_ui.list_row(mut v, "nt_gh", "chevron.left.forwardslash.chevron.right", "Blood on GitHub", "", false, false, false, theme, .OpenQuick { preset: 2u32 })
+                        fishkit_ui.list_row(mut v, "nt_px", "network", "SSH SOCKS5 Proxy", "", false, false, false, theme, .SetShelfTab { tab: .Proxy })
+                        fishkit_ui.list_row(mut v, "nt_set", "gearshape", "Settings", "⌘,", false, false, false, theme, .ToggleSettings)
+                        if s.palette {
+                            fishkit_ui.list_row(mut v, "nt_close", "xmark", "Dismiss", "Esc", false, false, false, theme, .Palette)
+                        }
                     }
                 }
             }
-        }
 
-        if s.shelf {
-            draw_shelf(s, mut v, theme)
+            if s.shelf {
+                draw_shelf(s, mut v, theme)
+            }
         }
     }
 }
@@ -1084,6 +1363,14 @@ pub fn main() -> u8 {
                 }
                 if ev.kind == fishkit_ui.FISH_EV_CMD {
                     handle_native_cmd(mut s, ev.a, ev.b)
+                    need_redraw = true
+                    continue
+                }
+                if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 && (s.settings_open || s.palette) {
+                    s.settings_open = false
+                    s.palette = false
+                    sync(mut s)
+                    layout(s)
                     need_redraw = true
                     continue
                 }
@@ -1165,6 +1452,37 @@ test "shield toggles and per-host exceptions round-trip" {
     assert has_exception(s, 7u64) && s.settings.e0 == 7u64
     update(mut s, .Exception)
     assert !has_exception(s, 7u64) && s.settings.e0 == 0u64
+}
+
+test "full-page settings sections and collapsed rail render cleanly in FakeShell" {
+    let state = State { host: 0u64 }
+    update(mut state, .Open)
+    update(mut state, .ToggleSettings)
+    assert state.settings_open
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    for sec in [
+        SettingsSection.General,
+        SettingsSection.Appearance,
+        SettingsSection.Privacy,
+        SettingsSection.Extensions,
+        SettingsSection.Connection,
+        SettingsSection.Diagnostics,
+        SettingsSection.About,
+    ] {
+        update(mut state, .SetSettingsSection { section: sec })
+        scene.invalidate()
+        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+        assert scene.surface(1u32) is .None
+    }
+    update(mut state, .CloseSettings)
+    assert !state.settings_open
+    update(mut state, .ToggleRail)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let expected = fishkit_ui.content_rect(1100.0, 760.0, fishkit_ui.RAIL_COLLAPSED_W, fishkit_ui.CONTENT_INSET)
+    assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
 }
 
 test "committed Metal surface agrees with the AppKit page constraints across sizes" {

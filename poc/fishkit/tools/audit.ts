@@ -12,11 +12,11 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "2d107f137191b2c89b36998034017627a48fbf34";
+const REVISION = "37743b769c9addf5c6ed0357caede6d6e8979992";
 const COMPILER =
-  "32d3a8daea9302f9bef714a485a422583c6639af40398ab4aebd96c79e736ca8";
+  "b63916a706b804d85dfa66f17904ecd581747d8e4ccf19b5f2de89813626609d";
 const SHADERS =
-  "88b75edff1bbd3e7ab13513fa88be6906eb5bca94f6bc284b01cfc59e54fe4dd";
+  "e348cd821c67ee1b39348d9d9f7e7c8b97a42c8579a6ab5ef4dfc00a84da0274";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
 const APPLE = [
   "/Library/Developer/CommandLineTools/",
@@ -119,7 +119,7 @@ function packages(): Record<string, string> {
       check(
         native !== null &&
           native[1]!.includes(
-            'c_sources: ["mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]',
+            'c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]',
           ),
         "Unexpected macOS host sources",
       );
@@ -170,6 +170,7 @@ const SWIFT_SOURCES = [
 const NATIVE_MARKERS = [
   "_fish_attach",
   "_blood_mac_nswindow",
+  "_blood_linux_layer_active",
   "_ui_metal_create",
   "_ui_mac_a11y_create",
   "_FishHostID",
@@ -303,6 +304,8 @@ function bundle(target: string): BundleAudit {
   if (target !== "FishStatus") {
     files.add("Resources/page.html");
     files.add("Resources/newtab.html");
+    files.add("Resources/tranquil-mountain-lake.webp");
+    files.add("Resources/forest-lake.webp");
     files.add("Resources/bramble_unlock.js");
     files.add("Resources/adblock-v1.json");
     check(

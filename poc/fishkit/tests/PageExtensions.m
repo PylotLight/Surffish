@@ -7,7 +7,7 @@
 // nonce or a counter; the waits pump the run loop, never sleep on a delay.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
-#include "../.blood/pkgs/84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f/mac/ui_types.h"
+#include "../.blood/pkgs/96a58ec2fc01365c7fe0c7a4bc1cd568c806d6e071a1ae2245d0eb0c44297d7d/mac/ui_types.h"
 
 uint32_t fish_attach(uint64_t host);
 void fish_detach(uint64_t host);

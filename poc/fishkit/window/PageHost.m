@@ -1,6 +1,6 @@
 // C-only native window accessor from the exact ui revision in package.lock.
 // A package update must revalidate this seam against the new header.
-#include "../.blood/pkgs/84fe0229f1c499e7d82c6bcb2eace217255bcaef76dc6e74a8d611dbf3e2dd1f/mac/ui_abi.h"
+#include "../.blood/pkgs/96a58ec2fc01365c7fe0c7a4bc1cd568c806d6e071a1ae2245d0eb0c44297d7d/mac/ui_abi.h"
 #import <AppKit/AppKit.h>
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
@@ -34,6 +34,21 @@ static const int64_t FISH_CMD_DUPLICATE_TAB = 14;
 static const int64_t FISH_CMD_NEW_PRIVATE_TAB = 15;
 static const int64_t FISH_CMD_TOGGLE_PALETTE = 16;
 static const int64_t FISH_CMD_NAVIGATE_INPUT = 17;
+static const int64_t FISH_CMD_RESIZE_RAIL = 18;
+static const int64_t FISH_CMD_TOGGLE_SETTINGS = 19;
+
+@interface FishRailGrip : NSView
+@property(nonatomic, copy) void (^onDragWidth)(CGFloat width);
+@end
+
+@implementation FishRailGrip
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (self.onDragWidth) self.onDragWidth(event.locationInWindow.x);
+}
+@end
 
 static uint64_t fishCopyUTF8(NSString *str, uint8_t *dst, uint64_t cap) {
     if (!str.length || !dst || cap == 0) return 0;
@@ -144,6 +159,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *exceptions;
 @property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
+@property(nonatomic, strong) FishRailGrip *railGrip;
 @property(nonatomic, strong) NSView *addressBox;
 @property(nonatomic, strong) NSLayoutConstraint *addressWidth;
 @property(nonatomic, strong) NSTextField *address;
@@ -224,7 +240,7 @@ static void fishPerf(NSString *name) {
 - (void)refreshBackdrop:(NSNotification *)note {
     GlassKnobs knobs = {
         .corner_radius = 16.0f,
-        .style = _material == 1 ? GlassStyle_Regular : GlassStyle_Clear,
+        .style = _material == 1 ? GlassStyle_Clear : GlassStyle_Regular,
         .appearance = GlassAppearance_Dark,
     };
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
@@ -336,6 +352,8 @@ static void fishPerf(NSString *name) {
     [menu addItem:NSMenuItem.separatorItem];
 
     [menu addItemWithTitle:@"Open Location" action:@selector(focus:) keyEquivalent:@"l"].target = self;
+    NSMenuItem *settingsItem = [menu addItemWithTitle:@"Settings…" action:@selector(menuCmd:) keyEquivalent:@","];
+    settingsItem.target = self; settingsItem.tag = FISH_CMD_TOGGLE_SETTINGS;
     NSMenuItem *palette = [menu addItemWithTitle:@"Command Palette" action:@selector(menuCmd:) keyEquivalent:@"k"];
     palette.target = self; palette.tag = FISH_CMD_TOGGLE_PALETTE;
     NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
@@ -418,14 +436,6 @@ static void fishPerf(NSString *name) {
 
 - (void)focus:(id)sender {
     (void)sender;
-    if (!self.current) return;
-    if (_addressBox.hidden) {
-        [self postCmd:FISH_CMD_TOGGLE_RAIL arg:0];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self.detached && !self.addressBox.hidden) [self.address selectText:nil];
-        });
-        return;
-    }
     [_address selectText:nil];
 }
 - (void)back:(id)sender { [self.current goBack]; }
@@ -449,15 +459,19 @@ static void fishPerf(NSString *name) {
 
 - (NSString *)displayURLStringForPage:(FishPage *)page {
     NSURL *shown = page.retryURL ?: page.URL;
-    BOOL isBlank = !shown || [shown.scheme.lowercaseString isEqualToString:@"about"];
-    return isBlank ? @"" : (shown.absoluteString ?: @"");
+    if (!shown) return @"";
+    NSString *scheme = shown.scheme.lowercaseString;
+    if ([scheme isEqualToString:@"about"]) return @"";
+    NSString *resPath = NSBundle.mainBundle.resourcePath;
+    if ([scheme isEqualToString:@"file"] && resPath.length && [shown.path hasPrefix:resPath]) return @"";
+    return shown.absoluteString ?: @"";
 }
 
 - (void)refresh {
     FishPage *page = self.current;
     _clip.hidden = !page;
-    _address.enabled = page != nil;
-    _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Enter an address";
+    _address.enabled = !_clearing;
+    _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Search or enter address";
     if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
@@ -469,11 +483,13 @@ static void fishPerf(NSString *name) {
 - (void)updateAddressFocusRing:(BOOL)focused {
     if (!_addressBox.layer) return;
     if (focused) {
-        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
-        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.72].CGColor;
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.16].CGColor;
+        _addressBox.layer.borderWidth = 1.0;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.65].CGColor;
     } else {
-        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14].CGColor;
-        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
+        _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.09].CGColor;
+        _addressBox.layer.borderWidth = 0.5;
+        _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14].CGColor;
     }
 }
 
@@ -483,14 +499,11 @@ static void fishPerf(NSString *name) {
     _clip.layer.cornerRadius = 12;
     _clip.layer.cornerCurve = kCACornerCurveContinuous;
     _clip.layer.masksToBounds = YES;
-    _clip.layer.borderWidth = 1.0;
-    _clip.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.12].CGColor;
 
     _addressBox = [NSView new];
     _addressBox.wantsLayer = YES;
     _addressBox.layer.cornerRadius = 10.0;
     _addressBox.layer.cornerCurve = kCACornerCurveContinuous;
-    _addressBox.layer.borderWidth = 1.0;
     [self updateAddressFocusRing:NO];
 
     NSImageView *searchIcon = [NSImageView new];
@@ -498,7 +511,7 @@ static void fishPerf(NSString *name) {
     NSImage *searchImg = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
     if (searchImg) {
         searchIcon.image = searchImg;
-        searchIcon.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.65];
+        searchIcon.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.55];
     }
 
     _address = [NSTextField textFieldWithString:@""];
@@ -508,9 +521,9 @@ static void fishPerf(NSString *name) {
     _address.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
     _address.textColor = [NSColor colorWithSRGBRed:0.97 green:0.99 blue:1.0 alpha:0.98];
     _address.placeholderAttributedString = [[NSAttributedString alloc]
-        initWithString:@"Enter an address"
+        initWithString:@"Search or enter address"
             attributes:@{
-                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.68],
+                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.58],
                 NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular],
             }];
     _address.target = self;
@@ -525,9 +538,20 @@ static void fishPerf(NSString *name) {
         child.translatesAutoresizingMaskIntoConstraints = NO;
         [root addSubview:child];
     }
+    _railGrip = [FishRailGrip new];
+    _railGrip.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak FishPages *weakGripSelf = self;
+    _railGrip.onDragWidth = ^(CGFloat x) {
+        FishPages *owner = weakGripSelf;
+        if (!owner || owner.detached) return;
+        int64_t clamped = (int64_t)llround(MIN(350.0, MAX(164.0, x)));
+        [owner postCmd:FISH_CMD_RESIZE_RAIL arg:clamped];
+    };
+    [root addSubview:_railGrip];
     _left = [_clip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor];
     _right = [_clip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor];
-    _addressWidth = [_addressBox.widthAnchor constraintEqualToConstant:216];
+    _addressWidth = [_addressBox.widthAnchor constraintEqualToConstant:480];
+    _addressWidth.priority = NSLayoutPriorityDefaultHigh;
     _findField = [NSTextField textFieldWithString:@""];
     _findField.placeholderString = @"Find in page";
     _findField.target = self;
@@ -556,19 +580,27 @@ static void fishPerf(NSString *name) {
     [_findCard addSubview:_findBar];
     [_clip addSubview:_findCard];
     [NSLayoutConstraint activateConstraints:@[
-        _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:8],
+        _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_clip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
-        [_addressBox.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:12],
-        [_addressBox.topAnchor constraintEqualToAnchor:root.topAnchor constant:78],
+        [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        [_addressBox.topAnchor constraintEqualToAnchor:root.topAnchor constant:7],
+        [_addressBox.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:214],
+        [_addressBox.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-214],
+        [_addressBox.widthAnchor constraintGreaterThanOrEqualToConstant:260],
+        [_addressBox.widthAnchor constraintLessThanOrEqualToConstant:560],
         _addressWidth,
-        [_addressBox.heightAnchor constraintEqualToConstant:32],
-        [_address.leadingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:11],
-        [_address.trailingAnchor constraintEqualToAnchor:searchIcon.leadingAnchor constant:-6],
-        [_address.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
-        [searchIcon.trailingAnchor constraintEqualToAnchor:_addressBox.trailingAnchor constant:-9],
+        [_addressBox.heightAnchor constraintEqualToConstant:30],
+        [_railGrip.trailingAnchor constraintEqualToAnchor:_clip.leadingAnchor constant:2],
+        [_railGrip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
+        [_railGrip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
+        [_railGrip.widthAnchor constraintEqualToConstant:7],
+        [searchIcon.leadingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:10],
         [searchIcon.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
         [searchIcon.widthAnchor constraintEqualToConstant:12],
         [searchIcon.heightAnchor constraintEqualToConstant:12],
+        [_address.leadingAnchor constraintEqualToAnchor:searchIcon.trailingAnchor constant:7],
+        [_address.trailingAnchor constraintEqualToAnchor:_addressBox.trailingAnchor constant:-10],
+        [_address.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
         [_findField.widthAnchor constraintEqualToConstant:190],
         [_findBar.topAnchor constraintEqualToAnchor:_findCard.topAnchor constant:6],
         [_findBar.bottomAnchor constraintEqualToAnchor:_findCard.bottomAnchor constant:-6],
@@ -874,7 +906,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         NSString *ntSource = [NSString stringWithContentsOfURL:newtab encoding:NSUTF8StringEncoding error:nil];
         if (ntSource.length) {
             page.fixture = ntSource;
-            [page loadHTMLString:page.fixture baseURL:nil];
+            [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
             return;
         }
     }
@@ -1172,10 +1204,12 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)webView:(WKWebView *)page decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
     NSURL *url = action.request.URL;
+    NSString *resPath = NSBundle.mainBundle.resourcePath;
+    BOOL bundledFile = [url.scheme.lowercaseString isEqualToString:@"file"] && resPath.length && [url.path hasPrefix:resPath];
     // F12: webkit-extension URLs are the fixture's options page, loaded
     // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
-        allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
+        bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
     if (allowed) {
         [_rules applyToController:((FishPage *)page).configuration.userContentController
                         protected:[self protectedHost:url.host.length ? url.host : nil]];
@@ -1498,9 +1532,9 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (active == previous) return;
     for (FishExtensionTab *tab in _extWindow.tabs) tab.selectedTab = (tab == active);
     _extWindow.activeTab = active;
-    if (_extContext) {
+    if (_extContext && active) {
         [_extController didActivateTab:active previousActiveTab:previous];
-        if (active) [_extController didSelectTabs:@[active]];
+        [_extController didSelectTabs:@[active]];
     }
 }
 
@@ -1537,7 +1571,7 @@ static NSString *fishSessionKey(BOOL persistent) {
             [page loadRequest:[NSURLRequest requestWithURL:url]];
         } else {
             page.fixture = fixtures[i].length ? fixtures[i] : @"Missing page.html";
-            [page loadHTMLString:page.fixture baseURL:nil];
+            [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
         }
     }
     [self syncExtensionSelection];
@@ -1694,6 +1728,7 @@ static BOOL fishPortListening(uint32_t port) {
     [self closeSuggestions];
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
+    [_railGrip removeFromSuperview];
     [_addressBox removeFromSuperview];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
@@ -2023,17 +2058,17 @@ uint32_t fish_fullscreen_count(uint64_t host) {
 }
 
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
-                    const uint32_t *ids, uint32_t count,
+                    const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                     uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
-        active.addressBox.hidden = left < 140;
-        if (left >= 140) active.addressWidth.constant = (CGFloat)(left - 24);
+        active.addressBox.hidden = NO;
+        active.railGrip.hidden = left < 140;
         [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
-        [active syncOrder:ids count:count selected:selected persistent:profile != 0];
+        [active syncOrder:ids count:(uint32_t)count selected:selected persistent:profile != 0];
         [active applyShield];
         if (material != active.material) {
             active.material = material;
