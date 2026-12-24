@@ -6,12 +6,16 @@ namespace fishkit_core
 @derive(Copy, Eq)
 pub enum ProxyPhase { Stopped, Connecting, Connected, Retrying, Stopping, Failed }
 
+pub const DEFAULT_PROXY_PORT: u32 = 1088u32
+const SSH_INCLUDE_MAX_DEPTH: u32 = 8u32
+
 @derive(std.Json)
 pub struct ProxyConfig {
     pub target: str = ""
-    pub port: u32 = 1080u32
+    pub port: u32 = 1088u32
     pub lan_direct: bool = true
     pub kill_switch: bool = false
+    pub auto_connect: bool = false
     pub direct_hosts: Vec<str> = []
 }
 
@@ -19,8 +23,168 @@ pub fn ProxyConfig.defaults() -> ProxyConfig {
     ProxyConfig {}
 }
 
+pub fn ProxyConfig.encode(cfg: ProxyConfig) -> str {
+    std.json.encode(cfg)
+}
+
+pub fn ProxyConfig.decode(raw: str) -> Option<ProxyConfig> {
+    let cfg = std.json.decode<ProxyConfig>(raw) catch { std.json.Bad { .. } => return .None }
+    if !valid_proxy_port(cfg.port) {
+        cfg.port = DEFAULT_PROXY_PORT
+    }
+    .Some(move cfg)
+}
+
+pub fn load_proxy_config(dir: str) -> ProxyConfig needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(std.path.join(dir, "proxy.json")) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if raw.is_empty() { return ProxyConfig.defaults() }
+    ProxyConfig.decode(raw) ?? ProxyConfig.defaults()
+}
+
+pub fn save_proxy_config(dir: str, cfg: ProxyConfig) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let path = std.path.join(dir, "proxy.json")
+    let encoded = cfg.encode()
+    try {
+        std.sys.write_text(path, encoded)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
 pub fn valid_proxy_port(port: u32) -> bool {
     port >= 1024u32 && port <= 65535u32
+}
+
+pub fn parse_proxy_port(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+    }
+    let p = std.num.parse_u32(s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if valid_proxy_port(p) { .Some(p) } else { .None }
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ssh_target_byte(b: u8) -> bool {
+    is_ascii_alnum(b)
+        || b == 46u8  // .
+        || b == 95u8  // _
+        || b == 64u8  // @
+        || b == 37u8  // %
+        || b == 43u8  // +
+        || b == 58u8  // :
+        || b == 45u8  // -
+        || b == 91u8  // [
+        || b == 93u8  // ]
+}
+
+// Validates an SSH target (alias, host, or user@host). Trims whitespace and
+// rejects empty strings, >255 bytes, leading `-`, whitespace/control bytes,
+// or characters outside ASCII alphanumeric + `._@%+:-[]`.
+pub fn validate_ssh_target(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.is_empty() || s.len() > 255u64 { return .None }
+    if !is_ascii_alnum(s.byte(0u64)) { return .None }
+    for i in 0u64..s.len() {
+        if !is_ssh_target_byte(s.byte(i)) { return .None }
+    }
+    .Some(move s)
+}
+
+pub fn is_terminal_ssh_error(stderr: str) -> bool {
+    let lo = ascii_lower(stderr)
+    lo.contains("permission denied")
+        || lo.contains("host key verification failed")
+        || lo.contains("remote host identification has changed")
+        || lo.contains("too many authentication failures")
+        || lo.contains("no matching ")
+        || lo.contains("address already in use")
+        || lo.contains("could not request local forwarding")
+        || lo.contains("cannot listen to port")
+        || lo.contains("bad configuration")
+}
+
+priv fn is_ssh_debug_line(line: str) -> bool {
+    if line.len() < 7u64 { return false }
+    let lo = ascii_lower(line)
+    if !lo.starts_with("debug") { return false }
+    let d = lo.byte(5u64)
+    d >= 48u8 && d <= 57u8 && lo.byte(6u64) == 58u8
+}
+
+// Returns the last non-empty, non-debug diagnostic line from ssh stderr.
+pub fn summarize_ssh_error(stderr: str) -> str {
+    let last = ""
+    let lines = stderr.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || is_ssh_debug_line(line) { continue }
+        last = line.clone()
+    }
+    move last
+}
+
+// Formats a byte count using integer arithmetic (1 decimal for KB/MB, 2 for GB).
+pub fn format_byte_count(bytes: u64) -> str {
+    let kb: u64 = 1024u64
+    let mb: u64 = 1048576u64
+    let gb: u64 = 1073741824u64
+    if bytes < kb {
+        return "${bytes} B"
+    }
+    if bytes < mb {
+        let whole = bytes / kb
+        let rem = bytes % kb
+        let tenths = (rem * 10u64 + kb / 2u64) / kb
+        if tenths >= 10u64 {
+            let w = whole + 1u64
+            if w >= kb { return "1.0 MB" }
+            return "${w}.0 KB"
+        }
+        return "${whole}.${tenths} KB"
+    }
+    if bytes < gb {
+        let whole = bytes / mb
+        let rem = bytes % mb
+        let tenths = (rem * 10u64 + mb / 2u64) / mb
+        if tenths >= 10u64 {
+            let w = whole + 1u64
+            if w >= kb { return "1.00 GB" }
+            return "${w}.0 MB"
+        }
+        return "${whole}.${tenths} MB"
+    }
+    let whole = bytes / gb
+    let rem = bytes % gb
+    let hundredths = (rem * 100u64 + gb / 2u64) / gb
+    if hundredths >= 100u64 {
+        let w = whole + 1u64
+        return "${w}.00 GB"
+    }
+    if hundredths < 10u64 {
+        return "${whole}.0${hundredths} GB"
+    }
+    "${whole}.${hundredths} GB"
+}
+
+pub fn format_byte_rate(bps: u64) -> str {
+    let base = format_byte_count(bps)
+    "${base}/s"
 }
 
 // Fail-closed kill switch contract:
@@ -111,6 +275,59 @@ pub fn ProxyConfig.is_direct_host(cfg: ProxyConfig, host: str) -> bool {
     false
 }
 
+priv fn parse_ssh_directive_tokens(rest: str, allow_quotes: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = rest.len()
+    let i = 0u64
+    while i < n {
+        while i < n && (rest.byte(i) == 32u8 || rest.byte(i) == 9u8) {
+            i = i + 1u64
+        }
+        if i >= n || rest.byte(i) == 35u8 { break }
+        if allow_quotes && rest.byte(i) == 34u8 {
+            i = i + 1u64
+            let start = i
+            while i < n && rest.byte(i) != 34u8 {
+                i = i + 1u64
+            }
+            if i > start {
+                out.push(rest[start..i].clone())
+            }
+            if i < n && rest.byte(i) == 34u8 {
+                i = i + 1u64
+            }
+        } else {
+            let start = i
+            while i < n && rest.byte(i) != 32u8 && rest.byte(i) != 9u8 {
+                i = i + 1u64
+            }
+            if i > start {
+                out.push(rest[start..i].clone())
+            }
+        }
+    }
+    move out
+}
+
+// Parses `Include` path tokens from OpenSSH ~/.ssh/config text, handling
+// case-insensitivity, spaces/tabs, comments, and double-quoted paths.
+pub fn parse_ssh_config_includes(text: str) -> Vec<str> {
+    let includes: Vec<str> = []
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let lower = ascii_lower(line)
+        if !(lower.starts_with("include ") || lower.starts_with("include\t")) { continue }
+        let rest = line[7u64..line.len()].trim()
+        let toks = parse_ssh_directive_tokens(rest, true)
+        for j in 0u64..toks.len() {
+            includes.push(toks[j].clone())
+        }
+    }
+    move includes
+}
+
 // Parses concrete `Host` aliases from OpenSSH ~/.ssh/config text, skipping
 // wildcards (`*`, `?`) and negated patterns (`!host`).
 pub fn parse_ssh_config_hosts(text: str) -> Vec<str> {
@@ -122,10 +339,9 @@ pub fn parse_ssh_config_hosts(text: str) -> Vec<str> {
         let lower = ascii_lower(line)
         if !(lower.starts_with("host ") || lower.starts_with("host\t")) { continue }
         let rest = line[4u64..line.len()].trim()
-        let parts = rest.split(" ")
-        for j in 0u64..parts.len() {
-            let tok = parts[j].trim()
-            if tok.is_empty() || tok.starts_with("#") { break }
+        let toks = parse_ssh_directive_tokens(rest, false)
+        for j in 0u64..toks.len() {
+            let tok = toks[j]
             if tok.contains("*") || tok.contains("?") || tok.starts_with("!") { continue }
             if !hosts.contains(tok) {
                 hosts.push(tok.clone())
@@ -135,13 +351,113 @@ pub fn parse_ssh_config_hosts(text: str) -> Vec<str> {
     move hosts
 }
 
+priv fn match_simple_glob(pattern: str, name: str) -> bool {
+    let pn = pattern.len()
+    let nn = name.len()
+    let pi = 0u64
+    let ni = 0u64
+    let star_pi = 0u64
+    let star_ni = 0u64
+    let has_star = false
+    while ni < nn {
+        if pi < pn && pattern.byte(pi) == name.byte(ni) {
+            pi = pi + 1u64
+            ni = ni + 1u64
+        } else if pi < pn && pattern.byte(pi) == 42u8 {
+            has_star = true
+            star_pi = pi
+            star_ni = ni
+            pi = pi + 1u64
+        } else if has_star {
+            pi = star_pi + 1u64
+            star_ni = star_ni + 1u64
+            ni = star_ni
+        } else {
+            return false
+        }
+    }
+    while pi < pn && pattern.byte(pi) == 42u8 {
+        pi = pi + 1u64
+    }
+    pi == pn
+}
+
+priv fn expand_ssh_include_pattern(pattern: str, home: str, ssh_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let resolved = if pattern == "~" {
+        home.clone()
+    } else if pattern.starts_with("~/") {
+        std.path.join(home, pattern[2u64..pattern.len()].clone())
+    } else if std.path.is_abs(pattern) {
+        pattern.clone()
+    } else {
+        std.path.join(ssh_dir, pattern)
+    }
+    if !resolved.contains("*") {
+        let single: Vec<str> = []
+        single.push(move resolved)
+        return move single
+    }
+    let parent = std.path.parent(resolved) catch { std.NotFound {} => return [] }
+    let pat_name = std.path.file_name(resolved) catch { std.NotFound {} => return [] }
+    if parent.is_empty() || pat_name.is_empty() || parent.contains("*") {
+        return []
+    }
+    let entries = std.sys.Fs.list(parent) catch { std.sys.IoError { .. } => return [] }
+    let matched: Vec<str> = []
+    let allow_dot = pat_name.starts_with(".")
+    for i in 0u64..entries.len() {
+        match entries[i].kind {
+            .Dir => continue
+            .File | .Symlink | .Other => ()
+        }
+        let name = entries[i].name
+        if name.is_empty() || (!allow_dot && name.starts_with(".")) { continue }
+        if match_simple_glob(pat_name, name) {
+            matched.push(std.path.join(parent, name))
+        }
+    }
+    matched.sort()
+    move matched
+}
+
+priv fn collect_ssh_hosts_file(
+    path: str,
+    home: str,
+    ssh_dir: str,
+    depth: u32,
+    mut visited: Vec<str>,
+    mut hosts: Vec<str>,
+) needs { std.sys.Fs } {
+    if depth > SSH_INCLUDE_MAX_DEPTH { return }
+    let norm = std.path.normalize(path)
+    if visited.contains(norm) { return }
+    visited.push(move norm)
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    let local_hosts = parse_ssh_config_hosts(raw)
+    for i in 0u64..local_hosts.len() {
+        if !hosts.contains(local_hosts[i]) {
+            hosts.push(local_hosts[i].clone())
+        }
+    }
+    let includes = parse_ssh_config_includes(raw)
+    for i in 0u64..includes.len() {
+        let expanded = expand_ssh_include_pattern(includes[i], home, ssh_dir)
+        for j in 0u64..expanded.len() {
+            collect_ssh_hosts_file(expanded[j], home, ssh_dir, depth + 1u32, mut visited, mut hosts)
+        }
+    }
+}
+
 pub fn load_ssh_hosts_from_home() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { return [] }
-    let cfg_path = std.path.join(home, ".ssh/config")
-    let raw = std.sys.Fs.read_text(cfg_path) catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
-    }
-    parse_ssh_config_hosts(raw)
+    let ssh_dir = std.path.join(home, ".ssh")
+    let cfg_path = std.path.join(ssh_dir, "config")
+    let visited: Vec<str> = []
+    let hosts: Vec<str> = []
+    collect_ssh_hosts_file(cfg_path, home, ssh_dir, 0u32, mut visited, mut hosts)
+    move hosts
 }

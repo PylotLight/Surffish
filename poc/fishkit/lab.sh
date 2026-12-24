@@ -6,8 +6,8 @@ mkdir -p out
 out="$PWD/out"
 project="$PWD"
 blood="$out/blood/blood"
-version=0.0.21
-digest=6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
+version=0.0.22
+digest=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
 bridge=(-D BLOOD out/libfishcore.a)
 
@@ -144,6 +144,7 @@ finish_bundle() {
         cp "$project/../nsh/assets/tranquil-mountain-lake.webp" "$dir/Resources/tranquil-mountain-lake.webp"
         cp "$project/../nsh/assets/forest-lake.webp" "$dir/Resources/forest-lake.webp"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
+        cp "$project/resources/bramble_touch_id.js" "$dir/Resources/bramble_touch_id.js"
         cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"
         if [[ "$target" == Surffish && -f "$project/../../src/resources/icons/Surffish.icns" ]]; then
             cp "$project/../../src/resources/icons/Surffish.icns" "$dir/Resources/Surffish.icns"

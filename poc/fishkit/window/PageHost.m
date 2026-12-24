@@ -1,12 +1,22 @@
 // C-only native window accessor from the exact ui revision in package.lock.
 // A package update must revalidate this seam against the new header.
-#include "../.blood/pkgs/96a58ec2fc01365c7fe0c7a4bc1cd568c806d6e071a1ae2245d0eb0c44297d7d/mac/ui_abi.h"
+#include "../.blood/pkgs/ba006ec0627757f1e1b53ea642fc2f28ef4b506ee068c5f06714096e9d806da4/mac/ui_abi.h"
 #import <AppKit/AppKit.h>
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <os/lock.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #import "ShieldRules.h"
 #import "BrambleKeys.h"
@@ -205,11 +215,31 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, copy) NSString *pendingInput;
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabURLs;
 @property(nonatomic) uint32_t contextTabID;
-// Stage 3: thin native SOCKS5 proxy + OpenSSH tunnel runner driven by Blood policy.
+// Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
 @property(nonatomic, strong) NSTask *sshTask;
-@property(nonatomic, strong) NSTimer *sshProbeTimer;
+@property(nonatomic, strong) NSPipe *sshStderrPipe;
+@property(nonatomic, copy) NSString *sshTarget;
+@property(nonatomic, copy) NSString *sshLastError;
+@property(nonatomic, copy) NSString *sshTestResult;
+@property(nonatomic, strong) NSMutableArray<NSString *> *sshLogLines;
+@property(nonatomic, strong) NSMutableString *sshStderrBuffer;
+@property(nonatomic, copy) NSString *sshCandidateError;
+@property(nonatomic, strong) NSMutableString *sshAllStderrTail;
+@property(nonatomic, strong) dispatch_queue_t sshLogQueue;
+@property(nonatomic, strong) dispatch_queue_t socksBrokerQueue;
+@property(nonatomic, strong) dispatch_queue_t socksRelayQueue;
+@property(nonatomic, strong) dispatch_source_t socksListenSource;
+@property(nonatomic) int socksListenFD;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *socksActiveFDs;
+@property(nonatomic, strong) dispatch_source_t sshRetryTimer;
 @property(nonatomic) uint32_t sshPhase;
 @property(nonatomic) uint32_t proxyPort;
+@property(nonatomic) uint32_t sshPrivatePort;
+@property(nonatomic) uint32_t sshRetryAttempt;
+@property(nonatomic) uint64_t sshGeneration;
+@property(nonatomic) uint64_t brokerGeneration;
+@property(nonatomic) BOOL sshStopping;
+@property(nonatomic) BOOL sshWasConnected;
 @property(nonatomic) BOOL proxyActive;
 @property(nonatomic, copy) NSString *proxyExclusions;
 @property(nonatomic) BOOL detached;
@@ -297,6 +327,13 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL extOptionsLatch;
 @property(nonatomic) BOOL extPersistent;
 @property(nonatomic, strong) NSPopover *extPopup;
+@property(nonatomic, weak) WKWebView *extPopupWebView;
+@property(nonatomic) BOOL extPopupPinned;
+@property(nonatomic, strong) id extPopupKeyMon;
+@property(nonatomic, copy) NSString *brambleSourcePath;
+@property(nonatomic, copy) NSString *brambleStagedPath;
+@property(nonatomic, weak) WKWebExtensionContext *brambleTouchIDContext;
+@property(nonatomic) BOOL insetAnimating;
 // Right/bottom edge-resize monitors (AppKit gives full-size-content
 // windows no right/bottom edge zones; corners and titlebar only).
 @property(nonatomic, strong) id edgeDownMon;
@@ -305,6 +342,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) NSPoint edgeStartPt;
 @property(nonatomic) NSRect edgeStartFrame;
 @property(nonatomic) NSInteger edgeSides; // bit0 right, bit1 bottom
+- (void)focusExtensionPopup;
+- (void)setExtensionPopupPinned:(BOOL)pinned;
 - (WKWebExtensionContext *)extensionContextForURL:(NSURL *)url;
 - (void)showExtensionMenu;
 - (void)extensionMenuAction:(NSMenuItem *)item;
@@ -315,6 +354,7 @@ static void fishPerf(NSString *name) {
 - (BOOL)loadExtensionFixture;
 - (void)retireExtension;
 - (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller;
+- (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller identifier:(NSString *)identifier sourceDir:(NSString *)sourceDir isBrambleTouchID:(BOOL)isBrambleTouchID;
 - (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension;
 - (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension;
 - (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index;
@@ -326,9 +366,53 @@ static void fishPerf(NSString *name) {
 - (void)loadURL:(NSURL *)url;
 - (uint32_t)openExtensionOptions;
 - (uint32_t)identityAtSlot:(NSUInteger)slot;
+- (void)appendSSHLog:(NSString *)line;
+- (NSString *)sshLogTailText;
+- (uint32_t)fillSSHStats:(uint64_t *)dst cap:(uint64_t)cap;
+- (uint32_t)startSSHTest;
+- (uint32_t)revealSSHLog;
 @end
 
-@implementation FishPages
+@implementation FishPages {
+    os_unfair_lock _socksStatsLock;
+    uint64_t _socksActiveConns;
+    uint64_t _socksTotalUp;
+    uint64_t _socksTotalDown;
+    uint64_t _socksBucketSec[4];
+    uint64_t _socksBucketUp[4];
+    uint64_t _socksBucketDown[4];
+}
+
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _socksListenFD = -1;
+    _socksStatsLock = OS_UNFAIR_LOCK_INIT;
+    _sshLogLines = [NSMutableArray array];
+    _sshStderrBuffer = [NSMutableString string];
+    _sshAllStderrTail = [NSMutableString string];
+    _sshLastError = @"";
+    _sshTestResult = @"";
+    _socksActiveFDs = [NSMutableSet set];
+    _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
+    _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
+    _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
+    return self;
+}
+
+- (void)focusExtensionPopup {
+    NSWindow *popWin = _extPopup.contentViewController.view.window;
+    if (popWin && popWin.isVisible) {
+        [popWin makeKeyAndOrderFront:nil];
+        if (_extPopupWebView) [popWin makeFirstResponder:_extPopupWebView];
+    }
+}
+
+- (void)setExtensionPopupPinned:(BOOL)pinned {
+    _extPopupPinned = pinned;
+    if (_extPopup) {
+        _extPopup.behavior = pinned ? NSPopoverBehaviorApplicationDefined : NSPopoverBehaviorTransient;
+    }
+}
 - (void)refreshBackdrop:(NSNotification *)note {
     GlassKnobs knobs = {
         .corner_radius = 16.0f,
@@ -544,7 +628,12 @@ static void fishPerf(NSString *name) {
 
 - (void)focus:(id)sender {
     (void)sender;
+    if (_address.window) {
+        [_address.window makeKeyAndOrderFront:nil];
+        [_address.window makeFirstResponder:_address];
+    }
     [_address selectText:nil];
+    [self updateAddressFocusRing:YES];
 }
 - (void)back:(id)sender { [self.current goBack]; }
 - (void)forward:(id)sender { [self.current goForward]; }
@@ -2272,10 +2361,45 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     return YES;
 }
 
+static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
+    @"\n"
+    "(() => {\n"
+    "  const credentials = navigator.credentials;\n"
+    "  if (!credentials) return;\n"
+    "  const refused = (error) =>\n"
+    "    /RP ID|relying party/i.test(String(error && error.message ? error.message : error));\n"
+    "  const withoutRp = (options) => {\n"
+    "    if (!options || !options.publicKey || !options.publicKey.rp) return options;\n"
+    "    const publicKey = { ...options.publicKey };\n"
+    "    delete publicKey.rp.id;\n"
+    "    return { ...options, publicKey };\n"
+    "  };\n"
+    "  const retry = async (name, options) => {\n"
+    "    try {\n"
+    "      return await credentials[name].call(credentials, options);\n"
+    "    } catch (error) {\n"
+    "      if (!refused(error)) throw error;\n"
+    "      return await credentials[name].call(credentials, withoutRp(options));\n"
+    "    }\n"
+    "  };\n"
+    "  const create = credentials.create.bind(credentials);\n"
+    "  const get = credentials.get.bind(credentials);\n"
+    "  credentials.create = (options) => retry(\"create\", options);\n"
+    "  credentials.get = (options) => retry(\"get\", options);\n"
+    "})();\n";
+
 - (void)startContext:(WKWebExtension *)webExtension
           controller:(WKWebExtensionController *)controller
           identifier:(NSString *)identifier
            sourceDir:(NSString *)sourceDir {
+    [self startContext:webExtension controller:controller identifier:identifier sourceDir:sourceDir isBrambleTouchID:NO];
+}
+
+- (void)startContext:(WKWebExtension *)webExtension
+          controller:(WKWebExtensionController *)controller
+          identifier:(NSString *)identifier
+           sourceDir:(NSString *)sourceDir
+    isBrambleTouchID:(BOOL)isBrambleTouchID {
     if (_extController != controller) return;
     WKWebExtensionContext *context = [WKWebExtensionContext contextForExtension:webExtension];
     context.uniqueIdentifier = identifier;
@@ -2352,6 +2476,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
         }
     }
     [_extIcons addObject:iconRGBA];
+    if (isBrambleTouchID) _brambleTouchIDContext = context;
     if (!_extContext) _extContext = context;
     _extDiagnostic = nil;
     [self rebuildExtensionPages];
@@ -2464,6 +2589,11 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     } else {
         controller = [WKWebExtensionController new];
     }
+    WKUserContentController *extScripts = controller.configuration.webViewConfiguration.userContentController;
+    WKUserScript *relaxScript = [[WKUserScript alloc] initWithSource:EXTENSION_WEBAUTHN_RELAX_JS
+                                                       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                    forMainFrameOnly:NO];
+    [extScripts addUserScript:relaxScript];
     FishExtensionDelegate *delegate = [FishExtensionDelegate new];
     delegate.owner = self;
     controller.delegate = delegate;
@@ -2474,12 +2604,21 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     _extWindow = window;
     [controller didOpenWindow:window];
 
+    NSString *resolvedBrambleSrc = _brambleSourcePath.length ? [_brambleSourcePath stringByResolvingSymlinksInPath] : nil;
+    BOOL canUseStagedBramble = _brambleStagedPath.length > 0 &&
+        [fm fileExistsAtPath:[_brambleStagedPath stringByAppendingPathComponent:@"manifest.json"]];
     for (NSDictionary<NSString *, id> *item in targets) {
         NSURL *dirURL = item[@"url"];
         NSString *ident = item[@"id"];
         if (!_extIdentifier.length) _extIdentifier = ident;
+        NSString *resolvedDir = dirURL.URLByResolvingSymlinksInPath.path;
+        BOOL isBrambleTouchID = canUseStagedBramble && _brambleSourcePath.length > 0 &&
+            ([resolvedDir isEqualToString:resolvedBrambleSrc] || [dirURL.path isEqualToString:_brambleSourcePath]);
+        NSURL *loadURL = isBrambleTouchID
+            ? [NSURL fileURLWithPath:_brambleStagedPath isDirectory:YES]
+            : dirURL;
         __weak FishPages *weakSelf = self;
-        [WKWebExtension extensionWithResourceBaseURL:dirURL
+        [WKWebExtension extensionWithResourceBaseURL:loadURL
                                   completionHandler:^(WKWebExtension *webExtension, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 FishPages *owner = weakSelf;
@@ -2489,7 +2628,11 @@ static NSString *fishSanitizeExtID(NSString *raw) {
                     [owner wakeBlood];
                     return;
                 }
-                [owner startContext:webExtension controller:controller identifier:ident sourceDir:dirURL.path];
+                [owner startContext:webExtension
+                         controller:controller
+                         identifier:ident
+                          sourceDir:loadURL.path
+                   isBrambleTouchID:isBrambleTouchID];
                 if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
                     NSLog(@"FISHKIT_PERF ext-loaded=1");
                 }
@@ -2510,6 +2653,9 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     [_nativePorts removeAllObjects];
     [_extPopup close];
     _extPopup = nil;
+    _extPopupWebView = nil;
+    _extPopupPinned = NO;
+    _brambleTouchIDContext = nil;
     [_extListPopover close];
     _extListPopover = nil;
     if (_extController) {
@@ -2892,8 +3038,58 @@ static NSString *fishSanitizeExtID(NSString *raw) {
 // (skipped during Glance/fullscreen) and drives the frame directly;
 // Blood's setFrameSize relayout adopts the new size.
 - (void)installEdgeResizeMonitors {
-    if (_edgeDownMon) return;
     __weak FishPages *weakSelf = self;
+    if (!_extPopupKeyMon) {
+        _extPopupKeyMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskKeyDown | NSEventMaskKeyUp)
+            handler:^NSEvent *(NSEvent *event) {
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached || !owner.extPopup.isShown) return event;
+                NSWindow *popWin = owner.extPopup.contentViewController.view.window;
+                if (!popWin || !popWin.isVisible) return event;
+                if (event.type == NSEventTypeLeftMouseDown) {
+                    if (event.window == popWin) {
+                        [popWin makeKeyWindow];
+                        if (owner.extPopupWebView && ![popWin.firstResponder isKindOfClass:WKWebView.class]) {
+                            [popWin makeFirstResponder:owner.extPopupWebView];
+                        }
+                    }
+                    return event;
+                }
+                if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
+                    if (event.window == popWin) return event;
+                    if (event.window == owner.clip.window && !owner.address.currentEditor && !owner.findField.currentEditor) {
+                        if (event.type == NSEventTypeKeyDown && event.keyCode == 53 && !owner.extPopupPinned) {
+                            [owner.extPopup close];
+                            return nil;
+                        }
+                        if ((event.modifierFlags & NSEventModifierFlagCommand) &&
+                            [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) {
+                            return event;
+                        }
+                        [popWin makeKeyWindow];
+                        if (owner.extPopupWebView && ![popWin.firstResponder isKindOfClass:WKWebView.class]) {
+                            [popWin makeFirstResponder:owner.extPopupWebView];
+                        }
+                        NSEvent *retargeted = [NSEvent keyEventWithType:event.type
+                                                               location:NSZeroPoint
+                                                          modifierFlags:event.modifierFlags
+                                                              timestamp:event.timestamp
+                                                           windowNumber:popWin.windowNumber
+                                                                context:nil
+                                                             characters:(event.characters ?: @"")
+                                            charactersIgnoringModifiers:(event.charactersIgnoringModifiers ?: @"")
+                                                              isARepeat:event.isARepeat
+                                                                keyCode:event.keyCode];
+                        if (retargeted) {
+                            [NSApp sendEvent:retargeted];
+                            return nil;
+                        }
+                    }
+                }
+                return event;
+            }];
+    }
+    if (_edgeDownMon) return;
     _edgeDownMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
         handler:^NSEvent *(NSEvent *event) {
             FishPages *owner = weakSelf;
@@ -2988,25 +3184,810 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     store.proxyConfigurations = @[cfg];
 }
 
-static BOOL fishPortListening(uint32_t port) {
+static void fishIgnoreSIGPIPE(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        signal(SIGPIPE, SIG_IGN);
+    });
+}
+
+static void fishSetNoSigPipe(int fd) {
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+}
+
+static void fishSetNoDelay(int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+}
+
+static void fishSetNonBlocking(int fd, BOOL nonBlocking) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return;
+    if (nonBlocking) flags |= O_NONBLOCK;
+    else flags &= ~O_NONBLOCK;
+    fcntl(fd, F_SETFL, flags);
+}
+
+static uint64_t fishNowMs(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000ULL;
+}
+
+static int fishConnectLoopback(uint32_t port, int timeoutMs) {
+    if (port < 1 || port > 65535) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
+    if (fd < 0) return -1;
+    fishSetNoSigPipe(fd);
+    fishSetNonBlocking(fd, YES);
     struct sockaddr_in addr = {0};
+    addr.sin_len = sizeof(addr);
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    BOOL ok = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc == 0) {
+        fishSetNonBlocking(fd, NO);
+        return fd;
+    }
+    if (errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    uint64_t deadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
+    for (;;) {
+        uint64_t now = fishNowMs();
+        if (now >= deadline) {
+            close(fd);
+            return -1;
+        }
+        int rem = (int)(deadline - now);
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+        int pr = poll(&pfd, 1, rem);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) {
+            close(fd);
+            return -1;
+        }
+        int soErr = 0;
+        socklen_t soLen = sizeof(soErr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) != 0 || soErr != 0) {
+            close(fd);
+            return -1;
+        }
+        fishSetNonBlocking(fd, NO);
+        return fd;
+    }
+}
+
+static BOOL fishPortListening(uint32_t port, int timeoutMs) {
+    int fd = fishConnectLoopback(port, timeoutMs);
+    if (fd < 0) return NO;
+    close(fd);
+    return YES;
+}
+
+static BOOL fishWriteAllTimeout(int fd, const uint8_t *buf, size_t len, int timeoutMs) {
+    size_t sent = 0;
+    uint64_t deadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
+    while (sent < len) {
+        uint64_t now = fishNowMs();
+        if (now >= deadline) return NO;
+        struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+        int pr = poll(&pfd, 1, (int)(deadline - now));
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) return NO;
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (n <= 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+static ssize_t fishReadSomeTimeout(int fd, uint8_t *buf, size_t len, int timeoutMs) {
+    uint64_t deadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
+    for (;;) {
+        uint64_t now = fishNowMs();
+        if (now >= deadline) return -1;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, (int)(deadline - now));
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) return -1;
+        ssize_t n = recv(fd, buf, len, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return n;
+    }
+}
+
+static BOOL fishReadExactTimeout(int fd, uint8_t *buf, size_t len, int timeoutMs) {
+    size_t got = 0;
+    uint64_t deadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
+    while (got < len) {
+        uint64_t now = fishNowMs();
+        if (now >= deadline) return NO;
+        ssize_t n = fishReadSomeTimeout(fd, buf + got, len - got, (int)(deadline - now));
+        if (n <= 0) return NO;
+        got += (size_t)n;
+    }
+    return YES;
+}
+
+static BOOL fishProbeSOCKS5(uint32_t port) {
+    int fd = fishConnectLoopback(port, 250);
+    if (fd < 0) return NO;
+    const uint8_t greet[3] = {0x05, 0x01, 0x00};
+    uint8_t resp[2] = {0};
+    BOOL ok = fishWriteAllTimeout(fd, greet, sizeof(greet), 250) &&
+              fishReadExactTimeout(fd, resp, sizeof(resp), 250) &&
+              resp[0] == 0x05 && resp[1] == 0x00;
     close(fd);
     return ok;
 }
 
-- (void)stopSSH {
-    [_sshProbeTimer invalidate];
-    _sshProbeTimer = nil;
-    if (_sshTask) {
-        if (_sshTask.isRunning) [_sshTask terminate];
-        _sshTask = nil;
+static uint32_t fishAllocateEphemeralPort(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_in addr = {0};
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = 0;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return 0;
     }
+    socklen_t len = sizeof(addr);
+    uint32_t port = 0;
+    if (getsockname(fd, (struct sockaddr *)&addr, &len) == 0) {
+        port = (uint32_t)ntohs(addr.sin_port);
+    }
+    close(fd);
+    return port;
+}
+
+static NSString *fishSSHLogFilePath(void) {
+    NSString *sup = fishSupportDirPath();
+    return sup.length ? [sup stringByAppendingPathComponent:@"ssh-proxy.log"] : nil;
+}
+
+static NSString *fishLaunchctlAuthSock(void) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+    task.arguments = @[@"getenv", @"SSH_AUTH_SOCK"];
+    NSPipe *out = [NSPipe pipe];
+    task.standardOutput = out;
+    task.standardError = [NSPipe pipe];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask *t) {
+        (void)t;
+        dispatch_semaphore_signal(sem);
+    };
+    if (![task launchAndReturnError:nil]) return nil;
+    long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)));
+    if (waited != 0) {
+        if (task.isRunning) [task terminate];
+        return nil;
+    }
+    if (task.terminationStatus != 0) return nil;
+    NSData *data = [out.fileHandleForReading readDataToEndOfFile];
+    NSString *str = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    str = [str stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return str.length ? str : nil;
+}
+
+static BOOL fishIsTerminalSSHError(NSString *text) {
+    NSString *low = text.lowercaseString ?: @"";
+    static NSArray<NSString *> *markers = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        markers = @[
+            @"permission denied",
+            @"host key verification failed",
+            @"remote host identification has changed",
+            @"too many authentication failures",
+            @"no matching ",
+            @"address already in use",
+            @"could not request local forwarding",
+            @"cannot listen to port",
+            @"bad configuration",
+        ];
+    });
+    for (NSString *m in markers) {
+        if ([low containsString:m]) return YES;
+    }
+    return NO;
+}
+
+static void fishSendSOCKSFail(int clientFD) {
+    uint8_t buf[260] = {0};
+    ssize_t n = fishReadSomeTimeout(clientFD, buf, sizeof(buf), 250);
+    if (n >= 2 && buf[0] == 0x05) {
+        const uint8_t methodOK[2] = {0x05, 0x00};
+        if (fishWriteAllTimeout(clientFD, methodOK, sizeof(methodOK), 250)) {
+            uint8_t req[260] = {0};
+            (void)fishReadSomeTimeout(clientFD, req, sizeof(req), 250);
+        }
+    }
+    const uint8_t failReply[10] = {0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+    (void)fishWriteAllTimeout(clientFD, failReply, sizeof(failReply), 250);
+}
+
+static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+- (void)recordSocksBytes:(uint64_t)bytes upload:(BOOL)upload {
+    if (bytes == 0) return;
+    uint64_t nowSec = (uint64_t)floor(CFAbsoluteTimeGetCurrent());
+    NSUInteger idx = (NSUInteger)(nowSec % 4u);
+    os_unfair_lock_lock(&_socksStatsLock);
+    if (upload) _socksTotalUp += bytes;
+    else _socksTotalDown += bytes;
+    if (_socksBucketSec[idx] != nowSec) {
+        _socksBucketSec[idx] = nowSec;
+        _socksBucketUp[idx] = 0;
+        _socksBucketDown[idx] = 0;
+    }
+    if (upload) _socksBucketUp[idx] += bytes;
+    else _socksBucketDown[idx] += bytes;
+    os_unfair_lock_unlock(&_socksStatsLock);
+}
+
+- (void)appendSSHLog:(NSString *)line {
+    if (!line.length || !_sshLogQueue) return;
+    NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    if (!trimmed.length) return;
+    __weak FishPages *weakSelf = self;
+    dispatch_async(_sshLogQueue, ^{
+        FishPages *owner = weakSelf;
+        if (!owner) return;
+        time_t now = time(NULL);
+        struct tm tmBuf = {0};
+        localtime_r(&now, &tmBuf);
+        NSString *entry = [NSString stringWithFormat:@"[%02d:%02d:%02d] %@",
+                           tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, trimmed];
+        @synchronized(owner.sshLogLines) {
+            [owner.sshLogLines addObject:entry];
+            if (owner.sshLogLines.count > 80) {
+                [owner.sshLogLines removeObjectsInRange:NSMakeRange(0, owner.sshLogLines.count - 80)];
+            }
+        }
+        NSString *logPath = fishSSHLogFilePath();
+        if (logPath.length) {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            NSString *dir = [logPath stringByDeletingLastPathComponent];
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:logPath error:nil];
+            if ([attrs fileSize] > 512 * 1024) {
+                NSData *existing = [NSData dataWithContentsOfFile:logPath];
+                if (existing.length > 64 * 1024) {
+                    NSData *tail = [existing subdataWithRange:NSMakeRange(existing.length - 64 * 1024, 64 * 1024)];
+                    [tail writeToFile:logPath atomically:YES];
+                } else {
+                    [@"" writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }
+            }
+            NSData *data = [[entry stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+            if (data.length) {
+                if (![fm fileExistsAtPath:logPath]) {
+                    [data writeToFile:logPath atomically:YES];
+                } else {
+                    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
+                    if (fh) {
+                        [fh seekToEndOfFile];
+                        [fh writeData:data];
+                        [fh closeFile];
+                    }
+                }
+            }
+        }
+    });
+}
+
+- (NSString *)sshLogTailText {
+    @synchronized(_sshLogLines) {
+        return [_sshLogLines componentsJoinedByString:@"\n"] ?: @"";
+    }
+}
+
+- (uint32_t)fillSSHStats:(uint64_t *)dst cap:(uint64_t)cap {
+    if (!dst || cap < 5) return 0;
+    uint64_t nowSec = (uint64_t)floor(CFAbsoluteTimeGetCurrent());
+    uint64_t upSum = 0;
+    uint64_t downSum = 0;
+    os_unfair_lock_lock(&_socksStatsLock);
+    uint64_t activeConns = _socksActiveConns;
+    uint64_t totalUp = _socksTotalUp;
+    uint64_t totalDown = _socksTotalDown;
+    for (NSUInteger i = 0; i < 4; i++) {
+        uint64_t bs = _socksBucketSec[i];
+        if (bs > 0 && bs <= nowSec && (nowSec - bs) < 3) {
+            upSum += _socksBucketUp[i];
+            downSum += _socksBucketDown[i];
+        }
+    }
+    os_unfair_lock_unlock(&_socksStatsLock);
+    dst[0] = activeConns;
+    dst[1] = upSum / 3u;
+    dst[2] = downSum / 3u;
+    dst[3] = totalUp;
+    dst[4] = totalDown;
+    return _socksListenFD >= 0 ? 1u : 0u;
+}
+
+- (uint32_t)revealSSHLog {
+    NSString *logPath = fishSSHLogFilePath();
+    if (!logPath.length) return 0;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:logPath]) {
+        NSString *dir = [logPath stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [@"" writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:logPath]]];
+    return 1;
+}
+
+- (void)closeSharedBroker {
+    _brokerGeneration += 1;
+    if (_socksListenSource) {
+        dispatch_source_t src = _socksListenSource;
+        _socksListenSource = nil;
+        _socksListenFD = -1;
+        dispatch_source_cancel(src);
+    } else if (_socksListenFD >= 0) {
+        close(_socksListenFD);
+        _socksListenFD = -1;
+    }
+    NSArray<NSNumber *> *activeFDs = nil;
+    @synchronized(_socksActiveFDs) {
+        activeFDs = _socksActiveFDs.allObjects;
+    }
+    for (NSNumber *n in activeFDs) {
+        shutdown(n.intValue, SHUT_RDWR);
+    }
+}
+
+- (void)handleSocksClient:(int)clientFD brokerGen:(uint64_t)expectedGen {
+    fishSetNoSigPipe(clientFD);
+    if (self.brokerGeneration != expectedGen || self.detached) {
+        close(clientFD);
+        return;
+    }
+    uint32_t phase = self.sshPhase;
+    uint32_t privPort = self.sshPrivatePort;
+    if (phase != 2 || privPort == 0) {
+        fishSendSOCKSFail(clientFD);
+        close(clientFD);
+        return;
+    }
+    int upFD = fishConnectLoopback(privPort, 3000);
+    if (upFD < 0) {
+        fishSendSOCKSFail(clientFD);
+        close(clientFD);
+        return;
+    }
+    if (self.brokerGeneration != expectedGen || self.detached) {
+        close(upFD);
+        close(clientFD);
+        return;
+    }
+    fishSetNoDelay(clientFD);
+    fishSetNoSigPipe(clientFD);
+    fishSetNoDelay(upFD);
+    fishSetNoSigPipe(upFD);
+    fishSetNonBlocking(clientFD, NO);
+    fishSetNonBlocking(upFD, NO);
+    @synchronized(_socksActiveFDs) {
+        [_socksActiveFDs addObject:@(clientFD)];
+        [_socksActiveFDs addObject:@(upFD)];
+    }
+    os_unfair_lock_lock(&_socksStatsLock);
+    _socksActiveConns += 1;
+    os_unfair_lock_unlock(&_socksStatsLock);
+
+    uint8_t buf[16384];
+    struct pollfd pfds[2] = {
+        { .fd = clientFD, .events = POLLIN, .revents = 0 },
+        { .fd = upFD, .events = POLLIN, .revents = 0 },
+    };
+    while (self.brokerGeneration == expectedGen && !self.detached) {
+        pfds[0].revents = 0;
+        pfds[1].revents = 0;
+        int pr = poll(pfds, 2, 500);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t n = recv(clientFD, buf, sizeof(buf), 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            if (!fishSendAllBlocking(upFD, buf, (size_t)n)) break;
+            [self recordSocksBytes:(uint64_t)n upload:YES];
+        }
+        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t n = recv(upFD, buf, sizeof(buf), 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            if (!fishSendAllBlocking(clientFD, buf, (size_t)n)) break;
+            [self recordSocksBytes:(uint64_t)n upload:NO];
+        }
+    }
+
+    os_unfair_lock_lock(&_socksStatsLock);
+    if (_socksActiveConns > 0) _socksActiveConns -= 1;
+    os_unfair_lock_unlock(&_socksStatsLock);
+    @synchronized(_socksActiveFDs) {
+        [_socksActiveFDs removeObject:@(clientFD)];
+        [_socksActiveFDs removeObject:@(upFD)];
+    }
+    close(upFD);
+    close(clientFD);
+}
+
+- (BOOL)startSharedBrokerOnPort:(uint32_t)port error:(NSString **)outError {
+    fishIgnoreSIGPIPE();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        if (outError) *outError = [NSString stringWithFormat:@"Could not create SOCKS5 broker socket (%s)", strerror(errno)];
+        return NO;
+    }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    fishSetNoSigPipe(fd);
+    fishSetNonBlocking(fd, YES);
+    struct sockaddr_in addr = {0};
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        if (outError) *outError = [NSString stringWithFormat:@"Could not bind 127.0.0.1:%u (%s)", port, strerror(errno)];
+        close(fd);
+        return NO;
+    }
+    if (listen(fd, 64) != 0) {
+        if (outError) *outError = [NSString stringWithFormat:@"Could not listen on 127.0.0.1:%u (%s)", port, strerror(errno)];
+        close(fd);
+        return NO;
+    }
+    uint64_t gen = ++_brokerGeneration;
+    _socksListenFD = fd;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, _socksBrokerQueue);
+    __weak FishPages *weakSelf = self;
+    dispatch_source_set_event_handler(src, ^{
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached || owner.brokerGeneration != gen) return;
+        for (;;) {
+            struct sockaddr_in clientAddr = {0};
+            socklen_t clientLen = sizeof(clientAddr);
+            int clientFD = accept(fd, (struct sockaddr *)&clientAddr, &clientLen);
+            if (clientFD < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            dispatch_async(owner.socksRelayQueue, ^{
+                FishPages *relayOwner = weakSelf;
+                if (!relayOwner) {
+                    close(clientFD);
+                    return;
+                }
+                [relayOwner handleSocksClient:clientFD brokerGen:gen];
+            });
+        }
+    });
+    dispatch_source_set_cancel_handler(src, ^{
+        close(fd);
+    });
+    _socksListenSource = src;
+    dispatch_resume(src);
+    [self appendSSHLog:[NSString stringWithFormat:@"Shared SOCKS5 broker listening on 127.0.0.1:%u", port]];
+    return YES;
+}
+
+- (void)handleSSHStderrData:(NSData *)chunk {
+    if (!chunk.length) return;
+    NSString *text = [[NSString alloc] initWithData:chunk encoding:NSUTF8StringEncoding];
+    if (!text) text = [[NSString alloc] initWithData:chunk encoding:NSISOLatin1StringEncoding];
+    if (!text.length) return;
+    __weak FishPages *weakSelf = self;
+    dispatch_async(_sshLogQueue, ^{
+        FishPages *owner = weakSelf;
+        if (!owner) return;
+        [owner.sshStderrBuffer appendString:text];
+        for (;;) {
+            NSRange nl = [owner.sshStderrBuffer rangeOfString:@"\n"];
+            if (nl.location == NSNotFound) break;
+            NSString *line = [[owner.sshStderrBuffer substringToIndex:nl.location]
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            [owner.sshStderrBuffer deleteCharactersInRange:NSMakeRange(0, nl.location + 1)];
+            [owner processSSHStderrLine:line];
+        }
+    });
+}
+
+- (void)flushSSHStderrBuffer {
+    __weak FishPages *weakSelf = self;
+    dispatch_async(_sshLogQueue, ^{
+        FishPages *owner = weakSelf;
+        if (!owner) return;
+        NSString *rem = [owner.sshStderrBuffer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        [owner.sshStderrBuffer setString:@""];
+        if (rem.length) [owner processSSHStderrLine:rem];
+    });
+}
+
+- (void)processSSHStderrLine:(NSString *)line {
+    if (!line.length) return;
+    [self appendSSHLog:line];
+    [_sshAllStderrTail appendString:line];
+    [_sshAllStderrTail appendString:@"\n"];
+    if (_sshAllStderrTail.length > 8192) {
+        [_sshAllStderrTail deleteCharactersInRange:NSMakeRange(0, _sshAllStderrTail.length - 8192)];
+    }
+    NSString *low = line.lowercaseString;
+    BOOL isDebug = [low hasPrefix:@"debug1:"] || [low hasPrefix:@"debug2:"] || [low hasPrefix:@"debug3:"];
+    if (!isDebug) {
+        _sshCandidateError = [line copy];
+    }
+}
+
+- (void)launchSSHTunnelForGeneration:(uint64_t)gen {
+    if (_detached || _sshStopping || _sshGeneration != gen) return;
+    uint32_t privatePort = fishAllocateEphemeralPort();
+    if (privatePort == 0) {
+        _sshLastError = @"Could not allocate private ephemeral port";
+        _sshPhase = 5;
+        [self appendSSHLog:_sshLastError];
+        [self closeSharedBroker];
+        [self wakeBlood];
+        return;
+    }
+    _sshPrivatePort = privatePort;
+    _sshCandidateError = nil;
+    __weak FishPages *weakSelf = self;
+    dispatch_async(_sshLogQueue, ^{
+        FishPages *owner = weakSelf;
+        if (!owner) return;
+        [owner.sshStderrBuffer setString:@""];
+        [owner.sshAllStderrTail setString:@""];
+    });
+
+    NSMutableDictionary<NSString *, NSString *> *env = [NSProcessInfo.processInfo.environment mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (!env[@"SSH_AUTH_SOCK"].length) {
+        NSString *sock = fishLaunchctlAuthSock();
+        if (sock.length) env[@"SSH_AUTH_SOCK"] = sock;
+    }
+    NSString *extraPath = @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    NSString *curPath = env[@"PATH"];
+    env[@"PATH"] = curPath.length ? [NSString stringWithFormat:@"%@:%@", extraPath, curPath] : extraPath;
+
+    NSString *target = _sshTarget ?: @"";
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ssh"];
+    task.environment = env;
+    task.arguments = @[
+        @"-v",
+        @"-N",
+        @"-T",
+        @"-D", [NSString stringWithFormat:@"127.0.0.1:%u", privatePort],
+        @"-o", @"ExitOnForwardFailure=yes",
+        @"-o", @"BatchMode=yes",
+        @"-o", @"ConnectTimeout=10",
+        @"-o", @"ServerAliveInterval=30",
+        @"-o", @"ServerAliveCountMax=3",
+        @"-o", @"ControlPath=none",
+        @"-o", @"ForkAfterAuthentication=no",
+        @"--",
+        target,
+    ];
+    NSPipe *outPipe = [NSPipe pipe];
+    NSPipe *errPipe = [NSPipe pipe];
+    task.standardOutput = outPipe;
+    task.standardError = errPipe;
+    errPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
+        NSData *chunk = handle.availableData;
+        if (!chunk.length) {
+            handle.readabilityHandler = nil;
+            return;
+        }
+        [weakSelf handleSSHStderrData:chunk];
+    };
+    task.terminationHandler = ^(NSTask *ended) {
+        errPipe.fileHandleForReading.readabilityHandler = nil;
+        NSData *rest = nil;
+        @try { rest = [errPipe.fileHandleForReading readDataToEndOfFile]; } @catch (NSException *ex) { (void)ex; }
+        FishPages *owner0 = weakSelf;
+        if (rest.length) [owner0 handleSSHStderrData:rest];
+        [owner0 flushSSHStderrBuffer];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached || owner.sshGeneration != gen || owner.sshStopping) return;
+            owner.sshTask = nil;
+            owner.sshStderrPipe = nil;
+            owner.sshPrivatePort = 0;
+            dispatch_async(owner.sshLogQueue, ^{
+                NSString *cand = owner.sshCandidateError;
+                NSString *tail = [owner.sshAllStderrTail copy];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (!owner || owner.detached || owner.sshGeneration != gen || owner.sshStopping) return;
+                    NSString *detail = cand.length
+                        ? cand
+                        : [NSString stringWithFormat:@"OpenSSH exited (%d)", ended.terminationStatus];
+                    NSString *combined = [NSString stringWithFormat:@"%@\n%@", detail, tail ?: @""];
+                    if (fishIsTerminalSSHError(combined)) {
+                        owner.sshPhase = 5;
+                        owner.sshLastError = detail;
+                        [owner appendSSHLog:[NSString stringWithFormat:@"SSH terminal error: %@", detail]];
+                        [owner closeSharedBroker];
+                        [owner wakeBlood];
+                        return;
+                    }
+                    static const uint32_t kDelays[6] = {1, 2, 5, 10, 20, 30};
+                    uint32_t delay = kDelays[MIN(owner.sshRetryAttempt, 5u)];
+                    owner.sshRetryAttempt += 1;
+                    owner.sshPhase = 3; // Retrying
+                    owner.sshLastError = [NSString stringWithFormat:@"%@ · retrying in %us", detail, delay];
+                    [owner appendSSHLog:owner.sshLastError];
+                    [owner wakeBlood];
+                    if (owner.sshRetryTimer) {
+                        dispatch_source_cancel(owner.sshRetryTimer);
+                        owner.sshRetryTimer = nil;
+                    }
+                    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+                    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay * NSEC_PER_SEC), DISPATCH_TIME_FOREVER, (int64_t)(0.1 * NSEC_PER_SEC));
+                    dispatch_source_set_event_handler(timer, ^{
+                        dispatch_source_cancel(timer);
+                        if (!owner || owner.detached || owner.sshStopping || owner.sshGeneration != gen) return;
+                        owner.sshRetryTimer = nil;
+                        owner.sshPhase = 1;
+                        uint64_t nextGen = ++owner.sshGeneration;
+                        [owner wakeBlood];
+                        [owner launchSSHTunnelForGeneration:nextGen];
+                    });
+                    owner.sshRetryTimer = timer;
+                    dispatch_resume(timer);
+                });
+            });
+        });
+    };
+
+    [self appendSSHLog:[NSString stringWithFormat:@"Starting OpenSSH to %@ (private 127.0.0.1:%u)", target, privatePort]];
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        errPipe.fileHandleForReading.readabilityHandler = nil;
+        _sshLastError = err.localizedDescription ?: @"Failed to launch /usr/bin/ssh";
+        _sshPhase = 5;
+        [self appendSSHLog:_sshLastError];
+        [self closeSharedBroker];
+        [self wakeBlood];
+        return;
+    }
+    _sshTask = task;
+    _sshStderrPipe = errPipe;
+
+    uint32_t sharedPort = _proxyPort;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        uint64_t deadline = fishNowMs() + 15000ULL;
+        while (fishNowMs() < deadline) {
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached || owner.sshStopping || owner.sshGeneration != gen || owner.sshTask != task || !task.isRunning) {
+                return;
+            }
+            if (fishProbeSOCKS5(privatePort)) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    FishPages *readyOwner = weakSelf;
+                    if (!readyOwner || readyOwner.detached || readyOwner.sshStopping ||
+                        readyOwner.sshGeneration != gen || readyOwner.sshTask != task || !task.isRunning) {
+                        return;
+                    }
+                    readyOwner.sshPhase = 2; // Connected
+                    readyOwner.sshWasConnected = YES;
+                    readyOwner.sshLastError = @"";
+                    readyOwner.sshRetryAttempt = 0;
+                    [readyOwner appendSSHLog:[NSString stringWithFormat:@"SSH SOCKS5 tunnel ready (private 127.0.0.1:%u, shared 127.0.0.1:%u)", privatePort, sharedPort]];
+                    [readyOwner wakeBlood];
+                });
+                return;
+            }
+            usleep(150000);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *toOwner = weakSelf;
+            if (!toOwner || toOwner.detached || toOwner.sshStopping ||
+                toOwner.sshGeneration != gen || toOwner.sshTask != task || !task.isRunning) {
+                return;
+            }
+            [toOwner appendSSHLog:@"Timed out waiting for SSH SOCKS5 tunnel readiness (15s)"];
+            if (!toOwner.sshCandidateError.length) {
+                toOwner.sshCandidateError = @"Timed out waiting for SSH SOCKS5 tunnel";
+            }
+            [task terminate];
+        });
+    });
+}
+
+- (uint32_t)startSSHTest {
+    uint32_t port = _proxyPort;
+    if (port < 1024 || port > 65535) {
+        _sshTestResult = @"Failed: No proxy port configured";
+        [self appendSSHLog:[NSString stringWithFormat:@"Test %@", _sshTestResult]];
+        [self wakeBlood];
+        return 0;
+    }
+    _sshTestResult = @"Testing…";
+    [self appendSSHLog:[NSString stringWithFormat:@"Testing SOCKS5 proxy via 127.0.0.1:%u…", port]];
+    [self wakeBlood];
+    __weak FishPages *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        uint64_t t0 = fishNowMs();
+        NSString *result = nil;
+        int fd = fishConnectLoopback(port, 5000);
+        if (fd < 0) {
+            result = [NSString stringWithFormat:@"Failed: Could not connect to 127.0.0.1:%u", port];
+        } else {
+            fishSetNoSigPipe(fd);
+            const uint8_t greet[3] = {0x05, 0x01, 0x00};
+            uint8_t greetResp[2] = {0};
+            if (!fishWriteAllTimeout(fd, greet, sizeof(greet), 5000) ||
+                !fishReadExactTimeout(fd, greetResp, sizeof(greetResp), 5000) ||
+                greetResp[0] != 0x05 || greetResp[1] != 0x00) {
+                result = @"Failed: SOCKS5 greeting rejected";
+            } else {
+                const uint8_t req[10] = {0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB};
+                uint8_t hdr[4] = {0};
+                if (!fishWriteAllTimeout(fd, req, sizeof(req), 5000) ||
+                    !fishReadExactTimeout(fd, hdr, sizeof(hdr), 5000)) {
+                    result = @"Failed: Timed out waiting for CONNECT reply";
+                } else if (hdr[0] != 0x05 || hdr[1] != 0x00) {
+                    result = [NSString stringWithFormat:@"Failed: SOCKS5 error code %u", hdr[1]];
+                } else {
+                    long ms = (long)(fishNowMs() - t0);
+                    result = [NSString stringWithFormat:@"Connected via 127.0.0.1:%u (%ld ms)", port, ms];
+                }
+            }
+            close(fd);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            owner.sshTestResult = result;
+            [owner appendSSHLog:[NSString stringWithFormat:@"Test %@", result]];
+            [owner wakeBlood];
+        });
+    });
+    return 1;
+}
+
+- (void)stopSSH {
+    _sshStopping = YES;
+    _sshGeneration += 1;
+    if (_sshRetryTimer) {
+        dispatch_source_cancel(_sshRetryTimer);
+        _sshRetryTimer = nil;
+    }
+    if (_sshStderrPipe) {
+        _sshStderrPipe.fileHandleForReading.readabilityHandler = nil;
+        _sshStderrPipe = nil;
+    }
+    if (_sshTask) {
+        NSTask *old = _sshTask;
+        _sshTask = nil;
+        if (old.isRunning) [old terminate];
+    }
+    _sshPrivatePort = 0;
+    _sshWasConnected = NO;
+    _sshRetryAttempt = 0;
+    [self closeSharedBroker];
     _sshPhase = 0;
     [self wakeBlood];
 }
@@ -3014,57 +3995,37 @@ static BOOL fishPortListening(uint32_t port) {
 - (uint32_t)startSSH:(NSString *)target port:(uint32_t)port {
     [self stopSSH];
     if (!target.length || port < 1024 || port > 65535) {
+        _sshLastError = @"Invalid SSH target or proxy port (must be 1024–65535).";
         _sshPhase = 5;
+        [self appendSSHLog:_sshLastError];
+        [self wakeBlood];
+        return 0;
+    }
+    if (fishPortListening(port, 250)) {
+        _sshLastError = [NSString stringWithFormat:@"Port %u is already in use by another app — choose a free port.", port];
+        _sshPhase = 5;
+        [self appendSSHLog:_sshLastError];
+        [self wakeBlood];
+        return 0;
+    }
+    NSString *brokerErr = nil;
+    if (![self startSharedBrokerOnPort:port error:&brokerErr]) {
+        _sshLastError = brokerErr ?: [NSString stringWithFormat:@"Failed to bind shared SOCKS5 port %u.", port];
+        _sshPhase = 5;
+        [self appendSSHLog:_sshLastError];
         [self wakeBlood];
         return 0;
     }
     _proxyPort = port;
+    _sshTarget = [target copy];
+    _sshStopping = NO;
+    _sshWasConnected = NO;
+    _sshRetryAttempt = 0;
+    _sshLastError = @"";
     _sshPhase = 1; // Connecting
-    NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ssh"];
-    task.arguments = @[
-        @"-N",
-        @"-o", @"ExitOnForwardFailure=yes",
-        @"-o", @"BatchMode=yes",
-        @"-o", @"ConnectTimeout=8",
-        @"-D", [NSString stringWithFormat:@"127.0.0.1:%u", port],
-        target,
-    ];
-    task.standardOutput = [NSPipe pipe];
-    task.standardError = [NSPipe pipe];
-    __weak FishPages *weakSelf = self;
-    task.terminationHandler = ^(NSTask *ended) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            FishPages *owner = weakSelf;
-            if (!owner || owner.detached || owner.sshTask != ended) return;
-            [owner.sshProbeTimer invalidate];
-            owner.sshProbeTimer = nil;
-            owner.sshTask = nil;
-            owner.sshPhase = ended.terminationStatus == 0 ? 0 : 5;
-            [owner wakeBlood];
-        });
-    };
-    NSError *err = nil;
-    if (![task launchAndReturnError:&err]) {
-        _sshPhase = 5;
-        [self wakeBlood];
-        return 0;
-    }
-    _sshTask = task;
-    _sshProbeTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
-        FishPages *owner = weakSelf;
-        if (!owner || owner.detached || !owner.sshTask.isRunning) {
-            [timer invalidate];
-            return;
-        }
-        if (fishPortListening(owner.proxyPort)) {
-            [timer invalidate];
-            owner.sshProbeTimer = nil;
-            owner.sshPhase = 2; // Connected
-            [owner wakeBlood];
-        }
-    }];
+    uint64_t gen = ++_sshGeneration;
     [self wakeBlood];
+    [self launchSSHTunnelForGeneration:gen];
     return 1;
 }
 
@@ -3212,9 +4173,11 @@ static BOOL fishPortListening(uint32_t port) {
     if (_edgeDownMon) [NSEvent removeMonitor:_edgeDownMon];
     if (_edgeDragMon) [NSEvent removeMonitor:_edgeDragMon];
     if (_edgeUpMon) [NSEvent removeMonitor:_edgeUpMon];
+    if (_extPopupKeyMon) [NSEvent removeMonitor:_extPopupKeyMon];
     _edgeDownMon = nil;
     _edgeDragMon = nil;
     _edgeUpMon = nil;
+    _extPopupKeyMon = nil;
     [self closeGlance];
     [self stopSSH];
     [_playbackTimer invalidate];
@@ -3582,12 +4545,31 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
         popover.behavior = NSPopoverBehaviorTransient;
         popover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         owner.extPopup = popover;
+        owner.extPopupWebView = action.popupWebView;
+        owner.extPopupPinned = NO;
         // Anchor near the clip's toolbar edge; anchoring to the exact Blood
         // button stays a manual real-window check (F12 deferral).
         CGFloat width = MIN(240, owner.clip.bounds.size.width);
         CGRect anchor = NSMakeRect(MAX(0, owner.clip.bounds.size.width - width - 16),
                                    MAX(0, owner.clip.bounds.size.height - 16), width, 12);
         [popover showRelativeToRect:anchor ofView:owner.clip preferredEdge:NSRectEdgeMaxY];
+        [owner focusExtensionPopup];
+        __weak FishPages *weakOwner = owner;
+        __weak NSPopover *weakPopover = popover;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *strongOwner = weakOwner;
+            NSPopover *strongPopover = weakPopover;
+            if (strongOwner && !strongOwner.detached && strongOwner.extPopup == strongPopover && strongPopover.isShown) {
+                [strongOwner focusExtensionPopup];
+            }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            FishPages *strongOwner = weakOwner;
+            NSPopover *strongPopover = weakPopover;
+            if (strongOwner && !strongOwner.detached && strongOwner.extPopup == strongPopover && strongPopover.isShown) {
+                [strongOwner focusExtensionPopup];
+            }
+        });
         // F19: the Bramble ceremony runs over the real popup — the body
         // needs the popup document, so the trigger waits for its commit.
         if ([context.webExtension.displayName.lowercaseString containsString:@"bramble"]) {
@@ -3607,11 +4589,27 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
     // the shared ObjC key store; every other message keeps the generic
     // app-reply round trip.
     if ([applicationIdentifier isEqualToString:FishBrambleChannel()]) {
+        FishPages *owner = self.owner;
+        if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"] &&
+            (!owner || extensionContext != owner.brambleTouchIDContext)) {
+            replyHandler(@{ @"error": @"Untrusted extension context." }, nil);
+            return;
+        }
         NSDictionary *request = [message isKindOfClass:NSDictionary.class] ? message : @{};
-        [self.owner.touchidKeys handle:request
-                      completionHandler:^(NSDictionary *reply) {
-                          replyHandler(reply, nil);
-                      }];
+        [owner setExtensionPopupPinned:YES];
+        __weak FishPages *weakOwner = owner;
+        [owner.touchidKeys handle:request
+                completionHandler:^(NSDictionary *reply) {
+                    if ([NSThread isMainThread]) {
+                        [weakOwner setExtensionPopupPinned:NO];
+                        replyHandler(reply, nil);
+                    } else {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [weakOwner setExtensionPopupPinned:NO];
+                            replyHandler(reply, nil);
+                        });
+                    }
+                }];
         return;
     }
     [self.appMessages addObject:[NSString stringWithFormat:@"%@:%@",
@@ -3931,12 +4929,54 @@ void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
     [active.clip.superview layoutSubtreeIfNeeded];
 }
 
+void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
+                          uint32_t target_left, uint32_t target_right, uint32_t animating) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    if (animating != 0) {
+        if (!active.insetAnimating) {
+            active.insetAnimating = YES;
+            NSView *root = active.clip.superview;
+            if (root) {
+                CGFloat widestW = MAX(1.0, root.bounds.size.width - (CGFloat)MIN(left, target_left) - (CGFloat)MIN(right, target_right));
+                CGFloat h = MAX(1.0, root.bounds.size.height - 44.0 - 8.0);
+                FishPage *page = active.current;
+                if (page) {
+                    page.autoresizingMask = 0;
+                    page.frame = NSMakeRect(0, 0, widestW, h);
+                }
+            }
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        active.left.constant = (CGFloat)left;
+        active.right.constant = -(CGFloat)right;
+        active.railGrip.hidden = YES;
+        [active.clip.superview layoutSubtreeIfNeeded];
+        [CATransaction commit];
+    } else {
+        BOOL wasAnimating = active.insetAnimating;
+        active.insetAnimating = NO;
+        active.left.constant = (CGFloat)left;
+        active.right.constant = -(CGFloat)right;
+        active.railGrip.hidden = left < 140;
+        [active.clip.superview layoutSubtreeIfNeeded];
+        if (wasAnimating) {
+            for (FishPage *page in active.pages.allValues) {
+                page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+                page.frame = active.clip.bounds;
+            }
+        }
+    }
+}
+
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                     uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
+        BOOL wasAnimating = active.insetAnimating;
+        if (wasAnimating) active.insetAnimating = NO;
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
         active.addressBox.hidden = NO;
@@ -3949,6 +4989,12 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
             [active refreshBackdrop:nil];
         }
         [active.clip.superview layoutSubtreeIfNeeded];
+        if (wasAnimating) {
+            for (FishPage *page in active.pages.allValues) {
+                page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+                page.frame = active.clip.bounds;
+            }
+        }
         if (!fishLayoutMarked) { fishLayoutMarked = YES; fishPerf(@"first-layout"); }
     }
 }
@@ -4087,6 +5133,72 @@ uint64_t fish_bramble_status(uint64_t host, uint8_t *dst, uint64_t cap) {
     return fishCopyUTF8(active.brambleNote ?: @"off", dst, cap);
 }
 
+uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *extRoot = fishExtensionsDirPath();
+        if (extRoot.length) {
+            NSString *installed = [extRoot stringByAppendingPathComponent:@"bramble"];
+            if ([fm fileExistsAtPath:[installed stringByAppendingPathComponent:@"manifest.json"]]) {
+                return fishCopyUTF8(installed, dst, cap);
+            }
+        }
+        NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
+        if (override.length) {
+            NSURL *ov = [active resolveExtensionOverride:override];
+            if (ov && [fm fileExistsAtPath:[ov.path stringByAppendingPathComponent:@"manifest.json"]] &&
+                [ov.lastPathComponent.lowercaseString containsString:@"bramble"]) {
+                return fishCopyUTF8(ov.path, dst, cap);
+            }
+        }
+        NSURL *repo = [active resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
+        if (repo && [fm fileExistsAtPath:[repo.path stringByAppendingPathComponent:@"manifest.json"]]) {
+            return fishCopyUTF8(repo.path, dst, cap);
+        }
+        return 0;
+    }
+}
+
+uint64_t fish_resource_path(const uint8_t *name, uint64_t nlen, uint8_t *dst, uint64_t cap) {
+    if (!name || !nlen || !dst || !cap) return 0;
+    @autoreleasepool {
+        NSString *resName = [[NSString alloc] initWithBytes:name length:(NSUInteger)nlen encoding:NSUTF8StringEncoding];
+        if (!resName.length) return 0;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *resDir = NSBundle.mainBundle.resourcePath;
+        if (resDir.length) {
+            NSString *cand = [resDir stringByAppendingPathComponent:resName];
+            if ([fm fileExistsAtPath:cand]) return fishCopyUTF8(cand, dst, cap);
+        }
+        NSString *rel = [@"resources" stringByAppendingPathComponent:resName];
+        if ([fm fileExistsAtPath:rel]) {
+            return fishCopyUTF8([fm.currentDirectoryPath stringByAppendingPathComponent:rel], dst, cap);
+        }
+        NSString *probe = NSBundle.mainBundle.bundlePath;
+        for (int i = 0; i < 6 && probe.length > 1; i++) {
+            probe = probe.stringByDeletingLastPathComponent;
+            NSString *cand = [probe stringByAppendingPathComponent:rel];
+            if ([fm fileExistsAtPath:cand]) return fishCopyUTF8(cand, dst, cap);
+            NSString *candWindow = [probe stringByAppendingPathComponent:[@"poc/fishkit/window" stringByAppendingPathComponent:rel]];
+            if ([fm fileExistsAtPath:candWindow]) return fishCopyUTF8(candWindow, dst, cap);
+        }
+        return 0;
+    }
+}
+
+void fish_set_bramble_stage(uint64_t host, const uint8_t *src, uint64_t slen, const uint8_t *staged, uint64_t stlen) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        active.brambleSourcePath = (src && slen)
+            ? [[NSString alloc] initWithBytes:src length:(NSUInteger)slen encoding:NSUTF8StringEncoding]
+            : nil;
+        active.brambleStagedPath = (staged && stlen)
+            ? [[NSString alloc] initWithBytes:staged length:(NSUInteger)stlen encoding:NSUTF8StringEncoding]
+            : nil;
+    }
+}
+
 void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
     if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
     @autoreleasepool {
@@ -4156,6 +5268,36 @@ void fish_ssh_stop(uint64_t host) {
 uint32_t fish_ssh_phase(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return active.sshPhase;
+}
+
+uint64_t fish_ssh_last_error(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.sshLastError ?: @"", dst, cap);
+}
+
+uint64_t fish_ssh_log_tail(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8([active sshLogTailText], dst, cap);
+}
+
+uint32_t fish_ssh_stats(uint64_t host, uint64_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active fillSSHStats:dst cap:cap];
+}
+
+uint32_t fish_ssh_test(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active startSSHTest];
+}
+
+uint64_t fish_ssh_test_result(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.sshTestResult ?: @"", dst, cap);
+}
+
+uint32_t fish_ssh_reveal_log(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active revealSSHLog];
 }
 
 uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t len) {

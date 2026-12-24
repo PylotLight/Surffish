@@ -4,6 +4,7 @@ extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
     fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
     fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
+    fn set_insets_anim(host: u64, left: u32, right: u32, target_left: u32, target_right: u32, animating: u32) = "fish_set_insets_anim"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
     fn open_url(host: u64, id: u32, url: [u8]) = "fish_open_url"
     fn tab_title(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_title"
@@ -21,6 +22,9 @@ extern service Pages {
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
     fn rule_count(host: u64) -> u32 = "fish_rule_count"
     fn bramble_status(host: u64, mut dst: [u8]) -> u64 = "fish_bramble_status"
+    fn bramble_source_dir(host: u64, mut dst: [u8]) -> u64 = "fish_bramble_source_dir"
+    fn resource_path(name: [u8], mut dst: [u8]) -> u64 = "fish_resource_path"
+    fn set_bramble_stage(host: u64, src: [u8], staged: [u8]) = "fish_set_bramble_stage"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
     fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
     fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
@@ -55,6 +59,12 @@ extern service Pages {
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
     fn ssh_stop(host: u64) = "fish_ssh_stop"
     fn ssh_phase(host: u64) -> u32 = "fish_ssh_phase"
+    fn ssh_last_error(host: u64, mut dst: [u8]) -> u64 = "fish_ssh_last_error"
+    fn ssh_log_tail(host: u64, mut dst: [u8]) -> u64 = "fish_ssh_log_tail"
+    fn ssh_stats(host: u64, mut out: [u64]) -> u32 = "fish_ssh_stats"
+    fn ssh_test(host: u64) -> u32 = "fish_ssh_test"
+    fn ssh_test_result(host: u64, mut dst: [u8]) -> u64 = "fish_ssh_test_result"
+    fn ssh_reveal_log(host: u64) -> u32 = "fish_ssh_reveal_log"
     fn compile_custom_rules(host: u64, json: [u8]) -> u32 = "fish_compile_custom_rules"
     fn compile_rule_shards(host: u64, payload: [u8]) -> u32 = "fish_compile_rule_shards"
     fn set_shield_script(host: u64, js: [u8]) = "fish_set_shield_script"
@@ -86,7 +96,6 @@ pub enum ShelfTab { Tools, Proxy, Library, Settings }
 @derive(Copy, Eq)
 pub enum SettingsSection { General, Appearance, Privacy, Extensions, Connection, About }
 
-@derive(Copy, Eq)
 pub enum Msg {
     ToggleRail
     RailWider
@@ -128,6 +137,14 @@ pub enum Msg {
     HttpsOnly
     SetSearchEngine { index: u32 }
     SelectSshHost { index: u32 }
+    ProxyHostInput { change: ui.FieldChange }
+    ProxyPortInput { change: ui.FieldChange }
+    ToggleSshPicker
+    SaveAndConnectProxy
+    TestProxyEndpoint
+    CopyProxyLogs
+    RevealProxyLog
+    RefreshSshHosts
     CycleProxyPort
     ToggleSshTunnel
     ToggleKillSwitch
@@ -162,6 +179,57 @@ pub enum Msg {
     RevealDownload { index: u32 }
 }
 
+@derive(Copy, Eq)
+enum EffectTag {
+    None
+    NoSync
+    Profile
+    FocusAddress
+    PersistSettings
+    ToggleGlanceShift
+    SleepTab { id: u32 }
+    SleepInactiveTabs
+    Select { index: u32 }
+    SwitchSpace
+    OpenGlancePreset { preset: u32 }
+    ImportBookmarksHtml
+    SaveLibrary
+    Open
+    OpenPrivate
+    RevealDownload { index: u32 }
+    OpenQuick { preset: u32 }
+    OpenActiveUrl
+    CopyCleanLink
+    ToggleSshTunnel
+    ApplyProxy
+    PersistAndApplyProxy
+    SaveAndConnectProxy
+    TestProxyEndpoint
+    CopyProxyLogs
+    RevealProxyLog
+    RefreshSshHosts
+    TabMenu { id: u32 }
+    ExtensionMenu
+    Extension
+    ExtensionOptions
+    ExtensionPerformAt { index: u32 }
+    ExtensionOptionsAt { index: u32 }
+    ToggleExtPin { index: u32 }
+    RemoveExt { index: u32 }
+    InstallStorePrompt
+    InstallExtensionFolder
+    InstallExtensionAmo { index: u32 }
+    UpdateAdblockLists
+    FindToggle
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    Back
+    Forward
+    Reload
+    Stop
+}
+
 pub struct DownloadViewItem {
     pub name: str
     pub state: u32
@@ -177,6 +245,18 @@ pub struct State {
     extensions: fishkit_core.ExtensionInventory = fishkit_core.pinned_default_extensions()
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
     proxy_phase: fishkit_core.ProxyPhase = .Stopped
+    proxy_host_field: ui.TextField = ui.TextField {}
+    proxy_port_field: ui.TextField = ui.TextField {}
+    ssh_picker_open: bool = false
+    ssh_last_error: str = ""
+    ssh_log_tail: str = ""
+    ssh_test_result: str = ""
+    socks_listening: bool = false
+    socks_active: u64 = 0u64
+    socks_up_bps: u64 = 0u64
+    socks_down_bps: u64 = 0u64
+    socks_total_up: u64 = 0u64
+    socks_total_down: u64 = 0u64
     ssh_hosts: Vec<str> = []
     downloads_view: Vec<DownloadViewItem> = []
     loaded_ext_names: Vec<str> = []
@@ -190,6 +270,9 @@ pub struct State {
     import_note: str = ""
     rail_expanded: bool = true
     rail_anim_w: f32 = 0.0
+    last_anim_ns: u64 = 0u64
+    hover_leave_ns: u64 = 0u64
+    last_stats_ns: u64 = 0u64
     shelf: bool = false
     shelf_anim_w: f32 = 0.0
     alt_context_click: bool = false
@@ -289,6 +372,33 @@ fn read_bramble_status(host: u64) -> str needs { Pages } {
     let n = Pages.bramble_status(host, mut scratch)
     let text = read_utf8_buf(n, scratch)
     if text.is_empty() { "off" } else { move text }
+}
+
+fn prepare_and_register_bramble_stage(host: u64) -> str needs { Pages, ui.WindowHost, std.sys.Fs } {
+    let src_buf: [u8; 1024] = [0u8; 1024]
+    let src_n = Pages.bramble_source_dir(host, mut src_buf)
+    let bramble_src = read_utf8_buf(src_n, src_buf)
+    if bramble_src.is_empty() { return "" }
+    let res_buf: [u8; 1024] = [0u8; 1024]
+    let res_name = std.bytes.of_str("bramble_touch_id.js")
+    let res_n = Pages.resource_path(res_name.view_of(), mut res_buf)
+    let res_path = read_utf8_buf(res_n, res_buf)
+    if res_path.is_empty() { return "" }
+    let adapter_js = std.sys.Fs.read_text(res_path) catch { _ => "" }
+    if adapter_js.is_empty() { return "" }
+    let stage_dir = "/tmp/surffish-bramble-${ui.WindowHost.now_ns()}"
+    if fishkit_core.prepare_bramble_touch_id_stage(bramble_src, stage_dir, adapter_js) {
+        let src_bytes = std.bytes.of_str(bramble_src)
+        let st_bytes = std.bytes.of_str(stage_dir)
+        Pages.set_bramble_stage(host, src_bytes.view_of(), st_bytes.view_of())
+        return move stage_dir
+    }
+    ""
+}
+
+fn cleanup_bramble_stage(stage_dir: str) needs { std.sys.Fs } {
+    if stage_dir.is_empty() { return }
+    let _ = std.sys.Fs.remove_tree(stage_dir) catch { _ => () }
 }
 
 fn read_pending_input(host: u64) -> str needs { Pages } {
@@ -404,64 +514,87 @@ fn search_engine_by_index(ix: u32) -> str {
     }
 }
 
-fn update(mut s: State, msg: Msg) {
+fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
     match msg {
         .ToggleRail => {
             s.rail_expanded = !s.rail_expanded
             s.settings.rail_pinned = s.rail_expanded
+            .PersistSettings
         }
         .RailWider => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width + 24.0)
+            .PersistSettings
         }
         .RailNarrower => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width - 24.0)
+            .PersistSettings
         }
         .SetRailWidth { width } => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(width.to_f32())
             if s.rail_anim_w > 0.0 { s.rail_anim_w = s.settings.rail_width }
+            .PersistSettings
         }
-        .Shelf => s.shelf = !s.shelf
-        .CloseShelf => s.shelf = false
+        .Shelf => {
+            s.shelf = !s.shelf
+            .None
+        }
+        .CloseShelf => {
+            s.shelf = false
+            .None
+        }
         .SetShelfTab { tab } => {
             s.shelf = true
             s.shelf_tab = tab
+            .None
         }
         .ToggleSettings => {
             s.settings_open = !s.settings_open
             if s.settings_open { s.palette = false }
+            .None
         }
-        .CloseSettings => s.settings_open = false
+        .CloseSettings => {
+            s.settings_open = false
+            .None
+        }
         .SetSettingsSection { section } => {
             s.settings_open = true
             s.palette = false
             s.settings_section = section
+            .None
         }
-        .SetMaterial { mode } => { s.settings.material = mode % 3u32 }
+        .SetMaterial { mode } => {
+            s.settings.material = mode % 3u32
+            .PersistSettings
+        }
         .FocusAddress => {
             // Reveal the sidebar without pinning it: hover/collapse rules
             // still govern it after the address bar loses focus.
             s.rail_expanded = true
             s.settings_open = false
+            .FocusAddress
         }
         .Palette => {
             s.palette = !s.palette
             if s.palette { s.settings_open = false }
+            .None
         }
         .Open => {
             let _ = s.tabs.open("", "New Tab", false, false)
             s.settings_open = false
             s.palette = false
+            .Open
         }
         .OpenPrivate => {
             let _ = s.tabs.open("", "Private Tab", false, true)
             s.settings_open = false
             s.palette = false
+            .OpenPrivate
         }
         .OpenQuick { preset } => {
             let url = quick_preset_url(preset)
@@ -469,6 +602,7 @@ fn update(mut s: State, msg: Msg) {
             let _ = s.tabs.open(url, label, false, false)
             s.palette = false
             s.settings_open = false
+            .OpenQuick { preset }
         }
         .OpenBookmark { index } => {
             let ix = index.to_u64()
@@ -479,6 +613,7 @@ fn update(mut s: State, msg: Msg) {
                 s.palette = false
                 s.settings_open = false
             }
+            .OpenActiveUrl
         }
         .OpenHistory { index } => {
             let ix = index.to_u64()
@@ -489,37 +624,48 @@ fn update(mut s: State, msg: Msg) {
                 s.palette = false
                 s.settings_open = false
             }
+            .OpenActiveUrl
         }
         .ToggleBookmark => {
             let url = active_tab_url(s)
             if !url.is_empty() {
                 let _ = s.library.toggle_bookmark(active_tab_title(s), url)
             }
+            .SaveLibrary
         }
         .AddReading => {
             let url = active_tab_url(s)
             if !url.is_empty() {
                 let _ = s.library.add_reading(active_tab_title(s), url)
             }
+            .SaveLibrary
         }
         .ToggleReadingDone { id } => {
             let _ = s.library.toggle_reading_done(id)
+            .SaveLibrary
         }
         .Close => {
             let id = s.tabs.selected
             if id != 0u32 { let _ = s.tabs.close(id) }
+            .None
         }
         .CloseId { id } => {
             if id != 0u32 { let _ = s.tabs.close(id) }
+            .None
         }
-        .ReopenClosed => { let _ = s.tabs.reopen_closed() }
+        .ReopenClosed => {
+            let _ = s.tabs.reopen_closed()
+            .OpenActiveUrl
+        }
         .TogglePin { id } => {
             let target = if id != 0u32 { id } else { s.tabs.selected }
             if target != 0u32 { let _ = s.tabs.toggle_pin(target) }
+            .None
         }
         .Duplicate { id } => {
             let target = if id != 0u32 { id } else { s.tabs.selected }
             if target != 0u32 { let _ = s.tabs.duplicate(target) }
+            .OpenActiveUrl
         }
         .Select { index } => {
             if !s.alt_context_click {
@@ -527,12 +673,15 @@ fn update(mut s: State, msg: Msg) {
                 s.settings_open = false
                 s.palette = false
             }
+            .Select { index }
         }
         .MoveTabSpace { id, space } => {
             let _ = s.tabs.move_to_space(id, space)
+            .None
         }
         .CloseOtherTabs { id } => {
             let _ = s.tabs.close_others(id)
+            .None
         }
         .MoveUp { index } => {
             let ix = index.to_u64()
@@ -540,6 +689,7 @@ fn update(mut s: State, msg: Msg) {
                 let id = s.tabs.tabs[ix].id
                 let _ = s.tabs.move_tab(id, ix - 1u64)
             }
+            .None
         }
         .MoveDown { index } => {
             let ix = index.to_u64()
@@ -547,29 +697,94 @@ fn update(mut s: State, msg: Msg) {
                 let id = s.tabs.tabs[ix].id
                 let _ = s.tabs.move_tab(id, ix + 1u64)
             }
+            .None
         }
         .Profile => {
             s.tabs.clear_all()
             s.persistent = !s.persistent
+            .Profile
         }
-        .Material => { s.settings.material = (s.settings.material + 1u32) % 3u32 }
-        .Shield => { s.settings.shield_enabled = !s.settings.shield_enabled }
-        .HttpsOnly => { s.settings.https_only = !s.settings.https_only }
-        .SetSearchEngine { index } => { s.settings.search_engine = search_engine_by_index(index) }
+        .Material => {
+            s.settings.material = (s.settings.material + 1u32) % 3u32
+            .PersistSettings
+        }
+        .Shield => {
+            s.settings.shield_enabled = !s.settings.shield_enabled
+            .PersistSettings
+        }
+        .HttpsOnly => {
+            s.settings.https_only = !s.settings.https_only
+            .PersistSettings
+        }
+        .SetSearchEngine { index } => {
+            s.settings.search_engine = search_engine_by_index(index)
+            .PersistSettings
+        }
+        .ProxyHostInput { change } => {
+            let _ = s.proxy_host_field.apply_change(change)
+            s.ssh_test_result = ""
+            .NoSync
+        }
+        .ProxyPortInput { change } => {
+            let _ = s.proxy_port_field.apply_change(change)
+            s.ssh_test_result = ""
+            .NoSync
+        }
+        .ToggleSshPicker => {
+            s.ssh_picker_open = !s.ssh_picker_open
+            .NoSync
+        }
         .SelectSshHost { index } => {
             let ix = index.to_u64()
-            if ix < s.ssh_hosts.len() { s.proxy.target = s.ssh_hosts[ix].clone() }
+            if ix < s.ssh_hosts.len() {
+                let alias = s.ssh_hosts[ix].clone()
+                s.proxy.target = alias.clone()
+                s.proxy_host_field.set(alias)
+                s.ssh_picker_open = false
+                s.ssh_last_error = ""
+            }
+            .PersistAndApplyProxy
         }
+        .SaveAndConnectProxy => {
+            let .Some(valid_port) = fishkit_core.parse_proxy_port(s.proxy_port_field.value) else {
+                s.ssh_last_error = "Enter a free SOCKS5 port between 1024 and 65535."
+                return .NoSync
+            }
+            let .Some(valid_host) = fishkit_core.validate_ssh_target(s.proxy_host_field.value) else {
+                s.ssh_last_error = "Enter an SSH alias from ~/.ssh/config or user@host (no spaces or options)."
+                return .NoSync
+            }
+            s.proxy.target = valid_host
+            s.proxy.port = valid_port
+            s.ssh_last_error = ""
+            s.ssh_test_result = ""
+            s.ssh_picker_open = false
+            .SaveAndConnectProxy
+        }
+        .TestProxyEndpoint => .TestProxyEndpoint
+        .CopyProxyLogs => .CopyProxyLogs
+        .RevealProxyLog => .RevealProxyLog
+        .RefreshSshHosts => .RefreshSshHosts
         .CycleProxyPort => {
-            s.proxy.port = if s.proxy.port == 1080u32 { 1081u32 }
+            s.proxy.port = if s.proxy.port == 1088u32 { 1080u32 }
+                else if s.proxy.port == 1080u32 { 1081u32 }
                 else if s.proxy.port == 1081u32 { 9050u32 }
-                else { 1080u32 }
+                else { 1088u32 }
+            s.proxy_port_field.set("${s.proxy.port}")
+            .PersistAndApplyProxy
         }
-        .ToggleKillSwitch => { s.proxy.kill_switch = !s.proxy.kill_switch }
-        .ToggleLanDirect => { s.proxy.lan_direct = !s.proxy.lan_direct }
+        .ToggleKillSwitch => {
+            s.proxy.kill_switch = !s.proxy.kill_switch
+            .PersistAndApplyProxy
+        }
+        .ToggleLanDirect => {
+            s.proxy.lan_direct = !s.proxy.lan_direct
+            .PersistAndApplyProxy
+        }
         .ToggleDirectSite => {
             let host = fishkit_core.url_host(active_tab_url(s))
             if !host.is_empty() { let _ = s.proxy.toggle_direct_host(host) }
+            .PersistAndApplyProxy
         }
         .Exception => {
             let h = s.current_host
@@ -582,35 +797,90 @@ fn update(mut s: State, msg: Msg) {
             else if s.settings.e1 == 0u64 { s.settings.e1 = h }
             else if s.settings.e2 == 0u64 { s.settings.e2 = h }
             else { s.settings.e3 = h }
+            .PersistSettings
         }
         .SwitchSpace { space } => {
             s.tabs.switch_space(space)
             s.settings_open = false
             s.palette = false
+            .SwitchSpace
         }
         .SleepTab { id } => {
             let _ = s.tabs.set_sleeping(id, true)
+            .SleepTab { id }
         }
         .SleepInactiveTabs => {
             let _ = s.tabs.sleep_inactive()
+            .SleepInactiveTabs
         }
         .ToggleHoverPeek => {
             s.settings.hover_peek_rail = !s.settings.hover_peek_rail
+            .PersistSettings
         }
         .ToggleGlanceShift => {
             s.settings.glance_shift_click = !s.settings.glance_shift_click
+            .ToggleGlanceShift
         }
-        .OpenGlancePreset { .. } => {
+        .OpenGlancePreset { preset } => {
             s.palette = false
             s.settings_open = false
+            .OpenGlancePreset { preset }
         }
-        .ToggleSshTunnel | .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
-        | .Extension | .ExtensionMenu | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
-        | .ToggleExtPin { .. } | .RemoveExt { .. } | .InstallStorePrompt
-        | .InstallExtensionFolder | .InstallExtensionAmo { .. } | .UpdateAdblockLists
-        | .ImportBookmarksHtml
-        | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset | .RevealDownload { .. } => {}
+        .ToggleSshTunnel => .ToggleSshTunnel
+        .Back => .Back
+        .Forward => .Forward
+        .Reload => .Reload
+        .Stop => .Stop
+        .CopyCleanLink => .CopyCleanLink
+        .TabMenu { id } => .TabMenu { id }
+        .Extension => .Extension
+        .ExtensionMenu => .ExtensionMenu
+        .ExtensionOptions => .ExtensionOptions
+        .ExtensionPerformAt { index } => .ExtensionPerformAt { index }
+        .ExtensionOptionsAt { index } => .ExtensionOptionsAt { index }
+        .ToggleExtPin { index } => .ToggleExtPin { index }
+        .RemoveExt { index } => .RemoveExt { index }
+        .InstallStorePrompt => .InstallStorePrompt
+        .InstallExtensionFolder => .InstallExtensionFolder
+        .InstallExtensionAmo { index } => .InstallExtensionAmo { index }
+        .UpdateAdblockLists => .UpdateAdblockLists
+        .ImportBookmarksHtml => .ImportBookmarksHtml
+        .FindToggle => .FindToggle
+        .ZoomIn => .ZoomIn
+        .ZoomOut => .ZoomOut
+        .ZoomReset => .ZoomReset
+        .RevealDownload { index } => .RevealDownload { index }
     }
+}
+
+fn update(mut s: State, move msg: Msg) {
+    let _ = update_with_effect(mut s, move msg)
+}
+
+fn sync_proxy(mut s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let next_phase = fishkit_core.proxy_phase_from_u32(Pages.ssh_phase(s.host))
+    if next_phase != s.proxy_phase {
+        s.proxy_phase = next_phase
+        apply_proxy_policy(s)
+    }
+    let err_buf: [u8; 512] = [0u8; 512]
+    let err_n = Pages.ssh_last_error(s.host, mut err_buf)
+    s.ssh_last_error = read_utf8_buf(err_n, err_buf)
+    let log_buf: [u8; 8192] = [0u8; 8192]
+    let log_n = Pages.ssh_log_tail(s.host, mut log_buf)
+    s.ssh_log_tail = read_utf8_buf(log_n, log_buf)
+    let test_buf: [u8; 256] = [0u8; 256]
+    let test_n = Pages.ssh_test_result(s.host, mut test_buf)
+    s.ssh_test_result = read_utf8_buf(test_n, test_buf)
+    let stats: [u64; 5] = [0u64; 5]
+    let listening = Pages.ssh_stats(s.host, mut stats)
+    s.socks_listening = listening != 0u32
+    s.socks_active = stats[0u64]
+    s.socks_up_bps = stats[1u64]
+    s.socks_down_bps = stats[2u64]
+    s.socks_total_up = stats[3u64]
+    s.socks_total_down = stats[4u64]
 }
 
 fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
@@ -621,11 +891,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.rule_error = (rstate & 2u32) != 0u32
     s.rule_count = Pages.rule_count(s.host)
     s.bramble = read_bramble_status(s.host)
-    let next_phase = fishkit_core.proxy_phase_from_u32(Pages.ssh_phase(s.host))
-    if next_phase != s.proxy_phase {
-        s.proxy_phase = next_phase
-        apply_proxy_policy(s)
-    }
+    sync_proxy(mut s)
     let ext = Pages.extension_state(s.host)
     s.ext_loaded = (ext & 1u32) != 0u32
     s.ext_popup = (ext & 2u32) != 0u32
@@ -773,8 +1039,10 @@ fn restore(mut s: State) needs { Pages } {
     }
 }
 
-fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs } {
-    match msg {
+fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    match eff {
+        .NoSync => return
+        .None => {}
         .Profile => {
             restore(mut s)
             layout(s)
@@ -785,8 +1053,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
             layout(s)
             Pages.focus_address(s.host)
         }
-        .ToggleRail | .RailWider | .RailNarrower | .SetRailWidth { .. } | .Material | .SetMaterial { .. }
-        | .Shield | .Exception | .HttpsOnly | .SetSearchEngine { .. } | .ToggleHoverPeek => {
+        .PersistSettings => {
             persist_settings(s)
         }
         .ToggleGlanceShift => {
@@ -823,7 +1090,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
                 }
             }
         }
-        .SwitchSpace { .. } => {
+        .SwitchSpace => {
             layout(s)
             let url = active_tab_url(s)
             if !url.is_empty() && s.tabs.selected != 0u32 {
@@ -851,13 +1118,19 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
                 }
             }
         }
-        .ToggleBookmark | .AddReading | .ToggleReadingDone { .. } => {
+        .SaveLibrary => {
             let _ = fishkit_core.save_library(s.support_dir, s.library)
+        }
+        .Open => {
+            layout(s)
+            Pages.focus_address(s.host)
         }
         .OpenPrivate => {
             if s.host != 0u64 && s.tabs.selected != 0u32 {
                 Pages.mark_private(s.host, s.tabs.selected)
             }
+            layout(s)
+            Pages.focus_address(s.host)
         }
         .RevealDownload { index } => {
             if s.host != 0u64 {
@@ -871,7 +1144,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
                 open_url_in_host(s.host, s.tabs.selected, url)
             }
         }
-        .OpenBookmark { .. } | .OpenHistory { .. } | .ReopenClosed | .Duplicate { .. } => {
+        .OpenActiveUrl => {
             layout(s)
             let url = active_tab_url(s)
             if !url.is_empty() && s.tabs.selected != 0u32 {
@@ -883,7 +1156,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
             copy_to_clipboard(cleaned)
         }
         .ToggleSshTunnel => {
-            if s.proxy_phase == .Connected || s.proxy_phase == .Connecting {
+            if s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying {
                 Pages.ssh_stop(s.host)
                 s.proxy_phase = .Stopped
             } else if !s.proxy.target.is_empty() {
@@ -893,8 +1166,36 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
             }
             apply_proxy_policy(s)
         }
-        .ToggleKillSwitch | .ToggleLanDirect | .ToggleDirectSite | .CycleProxyPort => {
+        .ApplyProxy => {
             apply_proxy_policy(s)
+        }
+        .PersistAndApplyProxy => {
+            if !s.support_dir.is_empty() {
+                let _ = fishkit_core.save_proxy_config(s.support_dir, s.proxy)
+            }
+            apply_proxy_policy(s)
+        }
+        .SaveAndConnectProxy => {
+            if !s.support_dir.is_empty() {
+                let _ = fishkit_core.save_proxy_config(s.support_dir, s.proxy)
+            }
+            let bytes = std.bytes.of_str(s.proxy.target)
+            let _ = Pages.ssh_start(s.host, bytes.view_of(), s.proxy.port)
+            sync_proxy(mut s)
+            apply_proxy_policy(s)
+        }
+        .TestProxyEndpoint => {
+            let _ = Pages.ssh_test(s.host)
+            s.ssh_test_result = "Testing…"
+        }
+        .CopyProxyLogs => {
+            copy_to_clipboard(s.ssh_log_tail)
+        }
+        .RevealProxyLog => {
+            let _ = Pages.ssh_reveal_log(s.host)
+        }
+        .RefreshSshHosts => {
+            s.ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
         }
         .TabMenu { id } => {
             let pinned: u32 = if s.tabs.index_of(id) is .Some(ix) {
@@ -967,49 +1268,41 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
         .Forward => { Pages.navigate(s.host, s.tabs.selected, 2u32) }
         .Reload => { Pages.navigate(s.host, s.tabs.selected, 3u32) }
         .Stop => { Pages.navigate(s.host, s.tabs.selected, 4u32) }
-        _ => {}
     }
     sync(mut s)
     layout(s)
 }
 
-fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowHost, std.sys.Fs } {
+fn dispatch(mut s: State, move msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let eff = update_with_effect(mut s, move msg)
+    apply_effect(mut s, eff)
+}
+
+fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     if cmd == fishkit_ui.CMD_NEW_TAB {
-        update(mut s, .Open)
-        apply_side_effects(mut s, .Open)
+        dispatch(mut s, .Open)
     } else if cmd == fishkit_ui.CMD_NEW_PRIVATE_TAB {
-        update(mut s, .OpenPrivate)
-        apply_side_effects(mut s, .OpenPrivate)
+        dispatch(mut s, .OpenPrivate)
     } else if cmd == fishkit_ui.CMD_CLOSE_TAB {
         let msg = if arg > 0i32 { Msg.CloseId { id: arg.to_u32() } } else { Msg.Close }
-        update(mut s, msg)
-        apply_side_effects(mut s, msg)
+        dispatch(mut s, move msg)
     } else if cmd == fishkit_ui.CMD_REOPEN_CLOSED {
-        update(mut s, .ReopenClosed)
-        apply_side_effects(mut s, .ReopenClosed)
+        dispatch(mut s, .ReopenClosed)
     } else if cmd == fishkit_ui.CMD_TOGGLE_RAIL {
-        update(mut s, .ToggleRail)
-        apply_side_effects(mut s, .ToggleRail)
+        dispatch(mut s, .ToggleRail)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SHELF {
-        update(mut s, .Shelf)
-        apply_side_effects(mut s, .Shelf)
+        dispatch(mut s, .Shelf)
     } else if cmd == fishkit_ui.CMD_TOGGLE_FIND {
-        update(mut s, .FindToggle)
-        apply_side_effects(mut s, .FindToggle)
+        dispatch(mut s, .FindToggle)
     } else if cmd == fishkit_ui.CMD_ZOOM_IN {
-        update(mut s, .ZoomIn)
-        apply_side_effects(mut s, .ZoomIn)
+        dispatch(mut s, .ZoomIn)
     } else if cmd == fishkit_ui.CMD_ZOOM_OUT {
-        update(mut s, .ZoomOut)
-        apply_side_effects(mut s, .ZoomOut)
+        dispatch(mut s, .ZoomOut)
     } else if cmd == fishkit_ui.CMD_ZOOM_RESET {
-        update(mut s, .ZoomReset)
-        apply_side_effects(mut s, .ZoomReset)
+        dispatch(mut s, .ZoomReset)
     } else if cmd == fishkit_ui.CMD_SELECT_INDEX {
         if arg >= 0i32 {
-            let msg = Msg.Select { index: arg.to_u32() }
-            update(mut s, msg)
-            apply_side_effects(mut s, msg)
+            dispatch(mut s, .Select { index: arg.to_u32() })
         }
     } else if cmd == fishkit_ui.CMD_NEXT_TAB {
         let _ = s.tabs.select_next()
@@ -1020,24 +1313,16 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         sync(mut s)
         layout(s)
     } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
-        let msg = Msg.TogglePin { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } }
-        update(mut s, msg)
-        apply_side_effects(mut s, msg)
+        dispatch(mut s, .TogglePin { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } })
     } else if cmd == fishkit_ui.CMD_DUPLICATE_TAB {
-        let msg = Msg.Duplicate { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } }
-        update(mut s, msg)
-        apply_side_effects(mut s, msg)
+        dispatch(mut s, .Duplicate { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } })
     } else if cmd == fishkit_ui.CMD_TOGGLE_PALETTE {
-        update(mut s, .Palette)
-        apply_side_effects(mut s, .Palette)
+        dispatch(mut s, .Palette)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
-        update(mut s, .ToggleSettings)
-        apply_side_effects(mut s, .ToggleSettings)
+        dispatch(mut s, .ToggleSettings)
     } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {
         if arg >= 140i32 {
-            let msg = Msg.SetRailWidth { width: arg.to_u32() }
-            update(mut s, msg)
-            apply_side_effects(mut s, msg)
+            dispatch(mut s, .SetRailWidth { width: arg.to_u32() })
         }
     } else if cmd == fishkit_ui.CMD_NAVIGATE_INPUT {
         s.settings_open = false
@@ -1082,9 +1367,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         sync(mut s)
     } else if cmd == fishkit_ui.CMD_SLEEP_TAB {
         if arg > 0i32 {
-            let msg = Msg.SleepTab { id: arg.to_u32() }
-            update(mut s, msg)
-            apply_side_effects(mut s, msg)
+            dispatch(mut s, .SleepTab { id: arg.to_u32() })
         }
     } else if cmd == fishkit_ui.CMD_GLANCE_PROMOTE {
         let url = read_glance_promote_url(s.host)
@@ -1131,16 +1414,12 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         let tid = (arg >> 2i32).to_u32()
         let space = (arg & 3i32).to_u32()
         if tid != 0u32 {
-            let msg = Msg.MoveTabSpace { id: tid, space }
-            update(mut s, msg)
-            apply_side_effects(mut s, msg)
+            dispatch(mut s, .MoveTabSpace { id: tid, space })
         }
     } else if cmd == fishkit_ui.CMD_CLOSE_OTHER_TABS {
         let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
         if tid != 0u32 {
-            let msg = Msg.CloseOtherTabs { id: tid }
-            update(mut s, msg)
-            apply_side_effects(mut s, msg)
+            dispatch(mut s, .CloseOtherTabs { id: tid })
         }
     } else if cmd == fishkit_ui.CMD_OPEN_SETTINGS_SECTION {
         let sec = match arg {
@@ -1151,9 +1430,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             5i32 => SettingsSection.About
             _ => SettingsSection.General
         }
-        let msg = Msg.SetSettingsSection { section: sec }
-        update(mut s, msg)
-        apply_side_effects(mut s, msg)
+        dispatch(mut s, .SetSettingsSection { section: sec })
     } else if cmd == fishkit_ui.CMD_TOGGLE_EXT_PIN {
         if arg >= 0i32 {
             Pages.extension_toggle_pin(s.host, arg.to_u32())
@@ -1306,19 +1583,36 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
                 .Proxy => {
                     fishkit_ui.section_label(mut v, "px_hdr", "SSH SOCKS5 TUNNEL", theme)
-                    let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting
+                    let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+                    let tun_label = if running { "Stop Tunnel" } else { "Start Tunnel" }
+                    let tun_meta = if s.proxy.target.is_empty() {
+                        fishkit_core.proxy_phase_label(s.proxy_phase)
+                    } else {
+                        "${s.proxy.target} · ${fishkit_core.proxy_phase_label(s.proxy_phase)}"
+                    }
                     fishkit_ui.list_row(
                         mut v,
                         "px_toggle",
                         if running { "stop.circle.fill" } else { "play.circle.fill" },
-                        if running { "Stop Tunnel" } else { "Start Tunnel" },
-                        fishkit_core.proxy_phase_label(s.proxy_phase),
+                        tun_label,
+                        tun_meta,
                         false,
                         s.proxy_phase == .Connected,
                         s.proxy_phase == .Failed,
                         theme,
                         .ToggleSshTunnel,
                     )
+                    if (s.proxy_phase == .Failed || s.proxy_phase == .Retrying) && !s.ssh_last_error.is_empty() {
+                        fishkit_ui.body_label(mut v, "px_err", s.ssh_last_error, theme)
+                    }
+                    if s.proxy_phase == .Connected {
+                        fishkit_ui.body_label(
+                            mut v,
+                            "px_live",
+                            "${s.socks_active} active · ↑ ${fishkit_core.format_byte_rate(s.socks_up_bps)} · ↓ ${fishkit_core.format_byte_rate(s.socks_down_bps)}",
+                            theme,
+                        )
+                    }
                     fishkit_ui.list_row(mut v, "px_port", "network", "SOCKS5 Port", "127.0.0.1:${s.proxy.port}", false, false, false, theme, .CycleProxyPort)
 
                     fishkit_ui.hairline(mut v, "sep_pxr", theme)
@@ -1343,6 +1637,9 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             fishkit_ui.list_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
                         }
                     }
+
+                    fishkit_ui.hairline(mut v, "sep_px_cfg", theme)
+                    fishkit_ui.list_row(mut v, "px_cfg", "gearshape", "Configure & View Logs…", "", false, false, false, theme, .SetSettingsSection { section: .Connection })
                 }
                 .Library => {
                     fishkit_ui.section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
@@ -1562,26 +1859,292 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
                 .Connection => {
                     fishkit_ui.title_label(mut v, "st_con", "Connection & SSH Proxy", theme)
-                    fishkit_ui.body_label(mut v, "sd_con", "Native Network.framework SOCKS5 proxy backed by OpenSSH dynamic forwarding.", theme)
+                    fishkit_ui.body_label(mut v, "sd_con", "SOCKS5 proxy, managed OpenSSH tunnel, kill switch, and shared local port.", theme)
                     fishkit_ui.hairline(mut v, "chr1", theme)
 
-                    let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting
-                    let host_hint = if s.proxy.target.is_empty() { "Select an ~/.ssh/config host alias below first." } else { "Target host: ${s.proxy.target} via 127.0.0.1:${s.proxy.port}." }
-                    fishkit_ui.setting_row(mut v, "sr_tun", "SSH SOCKS5 Tunnel", host_hint, fishkit_core.proxy_phase_label(s.proxy_phase), s.proxy_phase == .Connected, s.proxy_phase == .Failed, theme, .ToggleSshTunnel)
-                    fishkit_ui.setting_row(mut v, "sr_port", "Local SOCKS5 Port", "Cycle loopback dynamic forward port.", "127.0.0.1:${s.proxy.port}", false, false, theme, .CycleProxyPort)
-                    fishkit_ui.setting_row(mut v, "sr_ks", "Fail-Closed Kill Switch", "Block WebKit traffic if the SSH tunnel drops instead of falling back direct.", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
-                    fishkit_ui.setting_row(mut v, "sr_lan", "Bypass LAN & Loopback", "Keep local network and localhost traffic direct.", if s.proxy.lan_direct { "On" } else { "Off" }, s.proxy.lan_direct, false, theme, .ToggleLanDirect)
+                    let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+                    let banner_bg = match s.proxy_phase {
+                        .Connected => p.accent_bg
+                        .Failed => p.danger_bg
+                        _ => p.hover_bg
+                    }
+                    let banner_fg = match s.proxy_phase {
+                        .Connected => p.accent
+                        .Failed => p.danger
+                        .Connecting | .Retrying => p.warn
+                        _ => p.muted
+                    }
+                    let banner_sym = match s.proxy_phase {
+                        .Connected => "checkmark.circle.fill"
+                        .Failed => "exclamationmark.triangle.fill"
+                        .Connecting | .Retrying => "arrow.trianglehead.2.clockwise"
+                        .Stopping => "stop.circle"
+                        .Stopped => "circle"
+                    }
+                    let banner_title = match s.proxy_phase {
+                        .Connected => "SSH session connected"
+                        .Connecting => "Connecting to ${s.proxy.target}…"
+                        .Retrying => "Retrying…"
+                        .Failed => "Tunnel failed"
+                        .Stopping => "Stopping tunnel…"
+                        .Stopped => "Tunnel stopped"
+                    }
+                    let banner_detail = match s.proxy_phase {
+                        .Connected => "Connected to ${s.proxy.target}; Surffish and other apps use SOCKS5 at 127.0.0.1:${s.proxy.port}."
+                        .Connecting | .Retrying | .Failed => if s.ssh_last_error.is_empty() { "Waiting for OpenSSH handshake on 127.0.0.1:${s.proxy.port}." } else { s.ssh_last_error.clone() }
+                        _ => if !s.ssh_last_error.is_empty() { s.ssh_last_error.clone() } else { "Save an SSH alias and port below to start the shared SOCKS5 proxy." }
+                    }
+                    let banner_st = v.style(ui.Style {
+                        bg: .Some(banner_bg)
+                        radius: 10.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(12.0, 10.0)
+                    })
+                    v.row("px_banner", ui.Box { style: banner_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                        v.system_symbol("bic", banner_sym, 16.0, 14.0, 1u8, .Color { color: banner_fg })
+                        v.col("btxt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            let bt = v.style(ui.Style {
+                                font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                                color: .Some(banner_fg)
+                            })
+                            v.text_box("bt", banner_title, .Fill, .Hug, bt)
+                            let bd = v.style(ui.Style {
+                                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                                color: .Some(p.muted)
+                            })
+                            v.text_box("bd", banner_detail, .Fill, .Hug, bd)
+                        }
+                    }
+
+                    if s.proxy.target.is_empty() || s.proxy_phase == .Stopped || s.proxy_phase == .Failed {
+                        let ob_st = v.style(ui.Style {
+                            bg: .Some(p.hover_bg)
+                            radius: 10.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(12.0, 10.0)
+                        })
+                        v.col("px_onboard", ui.Box { style: ob_st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            fishkit_ui.section_label(mut v, "ob_hdr", "SETUP STEPS", theme)
+                            fishkit_ui.body_label(mut v, "ob_1", "1. Choose an alias from ~/.ssh/config (including Included files) or enter user@host.", theme)
+                            fishkit_ui.body_label(mut v, "ob_2", "2. Pick a free shared SOCKS5 port (default 1088) that Surffish and other local apps share.", theme)
+                            let host_hint = if s.proxy.target.is_empty() { "<alias>" } else { s.proxy.target.clone() }
+                            fishkit_ui.body_label(mut v, "ob_3", "3. For a brand-new host, verify its host key once in Terminal (ssh ${host_hint}), then click Save & Connect.", theme)
+                        }
+                    }
+
+                    fishkit_ui.hairline(mut v, "chr_cfg", theme)
+                    let field_st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                        color: .Some(p.text)
+                        bg: .Some(p.hover_bg)
+                        radius: 8.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(10.0, 0.0)
+                        border_w: 1.0
+                        border: .Some(p.hairline)
+                    })
+                    let port_spec = ui.FieldSpec {
+                        w: .Fixed { pt: 140.0 }
+                        h: .Fixed { pt: 34.0 }
+                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                        style: field_st
+                    }
+                    let host_spec = ui.FieldSpec {
+                        w: .Fill
+                        h: .Fixed { pt: 34.0 }
+                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                        style: field_st
+                    }
+
+                    fishkit_ui.section_label(mut v, "sh_port", "SHARED SOCKS5 PORT", theme)
+                    v.row("px_port_row", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        v.text_field("px_port_in", "Shared SOCKS5 port", s.proxy_port_field, port_spec, |move c| Msg.ProxyPortInput { change: move c })
+                        let hint_lbl = v.style(ui.Style {
+                            font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                            color: .Some(p.muted)
+                        })
+                        v.text_box("px_port_hint", "127.0.0.1:${s.proxy.port}", .Hug, .Hug, hint_lbl)
+                    }
+                    fishkit_ui.body_label(mut v, "px_port_help", "Surffish and other apps share 127.0.0.1:${s.proxy.port}. Choose a free port; the SSH-side listener is private and selected automatically.", theme)
+
+                    fishkit_ui.section_label(mut v, "sh_host", "SSH HOST ALIAS", theme)
+                    v.row("px_host_row", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        v.text_field("px_host_in", "SSH host alias", s.proxy_host_field, host_spec, |move c| Msg.ProxyHostInput { change: move c })
+                        let btn_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                            bg: .Some(if s.ssh_picker_open { p.accent_bg } else { p.hover_bg })
+                            hover_bg: .Some(p.selected_bg)
+                            pressed_bg: .Some(p.press_bg)
+                            color: .Some(if s.ssh_picker_open { p.accent } else { p.text })
+                            radius: 8.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(12.0, 0.0)
+                        })
+                        v.row("ssh_pick_btn", ui.Box { style: btn_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.ToggleSshPicker)
+                            v.describe(0u8, "Search SSH config")
+                            v.text_box("lbl", "Search SSH config", .Hug, .Hug, btn_st)
+                        }
+                        fishkit_ui.symbol_button(mut v, "ssh_refresh", "arrow.clockwise", "Refresh SSH Config", .Muted, false, theme, .RefreshSshHosts)
+                    }
+
+                    if s.ssh_picker_open {
+                        let pick_st = v.style(ui.Style {
+                            bg: .Some(p.hover_bg)
+                            radius: 10.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(6.0, 6.0)
+                        })
+                        v.col("ssh_picker", ui.Box { style: pick_st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            if s.ssh_hosts.is_empty() {
+                                fishkit_ui.body_label(mut v, "ssh_none", "No concrete Host aliases found in ~/.ssh/config or included files.", theme)
+                            } else {
+                                let cap = if s.ssh_hosts.len() < 16u64 { s.ssh_hosts.len() } else { 16u64 }
+                                for i in 0u64..cap {
+                                    let alias = s.ssh_hosts[i]
+                                    let chosen = alias == s.proxy.target
+                                    fishkit_ui.list_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
+                                }
+                            }
+                        }
+                    }
+
+                    fishkit_ui.body_label(mut v, "ssh_client_info", "System OpenSSH (/usr/bin/ssh) + Surffish Shared SOCKS5 Broker — uses your ~/.ssh/config, Includes, ProxyJump, and macOS ssh-agent automatically.", theme)
 
                     fishkit_ui.hairline(mut v, "chr2", theme)
-                    fishkit_ui.section_label(mut v, "sh_ssh", "~/.SSH/CONFIG HOST ALIASES", theme)
-                    if s.ssh_hosts.is_empty() {
-                        fishkit_ui.body_label(mut v, "ssh_none", "No concrete Host aliases found in ~/.ssh/config.", theme)
-                    } else {
-                        let cap = if s.ssh_hosts.len() < 10u64 { s.ssh_hosts.len() } else { 10u64 }
-                        for i in 0u64..cap {
-                            let alias = s.ssh_hosts[i]
-                            let chosen = alias == s.proxy.target
-                            fishkit_ui.list_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
+                    fishkit_ui.setting_row(mut v, "sr_lan", "Local network goes direct", "Keep local network and localhost traffic outside the SSH tunnel.", if s.proxy.lan_direct { "On" } else { "Off" }, s.proxy.lan_direct, false, theme, .ToggleLanDirect)
+                    fishkit_ui.setting_row(mut v, "sr_ks", "Kill switch", "Block WebKit traffic if the SSH tunnel drops instead of falling back direct.", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
+
+                    fishkit_ui.hairline(mut v, "chr_live", theme)
+                    fishkit_ui.section_label(mut v, "sh_live", "LIVE ACTIVITY", theme)
+                    let live_st = v.style(ui.Style {
+                        bg: .Some(p.hover_bg)
+                        radius: 10.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(12.0, 10.0)
+                    })
+                    v.row("px_live_row", ui.Box { style: live_st, w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                        let stat_val_st = v.style(ui.Style {
+                            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                            color: .Some(p.text)
+                        })
+                        let stat_sub_st = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            color: .Some(p.muted)
+                        })
+                        v.col("st_conns", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text_box("v", "${s.socks_active} active connections", .Fill, .Hug, stat_val_st)
+                            v.text_box("s", if s.socks_listening { "Broker listening" } else { "Broker idle" }, .Fill, .Hug, stat_sub_st)
+                        }
+                        v.col("st_up", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text_box("v", "↑ ${fishkit_core.format_byte_rate(s.socks_up_bps)}", .Fill, .Hug, stat_val_st)
+                            v.text_box("s", "${fishkit_core.format_byte_count(s.socks_total_up)} sent since start", .Fill, .Hug, stat_sub_st)
+                        }
+                        v.col("st_dn", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text_box("v", "↓ ${fishkit_core.format_byte_rate(s.socks_down_bps)}", .Fill, .Hug, stat_val_st)
+                            v.text_box("s", "${fishkit_core.format_byte_count(s.socks_total_down)} received since start", .Fill, .Hug, stat_sub_st)
+                        }
+                    }
+
+                    v.row("px_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        let act_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+                            bg: .Some(p.hover_bg)
+                            hover_bg: .Some(p.selected_bg)
+                            pressed_bg: .Some(p.press_bg)
+                            color: .Some(p.text)
+                            radius: 8.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(14.0, 0.0)
+                        })
+                        let prim_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+                            bg: .Some(if running { p.danger_bg } else { p.accent_bg })
+                            hover_bg: .Some(p.selected_bg)
+                            pressed_bg: .Some(p.press_bg)
+                            color: .Some(if running { p.danger } else { p.accent })
+                            radius: 8.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(14.0, 0.0)
+                        })
+                        v.row("px_test_btn", ui.Box { style: act_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.TestProxyEndpoint)
+                            v.describe(0u8, "Test endpoint")
+                            v.text_box("lbl", "Test endpoint", .Hug, .Hug, act_st)
+                        }
+                        if running {
+                            v.row("px_stop_btn", ui.Box { style: prim_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.ToggleSshTunnel)
+                                v.describe(0u8, "Stop Tunnel")
+                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, prim_st)
+                            }
+                        } else {
+                            v.row("px_save_btn", ui.Box { style: prim_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.SaveAndConnectProxy)
+                                v.describe(0u8, "Save & Connect")
+                                v.text_box("lbl", "Save & Connect", .Hug, .Hug, prim_st)
+                            }
+                        }
+                        if !s.ssh_test_result.is_empty() {
+                            let tr_st = v.style(ui.Style {
+                                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                                color: .Some(p.muted)
+                            })
+                            v.text_box("px_test_res", s.ssh_test_result, .Fill, .Hug, tr_st)
+                        }
+                    }
+
+                    fishkit_ui.hairline(mut v, "chr_logs", theme)
+                    fishkit_ui.section_label(mut v, "sh_logs", "PROXY LOGS", theme)
+                    v.row("px_log_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        let lb_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                            bg: .Some(p.hover_bg)
+                            hover_bg: .Some(p.selected_bg)
+                            pressed_bg: .Some(p.press_bg)
+                            color: .Some(p.text)
+                            radius: 7.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(10.0, 0.0)
+                        })
+                        v.row("px_copy_logs", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.CopyProxyLogs)
+                            v.describe(0u8, "Copy Logs")
+                            v.text_box("lbl", "Copy Logs", .Hug, .Hug, lb_st)
+                        }
+                        v.row("px_reveal_log", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.RevealProxyLog)
+                            v.describe(0u8, "Reveal Log File")
+                            v.text_box("lbl", "Reveal Log File", .Hug, .Hug, lb_st)
+                        }
+                        let lp_st = v.style(ui.Style {
+                            font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                            color: .Some(p.subtle)
+                        })
+                        v.text_box("px_log_path", "~/Library/Application Support/FishKit/ssh-proxy.log", .Fill, .Hug, lp_st)
+                    }
+                    let log_box_st = v.style(ui.Style {
+                        bg: .Some(p.hover_bg)
+                        radius: 10.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(12.0, 10.0)
+                    })
+                    v.col("px_log_box", ui.Box { style: log_box_st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        if s.ssh_log_tail.is_empty() {
+                            fishkit_ui.body_label(mut v, "px_log_empty", "No SSH proxy activity logged yet.", theme)
+                        } else {
+                            let llines = s.ssh_log_tail.lines()
+                            let lstart = if llines.len() > 24u64 { llines.len() - 24u64 } else { 0u64 }
+                            let ls_st = v.style(ui.Style {
+                                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                                color: .Some(p.muted)
+                            })
+                            for li in lstart..llines.len() {
+                                let line = llines[li]
+                                if !line.is_empty() {
+                                    v.text_box("ll_$li", line, .Fill, .Hug, ls_st)
+                                }
+                            }
                         }
                     }
                 }
@@ -1673,7 +2236,7 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
 fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let rw = left_w(s)
-    let wide = rw >= 120.0
+    let wide = s.rail_expanded || rw > 72.0
     let p = fishkit_ui.palette(theme)
 
     if wide {
@@ -1915,12 +2478,13 @@ pub fn main() -> u8 {
         let loaded_lib = fishkit_core.load_library(support)
         let loaded_hist = fishkit_core.load_history(support)
         let ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
-        let initial_proxy = fishkit_core.ProxyConfig.defaults()
-        if !ssh_hosts.is_empty() {
-            initial_proxy.target = ssh_hosts[0u64].clone()
-        }
+        let initial_proxy = fishkit_core.load_proxy_config(support)
+        let init_host_field = ui.TextField {}
+        init_host_field.set(initial_proxy.target.clone())
+        let init_port_field = ui.TextField {}
+        init_port_field.set("${initial_proxy.port}")
 
-        let sh = ui.Window.open(1100.0, 760.0, "Surffish", ui.tokens.Theme.Dark, .Standard {})
+        let sh = ui.Window.open(1100.0, 760.0, "Surffish", ui.tokens.Theme.Dark, .Standard { tabbed: true })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         let host = sh.host_handle()
@@ -1940,6 +2504,8 @@ pub fn main() -> u8 {
             history: move loaded_hist
             library: move loaded_lib
             proxy: move initial_proxy
+            proxy_host_field: move init_host_field
+            proxy_port_field: move init_port_field
             ssh_hosts: move ssh_hosts
         }
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
@@ -1951,6 +2517,7 @@ pub fn main() -> u8 {
         sync(mut s)
         layout(s)
         compile_cached_adblock_lists(mut s)
+        let bramble_stage_dir = prepare_and_register_bramble_stage(host)
         let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
 
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
@@ -1963,12 +2530,7 @@ pub fn main() -> u8 {
 
         loop {
             if scene.quit || !sh.is_open() { break }
-            let t_left = target_left_w(s)
-            let t_right = target_right_w(s)
-            let dl = t_left - s.rail_anim_w
-            let dr = t_right - s.shelf_anim_w
-            let animating = (dl > 0.4 || dl < -0.4) || (dr > 0.4 || dr < -0.4)
-            let wait_ms: u64 = if animating { 8u64 } else { 16u64 }
+            let wait_ms: u64 = 16u64
             let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
             let need_redraw = false
             for i in 0u64..n {
@@ -1985,10 +2547,17 @@ pub fn main() -> u8 {
                 }
                 if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
                     let x_pt = ev.a / 16i32
-                    let target = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
-                    if target != s.rail_expanded {
-                        s.rail_expanded = target
+                    let want = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
+                    if want && !s.rail_expanded {
+                        s.rail_expanded = true
+                        s.hover_leave_ns = 0u64
                         need_redraw = true
+                    } else if want && s.rail_expanded {
+                        s.hover_leave_ns = 0u64
+                    } else if !want && s.rail_expanded {
+                        if s.hover_leave_ns == 0u64 {
+                            s.hover_leave_ns = ui.WindowHost.now_ns()
+                        }
                     }
                 }
                 if ev.kind == ui.engine.EV_DOWN {
@@ -2001,14 +2570,12 @@ pub fn main() -> u8 {
                         let lup = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns + 1u64 }
                         let _ = sh.route_event_with(ldown, mut scene, mut s, draw) { mut state, move msg, move cmds =>
                             sync(mut state)
-                            update(mut state, msg)
-                            apply_side_effects(mut state, msg)
+                            dispatch(mut state, move msg)
                             move cmds
                         }
                         let _ = sh.route_event_with(lup, mut scene, mut s, draw) { mut state, move msg, move cmds =>
                             sync(mut state)
-                            update(mut state, msg)
-                            apply_side_effects(mut state, msg)
+                            dispatch(mut state, move msg)
                             move cmds
                         }
                         s.alt_context_click = false
@@ -2034,8 +2601,7 @@ pub fn main() -> u8 {
                 }
                 let alive = sh.route_event_with(ev, mut scene, mut s, draw) { mut state, move msg, move cmds =>
                     sync(mut state)
-                    update(mut state, msg)
-                    apply_side_effects(mut state, msg)
+                    dispatch(mut state, move msg)
                     move cmds
                 }
                 if ev.kind == ui.engine.EV_UP { s.alt_context_click = false }
@@ -2045,15 +2611,44 @@ pub fn main() -> u8 {
                 }
             }
             if scene.quit || !sh.is_open() { break }
-            let next_left = fishkit_ui.step_width_anim(s.rail_anim_w, target_left_w(s), 0.28)
-            let next_right = fishkit_ui.step_width_anim(s.shelf_anim_w, target_right_w(s), 0.28)
+            let now_ns = ui.WindowHost.now_ns()
+            if !s.settings.rail_pinned && s.rail_expanded && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
+                s.rail_expanded = false
+                s.hover_leave_ns = 0u64
+                need_redraw = true
+            }
+            let dt_s: f32 = if s.last_anim_ns != 0u64 && now_ns > s.last_anim_ns {
+                (now_ns - s.last_anim_ns).to_f32() / 1_000_000_000.0
+            } else {
+                0.016
+            }
+            let t_left_now = target_left_w(s)
+            let t_right_now = target_right_w(s)
+            let next_left = fishkit_ui.step_width_anim_dt(s.rail_anim_w, t_left_now, dt_s, 18.0)
+            let next_right = fishkit_ui.step_width_anim_dt(s.shelf_anim_w, t_right_now, dt_s, 18.0)
+            let still_anim = next_left != t_left_now || next_right != t_right_now
             if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
                 s.rail_anim_w = next_left
                 s.shelf_anim_w = next_right
-                Pages.set_insets(s.host, s.rail_anim_w.to_u32(), s.shelf_anim_w.to_u32())
+                Pages.set_insets_anim(
+                    s.host,
+                    s.rail_anim_w.to_u32(),
+                    s.shelf_anim_w.to_u32(),
+                    t_left_now.to_u32(),
+                    t_right_now.to_u32(),
+                    if still_anim { 1u32 } else { 0u32 },
+                )
                 need_redraw = true
             }
-            let still_anim = s.rail_anim_w != target_left_w(s) || s.shelf_anim_w != target_right_w(s)
+            s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
+            if (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying)
+                && (s.last_stats_ns == 0u64 || (now_ns >= s.last_stats_ns && now_ns - s.last_stats_ns >= 1_000_000_000u64)) {
+                sync_proxy(mut s)
+                s.last_stats_ns = now_ns
+                if (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy) {
+                    need_redraw = true
+                }
+            }
             if need_redraw { scene.invalidate() }
             let kind = scene.step_with(s, mut sh, text, draw)
             let active = scene.wants_frame() || still_anim
@@ -2061,6 +2656,7 @@ pub fn main() -> u8 {
                 let _ = sh.present(mut scene, kind, active)
             }
         }
+        cleanup_bramble_stage(bramble_stage_dir)
         0u8
     }
 }

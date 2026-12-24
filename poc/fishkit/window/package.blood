@@ -8,7 +8,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_layout", "fish_navigate", "fish_detach",
+            "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_set_insets_anim", "fish_layout", "fish_navigate", "fish_detach",
             "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_rule_count",
             "fish_session_count", "fish_session_selected",
             "fish_extension_load", "fish_extension_state", "fish_extension_perform", "fish_extension_options",
@@ -25,8 +25,9 @@ Package {
             "fish_audio_count", "fish_fullscreen_count",
             "fish_open_url", "fish_tab_title", "fish_tab_url", "fish_tab_flags", "fish_tab_favicon",
             "fish_pending_input", "fish_pending_new_tab_url", "fish_mark_private",
-            "fish_copy_text", "fish_bramble_status", "fish_tab_menu",
+            "fish_copy_text", "fish_bramble_status", "fish_bramble_source_dir", "fish_resource_path", "fish_set_bramble_stage", "fish_tab_menu",
             "fish_proxy_apply", "fish_ssh_start", "fish_ssh_stop", "fish_ssh_phase",
+            "fish_ssh_last_error", "fish_ssh_log_tail", "fish_ssh_stats", "fish_ssh_test", "fish_ssh_test_result", "fish_ssh_reveal_log",
             "fish_compile_custom_rules", "fish_compile_rule_shards", "fish_set_shield_script",
             "fish_sleep_tab", "fish_glance_open", "fish_glance_close", "fish_glance_active",
             "fish_glance_promote_url", "fish_set_glance_shift", "fish_pick_bookmark_file"

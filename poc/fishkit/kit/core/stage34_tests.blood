@@ -22,11 +22,101 @@ test "proxy exclusions include loopback, LAN, and per-site direct hosts" {
     assert !cfg.is_direct_host("internal.corp.com")
 }
 
-test "ssh config parser extracts concrete host aliases and skips wildcards" {
-    let cfg = "# comment\nHost nas home-box\n  User lochy\nHost *.internal *\n  Port 22\nHost !bad prod-edge\n"
+test "proxy config json round-trips and clamps invalid port to default" {
+    let cfg = ProxyConfig.defaults()
+    assert cfg.port == 1088u32
+    assert !cfg.auto_connect
+    cfg.target = "user@home-box"
+    cfg.port = 1090u32
+    cfg.lan_direct = false
+    cfg.kill_switch = true
+    cfg.auto_connect = true
+    assert cfg.toggle_direct_host("internal.corp.com")
+    let encoded = cfg.encode()
+    assert ProxyConfig.decode(encoded) is .Some(round)
+        && round.target == "user@home-box"
+        && round.port == 1090u32
+        && !round.lan_direct
+        && round.kill_switch
+        && round.auto_connect
+        && round.direct_hosts.len() == 1u64
+        && round.direct_hosts[0u64] == "internal.corp.com"
+
+    assert ProxyConfig.decode("{\"target\":\"box\",\"port\":80}") is .Some(fallback)
+        && fallback.target == "box"
+        && fallback.port == 1088u32
+        && !fallback.auto_connect
+        && fallback.lan_direct
+    assert ProxyConfig.decode("not json") is .None
+}
+
+test "ssh config parser extracts concrete host aliases and includes with tabs" {
+    let cfg = "# comment\nHost nas\thome-box\n  User lochy\nHost *.internal *\n  Port 22\nHost !bad prod-edge # trailing\n"
     let hosts = parse_ssh_config_hosts(cfg)
     assert hosts.len() == 3u64
     assert hosts[0u64] == "nas" && hosts[1u64] == "home-box" && hosts[2u64] == "prod-edge"
+
+    let inc_cfg = "# top comment\nInclude config.d/* ~/.ssh/work.conf\ninclude\t\"my dir/extra.conf\" # inline\nINCLUDE\tplain.conf\n"
+    let incs = parse_ssh_config_includes(inc_cfg)
+    assert incs.len() == 4u64
+    assert incs[0u64] == "config.d/*"
+    assert incs[1u64] == "~/.ssh/work.conf"
+    assert incs[2u64] == "my dir/extra.conf"
+    assert incs[3u64] == "plain.conf"
+}
+
+test "proxy target and port validators enforce safety rules" {
+    assert validate_ssh_target("  home-box  ") is .Some(t1) && t1 == "home-box"
+    assert validate_ssh_target("user@edge.example.com:2222") is .Some(t2) && t2 == "user@edge.example.com:2222"
+    assert validate_ssh_target("user@[::1]") is .Some(t3) && t3 == "user@[::1]"
+    assert validate_ssh_target("") is .None
+    assert validate_ssh_target("   ") is .None
+    assert validate_ssh_target("-oProxyCommand=bad") is .None
+    assert validate_ssh_target("bad host") is .None
+    assert validate_ssh_target("[::1]") is .None
+    let too_long = "a".repeat(256u64)
+    assert validate_ssh_target(too_long) is .None
+
+    assert parse_proxy_port("1088") is .Some(p1) && p1 == 1088u32
+    assert parse_proxy_port(" 1024 ") is .Some(p2) && p2 == 1024u32
+    assert parse_proxy_port("65535") is .Some(p3) && p3 == 65535u32
+    assert parse_proxy_port("80") is .None
+    assert parse_proxy_port("0") is .None
+    assert parse_proxy_port("65536") is .None
+    assert parse_proxy_port("abc") is .None
+    assert parse_proxy_port("+1088") is .None
+}
+
+test "ssh error classifiers detect terminal failures and strip debug noise" {
+    assert is_terminal_ssh_error("user@host: Permission denied (publickey).")
+    assert is_terminal_ssh_error("HOST KEY VERIFICATION FAILED.")
+    assert is_terminal_ssh_error("@@@@@@@@@@@@@@@@\nRemote host identification has changed!")
+    assert is_terminal_ssh_error("Too many authentication failures")
+    assert is_terminal_ssh_error("no matching host key type found")
+    assert is_terminal_ssh_error("bind [127.0.0.1]:1088: Address already in use")
+    assert is_terminal_ssh_error("Could not request local forwarding.")
+    assert is_terminal_ssh_error("channel_setup_fwd_listener: cannot listen to port: 1088")
+    assert is_terminal_ssh_error("Bad configuration option: bogus")
+    assert !is_terminal_ssh_error("Connection timed out")
+
+    let noisy = "debug1: Connecting to box port 22.\nConnection reset by peer\n\ndebug2: cleanup\ndebug3: done\n"
+    assert summarize_ssh_error(noisy) == "Connection reset by peer"
+    assert summarize_ssh_error("debug1: only debug\n   \n") == ""
+}
+
+test "byte count and rate formatters use pure integer rounding" {
+    assert format_byte_count(0u64) == "0 B"
+    assert format_byte_count(512u64) == "512 B"
+    assert format_byte_count(1024u64) == "1.0 KB"
+    assert format_byte_count(12697u64) == "12.4 KB"
+    assert format_byte_count(734314496u64) == "700.3 MB"
+    assert format_byte_count(1105954078u64) == "1.03 GB"
+    assert format_byte_count(1073741824u64) == "1.00 GB"
+    assert format_byte_count(1048575u64) == "1.0 MB"
+
+    assert format_byte_rate(512u64) == "512 B/s"
+    assert format_byte_rate(12697u64) == "12.4 KB/s"
+    assert format_byte_rate(734314496u64) == "700.3 MB/s"
 }
 
 test "adblock filter compiler emits WebKit content rules for network, cosmetic, and allow rules" {
@@ -82,4 +172,50 @@ test "library store manages bookmarks, reading list, and Netscape HTML round-tri
     assert lib2.is_bookmarked("https://github.com/anomalyco/blood")
     // Re-importing skips duplicates
     assert lib2.import_netscape_html(html) == 0u32
+}
+
+test "bramble unlock module patcher injects adapter only when marker is unique" {
+    let adapter = "function(s,send){return s}"
+    let m148 = "function Je(){return J.reachesOnlySecurityKeys===!0}"
+    let src148 = "var J={};${m148}function done(){}"
+    let patched148 = patch_bramble_unlock_module(src148, "J", m148, adapter)
+    assert patched148 is .Some(out148)
+        && out148.contains("J = (function(s,send){return s})(J, runtime.sendNativeMessage.bind(runtime));")
+        && out148.contains(m148)
+
+    let m147 = "function Vd(){return Bd.reachesOnlySecurityKeys===!0}"
+    let src147 = "var Bd={};${m147}"
+    let patched147 = patch_bramble_unlock_module(src147, "Bd", m147, adapter)
+    assert patched147 is .Some(out147)
+        && out147.contains("Bd = (function(s,send){return s})(Bd, runtime.sendNativeMessage.bind(runtime));")
+
+    // Missing or duplicated marker must fail closed.
+    assert patch_bramble_unlock_module("var J={};", "J", m148, adapter) is .None
+    assert patch_bramble_unlock_module("${m148}${m148}", "J", m148, adapter) is .None
+}
+
+test "bramble manifest promotion moves nativeMessaging from optional to required" {
+    let raw = "{\"name\":\"Bramble\",\"permissions\":[\"storage\",\"idle\"],\"optional_permissions\":[\"nativeMessaging\",\"privacy\"]}"
+    let promoted = promote_manifest_native_messaging(raw)
+    assert promoted is .Some(out)
+        && out.contains("\"permissions\":[\"storage\",\"idle\",\"nativeMessaging\"]")
+        && out.contains("\"optional_permissions\":[\"privacy\"]")
+        && !out.contains("\"optional_permissions\":[\"nativeMessaging\"")
+
+    // When already present in permissions, do not duplicate.
+    let already = "{\"permissions\":[\"storage\",\"nativeMessaging\"],\"optional_permissions\":[\"nativeMessaging\"]}"
+    let promoted2 = promote_manifest_native_messaging(already)
+    assert promoted2 is .Some(out2)
+        && out2.contains("\"permissions\":[\"storage\",\"nativeMessaging\"]")
+        && out2.contains("\"optional_permissions\":[]")
+
+    // Invalid JSON or missing arrays must return None.
+    assert promote_manifest_native_messaging("{bad") is .None
+    assert promote_manifest_native_messaging("{\"permissions\":[\"storage\"]}") is .None
+}
+
+test "bramble pin lookup rejects unknown digests" {
+    assert find_bramble_pin("6311a0c27519c511447c8b44d39cde597baa34264b3bc8da0cb65adbf3091e09") is .Some(p) && p.version == "1.48.1"
+    assert find_bramble_pin("f1f19370c5830c0505ddc5f5e5fefd5104f8a2964e0de95bfe879a8c09d7ec84") is .Some(p2) && p2.version == "1.47.0"
+    assert find_bramble_pin("0000000000000000000000000000000000000000000000000000000000000000") is .None
 }

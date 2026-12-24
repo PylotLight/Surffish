@@ -63,3 +63,45 @@ test "sidebar and shelf width animation steps smoothly and snaps near target" {
     assert step_width_anim(219.7, 220.0, 0.25) == 220.0
     assert step_width_anim(220.0, 56.0, 0.25) < 185.0
 }
+
+test "step_width_anim_dt snaps within 0.35 pt of target" {
+    assert step_width_anim_dt(219.7, 220.0, 0.016, 18.0) == 220.0
+    assert step_width_anim_dt(220.3, 220.0, 0.016, 18.0) == 220.0
+    assert step_width_anim_dt(56.35, 56.0, 0.016, 18.0) == 56.0
+}
+
+test "step_width_anim_dt converges monotonically in both directions" {
+    let up = 56.0
+    let i = 0u64
+    while i < 60u64 {
+        let next_up = step_width_anim_dt(up, 220.0, 0.016, 18.0)
+        assert next_up >= up && next_up <= 220.0
+        up = next_up
+        i += 1u64
+    }
+    assert up == 220.0
+
+    let down = 220.0
+    let j = 0u64
+    while j < 60u64 {
+        let next_down = step_width_anim_dt(down, 56.0, 0.016, 18.0)
+        assert next_down <= down && next_down >= 56.0
+        down = next_down
+        j += 1u64
+    }
+    assert down == 56.0
+}
+
+test "step_width_anim_dt is framerate independent" {
+    let one_step = step_width_anim_dt(56.0, 220.0, 0.016, 18.0)
+    let half_step = step_width_anim_dt(56.0, 220.0, 0.008, 18.0)
+    let two_steps = step_width_anim_dt(half_step, 220.0, 0.008, 18.0)
+    let diff = one_step - two_steps
+    let adiff = if diff < 0.0 { -diff } else { diff }
+    assert adiff < 0.5
+}
+
+test "step_width_anim_dt clamps extreme dt_s values" {
+    assert step_width_anim_dt(56.0, 220.0, 0.0, 18.0) == step_width_anim_dt(56.0, 220.0, 0.001, 18.0)
+    assert step_width_anim_dt(56.0, 220.0, 1.0, 18.0) == step_width_anim_dt(56.0, 220.0, 0.050, 18.0)
+}

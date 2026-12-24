@@ -742,6 +742,79 @@ or Firefox Add-ons…`), `.crx` local-file support, per-extension
     Refined GitHub, Dark Reader, SponsorBlock, Modern for Hacker News,
     Bramble).
 
+## MVP polish 4 — Blood 0.0.22, Cmd+W/Cmd+T, popup input, Bramble Touch ID bridge, shared SSH SOCKS5 proxy & smooth sidebar
+
+- **Blood `v0.0.22` (`0d07ddcf`, store vintage `#97d9c993`)**: Updated
+  `lab.sh`, `package.lock` (`blood pkg update`, UI hash
+  `ba006ec0627757f1e1b53ea642fc2f28ef4b506ee068c5f06714096e9d806da4`),
+  `tools/audit.ts` (compiler digest updated; Metal shader library digest
+  unchanged), `window/PageHost.m`, and `tests/Page*.m` headers.
+- **`Cmd+W` & `Cmd+T` / New Tab focus**: Opened the main window with
+  `ui.SurfaceMode.Standard { tabbed: true }` so `shell_mac.m` moves
+  `Window → Close` to `⌘⇧W` and routes `⌘W` to `Browser → Close Tab`;
+  `Open` / `OpenPrivate` now run `layout(s)` followed by
+  `Pages.focus_address(s.host)`, with `-focus:` hardened to promote the
+  window and focus/select the address field immediately.
+- **Extension popup keyboard input & pinning**: Added
+  `focusExtensionPopup`, `setExtensionPopupPinned:`, immediate +
+  next-turn + 60 ms focus promotion in `presentPopupForAction:`, and a
+  local `NSEvent` monitor (`extPopupKeyMon`) that keeps popup clicks
+  key, dismisses on Escape when unpinned, passes `⌘Q` through, and
+  retargets keyboard events to the open `_NSPopoverWindow` so
+  `shell_mac.m` no longer swallows typing.
+- **Pure-Blood Bramble Touch ID bridge & WebAuthn relaxation**:
+  - Bundled `resources/bramble_touch_id.js` in `lab.sh` and
+    `tools/audit.ts`.
+  - Added pure-Blood `kit/core/bramble.blood` (pinning Bramble `1.48.1`
+    and `1.47.0` tree digests, unique-marker unlock-module patching,
+    top-level `manifest.json` `nativeMessaging` promotion, and `0700`
+    staging with cleanup on failure) with unit tests in
+    `stage34_tests.blood`.
+  - Updated `window/BrambleKeys.m` to prefer `LARightStore` and fall
+    back transparently to `LAContext` + login Keychain on
+    `errSecMissingEntitlement` with `[bramble-touch-id]` stderr logging
+    while preserving injected `authorize`/`store` seams.
+  - Wired `EXTENSION_WEBAUTHN_RELAX_JS` (document-start `WKUserScript`),
+    exact `brambleTouchIDContext` gating in `.app` builds, popup
+    pinning around Touch ID prompts, and startup staging/teardown in
+    `PageHost.m`, `package.blood`, and `main.blood`.
+- **Shared SSH SOCKS5 proxy, OpenSSH supervisor, logs & onboarding**:
+  - Upgraded `kit/core/proxy.blood` (default shared port `1088`,
+    `auto_connect`, `proxy.json` persistence, `Include`-aware recursive
+    `~/.ssh/config` expansion via `std.sys.Fs.list`, target/port
+    validation, terminal/summary error helpers, integer byte/rate
+    formatters) with unit tests in `stage34_tests.blood`.
+  - Replaced the naive port probe and fixed port `1080` in `PageHost.m`
+    with a shared SOCKS5 broker on `127.0.0.1:<sharedPort>` (`SIGPIPE`
+    ignored, `SO_NOSIGPIPE`/`TCP_NODELAY`, fail-closed when disconnected
+    or retrying, `poll()` bidirectional relay, live active-connection
+    count and 3 s rate ring) backed by `/usr/bin/ssh` on an ephemeral
+    private loopback port (`launchctl getenv SSH_AUTH_SOCK`, Homebrew
+    `PATH`, streaming stderr to
+    `~/Library/Application Support/FishKit/ssh-proxy.log` + 80-line
+    ring, genuine SOCKS5 handshake readiness probe, transient
+    auto-reconnect with 1–30 s backoff, and async end-to-end SOCKS5
+    CONNECT test to `1.1.1.1:443`).
+  - Redesigned Settings → Connection (status banner, 3-step setup guide,
+    inline `ui.TextField`s for port and host alias, `Search SSH config`
+    picker + refresh, OpenSSH summary, LAN Direct / Kill Switch toggles,
+    live activity metrics, Test endpoint / Save & Connect / Stop Tunnel,
+    and Proxy Logs with Copy / Reveal) and updated Right Shelf → Proxy.
+- **Smooth zero-reflow sidebar slide**: Added `exp_neg` +
+  `step_width_anim_dt` with 4 unit tests in `kit/ui/{chrome,ui_tests}.blood`,
+  `fish_set_insets_anim` in `PageHost.m` (freezes active page width
+  once during animation inside `CATransaction setDisableActions:YES`,
+  restores on settle and `fish_sync_tabs`), a 100 ms hover-leave grace
+  delay, `let wide = s.rail_expanded || rw > 72.0`, and fixed 16 ms
+  loop polling paced by VSync.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 47/47 Blood tests, 13/13 headless probes, 4/4 signed arm64
+  builds, `audit`, `budget`, `report`; Surffish: 18 system libraries,
+  102 Blood objects). Root `bun run format:check`, `bun run typecheck`,
+  and `bun run test` (1,244/1,244) passed (`bun lint` flagged only the
+  pre-existing top-level `return result;` in
+  `poc/fishkit/resources/bramble_unlock.js`).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

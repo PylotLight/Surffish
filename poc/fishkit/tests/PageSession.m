@@ -2,7 +2,7 @@
 // with stubbed Blood ui seams and exercises session save/load, the reorder
 // index and the profile split without a scene or a window server.
 #import <AppKit/AppKit.h>
-#include "../.blood/pkgs/96a58ec2fc01365c7fe0c7a4bc1cd568c806d6e071a1ae2245d0eb0c44297d7d/mac/ui_types.h"
+#include "../.blood/pkgs/ba006ec0627757f1e1b53ea642fc2f28ef4b506ee068c5f06714096e9d806da4/mac/ui_types.h"
 
 uint32_t fish_attach(uint64_t host);
 void fish_detach(uint64_t host);

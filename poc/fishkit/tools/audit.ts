@@ -12,9 +12,9 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "37743b769c9addf5c6ed0357caede6d6e8979992";
+const REVISION = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
 const COMPILER =
-  "b63916a706b804d85dfa66f17904ecd581747d8e4ccf19b5f2de89813626609d";
+  "ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4";
 const SHADERS =
   "e348cd821c67ee1b39348d9d9f7e7c8b97a42c8579a6ab5ef4dfc00a84da0274";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
@@ -315,6 +315,7 @@ function bundle(target: string): BundleAudit {
     files.add("Resources/tranquil-mountain-lake.webp");
     files.add("Resources/forest-lake.webp");
     files.add("Resources/bramble_unlock.js");
+    files.add("Resources/bramble_touch_id.js");
     files.add("Resources/adblock-v1.json");
     check(
       digest(path.join(resources, "newtab.html")) ===
@@ -325,6 +326,11 @@ function bundle(target: string): BundleAudit {
       digest(path.join(resources, "bramble_unlock.js")) ===
         digest(path.join(ROOT, "resources", "bramble_unlock.js")),
       "Wrong bramble_unlock.js",
+    );
+    check(
+      digest(path.join(resources, "bramble_touch_id.js")) ===
+        digest(path.join(ROOT, "resources", "bramble_touch_id.js")),
+      "Wrong bramble_touch_id.js",
     );
     check(
       digest(path.join(resources, "adblock-v1.json")) ===
