@@ -163,3 +163,9 @@ test "spaces partition tabs and tab sleep spares active, pinned, and audio tabs"
     // Pinned tab cannot be put to sleep
     assert !ts.set_sleeping(t2, true)
 }
+
+test "brave search engine resolves default queries, prefix keywords, and bangs" {
+    assert resolve_omnibox("surffish browser", "brave", true) == "https://search.brave.com/search?q=surffish+browser"
+    assert resolve_omnibox("b blood lang", "ddg", true) == "https://search.brave.com/search?q=blood+lang"
+    assert resolve_omnibox("webkit glass !brave", "ddg", true) == "https://search.brave.com/search?q=webkit+glass"
+}

@@ -130,9 +130,8 @@ static void fishPerf(NSString *name) {
 // The extension registry captures it when a context finishes loading late
 // and rebuilds live pages, so a restored or options page survives the swap.
 @property(nonatomic, strong) NSURL *intendedURL;
-// F12: YES when the view was built over the extension context's own
-// configuration; WebKit only serves extension base-URL navigations to those.
 @property(nonatomic) BOOL extensionView;
+@property(nonatomic) BOOL triedHTTPFallback;
 @end
 @implementation FishPage
 @end
@@ -210,6 +209,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) FishRailGrip *railGrip;
 @property(nonatomic, strong) NSView *addressBox;
+@property(nonatomic, strong) NSView *insecureBadge;
 @property(nonatomic, strong) NSLayoutConstraint *addressWidth;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSLayoutConstraint *left;
@@ -527,12 +527,19 @@ static void fishPerf(NSString *name) {
     return shown.absoluteString ?: @"";
 }
 
+- (void)updateSecurityBadgeForPage:(FishPage *)page {
+    NSURL *shown = page.retryURL ?: page.URL;
+    BOOL insecure = shown && [shown.scheme.lowercaseString isEqualToString:@"http"] && shown.host.length > 0;
+    _insecureBadge.hidden = !insecure;
+}
+
 - (void)refresh {
     FishPage *page = self.current;
     _clip.hidden = !page;
     _address.enabled = !_clearing;
     _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Search or enter address";
     if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
+    [self updateSecurityBadgeForPage:page];
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
     for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
@@ -566,6 +573,38 @@ static void fishPerf(NSString *name) {
     _addressBox.layer.cornerCurve = kCACornerCurveContinuous;
     [self updateAddressFocusRing:NO];
 
+    _insecureBadge = [NSView new];
+    _insecureBadge.wantsLayer = YES;
+    _insecureBadge.layer.cornerRadius = 6.5;
+    _insecureBadge.layer.cornerCurve = kCACornerCurveContinuous;
+    _insecureBadge.layer.backgroundColor = [NSColor colorWithSRGBRed:0.97 green:0.44 blue:0.44 alpha:0.20].CGColor;
+    _insecureBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    _insecureBadge.hidden = YES;
+
+    NSImageView *warnIcon = [NSImageView new];
+    warnIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    NSImage *warnImg = [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle" accessibilityDescription:@"Not secure"];
+    if (warnImg) {
+        warnIcon.image = warnImg;
+        warnIcon.contentTintColor = [NSColor colorWithSRGBRed:0.99 green:0.65 blue:0.65 alpha:0.98];
+    }
+    NSTextField *warnLabel = [NSTextField labelWithString:@"Not secure"];
+    warnLabel.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    warnLabel.textColor = [NSColor colorWithSRGBRed:0.99 green:0.68 blue:0.68 alpha:0.98];
+    warnLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_insecureBadge addSubview:warnIcon];
+    [_insecureBadge addSubview:warnLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_insecureBadge.heightAnchor constraintEqualToConstant:20],
+        [warnIcon.leadingAnchor constraintEqualToAnchor:_insecureBadge.leadingAnchor constant:6],
+        [warnIcon.centerYAnchor constraintEqualToAnchor:_insecureBadge.centerYAnchor],
+        [warnIcon.widthAnchor constraintEqualToConstant:11],
+        [warnIcon.heightAnchor constraintEqualToConstant:11],
+        [warnLabel.leadingAnchor constraintEqualToAnchor:warnIcon.trailingAnchor constant:4],
+        [warnLabel.trailingAnchor constraintEqualToAnchor:_insecureBadge.trailingAnchor constant:-7],
+        [warnLabel.centerYAnchor constraintEqualToAnchor:_insecureBadge.centerYAnchor],
+    ]];
+
     NSImageView *searchIcon = [NSImageView new];
     searchIcon.translatesAutoresizingMaskIntoConstraints = NO;
     NSImage *searchImg = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
@@ -591,8 +630,13 @@ static void fishPerf(NSString *name) {
     _address.delegate = self;
     _address.translatesAutoresizingMaskIntoConstraints = NO;
     [_address setAccessibilityLabel:@"Address"];
-    [_addressBox addSubview:_address];
-    [_addressBox addSubview:searchIcon];
+
+    NSStackView *addrRow = [NSStackView stackViewWithViews:@[_insecureBadge, searchIcon, _address]];
+    addrRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    addrRow.alignment = NSLayoutAttributeCenterY;
+    addrRow.spacing = 6;
+    addrRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [_addressBox addSubview:addrRow];
 
     for (NSView *child in @[_clip, _addressBox]) {
         child.translatesAutoresizingMaskIntoConstraints = NO;
@@ -654,13 +698,11 @@ static void fishPerf(NSString *name) {
         [_railGrip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_railGrip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
         [_railGrip.widthAnchor constraintEqualToConstant:7],
-        [searchIcon.leadingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:10],
-        [searchIcon.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
+        [addrRow.leadingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:8],
+        [addrRow.trailingAnchor constraintEqualToAnchor:_addressBox.trailingAnchor constant:-10],
+        [addrRow.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
         [searchIcon.widthAnchor constraintEqualToConstant:12],
         [searchIcon.heightAnchor constraintEqualToConstant:12],
-        [_address.leadingAnchor constraintEqualToAnchor:searchIcon.trailingAnchor constant:7],
-        [_address.trailingAnchor constraintEqualToAnchor:_addressBox.trailingAnchor constant:-10],
-        [_address.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
         [_findField.widthAnchor constraintEqualToConstant:190],
         [_findBar.topAnchor constraintEqualToAnchor:_findCard.topAnchor constant:6],
         [_findBar.bottomAnchor constraintEqualToAnchor:_findCard.bottomAnchor constant:-6],
@@ -750,9 +792,10 @@ static const void *fishMetaContext = &fishMetaContext;
         return;
     }
     if (context == fishMetaContext) {
-        if (object == self.current && !_address.currentEditor) {
+        if (object == self.current) {
             FishPage *page = (FishPage *)object;
-            _address.stringValue = [self displayURLStringForPage:page];
+            if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
+            [self updateSecurityBadgeForPage:page];
         }
         [self wakeBlood];
         return;
@@ -925,6 +968,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension privateTab:isPrivate]];
     page.extensionView = extension;
     page.allowsBackForwardNavigationGestures = YES;
+    page.allowsMagnification = YES;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     page.navigationDelegate = self;
     // F15: the media-capture permission prompt is a WKUIDelegate surface.
@@ -1416,9 +1460,36 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (!navigation || page.pending != navigation) return;
     page.pending = nil;
     if (error && !([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
-        page.failure = error.localizedDescription;
         NSURL *failed = error.userInfo[NSURLErrorFailingURLErrorKey];
+        // Automatic HTTP fallback when an HTTPS site has no valid TLS/cert
+        // (e.g. HTTP-only blogs like righto.com upgraded by HTTPS-Only mode).
+        BOOL isTLSOrConnFail = [error.domain isEqualToString:NSURLErrorDomain] && (
+            error.code == NSURLErrorSecureConnectionFailed ||
+            error.code == NSURLErrorServerCertificateHasBadDate ||
+            error.code == NSURLErrorServerCertificateUntrusted ||
+            error.code == NSURLErrorServerCertificateHasUnknownRoot ||
+            error.code == NSURLErrorServerCertificateNotYetValid ||
+            error.code == NSURLErrorCannotConnectToHost ||
+            error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
+        );
+        if (isTLSOrConnFail && !page.triedHTTPFallback && [failed isKindOfClass:NSURL.class] &&
+            [failed.scheme.lowercaseString isEqualToString:@"https"] && failed.host.length) {
+            NSURLComponents *comps = [NSURLComponents componentsWithURL:failed resolvingAgainstBaseURL:NO];
+            comps.scheme = @"http";
+            NSURL *httpURL = comps.URL;
+            if (httpURL && allowsHTTP(httpURL)) {
+                page.triedHTTPFallback = YES;
+                page.failure = nil;
+                page.retryURL = nil;
+                page.intendedURL = httpURL;
+                [page loadRequest:[NSURLRequest requestWithURL:httpURL]];
+                return;
+            }
+        }
+        page.failure = error.localizedDescription;
         if ([failed isKindOfClass:NSURL.class] && allowsHTTP(failed)) page.retryURL = failed;
+    } else if (!error) {
+        if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
     }
     if (page == self.current) [self refresh];
 }
@@ -1539,6 +1610,11 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)webView:(WKWebView *)page didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
         completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))reply {
     (void)page;
+    NSString *method = challenge.protectionSpace.authenticationMethod;
+    if ([method isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        return;
+    }
     self.challengeCount += 1;
     [self wakeBlood];
     reply(NSURLSessionAuthChallengeUseCredential,
@@ -2311,6 +2387,7 @@ static BOOL fishPortListening(uint32_t port) {
 
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:[self configurationForExtension:NO privateTab:NO]];
     web.allowsBackForwardNavigationGestures = YES;
+    web.allowsMagnification = YES;
     web.navigationDelegate = self;
     web.UIDelegate = self;
     web.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2823,6 +2900,7 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
             [active swapPage:identity ?: active.selected toExtension:NO target:url];
             return;
         }
+        page.triedHTTPFallback = NO;
         page.intendedURL = url;
         [page loadRequest:[NSURLRequest requestWithURL:url]];
     }
@@ -2877,7 +2955,10 @@ void fish_copy_text(const uint8_t *src, uint64_t len) {
 
 void fish_zoom_reset(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
-    if (active.current) active.current.pageZoom = 1.0;
+    if (active.current) {
+        active.current.pageZoom = 1.0;
+        active.current.magnification = 1.0;
+    }
     [active wakeBlood];
 }
 

@@ -153,6 +153,7 @@ finish_bundle() {
     if [[ "$target" == FishWindow ]]; then
         extra_plist='<key>CFBundleDisplayName</key><string>Surffish</string>
 <key>CFBundleIconFile</key><string>Surffish</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>'
     fi
     cat > "$dir/Info.plist" <<EOF

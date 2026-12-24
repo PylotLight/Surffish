@@ -339,6 +339,7 @@ fn search_engine_by_index(ix: u32) -> str {
         1u32 => "google"
         2u32 => "kagi"
         3u32 => "github"
+        4u32 => "brave"
         _ => "ddg"
     }
 }
@@ -1178,6 +1179,7 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.hairline(mut v, "sep_se", theme)
                     fishkit_ui.section_label(mut v, "se_hdr", "SEARCH ENGINE", theme)
                     fishkit_ui.list_row(mut v, "se_ddg", "magnifyingglass", "DuckDuckGo", "", s.settings.search_engine == "ddg", false, false, theme, .SetSearchEngine { index: 0u32 })
+                    fishkit_ui.list_row(mut v, "se_brv", "magnifyingglass", "Brave Search", "", s.settings.search_engine == "brave", false, false, theme, .SetSearchEngine { index: 4u32 })
                     fishkit_ui.list_row(mut v, "se_g", "magnifyingglass", "Google", "", s.settings.search_engine == "google", false, false, theme, .SetSearchEngine { index: 1u32 })
                     fishkit_ui.list_row(mut v, "se_kagi", "magnifyingglass", "Kagi", "", s.settings.search_engine == "kagi", false, false, theme, .SetSearchEngine { index: 2u32 })
                     fishkit_ui.list_row(mut v, "se_gh", "magnifyingglass", "GitHub", "", s.settings.search_engine == "github", false, false, theme, .SetSearchEngine { index: 3u32 })
@@ -1237,6 +1239,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                     fishkit_ui.section_label(mut v, "sh_se", "SEARCH ENGINE", theme)
                     fishkit_ui.list_row(mut v, "se_ddg", "magnifyingglass", "DuckDuckGo", "", s.settings.search_engine == "ddg", false, false, theme, .SetSearchEngine { index: 0u32 })
+                    fishkit_ui.list_row(mut v, "se_brv", "magnifyingglass", "Brave Search", "", s.settings.search_engine == "brave", false, false, theme, .SetSearchEngine { index: 4u32 })
                     fishkit_ui.list_row(mut v, "se_g", "magnifyingglass", "Google", "", s.settings.search_engine == "google", false, false, theme, .SetSearchEngine { index: 1u32 })
                     fishkit_ui.list_row(mut v, "se_kagi", "magnifyingglass", "Kagi", "", s.settings.search_engine == "kagi", false, false, theme, .SetSearchEngine { index: 2u32 })
                     fishkit_ui.list_row(mut v, "se_gh", "magnifyingglass", "GitHub", "", s.settings.search_engine == "github", false, false, theme, .SetSearchEngine { index: 3u32 })

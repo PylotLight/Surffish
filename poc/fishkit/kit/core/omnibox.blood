@@ -119,6 +119,8 @@ pub fn search_url_for_engine(engine: str, query: str) -> str {
         "https://en.wikipedia.org/w/index.php?search=$enc"
     } else if key == "mdn" {
         "https://developer.mozilla.org/en-US/search?q=$enc"
+    } else if key == "b" || key == "brave" {
+        "https://search.brave.com/search?q=$enc"
     } else if key == "kagi" {
         "https://kagi.com/search?q=$enc"
     } else if key == "npm" {
@@ -131,6 +133,7 @@ pub fn search_url_for_engine(engine: str, query: str) -> str {
 priv fn is_known_keyword(k: str) -> bool {
     let lo = ascii_lower(k)
     lo == "g" || lo == "gh" || lo == "yt" || lo == "w" || lo == "ddg"
+        || lo == "b" || lo == "brave"
         || lo == "mdn" || lo == "kagi" || lo == "npm"
 }
 
