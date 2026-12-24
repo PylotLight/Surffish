@@ -132,3 +132,16 @@ test "settings import replays NSH storage.json + storage.log once-only" {
     let again = import_nsh_text(move migrated, "{\"surffish.rail\":\"true\",\"surffish.blocking\":\"true\"}", "")
     assert !again.rail_pinned && !again.shield_enabled
 }
+
+test "external URL scheme allowlist permits safe native apps and blocks dangerous schemes" {
+    assert is_safe_external_scheme("mailto")
+    assert is_safe_external_scheme("MAILTO")
+    assert is_safe_external_scheme("slack")
+    assert is_safe_external_scheme("zoommtg")
+    assert is_safe_external_scheme("vscode")
+    assert !is_safe_external_scheme("javascript")
+    assert !is_safe_external_scheme("file")
+    assert !is_safe_external_scheme("data")
+    assert !is_safe_external_scheme("http")
+    assert !is_safe_external_scheme("https")
+}

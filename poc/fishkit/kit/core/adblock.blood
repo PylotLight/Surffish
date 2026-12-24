@@ -19,6 +19,27 @@ pub struct AdblockCompileOutput {
     pub stats: AdblockCompileStats
 }
 
+priv fn is_pure_ascii(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 32u8 || b >= 127u8 { return false }
+    }
+    true
+}
+
+priv fn is_valid_webkit_domain(d: str) -> bool {
+    if d.is_empty() || d.len() > 253u64 { return false }
+    if !is_pure_ascii(d) { return false }
+    let has_dot = false
+    for i in 0u64..d.len() {
+        let b = d.byte(i)
+        if b == 46u8 { has_dot = true }
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8
+        if !ok { return false }
+    }
+    has_dot && !d.starts_with(".") && !d.ends_with(".") && !d.starts_with("-")
+}
+
 priv fn escape_regex_literal(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
     for i in 0u64..s.len() {
@@ -93,7 +114,7 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     for i in 0u64..lines.len() {
         let raw = lines[i].trim()
         stats.total_lines += 1u32
-        if raw.is_empty() || raw.starts_with("!") || raw.starts_with("[") {
+        if raw.is_empty() || raw.starts_with("!") || raw.starts_with("[") || !is_pure_ascii(raw) {
             stats.skipped_lines += 1u32
             continue
         }
@@ -102,8 +123,8 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        // Skip scriptlets (#+#) and procedural cosmetic rules (:has, :style)
-        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") {
+        // Skip scriptlets, exceptions, procedural cosmetic rules, and snippet filters
+        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") || raw.contains("#$#") || raw.contains("+js(") {
             stats.skipped_lines += 1u32
             continue
         }
@@ -113,7 +134,8 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         if cos_ix != std.u64.MAX {
             let domain_part = raw[0u64..cos_ix].trim().clone()
             let selector = raw[(cos_ix + 2u64)..raw.len()].trim().clone()
-            if selector.is_empty() || selector.contains(":has(") || selector.contains(":style(") {
+            if selector.is_empty() || selector.contains(":has(") || selector.contains(":has-text(")
+                || selector.contains(":style(") || selector.contains(":upward(") || selector.contains(":-abp-") {
                 stats.skipped_lines += 1u32
                 continue
             }
@@ -128,19 +150,22 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                     let d = ascii_lower(dparts[j].trim())
                     if d.is_empty() { continue }
                     if d.starts_with("~") && d.len() > 1u64 {
-                        exc.push(d[1u64..d.len()].clone())
-                    } else {
-                        inc.push(move d)
+                        let sub = d[1u64..d.len()].clone()
+                        if is_valid_webkit_domain(sub) { exc.push("*$sub") }
+                    } else if is_valid_webkit_domain(d) {
+                        inc.push("*$d")
                     }
+                }
+                if inc.is_empty() && exc.is_empty() {
+                    stats.skipped_lines += 1u32
+                    continue
                 }
                 let trig = if !inc.is_empty() {
                     let arr = build_json_string_array(inc)
                     "\"url-filter\":\"^https?://\",\"if-domain\":$arr"
-                } else if !exc.is_empty() {
+                } else {
                     let arr = build_json_string_array(exc)
                     "\"url-filter\":\"^https?://\",\"unless-domain\":$arr"
-                } else {
-                    "\"url-filter\":\"^https?://\""
                 }
                 rules.push("{\"trigger\":{$trig},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}")
             }
@@ -156,7 +181,7 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         let pat_raw = body[0u64..opt_ix].trim().clone()
         let opts_raw = if opt_ix < body.len() { body[(opt_ix + 1u64)..body.len()].trim().clone() } else { "" }
 
-        if pat_raw.is_empty() || pat_raw.starts_with("/") {
+        if pat_raw.is_empty() || pat_raw.starts_with("/") || pat_raw.starts_with("|http") || pat_raw.contains(" ") {
             stats.skipped_lines += 1u32
             continue
         }
@@ -173,7 +198,8 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             for j in 0u64..opts.len() {
                 let opt = ascii_lower(opts[j].trim())
                 if opt.is_empty() { continue }
-                if opt.starts_with("redirect=") || opt.starts_with("csp=") || opt.starts_with("removeparam=") {
+                if opt.starts_with("redirect=") || opt.starts_with("csp=") || opt.starts_with("removeparam=")
+                    || opt.starts_with("denyallow=") || opt.starts_with("method=") || opt.starts_with("permissions=") {
                     unsupported = true
                     break
                 } else if opt == "third-party" || opt == "3p" {
@@ -187,9 +213,10 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                         let d = ditems[k].trim()
                         if d.is_empty() { continue }
                         if d.starts_with("~") && d.len() > 1u64 {
-                            unless_domains.push(d[1u64..d.len()].clone())
-                        } else {
-                            if_domains.push(d.clone())
+                            let sub = d[1u64..d.len()].clone()
+                            if is_valid_webkit_domain(sub) { unless_domains.push("*$sub") }
+                        } else if is_valid_webkit_domain(d) {
+                            if_domains.push("*$d")
                         }
                     }
                 } else {
@@ -205,14 +232,22 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        // Build WebKit-safe url-filter regex (no alternation!)
+        // Build WebKit-safe url-filter regex (no alternation, no mid-pattern ^)
         let url_filter = if pat_raw.starts_with("||") {
             let inner = pat_raw[2u64..pat_raw.len()].clone()
             let clean = if inner.ends_with("^") { inner[0u64..(inner.len() - 1u64)].clone() } else { move inner }
+            if clean.is_empty() || clean.contains("^") {
+                stats.skipped_lines += 1u32
+                continue
+            }
             let esc = escape_regex_literal(clean)
             "^https?://([^/]+\\.)?$esc"
         } else {
             let clean = if pat_raw.ends_with("^") { pat_raw[0u64..(pat_raw.len() - 1u64)].clone() } else { move pat_raw }
+            if clean.is_empty() || clean.contains("^") {
+                stats.skipped_lines += 1u32
+                continue
+            }
             escape_regex_literal(clean)
         }
         let esc_filter = escape_json_str(url_filter)

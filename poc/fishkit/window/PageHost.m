@@ -36,6 +36,9 @@ static const int64_t FISH_CMD_TOGGLE_PALETTE = 16;
 static const int64_t FISH_CMD_NAVIGATE_INPUT = 17;
 static const int64_t FISH_CMD_RESIZE_RAIL = 18;
 static const int64_t FISH_CMD_TOGGLE_SETTINGS = 19;
+static const int64_t FISH_CMD_OPEN_URL_TAB = 20;
+static const int64_t FISH_CMD_ACTIVATE_TAB_ID = 21;
+static const int64_t FISH_CMD_ADBLOCK_READY = 22;
 
 @interface FishRailGrip : NSView
 @property(nonatomic, copy) void (^onDragWidth)(CGFloat width);
@@ -60,6 +63,35 @@ static uint64_t fishCopyUTF8(NSString *str, uint8_t *dst, uint64_t cap) {
     return (uint64_t)len;
 }
 
+static BOOL allowsExternalAppScheme(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!scheme.length) return NO;
+    static NSSet<NSString *> *allowed = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        allowed = [NSSet setWithArray:@[
+            @"mailto", @"tel", @"sms", @"facetime", @"facetime-audio",
+            @"slack", @"zoommtg", @"discord", @"vscode", @"cursor",
+            @"linear", @"notion", @"spotify", @"obsidian", @"raycast",
+            @"itms-apps", @"macappstore", @"ssh", @"sftp", @"vnc"
+        ]];
+    });
+    return [allowed containsObject:scheme];
+}
+
+static NSURL *fishUniqueDestinationURL(NSString *folder, NSString *filename) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *base = [filename stringByDeletingPathExtension];
+    NSString *ext = filename.pathExtension;
+    NSURL *candidate = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:filename]];
+    for (NSUInteger i = 1; [fm fileExistsAtPath:candidate.path] && i < 1000; i++) {
+        NSString *alt = ext.length
+            ? [NSString stringWithFormat:@"%@ (%lu).%@", base, (unsigned long)i, ext]
+            : [NSString stringWithFormat:@"%@ (%lu)", base, (unsigned long)i];
+        candidate = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:alt]];
+    }
+    return candidate;
+}
 static BOOL allowsHTTP(NSURL *url) {
     return url.host.length && !url.user && !url.password &&
         (!url.port || (url.port.integerValue > 0 && url.port.integerValue <= UINT16_MAX)) &&
@@ -97,6 +129,7 @@ static void fishPerf(NSString *name) {
 // without a side map; the array retires with detach.
 @interface FishDownloadRecord : NSObject
 @property(nonatomic, copy) NSString *suggestedFilename;
+@property(nonatomic, strong) NSURL *destinationURL;
 @property(nonatomic, strong) WKDownload *download;
 @property(nonatomic) NSUInteger state; // 0 running, 1 done, 2 failed
 @end
@@ -142,8 +175,11 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishPage *> *pages;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *orderList;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
+@property(nonatomic, strong) WKWebsiteDataStore *privateStore;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *privateTabIDs;
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
 @property(nonatomic, copy) NSString *pendingInput;
+@property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabURLs;
 @property(nonatomic) uint32_t contextTabID;
 // Stage 3: thin native SOCKS5 proxy + OpenSSH tunnel runner driven by Blood policy.
 @property(nonatomic, strong) NSTask *sshTask;
@@ -209,6 +245,9 @@ static void fishPerf(NSString *name) {
 // every load because WebKit breaks a recycled one (probe X04).
 @property(nonatomic, strong) WKWebExtensionController *extController;
 @property(nonatomic, strong) WKWebExtensionContext *extContext;
+@property(nonatomic, strong) NSMutableArray<WKWebExtensionContext *> *extContexts;
+@property(nonatomic, strong) NSMutableArray<NSString *> *extNames;
+@property(nonatomic, copy) NSString *adblockFeedStatus;
 @property(nonatomic, strong) FishExtensionWindow *extWindow;
 @property(nonatomic, strong) FishExtensionDelegate *extDelegate;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishExtensionTab *> *extTabs;
@@ -612,6 +651,9 @@ static void fishPerf(NSString *name) {
     _pages = [NSMutableDictionary dictionary];
     _orderList = [NSMutableArray array];
     _downloads = [NSMutableArray array];
+    _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
+    _privateTabIDs = [NSMutableSet set];
+    _pendingNewTabURLs = [NSMutableArray array];
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
     _rules = [FishRuleManager new];
     _shield = _settings.enabled;
@@ -620,6 +662,9 @@ static void fishPerf(NSString *name) {
         if (id.unsignedLongLongValue) [_exceptions addObject:id];
     }
     _extTabs = [NSMutableDictionary dictionary];
+    _extContexts = [NSMutableArray array];
+    _extNames = [NSMutableArray array];
+    _adblockFeedStatus = @"Curated v1";
     __weak FishPages *weakSelf = self;
     [_rules compileRulesJSON:FishCombinedShieldJSON(FishCuratedAdblockJSON())
         completion:^(BOOL installed) {
@@ -659,6 +704,7 @@ static void fishPerf(NSString *name) {
     [page removeObserver:self forKeyPath:@"URL"];
     [page removeObserver:self forKeyPath:@"loading"];
     [_audioPlaying removeObject:key];
+    [_privateTabIDs removeObject:key];
     _audioCount = (uint32_t)_audioPlaying.count;
     [self recountFullscreen];
     [self detachExtensionTab:key];
@@ -836,21 +882,27 @@ static NSString *fishSessionKey(BOOL persistent) {
 // Extension URLs need the context's own configuration — WebKit cancels a
 // base-URL navigation in any other view — so extension pages are built
 // over it and regular pages over the store + shield + controller config.
-- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension {
+- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension privateTab:(BOOL)privateTab {
     if (extension) {
         WKWebViewConfiguration *configuration = _extContext.webViewConfiguration;
         if (configuration) return configuration;
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    config.websiteDataStore = _store;
+    config.websiteDataStore = privateTab ? (_privateStore ?: WKWebsiteDataStore.nonPersistentDataStore) : _store;
     config.webExtensionController = _extController;
     [_rules applyToController:config.userContentController protected:_shield];
     return config;
 }
 
+- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension {
+    return [self configurationForExtension:extension privateTab:NO];
+}
+
 - (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension {
-    FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension]];
+    BOOL isPrivate = [_privateTabIDs containsObject:@(identity)];
+    FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension privateTab:isPrivate]];
     page.extensionView = extension;
+    page.allowsBackForwardNavigationGestures = YES;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     page.navigationDelegate = self;
     // F15: the media-capture permission prompt is a WKUIDelegate surface.
@@ -947,6 +999,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
         _store = persistent ? [WKWebsiteDataStore dataStoreForIdentifier:uuid] : WKWebsiteDataStore.nonPersistentDataStore;
         [self applyProxyToStore:_store];
+        [self applyProxyToStore:_privateStore];
         // F12: a real profile switch (a store already existed) reloads the
         // fixture with a fresh identifier; the first store creation keeps
         // whatever load is already in flight.
@@ -1210,11 +1263,111 @@ static NSString *fishSessionKey(BOOL persistent) {
     // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
+    if (!allowed && action.navigationType == WKNavigationTypeLinkActivated && allowsExternalAppScheme(url)) {
+        if ([NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url]) {
+            [NSWorkspace.sharedWorkspace openURL:url];
+        }
+        reply(WKNavigationActionPolicyCancel);
+        return;
+    }
     if (allowed) {
         [_rules applyToController:((FishPage *)page).configuration.userContentController
                         protected:[self protectedHost:url.host.length ? url.host : nil]];
     }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+// Tier 1A: target="_blank" and window.open open a real tab in Blood's rail.
+- (nullable WKWebView *)webView:(WKWebView *)webView
+ createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+            forNavigationAction:(WKNavigationAction *)navigationAction
+                 windowFeatures:(WKWindowFeatures *)windowFeatures {
+    (void)webView;
+    (void)configuration;
+    (void)windowFeatures;
+    NSURL *url = navigationAction.request.URL;
+    if (url && allowsHTTP(url)) {
+        [_pendingNewTabURLs addObject:url.absoluteString];
+        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+    }
+    return nil;
+}
+
+// Tier 1A: native <input type="file"> chooser panel.
+- (void)webView:(WKWebView *)webView
+    runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+              initiatedByFrame:(WKFrameInfo *)frame
+             completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSWindow *win = _clip.window;
+    if (!win) {
+        completionHandler(nil);
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    panel.canChooseDirectories = parameters.allowsDirectories;
+    panel.canChooseFiles = YES;
+    [panel beginSheetModalForWindow:win completionHandler:^(NSModalResponse result) {
+        completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
+
+// Tier 1A: JavaScript alert / confirm / prompt sheets.
+- (void)webView:(WKWebView *)webView
+    runJavaScriptAlertPanelWithMessage:(NSString *)message
+                      initiatedByFrame:(WKFrameInfo *)frame
+                     completionHandler:(void (^)(void))completionHandler {
+    (void)webView;
+    NSWindow *win = _clip.window;
+    if (!win) { completionHandler(); return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = frame.securityOrigin.host.length ? frame.securityOrigin.host : @"Page Alert";
+    alert.informativeText = message ?: @"";
+    [alert addButtonWithTitle:@"OK"];
+    [alert beginSheetModalForWindow:win completionHandler:^(NSModalResponse r) {
+        (void)r;
+        completionHandler();
+    }];
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptConfirmPanelWithMessage:(NSString *)message
+                        initiatedByFrame:(WKFrameInfo *)frame
+                       completionHandler:(void (^)(BOOL))completionHandler {
+    (void)webView;
+    NSWindow *win = _clip.window;
+    if (!win) { completionHandler(NO); return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = frame.securityOrigin.host.length ? frame.securityOrigin.host : @"Confirm";
+    alert.informativeText = message ?: @"";
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:win completionHandler:^(NSModalResponse r) {
+        completionHandler(r == NSAlertFirstButtonReturn);
+    }];
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+                              defaultText:(nullable NSString *)defaultText
+                         initiatedByFrame:(WKFrameInfo *)frame
+                        completionHandler:(void (^)(NSString * _Nullable))completionHandler {
+    (void)webView;
+    NSWindow *win = _clip.window;
+    if (!win) { completionHandler(nil); return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = frame.securityOrigin.host.length ? frame.securityOrigin.host : @"Prompt";
+    alert.informativeText = prompt ?: @"";
+    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+    input.stringValue = defaultText ?: @"";
+    alert.accessoryView = input;
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:win completionHandler:^(NSModalResponse r) {
+        completionHandler(r == NSAlertFirstButtonReturn ? input.stringValue : nil);
+    }];
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -1295,10 +1448,26 @@ static NSString *fishSessionKey(BOOL persistent) {
     record.state = 0;
     record.download = download;
     [self.downloads addObject:record];
-    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-    NSURL *destination = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:record.suggestedFilename]];
-    [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
+    BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
+    NSString *overrideDir = NSProcessInfo.processInfo.environment[@"FISHKIT_DOWNLOADS_DIR"];
+    NSString *folder = nil;
+    NSURL *destination = nil;
+    if (overrideDir.length) {
+        folder = overrideDir.stringByExpandingTildeInPath;
+        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+        destination = fishUniqueDestinationURL(folder, record.suggestedFilename);
+    } else if (inAppBundle) {
+        folder = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject
+            ?: [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+        destination = fishUniqueDestinationURL(folder, record.suggestedFilename);
+    } else {
+        folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+        destination = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:record.suggestedFilename]];
+        [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
+    }
+    record.destinationURL = destination;
     completion(destination);
     [self refresh];
 }
@@ -1396,69 +1565,232 @@ static NSString *fishSessionKey(BOOL persistent) {
     return [NSURL fileURLWithPath:expanded isDirectory:YES];
 }
 
-- (BOOL)loadExtensionFixture {
-    NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
-    NSURL *fixture = override.length
-        ? [self resolveExtensionOverride:override]
-        : [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
-    if (!fixture || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path]) {
-        _extDiagnostic = override.length
-            ? [NSString stringWithFormat:@"Missing extension dir: %@", override]
-            : @"No bundled fixture (test-ext)";
-        return NO;
+static NSString *fishSupportDirPath(void) {
+    NSString *appSup = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    return appSup.length ? [appSup stringByAppendingPathComponent:@"FishKit"] : nil;
+}
+
+static NSString *fishExtensionsDirPath(void) {
+    NSString *sup = fishSupportDirPath();
+    return sup.length ? [sup stringByAppendingPathComponent:@"Extensions"] : nil;
+}
+
+static NSString *fishSanitizeExtID(NSString *raw) {
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < raw.length; i++) {
+        unichar c = [raw characterAtIndex:i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+            [out appendFormat:@"%C", c];
+        } else {
+            [out appendString:@"-"];
+        }
     }
-    // F13: WKWebExtension misbehaves when its resource URL sits inside the
-    // running app bundle; stage the copy outside the main bundle like the
-    // Swift hosts do, and load that.
-    fixture = [self stageFixture:fixture];
-    [self retireExtension];
-    _extLoads += 1;
-    _extIdentifier = [NSString stringWithFormat:@"fishwindow-%lu", (unsigned long)_extLoads];
-    _extFixtureDir = fixture.path;
-    WKWebExtensionController *controller = [WKWebExtensionController new];
-    FishExtensionDelegate *delegate = [FishExtensionDelegate new];
-    delegate.owner = self;
-    controller.delegate = delegate;
-    FishExtensionWindow *window = [FishExtensionWindow new];
-    window.tabs = [NSMutableArray array];
-    _extController = controller;
-    _extDelegate = delegate;
-    _extWindow = window;
-    [controller didOpenWindow:window];
+    return out.length ? out : @"extension";
+}
+
+- (BOOL)unzipArchiveAtPath:(NSString *)archivePath intoDirectory:(NSString *)destDir {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:destDir error:nil];
+    [fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/unzip"];
+    task.arguments = @[@"-q", @"-o", archivePath, @"-d", destDir];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    if (![task launchAndReturnError:nil]) return NO;
+    [task waitUntilExit];
+    return task.terminationStatus == 0 &&
+        [fm fileExistsAtPath:[destDir stringByAppendingPathComponent:@"manifest.json"]];
+}
+
+- (void)installExtensionFromPanel {
+    NSWindow *win = _clip.window;
+    NSString *extRoot = fishExtensionsDirPath();
+    if (!win || !extRoot.length) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.message = @"Select an unpacked extension folder (containing manifest.json) or an .xpi/.zip package.";
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = YES;
+    panel.allowsMultipleSelection = NO;
     __weak FishPages *weakSelf = self;
-    [WKWebExtension extensionWithResourceBaseURL:fixture
-                              completionHandler:^(WKWebExtension *webExtension, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            FishPages *owner = weakSelf;
-            // A superseded load (profile switch or on-demand reload) is
-            // dropped; only the current controller's manifest matters.
-            if (!owner || owner.detached || owner.extController != controller) return;
-            if (!webExtension) {
-                owner.extDiagnostic = error.localizedDescription ?: @"Manifest error";
+    [panel beginSheetModalForWindow:win completionHandler:^(NSModalResponse result) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached || result != NSModalResponseOK || !panel.URL) return;
+        NSURL *picked = panel.URL;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm createDirectoryAtPath:extRoot withIntermediateDirectories:YES attributes:nil error:nil];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:picked.path isDirectory:&isDir]) return;
+        NSString *name = fishSanitizeExtID(picked.lastPathComponent.stringByDeletingPathExtension);
+        NSString *dest = [extRoot stringByAppendingPathComponent:name];
+        if (isDir) {
+            if (![fm fileExistsAtPath:[picked.path stringByAppendingPathComponent:@"manifest.json"]]) {
+                owner.extDiagnostic = @"Selected folder has no manifest.json";
+                [owner wakeBlood];
                 return;
             }
-            [owner startContext:webExtension controller:controller];
-            if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
-                NSLog(@"FISHKIT_PERF ext-loaded=1");
+            [fm removeItemAtPath:dest error:nil];
+            NSError *err = nil;
+            if (![fm copyItemAtPath:picked.path toPath:dest error:&err]) {
+                owner.extDiagnostic = err.localizedDescription ?: @"Copy failed";
+                [owner wakeBlood];
+                return;
             }
-        });
+        } else {
+            if (![owner unzipArchiveAtPath:picked.path intoDirectory:dest]) {
+                owner.extDiagnostic = @"Archive failed to unpack or lacks manifest.json";
+                [owner wakeBlood];
+                return;
+            }
+        }
+        owner.extDiagnostic = [NSString stringWithFormat:@"Installed %@", name];
+        [owner loadExtensionFixture];
+        [owner wakeBlood];
     }];
+}
+
+- (BOOL)installExtensionFromAMO:(NSString *)guid {
+    NSString *trimmed = [guid stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *extRoot = fishExtensionsDirPath();
+    if (!trimmed.length || !extRoot.length) return NO;
+    NSString *encoded = [trimmed stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+    NSURL *metaURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://addons.mozilla.org/api/v5/addons/addon/%@/", encoded]];
+    if (!metaURL) return NO;
+    _extDiagnostic = [NSString stringWithFormat:@"Fetching %@…", trimmed];
+    [self wakeBlood];
+    __weak FishPages *weakSelf = self;
+    NSURLSessionDataTask *metaTask = [NSURLSession.sharedSession dataTaskWithURL:metaURL
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
+        if (error || !data.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extDiagnostic = error.localizedDescription ?: @"AMO lookup failed";
+                [owner wakeBlood];
+            });
+            return;
+        }
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSString *fileURLStr = [json isKindOfClass:NSDictionary.class] ? json[@"current_version"][@"file"][@"url"] : nil;
+        NSURL *xpiURL = [fileURLStr isKindOfClass:NSString.class] ? [NSURL URLWithString:fileURLStr] : nil;
+        if (!xpiURL) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extDiagnostic = @"No downloadable XPI in AMO response";
+                [owner wakeBlood];
+            });
+            return;
+        }
+        NSURLSessionDownloadTask *dlTask = [NSURLSession.sharedSession downloadTaskWithURL:xpiURL
+            completionHandler:^(NSURL *location, NSURLResponse *dlResp, NSError *dlErr) {
+            (void)dlResp;
+            if (dlErr || !location) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    FishPages *owner = weakSelf;
+                    if (!owner || owner.detached) return;
+                    owner.extDiagnostic = dlErr.localizedDescription ?: @"XPI download failed";
+                    [owner wakeBlood];
+                });
+                return;
+            }
+            NSString *folderName = fishSanitizeExtID(trimmed);
+            NSString *dest = [extRoot stringByAppendingPathComponent:folderName];
+            [[NSFileManager defaultManager] createDirectoryAtPath:extRoot withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *tmpCopy = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.xpi", folderName]];
+            [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
+            [[NSFileManager defaultManager] copyItemAtPath:location.path toPath:tmpCopy error:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                BOOL ok = [owner unzipArchiveAtPath:tmpCopy intoDirectory:dest];
+                [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
+                if (!ok) {
+                    owner.extDiagnostic = @"Failed to unpack AMO XPI";
+                    [owner wakeBlood];
+                    return;
+                }
+                owner.extDiagnostic = [NSString stringWithFormat:@"Installed %@", trimmed];
+                [owner loadExtensionFixture];
+                [owner wakeBlood];
+            });
+        }];
+        [dlTask resume];
+    }];
+    [metaTask resume];
     return YES;
 }
 
-- (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller {
+- (BOOL)fetchAdblockLists {
+    NSString *sup = fishSupportDirPath();
+    if (!sup.length) return NO;
+    _adblockFeedStatus = @"Fetching lists…";
+    [self wakeBlood];
+    NSArray<NSString *> *urls = @[
+        @"https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+        @"https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+        @"https://ublockorigin.github.io/uAssets/thirdparties/easylist.txt",
+    ];
+    __weak FishPages *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSMutableString *combined = [NSMutableString string];
+        NSUInteger okCount = 0;
+        for (NSString *u in urls) {
+            NSURL *url = [NSURL URLWithString:u];
+            if (!url) continue;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSString *chunk = nil;
+            NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:url
+                completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+                if (!err && status >= 200 && status < 300 && data.length) {
+                    chunk = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                }
+                dispatch_semaphore_signal(sem);
+            }];
+            [task resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)));
+            if (chunk.length) {
+                [combined appendString:chunk];
+                [combined appendString:@"\n"];
+                okCount += 1;
+            }
+        }
+        if (okCount == 0 || !combined.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.adblockFeedStatus = @"Fetch failed";
+                [owner wakeBlood];
+            });
+            return;
+        }
+        [[NSFileManager defaultManager] createDirectoryAtPath:sup withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *outPath = [sup stringByAppendingPathComponent:@"adblock-lists.txt"];
+        [combined writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSUInteger kb = (NSUInteger)(combined.length / 1024);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            owner.adblockFeedStatus = [NSString stringWithFormat:@"%lu lists (%lu KB)", (unsigned long)okCount, (unsigned long)kb];
+            [owner postCmd:FISH_CMD_ADBLOCK_READY arg:0];
+            [owner wakeBlood];
+        });
+    });
+    return YES;
+}
+
+- (void)startContext:(WKWebExtension *)webExtension
+          controller:(WKWebExtensionController *)controller
+          identifier:(NSString *)identifier
+           sourceDir:(NSString *)sourceDir {
     if (_extController != controller) return;
     WKWebExtensionContext *context = [WKWebExtensionContext contextForExtension:webExtension];
-    context.uniqueIdentifier = _extIdentifier;
-    context.baseURL = [NSURL URLWithString:[NSString stringWithFormat:@"webkit-extension://%@/", _extIdentifier]];
-    // Ephemeral page stores count as private; without this the context
-    // injects nothing at all (probe X01).
+    context.uniqueIdentifier = identifier;
+    context.baseURL = [NSURL URLWithString:[NSString stringWithFormat:@"webkit-extension://%@/", identifier]];
     context.hasAccessToPrivateData = YES;
-    // Grant every host_permissions pattern from the bundled manifest and
-    // every requested permission (storage, tabs, nativeMessaging) natively;
-    // the worker never asks for them, and native messaging stays undefined
-    // until nativeMessaging is granted.
-    NSString *manifestPath = [_extFixtureDir stringByAppendingPathComponent:@"manifest.json"];
+    NSString *manifestPath = [sourceDir stringByAppendingPathComponent:@"manifest.json"];
     NSDictionary *manifest = nil;
     NSData *data = [NSData dataWithContentsOfFile:manifestPath];
     if (data) manifest = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -1476,12 +1808,164 @@ static NSString *fishSessionKey(BOOL persistent) {
         _extDiagnostic = error.localizedDescription ?: @"Context load failed";
         return;
     }
-    _extContext = context;
+    [_extContexts addObject:context];
+    NSString *display = webExtension.displayName.length ? webExtension.displayName : identifier;
+    [_extNames addObject:display];
+    if (!_extContext) _extContext = context;
     _extDiagnostic = nil;
-    // Pages created while the manifest was parsing carry the controller but
-    // may have missed injection; rebuild them so the loaded context owns
-    // their tabs from document start.
     [self rebuildExtensionPages];
+    [self wakeBlood];
+}
+
+- (BOOL)loadExtensionFixture {
+    BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
+    NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
+
+    // Bare headless probes keep the exact single-fixture F12/X01-X12 contract.
+    if (!inAppBundle) {
+        NSURL *fixture = override.length
+            ? [self resolveExtensionOverride:override]
+            : [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
+        if (!fixture || ![NSFileManager.defaultManager fileExistsAtPath:fixture.path]) {
+            _extDiagnostic = override.length
+                ? [NSString stringWithFormat:@"Missing extension dir: %@", override]
+                : @"No bundled fixture (test-ext)";
+            return NO;
+        }
+        fixture = [self stageFixture:fixture];
+        [self retireExtension];
+        _extLoads += 1;
+        _extIdentifier = [NSString stringWithFormat:@"fishwindow-%lu", (unsigned long)_extLoads];
+        _extFixtureDir = fixture.path;
+        WKWebExtensionController *controller = [WKWebExtensionController new];
+        FishExtensionDelegate *delegate = [FishExtensionDelegate new];
+        delegate.owner = self;
+        controller.delegate = delegate;
+        FishExtensionWindow *window = [FishExtensionWindow new];
+        window.tabs = [NSMutableArray array];
+        _extController = controller;
+        _extDelegate = delegate;
+        _extWindow = window;
+        [controller didOpenWindow:window];
+        __weak FishPages *weakSelf = self;
+        [WKWebExtension extensionWithResourceBaseURL:fixture
+                                  completionHandler:^(WKWebExtension *webExtension, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached || owner.extController != controller) return;
+                if (!webExtension) {
+                    owner.extDiagnostic = error.localizedDescription ?: @"Manifest error";
+                    return;
+                }
+                [owner startContext:webExtension controller:controller];
+                if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
+                    NSLog(@"FISHKIT_PERF ext-loaded=1");
+                }
+            });
+        }];
+        return YES;
+    }
+
+    // Tier 1B: multi-extension discovery for FishWindow.app.
+    // Loads all unpacked extensions from ~/Library/Application Support/FishKit/Extensions/
+    // plus any FISHKIT_EXTENSION_DIR override (or repo Bramble if none installed yet).
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSDictionary<NSString *, id> *> *targets = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenPaths = [NSMutableSet set];
+
+    NSString *extRoot = fishExtensionsDirPath();
+    if (extRoot.length && [fm fileExistsAtPath:extRoot]) {
+        NSArray<NSString *> *entries = [[fm contentsOfDirectoryAtPath:extRoot error:nil]
+            sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        for (NSString *entry in entries) {
+            if ([entry hasPrefix:@"."]) continue;
+            NSString *full = [extRoot stringByAppendingPathComponent:entry];
+            if ([fm fileExistsAtPath:[full stringByAppendingPathComponent:@"manifest.json"]]) {
+                NSURL *u = [NSURL fileURLWithPath:full isDirectory:YES];
+                NSString *ident = [NSString stringWithFormat:@"fish-ext-%@", fishSanitizeExtID(entry)];
+                [targets addObject:@{ @"url": u, @"id": ident }];
+                [seenPaths addObject:u.URLByResolvingSymlinksInPath.path];
+            }
+        }
+    }
+
+    if (override.length) {
+        NSURL *ov = [self resolveExtensionOverride:override];
+        if (ov && [fm fileExistsAtPath:[ov.path stringByAppendingPathComponent:@"manifest.json"]]) {
+            NSString *resolved = ov.URLByResolvingSymlinksInPath.path;
+            if (![seenPaths containsObject:resolved]) {
+                [targets addObject:@{ @"url": ov, @"id": [NSString stringWithFormat:@"fish-ext-%@", fishSanitizeExtID(ov.lastPathComponent)] }];
+                [seenPaths addObject:resolved];
+            }
+        }
+    }
+
+    if (!targets.count) {
+        NSURL *bramble = [self resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
+        if (bramble && [fm fileExistsAtPath:[bramble.path stringByAppendingPathComponent:@"manifest.json"]]) {
+            [targets addObject:@{ @"url": bramble, @"id": @"fish-ext-bramble" }];
+        } else {
+            NSURL *bundled = [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
+            if (bundled && [fm fileExistsAtPath:bundled.path]) {
+                NSURL *staged = [self stageFixture:bundled];
+                [targets addObject:@{ @"url": staged, @"id": @"fishwindow-1" }];
+            }
+        }
+    }
+
+    if (!targets.count) {
+        _extDiagnostic = @"No extensions installed";
+        return NO;
+    }
+
+    [self retireExtension];
+    _extLoads += 1;
+    WKWebExtensionController *controller = nil;
+    if (_extPersistent) {
+        NSUUID *extUUID = [[NSUUID alloc] initWithUUIDString:@"A4B8E1C2-9D7F-4E3A-B205-6C1F8D2E4A91"];
+        WKWebExtensionControllerConfiguration *cfg =
+            [WKWebExtensionControllerConfiguration configurationWithIdentifier:extUUID];
+        controller = [[WKWebExtensionController alloc] initWithConfiguration:cfg];
+    } else {
+        controller = [WKWebExtensionController new];
+    }
+    FishExtensionDelegate *delegate = [FishExtensionDelegate new];
+    delegate.owner = self;
+    controller.delegate = delegate;
+    FishExtensionWindow *window = [FishExtensionWindow new];
+    window.tabs = [NSMutableArray array];
+    _extController = controller;
+    _extDelegate = delegate;
+    _extWindow = window;
+    [controller didOpenWindow:window];
+
+    for (NSDictionary<NSString *, id> *item in targets) {
+        NSURL *dirURL = item[@"url"];
+        NSString *ident = item[@"id"];
+        if (!_extIdentifier.length) _extIdentifier = ident;
+        __weak FishPages *weakSelf = self;
+        [WKWebExtension extensionWithResourceBaseURL:dirURL
+                                  completionHandler:^(WKWebExtension *webExtension, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached || owner.extController != controller) return;
+                if (!webExtension) {
+                    owner.extDiagnostic = error.localizedDescription ?: @"Manifest error";
+                    [owner wakeBlood];
+                    return;
+                }
+                [owner startContext:webExtension controller:controller identifier:ident sourceDir:dirURL.path];
+                if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
+                    NSLog(@"FISHKIT_PERF ext-loaded=1");
+                }
+            });
+        }];
+    }
+    return YES;
+}
+
+- (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller {
+    [self startContext:webExtension controller:controller identifier:_extIdentifier sourceDir:_extFixtureDir];
 }
 
 - (void)retireExtension {
@@ -1492,12 +1976,17 @@ static NSString *fishSessionKey(BOOL persistent) {
         [_extWindow.tabs removeAllObjects];
         _extWindow.activeTab = nil;
         [_extController didCloseWindow:_extWindow];
-        if (_extContext.loaded) [_extController unloadExtensionContext:_extContext error:nil];
+        for (WKWebExtensionContext *ctx in _extContexts) {
+            if (ctx.loaded) [_extController unloadExtensionContext:ctx error:nil];
+        }
     }
+    [_extContexts removeAllObjects];
+    [_extNames removeAllObjects];
     _extController = nil;
     _extContext = nil;
     _extDelegate = nil;
     _extWindow = nil;
+    _extIdentifier = nil;
 }
 
 - (void)attachExtensionTab:(FishPage *)page identity:(uint32_t)identity {
@@ -1764,8 +2253,11 @@ static BOOL fishPortListening(uint32_t port) {
 
 - (void)activateForWebExtensionContext:(WKWebExtensionContext *)context
     completionHandler:(void (^)(NSError *))completionHandler {
-    // Native selection only; Blood's rail stays the authoritative selection
-    // (the fixture never asks to activate, recorded as an F12 deferral).
+    (void)context;
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached && self.identity) {
+        [owner postCmd:FISH_CMD_ACTIVATE_TAB_ID arg:(int64_t)self.identity];
+    }
     completionHandler(nil);
 }
 
@@ -1804,10 +2296,15 @@ static BOOL fishPortListening(uint32_t port) {
     openNewTabUsingConfiguration:(WKWebExtensionTabConfiguration *)configuration
     forExtensionContext:(WKWebExtensionContext *)extensionContext
     completionHandler:(void (^)(id <WKWebExtensionTab>, NSError *))completionHandler {
-    // Record the request and resolve without a tab: the Blood rail stays
-    // the only source of native tab order, so the request is evidence for
-    // the diagnostics, not a new page (F12 deferral).
-    [self.openedTabs addObject:configuration.url.absoluteString ?: @""];
+    (void)controller;
+    (void)extensionContext;
+    NSString *urlStr = configuration.url.absoluteString ?: @"";
+    [self.openedTabs addObject:urlStr];
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached && urlStr.length && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+        [owner.pendingNewTabURLs addObject:urlStr];
+        [owner postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+    }
     completionHandler(nil, nil);
 }
 
@@ -2021,6 +2518,45 @@ uint32_t fish_download_running(uint64_t host) { return fish_download_count(host,
 uint32_t fish_download_done(uint64_t host) { return fish_download_count(host, 1); }
 uint32_t fish_download_failed(uint64_t host) { return fish_download_count(host, 2); }
 
+uint64_t fish_download_name(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    NSUInteger count = active.downloads.count;
+    if ((NSUInteger)index >= count) return 0;
+    // Most recent first for UI display.
+    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
+    return fishCopyUTF8(rec.suggestedFilename ?: @"", dst, cap);
+}
+
+uint32_t fish_download_state(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    NSUInteger count = active.downloads.count;
+    if ((NSUInteger)index >= count) return 0;
+    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
+    return (uint32_t)rec.state;
+}
+
+uint32_t fish_download_reveal(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    NSUInteger count = active.downloads.count;
+    if ((NSUInteger)index >= count) return 0;
+    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
+    if (!rec.destinationURL) return 0;
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[rec.destinationURL]];
+    return 1;
+}
+
+uint64_t fish_pending_new_tab_url(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingNewTabURLs.count) return 0;
+    NSString *first = active.pendingNewTabURLs.firstObject;
+    [active.pendingNewTabURLs removeObjectAtIndex:0];
+    return fishCopyUTF8(first ?: @"", dst, cap);
+}
+
+void fish_mark_private(uint64_t host, uint32_t identity) {
+    if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
+    [active.privateTabIDs addObject:@(identity)];
+}
+
 const char *fish_download_suggested(uint64_t host) {
     static char buffer[256];
     if (![NSThread isMainThread] || !active || active.host != host) return "";
@@ -2197,6 +2733,7 @@ void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint
             ? [[NSString alloc] initWithBytes:exclusions length:(NSUInteger)len encoding:NSUTF8StringEncoding]
             : @"";
         [active applyProxyToStore:active.store];
+        [active applyProxyToStore:active.privateStore];
     }
 }
 
@@ -2278,6 +2815,71 @@ uint32_t fish_extension_perform(uint64_t host) {
 uint32_t fish_extension_options(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 2;
     return [active openExtensionOptions];
+}
+
+uint32_t fish_extension_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (uint32_t)active.extContexts.count;
+}
+
+uint64_t fish_extension_name(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if ((NSUInteger)index >= active.extNames.count) return 0;
+    return fishCopyUTF8(active.extNames[(NSUInteger)index] ?: @"", dst, cap);
+}
+
+uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if ((NSUInteger)index >= active.extContexts.count) return 0;
+    FishExtensionTab *tab = active.extTabs[@(active.selected)];
+    WKWebExtensionContext *ctx = active.extContexts[(NSUInteger)index];
+    if (!tab || !ctx.loaded) return 0;
+    [ctx performActionForTab:tab];
+    return active.extDelegate.popupRequests ? 1 : 0;
+}
+
+uint32_t fish_extension_options_index(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 2;
+    if ((NSUInteger)index >= active.extContexts.count) return 2;
+    WKWebExtensionContext *ctx = active.extContexts[(NSUInteger)index];
+    NSURL *options = ctx.optionsPageURL;
+    if (!options) return 2;
+    FishPage *page = active.current;
+    if (page) {
+        active.extContext = ctx;
+        if (page.extensionView) {
+            page.intendedURL = options;
+            [page loadRequest:[NSURLRequest requestWithURL:options]];
+        } else {
+            [active swapPage:active.selected toExtension:YES target:options];
+        }
+        return 1;
+    }
+    return 0;
+}
+
+uint32_t fish_extension_install_folder(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active installExtensionFromPanel];
+    return 1;
+}
+
+uint32_t fish_extension_install_amo(uint64_t host, const uint8_t *guidBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !guidBytes || !len) return 0;
+    @autoreleasepool {
+        NSString *guid = [[NSString alloc] initWithBytes:guidBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        return [active installExtensionFromAMO:guid] ? 1 : 0;
+    }
+}
+
+uint32_t fish_adblock_fetch_lists(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active fetchAdblockLists] ? 1 : 0;
+}
+
+uint64_t fish_adblock_feed_status(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.adblockFeedStatus ?: @"Curated v1", dst, cap);
 }
 
 // --- probe helpers (not part of the Blood extern service) ---------------

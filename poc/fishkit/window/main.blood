@@ -9,6 +9,8 @@ extern service Pages {
     fn tab_url(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_url"
     fn tab_flags(host: u64, id: u32) -> u32 = "fish_tab_flags"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
+    fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
+    fn mark_private(host: u64, id: u32) = "fish_mark_private"
     fn copy_text(src: [u8]) = "fish_copy_text"
     fn enabled(host: u64) -> u32 = "fish_enabled"
     fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
@@ -23,6 +25,14 @@ extern service Pages {
     fn extension_state(host: u64) -> u32 = "fish_extension_state"
     fn extension_perform(host: u64) -> u32 = "fish_extension_perform"
     fn extension_options(host: u64) -> u32 = "fish_extension_options"
+    fn extension_count(host: u64) -> u32 = "fish_extension_count"
+    fn extension_name(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_name"
+    fn extension_perform_index(host: u64, index: u32) -> u32 = "fish_extension_perform_index"
+    fn extension_options_index(host: u64, index: u32) -> u32 = "fish_extension_options_index"
+    fn extension_install_folder(host: u64) -> u32 = "fish_extension_install_folder"
+    fn extension_install_amo(host: u64, guid: [u8]) -> u32 = "fish_extension_install_amo"
+    fn adblock_fetch_lists(host: u64) -> u32 = "fish_adblock_fetch_lists"
+    fn adblock_feed_status(host: u64, mut dst: [u8]) -> u64 = "fish_adblock_feed_status"
     fn find_toggle(host: u64) -> u32 = "fish_find_toggle"
     fn zoom(host: u64, direction: u32) -> u32 = "fish_zoom"
     fn zoom_percent(host: u64) -> u32 = "fish_zoom_percent"
@@ -38,6 +48,9 @@ extern service Pages {
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
     fn download_failed(host: u64) -> u32 = "fish_download_failed"
+    fn download_name(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_download_name"
+    fn download_state(host: u64, index: u32) -> u32 = "fish_download_state"
+    fn download_reveal(host: u64, index: u32) -> u32 = "fish_download_reveal"
     fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
     fn permission_count(host: u64) -> u32 = "fish_permission_count"
     fn geolocation_count(host: u64) -> u32 = "fish_geolocation_count"
@@ -101,12 +114,23 @@ pub enum Msg {
     ToggleDirectSite
     Extension
     ExtensionOptions
+    ExtensionPerformAt { index: u32 }
+    ExtensionOptionsAt { index: u32 }
+    InstallExtensionFolder
+    InstallExtensionAmo { index: u32 }
+    UpdateAdblockLists
     FindToggle
     ZoomIn
     ZoomOut
     ZoomReset
     Shield
     Exception
+    RevealDownload { index: u32 }
+}
+
+pub struct DownloadViewItem {
+    pub name: str
+    pub state: u32
 }
 
 pub struct State {
@@ -120,13 +144,16 @@ pub struct State {
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
     proxy_phase: fishkit_core.ProxyPhase = .Stopped
     ssh_hosts: Vec<str> = []
+    downloads_view: Vec<DownloadViewItem> = []
+    loaded_ext_names: Vec<str> = []
+    adblock_feed: str = "Curated v1"
     rail_expanded: bool = true
     shelf: bool = false
     shelf_tab: ShelfTab = .Tools
     settings_open: bool = false
     settings_section: SettingsSection = .General
     palette: bool = false
-    persistent: bool = false
+    persistent: bool = true
     current_host: u64 = 0u64
     rule_ready: bool = false
     rule_error: bool = false
@@ -203,6 +230,43 @@ fn read_pending_input(host: u64) -> str needs { Pages } {
     let scratch: [u8; 2048] = [0u8; 2048]
     let n = Pages.pending_input(host, mut scratch)
     read_utf8_buf(n, scratch)
+}
+
+fn read_pending_new_tab_url(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = Pages.pending_new_tab_url(host, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_download_name(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.download_name(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_name(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.extension_name(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_adblock_feed_status(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 128] = [0u8; 128]
+    let n = Pages.adblock_feed_status(host, mut scratch)
+    let text = read_utf8_buf(n, scratch)
+    if text.is_empty() { "Curated v1" } else { move text }
+}
+
+fn compile_cached_adblock_lists(s: State) needs { Pages, std.sys.Fs } {
+    if s.host == 0u64 || s.support_dir.is_empty() { return }
+    let path = "${s.support_dir}/adblock-lists.txt"
+    let raw = std.sys.Fs.read_text(path) catch { _ => return }
+    if raw.is_empty() { return }
+    let compiled = fishkit_core.compile_filter_list(raw, 20000u32)
+    if compiled.stats.compiled_rules > 0u32 {
+        let bytes = std.bytes.of_str(compiled.json)
+        let _ = Pages.compile_custom_rules(s.host, bytes.view_of())
+    }
 }
 
 fn open_url_in_host(host: u64, id: u32, url: str) needs { Pages } {
@@ -414,7 +478,9 @@ fn update(mut s: State, msg: Msg) {
             else { s.settings.e3 = h }
         }
         .ToggleSshTunnel | .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
-        | .Extension | .ExtensionOptions | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset => {}
+        | .Extension | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
+        | .InstallExtensionFolder | .InstallExtensionAmo { .. } | .UpdateAdblockLists
+        | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset | .RevealDownload { .. } => {}
     }
 }
 
@@ -435,11 +501,26 @@ fn sync(mut s: State) needs { Pages } {
     s.ext_loaded = (ext & 1u32) != 0u32
     s.ext_popup = (ext & 2u32) != 0u32
     s.ext_action = (ext & 4u32) != 0u32
-    s.zoom_percent = Pages.zoom_percent(s.host)
+    s.loaded_ext_names = []
+    let ecount = Pages.extension_count(s.host)
+    let ecap = if ecount < 16u32 { ecount } else { 16u32 }
+    for ei in 0u32..ecap {
+        s.loaded_ext_names.push(read_extension_name(s.host, ei))
+    }
+    s.adblock_feed = read_adblock_feed_status(s.host)
+    let zp = Pages.zoom_percent(s.host)
+    if zp > 0u32 { s.zoom_percent = zp }
     s.dl_total = Pages.download_total(s.host)
     s.dl_running = Pages.download_running(s.host)
     s.dl_done = Pages.download_done(s.host)
     s.dl_failed = Pages.download_failed(s.host)
+    s.downloads_view = []
+    let dl_cap = if s.dl_total < 8u32 { s.dl_total } else { 8u32 }
+    for di in 0u32..dl_cap {
+        let dname = read_download_name(s.host, di)
+        let dstate = Pages.download_state(s.host, di)
+        s.downloads_view.push(DownloadViewItem { name: move dname, state: dstate })
+    }
     s.challenges = Pages.challenge_count(s.host)
     s.permissions = Pages.permission_count(s.host)
     s.geolocations = Pages.geolocation_count(s.host)
@@ -534,6 +615,16 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
         .ToggleBookmark | .AddReading | .ToggleReadingDone { .. } => {
             let _ = fishkit_core.save_library(s.support_dir, s.library)
         }
+        .OpenPrivate => {
+            if s.host != 0u64 && s.tabs.selected != 0u32 {
+                Pages.mark_private(s.host, s.tabs.selected)
+            }
+        }
+        .RevealDownload { index } => {
+            if s.host != 0u64 {
+                let _ = Pages.download_reveal(s.host, index)
+            }
+        }
         .OpenQuick { preset } => {
             layout(s)
             let url = quick_preset_url(preset)
@@ -573,10 +664,46 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
             Pages.tab_menu(s.host, id, pinned)
         }
         .Extension => {
-            if s.ext_loaded { let _ = Pages.extension_perform(s.host) }
-            else { let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 }) }
+            if s.ext_loaded {
+                if s.loaded_ext_names.len() > 1u64 {
+                    s.settings_open = true
+                    s.settings_section = .Extensions
+                } else {
+                    let _ = Pages.extension_perform(s.host)
+                }
+            } else {
+                let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
+            }
         }
-        .ExtensionOptions => { let _ = Pages.extension_options(s.host) }
+        .ExtensionOptions => {
+            s.settings_open = false
+            layout(s)
+            let _ = Pages.extension_options(s.host)
+        }
+        .ExtensionPerformAt { index } => {
+            s.settings_open = false
+            layout(s)
+            let _ = Pages.extension_perform_index(s.host, index)
+        }
+        .ExtensionOptionsAt { index } => {
+            s.settings_open = false
+            layout(s)
+            let _ = Pages.extension_options_index(s.host, index)
+        }
+        .InstallExtensionFolder => {
+            let _ = Pages.extension_install_folder(s.host)
+        }
+        .InstallExtensionAmo { index } => {
+            let ix = index.to_u64()
+            if ix < s.extensions.items.len() {
+                let guid = s.extensions.items[ix].guid.clone()
+                let bytes = std.bytes.of_str(guid)
+                let _ = Pages.extension_install_amo(s.host, bytes.view_of())
+            }
+        }
+        .UpdateAdblockLists => {
+            let _ = Pages.adblock_fetch_lists(s.host)
+        }
         .FindToggle => { let _ = Pages.find_toggle(s.host) }
         .ZoomIn => { let _ = Pages.zoom(s.host, 1u32) }
         .ZoomOut => { let _ = Pages.zoom(s.host, 0u32) }
@@ -671,6 +798,33 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs
             s.history.record(resolved, fishkit_core.url_host(resolved))
             sync(mut s)
         }
+    } else if cmd == fishkit_ui.CMD_OPEN_URL_TAB {
+        let url = read_pending_new_tab_url(s.host)
+        if !url.is_empty() {
+            s.settings_open = false
+            s.palette = false
+            let host_lbl = fishkit_core.url_host(url)
+            let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+            let _ = s.tabs.open(url, lbl, false, false)
+            layout(s)
+            open_url_in_host(s.host, s.tabs.selected, url)
+            s.history.record(url, fishkit_core.url_host(url))
+            sync(mut s)
+        }
+    } else if cmd == fishkit_ui.CMD_ACTIVATE_TAB_ID {
+        if arg > 0i32 {
+            let tid = arg.to_u32()
+            if s.tabs.index_of(tid) is .Some(ix) {
+                let _ = s.tabs.select_index(ix)
+                s.settings_open = false
+                s.palette = false
+                sync(mut s)
+                layout(s)
+            }
+        }
+    } else if cmd == fishkit_ui.CMD_ADBLOCK_READY {
+        compile_cached_adblock_lists(s)
+        sync(mut s)
     }
 }
 
@@ -856,6 +1010,24 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             fishkit_ui.list_row(mut v, "hi_$i", "clock.arrow.circlepath", lbl, "", false, false, false, theme, .OpenHistory { index: i.to_u32() })
                         }
                     }
+
+                    fishkit_ui.hairline(mut v, "sep_dl", theme)
+                    fishkit_ui.section_label(mut v, "dl_hdr", "DOWNLOADS (${s.dl_total})", theme)
+                    if s.downloads_view.is_empty() {
+                        fishkit_ui.body_label(mut v, "dl_empty", "Saved files appear in ~/Downloads.", theme)
+                    } else {
+                        for i in 0u64..s.downloads_view.len() {
+                            let item = s.downloads_view[i]
+                            let lbl = fishkit_ui.truncate_label(item.name, 18u64)
+                            let st_lbl = if item.state == 0u32 { "Saving" }
+                                else if item.state == 1u32 { "Finder" }
+                                else { "Failed" }
+                            let sym = if item.state == 0u32 { "arrow.down.circle" }
+                                else if item.state == 1u32 { "arrow.down.circle.fill" }
+                                else { "exclamationmark.triangle" }
+                            fishkit_ui.list_row(mut v, "dl_$i", sym, lbl, st_lbl, false, item.state == 1u32, item.state == 2u32, theme, .RevealDownload { index: i.to_u32() })
+                        }
+                    }
                 }
                 .Settings => {
                     fishkit_ui.section_label(mut v, "gl_hdr", "APPEARANCE", theme)
@@ -964,7 +1136,8 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Compiled native WKContentRuleList (${s.rule_count} curated rules active).", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Compiled native WKContentRuleList (${s.rule_count} rules active).", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + Peter Lowe + uBlock Quick Fixes compiled natively in Blood (${s.adblock_feed}).", "Update Lists", false, false, theme, .UpdateAdblockLists)
                     fishkit_ui.setting_row(mut v, "sr_https", "HTTPS-Only Mode", "Upgrade bare domain navigations to HTTPS automatically.", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, theme, .HttpsOnly)
                     if s.current_host != 0u64 {
                         let exc = excepted(s)
@@ -974,17 +1147,26 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
                 .Extensions => {
                     fishkit_ui.title_label(mut v, "st_ext", "Extensions & Bramble", theme)
-                    fishkit_ui.body_label(mut v, "sd_ext", "Native WKWebExtension host and Bramble Touch ID quick-unlock ceremony.", theme)
+                    fishkit_ui.body_label(mut v, "sd_ext", "Multi-extension WKWebExtension host with persistent storage and Bramble Touch ID quick-unlock.", theme)
                     fishkit_ui.hairline(mut v, "ehr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_ext_act", "Active Extension", "Bramble unlock status: ${s.bramble}. Click to trigger popup or reload.", if s.ext_loaded { "Loaded" } else { "Load" }, s.ext_loaded, false, theme, .Extension)
-                    fishkit_ui.setting_row(mut v, "sr_ext_opt", "Extension Options", "Open the loaded extension's native options page in the active tab.", "Open Options", false, false, theme, .ExtensionOptions)
+                    fishkit_ui.section_label(mut v, "sh_loaded", "LOADED EXTENSIONS (${s.loaded_ext_names.len()})", theme)
+                    if s.loaded_ext_names.is_empty() {
+                        fishkit_ui.setting_row(mut v, "sr_ext_act", "No Extensions Loaded", "Click to scan ~/Library/Application Support/FishKit/Extensions.", "Reload", false, false, theme, .Extension)
+                    } else {
+                        for i in 0u64..s.loaded_ext_names.len() {
+                            let ename = s.loaded_ext_names[i]
+                            fishkit_ui.setting_row(mut v, "ext_pop_$i", ename, "Bramble ceremony: ${s.bramble}. Click to trigger popup.", "Open Popup", true, false, theme, .ExtensionPerformAt { index: i.to_u32() })
+                            fishkit_ui.list_row(mut v, "ext_opt_$i", "gearshape", "$ename Options", "", false, false, false, theme, .ExtensionOptionsAt { index: i.to_u32() })
+                        }
+                    }
 
                     fishkit_ui.hairline(mut v, "ehr2", theme)
-                    fishkit_ui.section_label(mut v, "sh_pin", "PINNED EXTENSIONS (AMO)", theme)
+                    fishkit_ui.section_label(mut v, "sh_inst", "INSTALL EXTENSIONS", theme)
+                    fishkit_ui.setting_row(mut v, "sr_ext_dir", "Install Unpacked Folder or .xpi…", "Copies/unpacks into ~/Library/Application Support/FishKit/Extensions and loads immediately.", "Choose…", false, false, theme, .InstallExtensionFolder)
                     for i in 0u64..s.extensions.items.len() {
                         let e = s.extensions.items[i]
-                        fishkit_ui.body_label(mut v, "pext_$i", "${e.name} · v${e.version} (${e.store_key})", theme)
+                        fishkit_ui.setting_row(mut v, "amo_$i", "Install ${e.name}", "AMO ${e.guid} · pinned v${e.version}", "Install", false, false, theme, .InstallExtensionAmo { index: i.to_u32() })
                     }
                 }
                 .Connection => {
@@ -1340,6 +1522,7 @@ pub fn main() -> u8 {
         restore(mut s)
         sync(mut s)
         layout(s)
+        compile_cached_adblock_lists(s)
         let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
 
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)

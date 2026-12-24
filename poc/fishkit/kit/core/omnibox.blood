@@ -76,6 +76,16 @@ pub fn is_local_host(host: str) -> bool {
         || h.starts_with("192.168.") || h.starts_with("10.")
 }
 
+// Allowlist of external URL schemes safe to hand off to macOS NSWorkspace when
+// activated by a user click. Never allows file:, javascript:, data:, or blob:.
+pub fn is_safe_external_scheme(scheme: str) -> bool {
+    let s = ascii_lower(scheme.trim())
+    s == "mailto" || s == "tel" || s == "sms" || s == "facetime" || s == "facetime-audio"
+        || s == "slack" || s == "zoommtg" || s == "discord" || s == "vscode" || s == "cursor"
+        || s == "linear" || s == "notion" || s == "spotify" || s == "obsidian" || s == "raycast"
+        || s == "itms-apps" || s == "macappstore" || s == "ssh" || s == "sftp" || s == "vnc"
+}
+
 pub fn url_encode_query(q: str) -> str {
     let out = std.bytes.Bytes.with_capacity(q.len() + 16u64)
     let hex = "0123456789ABCDEF"
