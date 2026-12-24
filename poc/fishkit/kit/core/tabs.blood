@@ -15,6 +15,8 @@ pub struct Tab {
     pub fullscreen: bool = false
     pub pinned: bool = false
     pub private_tab: bool = false
+    pub sleeping: bool = false
+    pub space: u32 = 0u32
     pub can_go_back: bool = false
     pub can_go_forward: bool = false
     pub zoom_percent: u32 = 100u32
@@ -29,8 +31,25 @@ pub struct ClosedTab {
 pub struct TabStore {
     pub clock: u32 = 0u32
     pub selected: u32 = 0u32
+    pub active_space: u32 = 0u32
     pub tabs: Vec<Tab> = []
     pub closed: Vec<ClosedTab> = []
+}
+
+pub fn space_name(space: u32) -> str {
+    match space {
+        1u32 => "Work"
+        2u32 => "Play"
+        _ => "Home"
+    }
+}
+
+pub fn space_symbol(space: u32) -> str {
+    match space {
+        1u32 => "briefcase"
+        2u32 => "sparkles"
+        _ => "house"
+    }
 }
 
 @derive(std.Json)
@@ -76,7 +95,7 @@ pub fn TabStore.open(mut s: TabStore, url: str, title: str, pinned: bool, privat
     } else {
         title.clone()
     }
-    let tab = Tab { id, title: move label, url: url.clone(), pinned, private_tab }
+    let tab = Tab { id, title: move label, url: url.clone(), pinned, private_tab, space: s.active_space }
     if pinned {
         let insert_at = s.pinned_count()
         s.tabs.push(move tab)
@@ -96,15 +115,69 @@ pub fn TabStore.open(mut s: TabStore, url: str, title: str, pinned: bool, privat
 }
 
 pub fn TabStore.select(mut s: TabStore, id: u32) -> bool {
-    if s.index_of(id).is_none() { return false }
+    let .Some(ix) = s.index_of(id) else { return false }
     s.selected = id
+    s.tabs[ix].sleeping = false
+    s.active_space = s.tabs[ix].space
     true
 }
 
 pub fn TabStore.select_index(mut s: TabStore, index: u64) -> bool {
     if index >= s.tabs.len() { return false }
     s.selected = s.tabs[index].id
+    s.tabs[index].sleeping = false
+    s.active_space = s.tabs[index].space
     true
+}
+
+pub fn TabStore.switch_space(mut s: TabStore, space: u32) {
+    let target = space % 3u32
+    s.active_space = target
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].space == target {
+            s.selected = s.tabs[i].id
+            s.tabs[i].sleeping = false
+            return
+        }
+    }
+    let _ = s.open("", "New Tab", false, false)
+}
+
+pub fn TabStore.set_sleeping(mut s: TabStore, id: u32, sleeping: bool) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    if sleeping && (s.selected == id || s.tabs[ix].audio || s.tabs[ix].pinned) {
+        return false
+    }
+    s.tabs[ix].sleeping = sleeping
+    true
+}
+
+pub fn TabStore.sleep_inactive(mut s: TabStore) -> u32 {
+    let slept: u32 = 0u32
+    for i in 0u64..s.tabs.len() {
+        let id = s.tabs[i].id
+        if id != s.selected && !s.tabs[i].pinned && !s.tabs[i].audio && !s.tabs[i].sleeping {
+            s.tabs[i].sleeping = true
+            slept += 1u32
+        }
+    }
+    slept
+}
+
+pub fn TabStore.sleeping_count(s: TabStore) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].sleeping { n += 1u32 }
+    }
+    n
+}
+
+pub fn TabStore.space_tab_count(s: TabStore, space: u32) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].space == space { n += 1u64 }
+    }
+    n
 }
 
 pub fn TabStore.select_next(mut s: TabStore) -> bool {

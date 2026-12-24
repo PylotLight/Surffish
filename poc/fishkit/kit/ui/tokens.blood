@@ -325,3 +325,40 @@ pub fn hairline<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme) {
         v.decorative()
     }
 }
+
+// Deterministic vivid favicon-badge hue per hostname so real web tabs are
+// instantly distinguishable in the sidebar rail without network latency.
+pub fn site_badge_color(host: str) -> ui.Color {
+    let h = fishkit_core.fnv1a_host_id(host)
+    let slot = (h % 8u64).to_u32()
+    let rgb = match slot {
+        0u32 => 0x3b82f6u32
+        1u32 => 0x10b981u32
+        2u32 => 0xf59e0bu32
+        3u32 => 0xec4899u32
+        4u32 => 0x8b5cf6u32
+        5u32 => 0x06b6d4u32
+        6u32 => 0xf97316u32
+        _ => 0x6366f1u32
+    }
+    ui.Color.from_rgb(rgb, 0.88)
+}
+
+// Compact 18x18 pt rounded site monogram badge for real web pages.
+pub fn site_badge<Msg>(mut v: ui.View<Msg>, key: str, host: str, sleeping: bool) {
+    let bg = if sleeping { ui.Color.from_rgb(0x94a3b8u32, 0.25) } else { site_badge_color(host) }
+    let fg = if sleeping { ui.Color.from_rgb(0xe2e8f0u32, 0.55) } else { ui.Color.from_rgb(0xffffffu32, 0.98) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 5.0
+        corners: .Rounded
+    })
+    let mono = tab_monogram(host, 0u64)
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+        let ts = v.style(ui.Style {
+            font: ui.Font.aligned(10.5, ui.FACE_SEMIBOLD, .Center)
+            color: .Some(fg)
+        })
+        v.text("m", mono, ts)
+    }
+}

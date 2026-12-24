@@ -25,6 +25,8 @@ pub struct FishSettings {
     pub zoom_percent: u32 = 100u32
     pub search_engine: str = "ddg"
     pub https_only: bool = true
+    pub hover_peek_rail: bool = false
+    pub glance_shift_click: bool = true
 }
 
 pub fn FishSettings.defaults() -> FishSettings {

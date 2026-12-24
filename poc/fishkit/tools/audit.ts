@@ -329,6 +329,9 @@ function bundle(target: string): BundleAudit {
         files.add(`Resources/test-ext/${entry}`);
     }
   }
+  if (target === "FishWindow") {
+    files.add("Resources/Surffish.icns");
+  }
   if (target !== "FishKitControl" && target !== "FishStatus") {
     for (const name of [
       "LICENSE",

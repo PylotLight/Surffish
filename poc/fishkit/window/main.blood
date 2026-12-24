@@ -44,6 +44,15 @@ extern service Pages {
     fn ssh_stop(host: u64) = "fish_ssh_stop"
     fn ssh_phase(host: u64) -> u32 = "fish_ssh_phase"
     fn compile_custom_rules(host: u64, json: [u8]) -> u32 = "fish_compile_custom_rules"
+    fn compile_rule_shards(host: u64, payload: [u8]) -> u32 = "fish_compile_rule_shards"
+    fn set_shield_script(host: u64, js: [u8]) = "fish_set_shield_script"
+    fn sleep_tab(host: u64, id: u32) = "fish_sleep_tab"
+    fn glance_open(host: u64, url: [u8]) -> u32 = "fish_glance_open"
+    fn glance_close(host: u64) = "fish_glance_close"
+    fn glance_active(host: u64) -> u32 = "fish_glance_active"
+    fn glance_promote_url(host: u64, mut dst: [u8]) -> u64 = "fish_glance_promote_url"
+    fn set_glance_shift(host: u64, enabled: u32) = "fish_set_glance_shift"
+    fn pick_bookmark_file(host: u64, mut dst: [u8]) -> u64 = "fish_pick_bookmark_file"
     fn download_total(host: u64) -> u32 = "fish_download_total"
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
@@ -123,6 +132,13 @@ pub enum Msg {
     ZoomIn
     ZoomOut
     ZoomReset
+    SwitchSpace { space: u32 }
+    SleepTab { id: u32 }
+    SleepInactiveTabs
+    ToggleHoverPeek
+    ToggleGlanceShift
+    OpenGlancePreset { preset: u32 }
+    ImportBookmarksHtml
     Shield
     Exception
     RevealDownload { index: u32 }
@@ -147,6 +163,8 @@ pub struct State {
     downloads_view: Vec<DownloadViewItem> = []
     loaded_ext_names: Vec<str> = []
     adblock_feed: str = "Curated v1"
+    adblock_shards: u32 = 1u32
+    import_note: str = ""
     rail_expanded: bool = true
     shelf: bool = false
     shelf_tab: ShelfTab = .Tools
@@ -257,16 +275,33 @@ fn read_adblock_feed_status(host: u64) -> str needs { Pages } {
     if text.is_empty() { "Curated v1" } else { move text }
 }
 
-fn compile_cached_adblock_lists(s: State) needs { Pages, std.sys.Fs } {
-    if s.host == 0u64 || s.support_dir.is_empty() { return }
+fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
+    if s.host == 0u64 { return }
+    let script = fishkit_core.build_shield_scriptlet_js()
+    let sbytes = std.bytes.of_str(script)
+    Pages.set_shield_script(s.host, sbytes.view_of())
+    if s.support_dir.is_empty() { return }
     let path = "${s.support_dir}/adblock-lists.txt"
     let raw = std.sys.Fs.read_text(path) catch { _ => return }
     if raw.is_empty() { return }
-    let compiled = fishkit_core.compile_filter_list(raw, 20000u32)
-    if compiled.stats.compiled_rules > 0u32 {
-        let bytes = std.bytes.of_str(compiled.json)
-        let _ = Pages.compile_custom_rules(s.host, bytes.view_of())
+    let sharded = fishkit_core.compile_filter_list_sharded(raw, 40000u32, 4u32)
+    if !sharded.shards.is_empty() {
+        let joined = std.text.join(sharded.shards, "\n")
+        let bytes = std.bytes.of_str(joined)
+        s.adblock_shards = Pages.compile_rule_shards(s.host, bytes.view_of())
     }
+}
+
+fn read_glance_promote_url(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = Pages.glance_promote_url(host, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn pick_bookmark_path(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 1024] = [0u8; 1024]
+    let n = Pages.pick_bookmark_file(host, mut scratch)
+    read_utf8_buf(n, scratch)
 }
 
 fn open_url_in_host(host: u64, id: u32, url: str) needs { Pages } {
@@ -477,14 +512,36 @@ fn update(mut s: State, msg: Msg) {
             else if s.settings.e2 == 0u64 { s.settings.e2 = h }
             else { s.settings.e3 = h }
         }
+        .SwitchSpace { space } => {
+            s.tabs.switch_space(space)
+            s.settings_open = false
+            s.palette = false
+        }
+        .SleepTab { id } => {
+            let _ = s.tabs.set_sleeping(id, true)
+        }
+        .SleepInactiveTabs => {
+            let _ = s.tabs.sleep_inactive()
+        }
+        .ToggleHoverPeek => {
+            s.settings.hover_peek_rail = !s.settings.hover_peek_rail
+        }
+        .ToggleGlanceShift => {
+            s.settings.glance_shift_click = !s.settings.glance_shift_click
+        }
+        .OpenGlancePreset { .. } => {
+            s.palette = false
+            s.settings_open = false
+        }
         .ToggleSshTunnel | .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
         | .Extension | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
         | .InstallExtensionFolder | .InstallExtensionAmo { .. } | .UpdateAdblockLists
+        | .ImportBookmarksHtml
         | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset | .RevealDownload { .. } => {}
     }
 }
 
-fn sync(mut s: State) needs { Pages } {
+fn sync(mut s: State) needs { Pages, std.sys.Fs } {
     if s.host == 0u64 { return }
     s.current_host = if s.tabs.selected != 0u32 { Pages.host_id(s.host, s.tabs.selected) } else { 0u64 }
     let rstate = Pages.rule_state(s.host)
@@ -544,6 +601,7 @@ fn sync(mut s: State) needs { Pages } {
         )
         if changed && !url.is_empty() && !s.tabs.tabs[i].private_tab {
             s.history.record(url, title)
+            let _ = fishkit_core.save_history(s.support_dir, s.history)
         }
     }
 }
@@ -562,7 +620,9 @@ fn layout(s: State) needs { Pages } {
     if s.host == 0u64 { return }
     let ids: Vec<u32> = []
     for i in 0u64..s.tabs.count() {
-        ids.push(s.tabs.tabs[i].id)
+        if !s.tabs.tabs[i].sleeping {
+            ids.push(s.tabs.tabs[i].id)
+        }
     }
     let shown_selected = if s.palette || s.settings_open { 0u32 } else { s.tabs.selected }
     Pages.sync_tabs(
@@ -609,8 +669,52 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
             layout(s)
             Pages.focus_address(s.host)
         }
-        .ToggleRail | .RailWider | .RailNarrower | .SetRailWidth { .. } | .Material | .SetMaterial { .. } | .Shield | .Exception | .HttpsOnly | .SetSearchEngine { .. } => {
+        .ToggleRail | .RailWider | .RailNarrower | .SetRailWidth { .. } | .Material | .SetMaterial { .. }
+        | .Shield | .Exception | .HttpsOnly | .SetSearchEngine { .. } | .ToggleHoverPeek => {
             persist_settings(s)
+        }
+        .ToggleGlanceShift => {
+            persist_settings(s)
+            Pages.set_glance_shift(s.host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
+        }
+        .SleepTab { id } => {
+            Pages.sleep_tab(s.host, id)
+        }
+        .SleepInactiveTabs => {
+            for i in 0u64..s.tabs.count() {
+                if s.tabs.tabs[i].sleeping {
+                    Pages.sleep_tab(s.host, s.tabs.tabs[i].id)
+                }
+            }
+        }
+        .Select { .. } | .SwitchSpace { .. } => {
+            layout(s)
+            // If the selected tab just woke from sleep, reload its saved URL.
+            let url = active_tab_url(s)
+            if !url.is_empty() && s.tabs.selected != 0u32 {
+                let current_native = read_tab_url(s.host, s.tabs.selected)
+                if current_native.is_empty() || !current_native.starts_with("http") {
+                    open_url_in_host(s.host, s.tabs.selected, url)
+                }
+            }
+        }
+        .OpenGlancePreset { preset } => {
+            let url = quick_preset_url(preset)
+            if !url.is_empty() {
+                let bytes = std.bytes.of_str(url)
+                let _ = Pages.glance_open(s.host, bytes.view_of())
+            }
+        }
+        .ImportBookmarksHtml => {
+            let picked = pick_bookmark_path(s.host)
+            if !picked.is_empty() {
+                let raw = std.sys.Fs.read_text(picked) catch { _ => "" }
+                if !raw.is_empty() {
+                    let added = s.library.import_netscape_html(raw)
+                    let _ = fishkit_core.save_library(s.support_dir, s.library)
+                    s.import_note = "Imported $added bookmarks"
+                }
+            }
         }
         .ToggleBookmark | .AddReading | .ToggleReadingDone { .. } => {
             let _ = fishkit_core.save_library(s.support_dir, s.library)
@@ -823,8 +927,28 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs
             }
         }
     } else if cmd == fishkit_ui.CMD_ADBLOCK_READY {
-        compile_cached_adblock_lists(s)
+        compile_cached_adblock_lists(mut s)
         sync(mut s)
+    } else if cmd == fishkit_ui.CMD_SLEEP_TAB {
+        if arg > 0i32 {
+            let msg = Msg.SleepTab { id: arg.to_u32() }
+            update(mut s, msg)
+            apply_side_effects(mut s, msg)
+        }
+    } else if cmd == fishkit_ui.CMD_GLANCE_PROMOTE {
+        let url = read_glance_promote_url(s.host)
+        if !url.is_empty() {
+            s.settings_open = false
+            s.palette = false
+            let host_lbl = fishkit_core.url_host(url)
+            let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+            let _ = s.tabs.open(url, lbl, false, false)
+            layout(s)
+            open_url_in_host(s.host, s.tabs.selected, url)
+            s.history.record(url, fishkit_core.url_host(url))
+            let _ = fishkit_core.save_history(s.support_dir, s.history)
+            sync(mut s)
+        }
     }
 }
 
@@ -834,10 +958,22 @@ fn tab_title_clean(tab: fishkit_core.Tab, ix: u64, active: bool) -> str {
 }
 
 fn tab_symbol(tab: fishkit_core.Tab) -> str {
-    if tab.private_tab { "eyeglasses" }
+    if tab.sleeping { "moon.zzz" }
+    else if tab.private_tab { "eyeglasses" }
     else if tab.loading { "arrow.trianglehead.2.clockwise" }
     else if tab.audio { "speaker.wave.2" }
     else { "globe" }
+}
+
+fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let host = fishkit_core.url_host(tab.url)
+    if !tab.sleeping && !tab.private_tab && !tab.loading && !tab.audio && !host.is_empty() {
+        fishkit_ui.site_badge(mut v, "ic", host, false)
+    } else {
+        let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
+        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
+    }
 }
 
 fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
@@ -1109,6 +1245,10 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.section_label(mut v, "sh_sess", "SESSION & ZOOM", theme)
                     fishkit_ui.setting_row(mut v, "sr_prof", "Session Profile", "Switch between ephemeral and persistent WebKit data stores (reopens tabs).", if s.persistent { "Persistent" } else { "Ephemeral" }, s.persistent, false, theme, .Profile)
                     fishkit_ui.setting_row(mut v, "sr_zoom", "Page Zoom", "Click to reset the active page back to 100%.", "${s.zoom_percent}%", s.zoom_percent != 100u32, false, theme, .ZoomReset)
+                    fishkit_ui.setting_row(mut v, "sr_glance", "Shift+Click Opens Glance", "Peek any link in a floating preview sheet; Esc dismisses or Open in Tab promotes.", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, theme, .ToggleGlanceShift)
+                    fishkit_ui.setting_row(mut v, "sr_sleep", "Memory Saver · Sleep Inactive Tabs", "Unload WebKit views for background tabs (${s.tabs.sleeping_count()} sleeping now).", "Sleep Now", s.tabs.sleeping_count() > 0u32, false, theme, .SleepInactiveTabs)
+                    let imp_hint = if s.import_note.is_empty() { "Import bookmarks from Chrome, Safari, or Electron Surffish Netscape HTML export." } else { s.import_note.clone() }
+                    fishkit_ui.setting_row(mut v, "sr_imp", "Import Bookmarks (HTML…)", imp_hint, "Import…", false, false, theme, .ImportBookmarksHtml)
                     if !s.tabs.closed.is_empty() {
                         fishkit_ui.setting_row(mut v, "sr_reopen", "Closed Tabs", "Restore the most recently closed tab in this session.", "Reopen (${s.tabs.closed.len()})", true, false, theme, .ReopenClosed)
                     }
@@ -1130,14 +1270,15 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.list_row(mut v, "rw_240", "sidebar.left", "Standard Sidebar", "240 pt", rw_now > 210u32 && rw_now <= 264u32, false, false, theme, .SetRailWidth { width: 240u32 })
                     fishkit_ui.list_row(mut v, "rw_288", "sidebar.left", "Wide Sidebar", "288 pt", rw_now > 264u32, false, false, theme, .SetRailWidth { width: 288u32 })
                     fishkit_ui.setting_row(mut v, "sr_shelf", "Right Shelf Panel", "Show Library, Proxy, and Page Tools alongside the page.", if s.shelf { "Open" } else { "Hidden" }, s.shelf, false, theme, .Shelf)
+                    fishkit_ui.setting_row(mut v, "sr_peek", "Hover-Peek Collapsed Sidebar", "Temporarily reveal labels when hovering over the collapsed icon rail.", if s.settings.hover_peek_rail { "On" } else { "Off" }, s.settings.hover_peek_rail, false, theme, .ToggleHoverPeek)
                 }
                 .Privacy => {
                     fishkit_ui.title_label(mut v, "st_pr", "Privacy & Shield", theme)
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Compiled native WKContentRuleList (${s.rule_count} rules active).", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
-                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + Peter Lowe + uBlock Quick Fixes compiled natively in Blood (${s.adblock_feed}).", "Update Lists", false, false, theme, .UpdateAdblockLists)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + EasyPrivacy + Peter Lowe + uBO Filters/Quick-Fixes compiled natively in Blood (${s.adblock_feed}).", "Update Lists", false, false, theme, .UpdateAdblockLists)
                     fishkit_ui.setting_row(mut v, "sr_https", "HTTPS-Only Mode", "Upgrade bare domain navigations to HTTPS automatically.", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, theme, .HttpsOnly)
                     if s.current_host != 0u64 {
                         let exc = excepted(s)
@@ -1302,22 +1443,39 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
             }
 
-            // Space header + quick "+" button (Zephium layout)
-            v.row("space_hdr", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 28.0 }).with_pad_xy(14.0, 0.0).with_align(.Center)) { mut v =>
-                v.system_symbol("sp_ic", if s.persistent { "house" } else { "sparkles" }, 13.0, 12.0, 1u8, .Color { color: p.accent })
-                let sp_st = v.style(ui.Style {
-                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
-                    color: .Some(p.text)
-                })
-                v.text_box("sp_lbl", if s.persistent { "Personal" } else { "Space" }, .Fill, .Hug, sp_st)
-                fishkit_ui.mini_symbol_button(mut v, "sp_new", "plus", "New Tab", .Muted, theme, .Open)
+            // Space switcher strip (Zephium-style Personal / Work / Play) + quick "+" button
+            v.row("space_bar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+                for sp in 0u32..3u32 {
+                    let active_sp = s.tabs.active_space == sp
+                    let sp_st = v.style(ui.Style {
+                        bg: .Some(if active_sp { p.selected_bg } else { ui.Color.clear() })
+                        hover_bg: .Some(p.hover_bg)
+                        pressed_bg: .Some(p.press_bg)
+                        radius: 8.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(6.0, 0.0)
+                    })
+                    v.row("sp_$sp", ui.Box { style: sp_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(.SwitchSpace { space: sp })
+                        v.describe(0u8, fishkit_core.space_name(sp))
+                        v.system_symbol("ic", fishkit_core.space_symbol(sp), 12.0, 11.0, 1u8, .Color { color: if active_sp { p.accent } else { p.muted } })
+                        let ls = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, if active_sp { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                            color: .Some(if active_sp { p.text } else { p.muted })
+                        })
+                        v.text_box("lbl", "${fishkit_core.space_name(sp)} ", .Hug, .Hug, ls)
+                    }
+                }
             }
 
-            // Vertical tab list
+            // Vertical tab list (filtered to active Space)
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
                 let pcount = s.tabs.pinned_count()
+                let shown_pins: u64 = 0u64
                 for i in 0u64..pcount {
                     let tab = s.tabs.tabs[i]
+                    if tab.space != s.tabs.active_space { continue }
+                    shown_pins += 1u64
                     let active = !s.settings_open && s.tabs.selected == tab.id
                     let row_key = "pinrow$i"
                     let row_id = v.scope_id().child(row_key)
@@ -1333,7 +1491,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 9.0, align: .Center }) { mut v =>
                         v.on_click(.Select { index: i.to_u32() })
                         v.describe(0u8, tab.title)
-                        v.system_symbol("ic", "pin.fill", 13.0, 11.5, 1u8, .Color { color: if active { p.accent } else { p.muted } })
+                        draw_tab_icon(tab, active, mut v, theme)
                         let ts = v.style(ui.Style {
                             font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                             color: .Some(if active { p.text } else { p.muted })
@@ -1345,7 +1503,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
                 }
 
-                if pcount > 0u64 {
+                if shown_pins > 0u64 {
                     v.col("today_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 4.0, left: 6.0, right: 6.0, bottom: 4.0 })) { mut v =>
                         fishkit_ui.hairline(mut v, "today_sep", theme)
                     }
@@ -1353,6 +1511,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                 for i in pcount..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
+                    if tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
                     let row_key = "row$i"
                     let row_id = v.scope_id().child(row_key)
@@ -1368,10 +1527,10 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center }) { mut v =>
                         v.on_click(.Select { index: i.to_u32() })
                         v.describe(0u8, tab.title)
-                        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color: if active { p.accent } else { p.muted } })
+                        draw_tab_icon(tab, active, mut v, theme)
                         let ts = v.style(ui.Style {
                             font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                            color: .Some(if active { p.text } else { p.muted })
+                            color: .Some(if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
                         })
                         v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
                         if active || hovered {
@@ -1466,6 +1625,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         fishkit_ui.list_row(mut v, "nt_priv", "eyeglasses", "Private Tab", "⌥⌘N", false, false, false, theme, .OpenPrivate)
                         fishkit_ui.list_row(mut v, "nt_ddg", "magnifyingglass", "DuckDuckGo", "", false, false, false, theme, .OpenQuick { preset: 1u32 })
                         fishkit_ui.list_row(mut v, "nt_gh", "chevron.left.forwardslash.chevron.right", "Blood on GitHub", "", false, false, false, theme, .OpenQuick { preset: 2u32 })
+                        fishkit_ui.list_row(mut v, "nt_gl", "eye", "Peek Hacker News in Glance", "⇧Click", false, false, false, theme, .OpenGlancePreset { preset: 3u32 })
                         fishkit_ui.list_row(mut v, "nt_px", "network", "SSH SOCKS5 Proxy", "", false, false, false, theme, .SetShelfTab { tab: .Proxy })
                         fishkit_ui.list_row(mut v, "nt_set", "gearshape", "Settings", "⌘,", false, false, false, theme, .ToggleSettings)
                         if s.palette {
@@ -1492,6 +1652,7 @@ pub fn main() -> u8 {
             fishkit_core.load_or_import_settings(support, nsh)
         }
         let loaded_lib = fishkit_core.load_library(support)
+        let loaded_hist = fishkit_core.load_history(support)
         let ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
         let initial_proxy = fishkit_core.ProxyConfig.defaults()
         if !ssh_hosts.is_empty() {
@@ -1511,6 +1672,7 @@ pub fn main() -> u8 {
             support_dir: move support
             rail_expanded: loaded_settings.rail_pinned
             settings: move loaded_settings
+            history: move loaded_hist
             library: move loaded_lib
             proxy: move initial_proxy
             ssh_hosts: move ssh_hosts
@@ -1518,11 +1680,12 @@ pub fn main() -> u8 {
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
             s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
 
+        Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
         sync(mut s)
         restore(mut s)
         sync(mut s)
         layout(s)
-        compile_cached_adblock_lists(s)
+        compile_cached_adblock_lists(mut s)
         let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
 
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
@@ -1549,13 +1712,32 @@ pub fn main() -> u8 {
                     need_redraw = true
                     continue
                 }
-                if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 && (s.settings_open || s.palette) {
-                    s.settings_open = false
-                    s.palette = false
-                    sync(mut s)
-                    layout(s)
-                    need_redraw = true
-                    continue
+                if ev.kind == ui.engine.EV_MOVE && s.settings.hover_peek_rail && !s.settings.rail_pinned {
+                    let x_pt = ev.a / 16i32
+                    if !s.rail_expanded && x_pt >= 0i32 && x_pt < 54i32 {
+                        s.rail_expanded = true
+                        layout(s)
+                        need_redraw = true
+                    } else if s.rail_expanded && x_pt > left_w(s).to_i32() + 14i32 {
+                        s.rail_expanded = false
+                        layout(s)
+                        need_redraw = true
+                    }
+                }
+                if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 {
+                    if Pages.glance_active(s.host) != 0u32 {
+                        Pages.glance_close(s.host)
+                        need_redraw = true
+                        continue
+                    }
+                    if s.settings_open || s.palette {
+                        s.settings_open = false
+                        s.palette = false
+                        sync(mut s)
+                        layout(s)
+                        need_redraw = true
+                        continue
+                    }
                 }
                 let alive = sh.route_event_with(ev, mut scene, mut s, draw) { mut state, move msg, move cmds =>
                     sync(mut state)

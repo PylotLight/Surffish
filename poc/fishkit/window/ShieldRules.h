@@ -25,6 +25,8 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, copy, readonly) NSString *identifier;
 @property(nonatomic, copy, readonly, nullable) NSString *diagnostic;
 @property(nonatomic, strong, readonly, nullable) WKContentRuleList *ruleList;
+@property(nonatomic, copy, readonly) NSArray<WKContentRuleList *> *ruleLists;
+@property(nonatomic, copy, nullable) NSString *scriptletJS;
 /// F16: how many rules the installed list was compiled from; 0 until the
 /// first successful compile.
 @property(nonatomic, readonly) NSUInteger ruleCount;
@@ -34,6 +36,7 @@ NS_SWIFT_UI_ACTOR
                                 compiler:(nullable FishRuleCompiler)compiler NS_DESIGNATED_INITIALIZER;
 - (void)compileRulesJSON:(NSString *)json;
 - (void)compileRulesJSON:(NSString *)json completion:(nullable void (^)(BOOL installed))completion;
+- (void)compileRuleShards:(NSArray<NSString *> *)jsonShards completion:(nullable void (^)(BOOL installed))completion;
 - (void)applyToController:(WKUserContentController *)controller protected:(BOOL)protected;
 @end
 

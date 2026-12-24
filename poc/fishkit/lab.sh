@@ -141,10 +141,19 @@ finish_bundle() {
         cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
         cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"
+        if [[ "$target" == FishWindow && -f "$project/../../src/resources/icons/Surffish.icns" ]]; then
+            cp "$project/../../src/resources/icons/Surffish.icns" "$dir/Resources/Surffish.icns"
+        fi
     fi
     if [[ "$target" != FishKitControl && "$target" != FishStatus ]]; then
         mkdir -p "$dir/Resources/Blood"
         cp "$out/blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$dir/Resources/Blood/"
+    fi
+    local extra_plist=""
+    if [[ "$target" == FishWindow ]]; then
+        extra_plist='<key>CFBundleDisplayName</key><string>Surffish</string>
+<key>CFBundleIconFile</key><string>Surffish</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>'
     fi
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -157,6 +166,7 @@ finish_bundle() {
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.4</string>
 <key>NSHighResolutionCapable</key><true/>
+$extra_plist
 </dict></plist>
 EOF
     plutil -lint "$dir/Info.plist"

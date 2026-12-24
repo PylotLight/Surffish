@@ -145,3 +145,21 @@ test "external URL scheme allowlist permits safe native apps and blocks dangerou
     assert !is_safe_external_scheme("http")
     assert !is_safe_external_scheme("https")
 }
+
+test "spaces partition tabs and tab sleep spares active, pinned, and audio tabs" {
+    let ts = TabStore.new()
+    let t1 = ts.open("https://github.com", "GitHub", false, false)
+    let t2 = ts.open("https://duckduckgo.com", "DDG", true, false)
+    let t3 = ts.open("https://news.ycombinator.com", "HN", false, false)
+    assert ts.active_space == 0u32 && ts.selected == t3
+    assert ts.sleep_inactive() == 1u32
+    assert ts.sleeping_count() == 1u32
+    // Selecting a sleeping tab wakes it immediately
+    assert ts.select(t1)
+    assert ts.sleeping_count() == 0u32
+    // Switching to Work space creates a clean tab without losing Personal tabs
+    ts.switch_space(1u32)
+    assert ts.active_space == 1u32 && ts.space_tab_count(1u32) == 1u64 && ts.space_tab_count(0u32) == 3u64
+    // Pinned tab cannot be put to sleep
+    assert !ts.set_sleeping(t2, true)
+}

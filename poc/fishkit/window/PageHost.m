@@ -39,6 +39,19 @@ static const int64_t FISH_CMD_TOGGLE_SETTINGS = 19;
 static const int64_t FISH_CMD_OPEN_URL_TAB = 20;
 static const int64_t FISH_CMD_ACTIVATE_TAB_ID = 21;
 static const int64_t FISH_CMD_ADBLOCK_READY = 22;
+static const int64_t FISH_CMD_SLEEP_TAB = 23;
+static const int64_t FISH_CMD_GLANCE_PROMOTE = 25;
+
+@interface FishGlanceBackdrop : NSView
+@property(nonatomic, copy) void (^onDismiss)(void);
+@end
+
+@implementation FishGlanceBackdrop
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    if (self.onDismiss) self.onDismiss();
+}
+@end
 
 @interface FishRailGrip : NSView
 @property(nonatomic, copy) void (^onDragWidth)(CGFloat width);
@@ -248,6 +261,13 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<WKWebExtensionContext *> *extContexts;
 @property(nonatomic, strong) NSMutableArray<NSString *> *extNames;
 @property(nonatomic, copy) NSString *adblockFeedStatus;
+// Tier 3 (Glance): floating preview overlay over the current window.
+@property(nonatomic, strong) FishGlanceBackdrop *glanceBackdrop;
+@property(nonatomic, strong) NSView *glanceCard;
+@property(nonatomic, strong) WKWebView *glanceWeb;
+@property(nonatomic, strong) NSTextField *glanceTitle;
+@property(nonatomic, copy) NSString *glancePromoteURL;
+@property(nonatomic) BOOL glanceShiftClick;
 @property(nonatomic, strong) FishExtensionWindow *extWindow;
 @property(nonatomic, strong) FishExtensionDelegate *extDelegate;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishExtensionTab *> *extTabs;
@@ -353,6 +373,7 @@ static void fishPerf(NSString *name) {
 
 - (void)contextMenuPin:(id)sender { (void)sender; [self postCmd:FISH_CMD_TOGGLE_PIN arg:(int64_t)_contextTabID]; }
 - (void)contextMenuDuplicate:(id)sender { (void)sender; [self postCmd:FISH_CMD_DUPLICATE_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuSleep:(id)sender { (void)sender; [self postCmd:FISH_CMD_SLEEP_TAB arg:(int64_t)_contextTabID]; }
 - (void)contextMenuClose:(id)sender { (void)sender; [self postCmd:FISH_CMD_CLOSE_TAB arg:(int64_t)_contextTabID]; }
 - (void)contextMenuCopy:(id)sender {
     (void)sender;
@@ -665,6 +686,7 @@ static void fishPerf(NSString *name) {
     _extContexts = [NSMutableArray array];
     _extNames = [NSMutableArray array];
     _adblockFeedStatus = @"Curated v1";
+    _glanceShiftClick = YES;
     __weak FishPages *weakSelf = self;
     [_rules compileRulesJSON:FishCombinedShieldJSON(FishCuratedAdblockJSON())
         completion:^(BOOL installed) {
@@ -1263,6 +1285,13 @@ static NSString *fishSessionKey(BOOL persistent) {
     // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
+    if (allowed && page != _glanceWeb && _glanceShiftClick &&
+        action.navigationType == WKNavigationTypeLinkActivated &&
+        (action.modifierFlags & NSEventModifierFlagShift) != 0 && allowsHTTP(url)) {
+        [self openGlanceURL:url];
+        reply(WKNavigationActionPolicyCancel);
+        return;
+    }
     if (!allowed && action.navigationType == WKNavigationTypeLinkActivated && allowsExternalAppScheme(url)) {
         if ([NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url]) {
             [NSWorkspace.sharedWorkspace openURL:url];
@@ -1371,6 +1400,11 @@ static NSString *fishSessionKey(BOOL persistent) {
 }
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if (view == _glanceWeb) {
+        if (view.URL.host.length) _glanceTitle.stringValue = view.URL.host;
+        return;
+    }
+    if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.pending = navigation;
     page.failure = nil;
@@ -1389,17 +1423,26 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (page == self.current) [self refresh];
 }
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
+    if (page == _glanceWeb) {
+        NSString *t = page.title.length ? page.title : (page.URL.host ?: @"Glance");
+        _glanceTitle.stringValue = t;
+        return;
+    }
+    if (![page isKindOfClass:FishPage.class]) return;
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
     [self recordHistory:page.URL];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
 - (void)webView:(WKWebView *)page didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.pending = nil;
     page.failure = @"Web content process stopped";
@@ -1729,8 +1772,12 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     [self wakeBlood];
     NSArray<NSString *> *urls = @[
         @"https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+        @"https://ublockorigin.github.io/uAssets/filters/filters.txt",
+        @"https://ublockorigin.github.io/uAssets/filters/privacy.txt",
         @"https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+        @"https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
         @"https://ublockorigin.github.io/uAssets/thirdparties/easylist.txt",
+        @"https://ublockorigin.github.io/uAssets/thirdparties/easyprivacy.txt",
     ];
     __weak FishPages *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -2207,8 +2254,147 @@ static BOOL fishPortListening(uint32_t port) {
     return 1;
 }
 
+- (void)openGlanceURL:(NSURL *)url {
+    if (!url || !allowsHTTP(url)) return;
+    NSView *root = _clip.superview;
+    if (!root) return;
+    [self closeGlance];
+
+    FishGlanceBackdrop *backdrop = [FishGlanceBackdrop new];
+    backdrop.wantsLayer = YES;
+    backdrop.layer.backgroundColor = [NSColor colorWithSRGBRed:0.03 green:0.05 blue:0.08 alpha:0.56].CGColor;
+    backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak FishPages *weakSelf = self;
+    backdrop.onDismiss = ^{
+        [weakSelf closeGlance];
+    };
+
+    NSView *card = [NSView new];
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.18].CGColor;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSVisualEffectView *header = [NSVisualEffectView new];
+    header.material = NSVisualEffectMaterialHUDWindow;
+    header.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    header.state = NSVisualEffectStateActive;
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSButton *backBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.left" accessibilityDescription:@"Back"] target:self action:@selector(glanceBack:)];
+    NSButton *fwdBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:@"Forward"] target:self action:@selector(glanceForward:)];
+    NSButton *reloadBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.clockwise" accessibilityDescription:@"Reload"] target:self action:@selector(glanceReload:)];
+    NSButton *promoteBtn = [NSButton buttonWithTitle:@"Open in Tab" target:self action:@selector(glancePromote:)];
+    NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close Glance"] target:self action:@selector(glanceCloseAction:)];
+    for (NSButton *b in @[backBtn, fwdBtn, reloadBtn, closeBtn]) {
+        b.bordered = NO;
+        b.contentTintColor = [NSColor colorWithSRGBRed:0.95 green:0.98 blue:1.0 alpha:0.88];
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+    }
+    promoteBtn.bezelStyle = NSBezelStyleAccessoryBarAction;
+    promoteBtn.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    promoteBtn.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSTextField *title = [NSTextField labelWithString:url.host ?: url.absoluteString];
+    title.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    title.textColor = [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.0 alpha:0.95];
+    title.alignment = NSTextAlignmentCenter;
+    title.lineBreakMode = NSLineBreakByTruncatingTail;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+
+    for (NSView *sub in @[backBtn, fwdBtn, reloadBtn, title, promoteBtn, closeBtn]) {
+        [header addSubview:sub];
+    }
+
+    WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:[self configurationForExtension:NO privateTab:NO]];
+    web.allowsBackForwardNavigationGestures = YES;
+    web.navigationDelegate = self;
+    web.UIDelegate = self;
+    web.translatesAutoresizingMaskIntoConstraints = NO;
+    [web loadRequest:[NSURLRequest requestWithURL:url]];
+
+    [card addSubview:header];
+    [card addSubview:web];
+    [backdrop addSubview:card];
+    [root addSubview:backdrop];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [backdrop.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [backdrop.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [backdrop.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [backdrop.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [card.centerXAnchor constraintEqualToAnchor:backdrop.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:backdrop.centerYAnchor],
+        [card.widthAnchor constraintEqualToAnchor:backdrop.widthAnchor multiplier:0.84],
+        [card.heightAnchor constraintEqualToAnchor:backdrop.heightAnchor multiplier:0.84],
+        [header.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [header.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [header.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [header.heightAnchor constraintEqualToConstant:38],
+        [backBtn.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:10],
+        [backBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [backBtn.widthAnchor constraintEqualToConstant:24],
+        [fwdBtn.leadingAnchor constraintEqualToAnchor:backBtn.trailingAnchor constant:4],
+        [fwdBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [fwdBtn.widthAnchor constraintEqualToConstant:24],
+        [reloadBtn.leadingAnchor constraintEqualToAnchor:fwdBtn.trailingAnchor constant:4],
+        [reloadBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [reloadBtn.widthAnchor constraintEqualToConstant:24],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-10],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [closeBtn.widthAnchor constraintEqualToConstant:24],
+        [promoteBtn.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-10],
+        [promoteBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [title.leadingAnchor constraintEqualToAnchor:reloadBtn.trailingAnchor constant:12],
+        [title.trailingAnchor constraintEqualToAnchor:promoteBtn.leadingAnchor constant:-12],
+        [title.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [web.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [web.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [web.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [web.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+    ]];
+
+    _glanceBackdrop = backdrop;
+    _glanceCard = card;
+    _glanceWeb = web;
+    _glanceTitle = title;
+    [self wakeBlood];
+}
+
+- (void)closeGlance {
+    if (_glanceWeb) {
+        _glanceWeb.navigationDelegate = nil;
+        _glanceWeb.UIDelegate = nil;
+        [_glanceWeb stopLoading];
+        _glanceWeb = nil;
+    }
+    [_glanceBackdrop removeFromSuperview];
+    _glanceBackdrop = nil;
+    _glanceCard = nil;
+    _glanceTitle = nil;
+    [self wakeBlood];
+}
+
+- (void)glanceBack:(id)sender { (void)sender; [_glanceWeb goBack]; }
+- (void)glanceForward:(id)sender { (void)sender; [_glanceWeb goForward]; }
+- (void)glanceReload:(id)sender { (void)sender; [_glanceWeb reload]; }
+- (void)glanceCloseAction:(id)sender { (void)sender; [self closeGlance]; }
+- (void)glancePromote:(id)sender {
+    (void)sender;
+    NSString *u = _glanceWeb.URL.absoluteString;
+    [self closeGlance];
+    if (u.length) {
+        _glancePromoteURL = [u copy];
+        [self postCmd:FISH_CMD_GLANCE_PROMOTE arg:0];
+    }
+}
+
 - (void)detach {
     _detached = YES;
+    [self closeGlance];
     [self stopSSH];
     [_playbackTimer invalidate];
     [self retireExtension];
@@ -2717,6 +2903,7 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Tab"];
         [menu addItemWithTitle:pinned ? @"Unpin Tab" : @"Pin Tab" action:@selector(contextMenuPin:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Duplicate Tab" action:@selector(contextMenuDuplicate:) keyEquivalent:@""].target = active;
+        [menu addItemWithTitle:@"Sleep Tab" action:@selector(contextMenuSleep:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Copy URL" action:@selector(contextMenuCopy:) keyEquivalent:@""].target = active;
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Close Tab" action:@selector(contextMenuClose:) keyEquivalent:@""].target = active;
@@ -2770,6 +2957,97 @@ uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t 
             [owner wakeBlood];
         }];
         return 1;
+    }
+}
+
+uint32_t fish_compile_rule_shards(uint64_t host, const uint8_t *payload, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !payload || !len) return 0;
+    @autoreleasepool {
+        NSString *raw = [[NSString alloc] initWithBytes:payload length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!raw.length) return 0;
+        NSArray<NSString *> *parts = [raw componentsSeparatedByString:@"\n"];
+        NSMutableArray<NSString *> *shards = [NSMutableArray array];
+        for (NSString *part in parts) {
+            NSString *trimmed = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length > 2) {
+                [shards addObject:shards.count == 0 ? FishCombinedShieldJSON(trimmed) : trimmed];
+            }
+        }
+        if (!shards.count) return 0;
+        __weak FishPages *weakSelf = active;
+        [active.rules compileRuleShards:shards completion:^(BOOL installed) {
+            (void)installed;
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            [owner applyShield];
+            [owner wakeBlood];
+        }];
+        return (uint32_t)shards.count;
+    }
+}
+
+void fish_set_shield_script(uint64_t host, const uint8_t *jsBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        active.rules.scriptletJS = (jsBytes && len)
+            ? [[NSString alloc] initWithBytes:jsBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : nil;
+        [active applyShield];
+    }
+}
+
+void fish_sleep_tab(uint64_t host, uint32_t identity) {
+    if (![NSThread isMainThread] || !active || active.host != host || !identity || identity == active.selected) return;
+    @autoreleasepool {
+        if (active.pages[@(identity)]) [active removePage:@(identity)];
+    }
+}
+
+uint32_t fish_glance_open(uint64_t host, const uint8_t *urlBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !urlBytes || !len) return 0;
+    @autoreleasepool {
+        NSString *raw = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSURL *url = raw.length ? [NSURL URLWithString:raw] : nil;
+        if (!url || !allowsHTTP(url)) return 0;
+        [active openGlanceURL:url];
+        return 1;
+    }
+}
+
+void fish_glance_close(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        [active closeGlance];
+    }
+}
+
+uint32_t fish_glance_active(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.glanceBackdrop != nil ? 1 : 0;
+}
+
+uint64_t fish_glance_promote_url(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !active.glancePromoteURL.length) return 0;
+    uint64_t n = fishCopyUTF8(active.glancePromoteURL, dst, cap);
+    active.glancePromoteURL = nil;
+    return n;
+}
+
+void fish_set_glance_shift(uint64_t host, uint32_t enabled) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    active.glanceShiftClick = enabled != 0;
+}
+
+uint64_t fish_pick_bookmark_file(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.message = @"Select a Netscape HTML bookmarks export (.html) from Chrome, Safari, or Surffish.";
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+        return fishCopyUTF8(panel.URL.path ?: @"", dst, cap);
     }
 }
 

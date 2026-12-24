@@ -38,6 +38,10 @@ pub const CMD_TOGGLE_SETTINGS: i32 = 19i32
 pub const CMD_OPEN_URL_TAB: i32 = 20i32
 pub const CMD_ACTIVATE_TAB_ID: i32 = 21i32
 pub const CMD_ADBLOCK_READY: i32 = 22i32
+pub const CMD_SLEEP_TAB: i32 = 23i32
+pub const CMD_OPEN_GLANCE: i32 = 24i32
+pub const CMD_GLANCE_PROMOTE: i32 = 25i32
+pub const CMD_GLANCE_CLOSE: i32 = 26i32
 
 pub fn rail_width(expanded: bool, saved_width: f32) -> f32 {
     if expanded { fishkit_core.clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }

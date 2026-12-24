@@ -42,6 +42,11 @@ test "adblock filter compiler emits WebKit content rules for network, cosmetic, 
     assert out.json.contains("css-display-none")
     assert out.json.contains(".ad-banner")
     assert !out.json.contains("skip\\\\.me")
+
+    let sharded = compile_filter_list_sharded(list, 2u32, 4u32)
+    assert sharded.shards.len() == 2u64
+    assert sharded.stats.compiled_rules == 4u32
+    assert build_shield_scriptlet_js().contains("ytInitialPlayerResponse")
 }
 
 test "extension store feed parses AMO GUIDs, compares versions, and verifies SHA-256" {

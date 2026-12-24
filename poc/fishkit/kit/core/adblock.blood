@@ -19,6 +19,21 @@ pub struct AdblockCompileOutput {
     pub stats: AdblockCompileStats
 }
 
+pub struct ShardedAdblockOutput {
+    pub shards: Vec<str>
+    pub stats: AdblockCompileStats
+    pub scriptlet_count: u32
+}
+
+// Pure-Blood YouTube & anti-adblock document-start scriptlet bundle.
+// Runs in the main world via WKUserScript only on protected sites (never when
+// Shield is off or the host has an exception). Prunes YouTube ad slots from
+// ytInitialPlayerResponse / JSON.parse / Response.prototype.json and skips
+// video ad overlays without blocking page playback.
+pub fn build_shield_scriptlet_js() -> str {
+    "(function(){try{if(window.__fishShieldV1)return;window.__fishShieldV1=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var sweep=function(){try{var p=document.querySelector('.html5-video-player');if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');if(btn)btn.click();}var sels=document.querySelectorAll('ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-banner-promo-renderer,.ytp-ad-overlay-container,.ytp-ad-message-container');for(var i=0;i<sels.length;i++){sels[i].style.display='none';}}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,450);});}else{sweep();setInterval(sweep,450);}}}catch(_){}})();"
+}
+
 priv fn is_pure_ascii(s: str) -> bool {
     for i in 0u64..s.len() {
         let b = s.byte(i)
@@ -281,4 +296,55 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
 
     let joined = std.text.join(rules, ",")
     AdblockCompileOutput { json: "[$joined]", stats }
+}
+
+// Shards a large filter list across multiple WebKit WKContentRuleList JSON
+// arrays (up to max_slots x max_per_slot rules) to surpass WebKit's per-list
+// ceiling while preserving full native C++ matching speed.
+pub fn compile_filter_list_sharded(text: str, max_per_slot: u32, max_slots: u32) -> ShardedAdblockOutput {
+    let cap_slots = if max_slots == 0u32 { 1u32 } else if max_slots > 6u32 { 6u32 } else { max_slots }
+    let per_slot = if max_per_slot == 0u32 { 1000u32 } else { max_per_slot }
+    let total_cap = per_slot * cap_slots
+    let single = compile_filter_list(text, total_cap)
+    let scriptlet_count: u32 = 0u32
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        if lines[i].contains("##+js(") { scriptlet_count += 1u32 }
+    }
+    let shards: Vec<str> = []
+    if single.stats.compiled_rules == 0u32 {
+        return ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
+    }
+    if single.stats.compiled_rules <= per_slot {
+        shards.push(single.json)
+        return ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
+    }
+    // Split the compiled JSON array cleanly at top-level `},{"trigger":` boundaries.
+    let raw = single.json
+    let inner = if raw.len() >= 2u64 { raw[1u64..(raw.len() - 1u64)].clone() } else { "" }
+    let parts = inner.split("},{\"trigger\":")
+    let cur: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let item = if i == 0u64 && i + 1u64 == parts.len() {
+            parts[i].clone()
+        } else if i == 0u64 {
+            "${parts[i]}}"
+        } else if i + 1u64 == parts.len() {
+            "{\"trigger\":${parts[i]}"
+        } else {
+            "{\"trigger\":${parts[i]}}"
+        }
+        cur.push(move item)
+        if cur.len().to_u32() >= per_slot {
+            let chunk = std.text.join(cur, ",")
+            shards.push("[$chunk]")
+            cur = []
+            if shards.len().to_u32() >= cap_slots { break }
+        }
+    }
+    if !cur.is_empty() && shards.len().to_u32() < cap_slots {
+        let chunk = std.text.join(cur, ",")
+        shards.push("[$chunk]")
+    }
+    ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
 }

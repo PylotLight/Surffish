@@ -91,6 +91,7 @@ uint64_t FishHostID(NSString *host) {
 @property(nonatomic, copy, nullable) NSString *identifier;
 @property(nonatomic, copy, nullable) NSString *diagnostic;
 @property(nonatomic, strong, nullable) WKContentRuleList *ruleList;
+@property(nonatomic, copy) NSArray<WKContentRuleList *> *ruleLists;
 @property(nonatomic, readwrite) NSUInteger ruleCount;
 @property(nonatomic) NSUInteger revision;
 @property(nonatomic, copy, nullable) void (^pendingCompletion)(BOOL installed);
@@ -106,6 +107,7 @@ uint64_t FishHostID(NSString *host) {
     if (!(self = [super init])) return nil;
     _prefix = [prefix copy];
     _identifier = [prefix copy];
+    _ruleLists = @[];
     if (compiler) {
         _compiler = [compiler copy];
     } else {
@@ -143,6 +145,7 @@ uint64_t FishHostID(NSString *host) {
             return;
         }
         owner.ruleList = list;
+        owner.ruleLists = @[list];
         owner.identifier = candidate;
         owner.revision += 1;
         NSArray *rules = [NSJSONSerialization
@@ -154,9 +157,77 @@ uint64_t FishHostID(NSString *host) {
     });
 }
 
+- (void)compileRuleShards:(NSArray<NSString *> *)jsonShards completion:(nullable void (^)(BOOL installed))completion {
+    if (!jsonShards.count) {
+        if (completion) completion(NO);
+        return;
+    }
+    if (jsonShards.count == 1) {
+        [self compileRulesJSON:jsonShards.firstObject completion:completion];
+        return;
+    }
+    self.generation += 1;
+    NSUInteger generation = self.generation;
+    NSUInteger total = jsonShards.count;
+    NSMutableArray *compiled = [NSMutableArray arrayWithCapacity:total];
+    for (NSUInteger i = 0; i < total; i++) [compiled addObject:[NSNull null]];
+    __block NSUInteger remaining = total;
+    __block NSUInteger totalRules = 0;
+    __block NSString *firstError = nil;
+    __weak FishRuleManager *weakSelf = self;
+    for (NSUInteger i = 0; i < total; i++) {
+        NSString *json = jsonShards[i];
+        NSString *candidate = [NSString stringWithFormat:@"%@-s%lu-%@", self.prefix, (unsigned long)i, fishContentHash(json ?: @"")];
+        NSArray *parsed = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        NSUInteger shardCount = [parsed isKindOfClass:NSArray.class] ? parsed.count : 0;
+        self.compiler(candidate, json ?: @"", ^(WKContentRuleList *list, NSError *error) {
+            FishRuleManager *owner = weakSelf;
+            if (!owner || generation != owner.generation) return;
+            if (list) {
+                compiled[i] = list;
+                totalRules += shardCount;
+            } else if (!firstError) {
+                firstError = error.localizedDescription ?: @"Shard compilation failed";
+            }
+            remaining -= 1;
+            if (remaining > 0) return;
+            NSMutableArray<WKContentRuleList *> *good = [NSMutableArray array];
+            for (id item in compiled) {
+                if (item != [NSNull null]) [good addObject:item];
+            }
+            if (!good.count) {
+                owner.diagnostic = firstError ?: @"Rule compilation failed";
+                if (completion) completion(NO);
+                return;
+            }
+            owner.ruleLists = good.copy;
+            owner.ruleList = good.firstObject;
+            owner.identifier = candidate;
+            owner.revision += 1;
+            owner.ruleCount = totalRules;
+            owner.diagnostic = nil;
+            if (completion) completion(YES);
+        });
+    }
+}
+
 - (void)applyToController:(WKUserContentController *)controller protected:(BOOL)protected {
     [controller removeAllContentRuleLists];
-    if (protected && self.ruleList) [controller addContentRuleList:self.ruleList];
+    [controller removeAllUserScripts];
+    if (!protected) return;
+    if (self.ruleLists.count) {
+        for (WKContentRuleList *list in self.ruleLists) {
+            [controller addContentRuleList:list];
+        }
+    } else if (self.ruleList) {
+        [controller addContentRuleList:self.ruleList];
+    }
+    if (self.scriptletJS.length) {
+        WKUserScript *script = [[WKUserScript alloc] initWithSource:self.scriptletJS
+                                                      injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                   forMainFrameOnly:NO];
+        [controller addUserScript:script];
+    }
 }
 @end
 

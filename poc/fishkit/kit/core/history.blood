@@ -64,3 +64,18 @@ pub fn HistoryStore.encode(h: HistoryStore) -> str {
 pub fn HistoryStore.decode(raw: str) -> HistoryStore {
     std.json.decode<HistoryStore>(raw) catch { std.json.Bad { .. } => HistoryStore.new() }
 }
+
+pub fn load_history(support_dir: str) -> HistoryStore needs { std.sys.Fs } {
+    if support_dir.is_empty() { return HistoryStore.new() }
+    let path = "$support_dir/history.json"
+    let raw = std.sys.Fs.read_text(path) catch { _ => return HistoryStore.new() }
+    HistoryStore.decode(raw)
+}
+
+pub fn save_history(support_dir: str, h: HistoryStore) -> bool needs { std.sys.Fs } {
+    if support_dir.is_empty() { return false }
+    let _ = std.sys.Fs.make_dir_all(support_dir) catch { _ => () }
+    let path = "$support_dir/history.json"
+    std.sys.write_text(path, h.encode()) catch { _ => return false }
+    true
+}
