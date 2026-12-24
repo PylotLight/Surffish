@@ -394,6 +394,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL extPersistent;
 @property(nonatomic, strong) FishGlanceBackdrop *extPopupBackdrop;
 @property(nonatomic, strong) NSView *extPopupCard;
+@property(nonatomic, strong) NSLayoutConstraint *extPopupWidth;
+@property(nonatomic, strong) NSLayoutConstraint *extPopupHeight;
 @property(nonatomic, strong) WKWebView *extPopupWebView;
 @property(nonatomic, strong) WKWebExtensionAction *extPopupAction;
 @property(nonatomic, weak) WKWebExtensionContext *extPopupContext;
@@ -418,6 +420,7 @@ static void fishPerf(NSString *name) {
 - (void)focusExtensionPopup;
 - (void)closeExtensionPopup;
 - (void)presentFloatingExtensionWebView:(WKWebView *)web width:(CGFloat)reqW height:(CGFloat)reqH;
+- (void)fitExtensionPopupToContent:(WKWebView *)web backdrop:(FishGlanceBackdrop *)backdrop attempt:(NSUInteger)attempt;
 - (void)setExtensionPopupPinned:(BOOL)pinned;
 - (WKWebExtensionContext *)extensionContextForURL:(NSURL *)url;
 - (void)showExtensionMenu;
@@ -526,8 +529,12 @@ static void fishPerf(NSString *name) {
     [backdrop addSubview:card];
     [root addSubview:backdrop];
 
-    CGFloat clampedW = MIN(MAX(340.0, reqW), MAX(340.0, root.bounds.size.width - 32.0));
-    CGFloat clampedH = MIN(MAX(360.0, reqH), MAX(360.0, root.bounds.size.height - 64.0));
+    CGFloat targetW = MIN(800.0, MAX(260.0, reqW));
+    CGFloat targetH = MIN(720.0, MAX(160.0, reqH));
+    _extPopupWidth = [card.widthAnchor constraintEqualToConstant:targetW];
+    _extPopupWidth.priority = NSLayoutPriorityDefaultHigh;
+    _extPopupHeight = [card.heightAnchor constraintEqualToConstant:targetH];
+    _extPopupHeight.priority = NSLayoutPriorityDefaultHigh;
 
     [NSLayoutConstraint activateConstraints:@[
         [backdrop.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
@@ -536,8 +543,12 @@ static void fishPerf(NSString *name) {
         [backdrop.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
         [card.topAnchor constraintEqualToAnchor:root.topAnchor constant:46.0],
         [card.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12.0],
-        [card.widthAnchor constraintEqualToConstant:clampedW],
-        [card.heightAnchor constraintEqualToConstant:clampedH],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:12.0],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:root.bottomAnchor constant:-12.0],
+        [card.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor constant:-24.0],
+        [card.heightAnchor constraintLessThanOrEqualToAnchor:root.heightAnchor constant:-58.0],
+        _extPopupWidth,
+        _extPopupHeight,
         [clipInner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
         [clipInner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
         [clipInner.topAnchor constraintEqualToAnchor:card.topAnchor],
@@ -548,11 +559,20 @@ static void fishPerf(NSString *name) {
         [web.bottomAnchor constraintEqualToAnchor:clipInner.bottomAnchor],
     ]];
 
+    CGFloat availW = MAX(260.0, root.bounds.size.width - 24.0);
+    CGFloat availH = MAX(160.0, root.bounds.size.height - 58.0);
+    if (targetW > availW || targetH > availH) {
+        web.pageZoom = MAX(0.7, MIN(availW / targetW, availH / targetH));
+    } else {
+        web.pageZoom = 1.0;
+    }
+
     _extPopupBackdrop = backdrop;
     _extPopupCard = card;
     if (_extPopoutWindow) {
-        _extPopoutWindow.popupFrame = NSMakeRect(0, 0, clampedW, clampedH);
+        _extPopoutWindow.popupFrame = NSMakeRect(0, 0, targetW, targetH);
     }
+    [self fitExtensionPopupToContent:web backdrop:backdrop attempt:0];
     [self focusExtensionPopup];
     __weak FishGlanceBackdrop *weakBackdrop = backdrop;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -569,6 +589,83 @@ static void fishPerf(NSString *name) {
             [strongOwner focusExtensionPopup];
         }
     });
+}
+
+- (void)fitExtensionPopupToContent:(WKWebView *)web backdrop:(FishGlanceBackdrop *)backdrop attempt:(NSUInteger)attempt {
+    if (_detached || _extPopupBackdrop != backdrop || _extPopupWebView != web || !backdrop) return;
+    __weak FishPages *weakSelf = self;
+    __weak WKWebView *weakWeb = web;
+    __weak FishGlanceBackdrop *weakBackdrop = backdrop;
+    if (!web.URL && attempt < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            FishPages *strongSelf = weakSelf;
+            WKWebView *strongWeb = weakWeb;
+            FishGlanceBackdrop *strongBackdrop = weakBackdrop;
+            if (strongSelf && strongWeb && strongBackdrop) {
+                [strongSelf fitExtensionPopupToContent:strongWeb backdrop:strongBackdrop attempt:attempt + 1];
+            }
+        });
+        return;
+    }
+    NSString *js = @"(() => {"
+        "const d = document.documentElement, b = document.body;"
+        "if (!d || !b) return [0, 0];"
+        "const br = b.getBoundingClientRect();"
+        "const ow = d.scrollWidth > window.innerWidth ? d.scrollWidth : 0;"
+        "const oh = d.scrollHeight > window.innerHeight ? d.scrollHeight : 0;"
+        "return [Math.ceil(Math.max(br.width, b.scrollWidth, ow)),"
+        "        Math.ceil(Math.max(br.height, b.scrollHeight, oh))];"
+        "})()";
+    [web evaluateJavaScript:js
+                    inFrame:nil
+             inContentWorld:WKContentWorld.defaultClientWorld
+          completionHandler:^(id value, NSError *error) {
+        void (^apply)(void) = ^{
+            FishPages *owner = weakSelf;
+            WKWebView *strongWeb = weakWeb;
+            FishGlanceBackdrop *strongBackdrop = weakBackdrop;
+            if (!owner || owner.detached || !strongBackdrop || !strongWeb ||
+                owner.extPopupBackdrop != strongBackdrop || owner.extPopupWebView != strongWeb) {
+                return;
+            }
+            if (!error && [value isKindOfClass:NSArray.class] && ((NSArray *)value).count == 2) {
+                CGFloat cw = [value[0] doubleValue];
+                CGFloat ch = [value[1] doubleValue];
+                if (cw >= 160.0 && ch >= 120.0) {
+                    CGFloat targetW = MIN(800.0, MAX(260.0, cw));
+                    CGFloat targetH = MIN(720.0, MAX(160.0, ch));
+                    owner.extPopupWidth.constant = targetW;
+                    owner.extPopupHeight.constant = targetH;
+                    NSView *root = owner.clip.superview;
+                    CGFloat availW = MAX(260.0, root.bounds.size.width - 24.0);
+                    CGFloat availH = MAX(160.0, root.bounds.size.height - 58.0);
+                    if (targetW > availW || targetH > availH) {
+                        strongWeb.pageZoom = MAX(0.7, MIN(availW / targetW, availH / targetH));
+                    } else {
+                        strongWeb.pageZoom = 1.0;
+                    }
+                    if (owner.extPopoutWindow) {
+                        owner.extPopoutWindow.popupFrame = NSMakeRect(0, 0, targetW, targetH);
+                    }
+                }
+            }
+            if (attempt == 0) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    FishPages *followOwner = weakSelf;
+                    WKWebView *followWeb = weakWeb;
+                    FishGlanceBackdrop *followBackdrop = weakBackdrop;
+                    if (followOwner && followWeb && followBackdrop) {
+                        [followOwner fitExtensionPopupToContent:followWeb backdrop:followBackdrop attempt:31];
+                    }
+                });
+            }
+        };
+        if ([NSThread isMainThread]) {
+            apply();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), apply);
+        }
+    }];
 }
 
 - (void)focusExtensionPopup {
@@ -597,6 +694,8 @@ static void fishPerf(NSString *name) {
     _extPopupWebView = nil;
     _extPopupContext = nil;
     _extPopupCard = nil;
+    _extPopupWidth = nil;
+    _extPopupHeight = nil;
     _extPopupBackdrop = nil;
     _extPopupPinned = NO;
     [web removeFromSuperview];
@@ -4950,10 +5049,11 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
         owner.extPopupContext = context;
         owner.extPopupWebView = popup;
         owner.extPopupPinned = NO;
-        [owner presentFloatingExtensionWebView:popup width:380.0 height:540.0];
+        BOOL isBramble = [context.webExtension.displayName.lowercaseString containsString:@"bramble"];
+        [owner presentFloatingExtensionWebView:popup width:(isBramble ? 500.0 : 400.0) height:(isBramble ? 550.0 : 520.0)];
         // F19: the Bramble ceremony runs over the real popup — the body
         // needs the popup document, so the trigger waits for its commit.
-        if ([context.webExtension.displayName.lowercaseString containsString:@"bramble"]) {
+        if (isBramble) {
             [owner runBrambleCeremonyOverPopup:popup attempt:0];
         }
     }
@@ -5009,7 +5109,7 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
             WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
             web.UIDelegate = owner;
             web.navigationDelegate = owner;
-            CGFloat reqW = isnan(configuration.frame.size.width) || configuration.frame.size.width < 200 ? 420.0 : configuration.frame.size.width;
+            CGFloat reqW = isnan(configuration.frame.size.width) || configuration.frame.size.width < 200 ? 500.0 : configuration.frame.size.width;
             CGFloat reqH = isnan(configuration.frame.size.height) || configuration.frame.size.height < 200 ? 560.0 : configuration.frame.size.height;
             FishExtensionPopupWindow *popWin = [FishExtensionPopupWindow new];
             FishExtensionPopupTab *popTab = [FishExtensionPopupTab new];
