@@ -173,6 +173,32 @@ static BOOL allowsHTTP(NSURL *url) {
         [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
 }
 
+static NSString *fishSafariApplicationNameForUserAgent(void) {
+    static NSString *cached = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *ver = nil;
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:@"/Applications/Safari.app/Contents/Info.plist"];
+        id raw = info[@"CFBundleShortVersionString"];
+        if ([raw isKindOfClass:NSString.class] && [(NSString *)raw length] > 0) {
+            ver = (NSString *)raw;
+        } else {
+            NSInteger major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+            ver = [NSString stringWithFormat:@"%ld.0", (long)(major >= 18 ? major : 26)];
+        }
+        cached = [NSString stringWithFormat:@"Version/%@ Safari/605.1.15", ver];
+    });
+    return cached;
+}
+
+static void fishApplyDarkWebViewDefaults(WKWebView *web) {
+    if (!web) return;
+    web.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    if ([web respondsToSelector:@selector(setUnderPageBackgroundColor:)]) {
+        web.underPageBackgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0];
+    }
+}
+
 static NSTimeInterval fishStart;
 static BOOL fishLayoutMarked;
 static BOOL fishUsableMarked;
@@ -383,6 +409,14 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSTextField *glanceTitle;
 @property(nonatomic, copy) NSString *glancePromoteURL;
 @property(nonatomic) BOOL glanceShiftClick;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *savedInteractionStates;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *savedSleepURLs;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *sleepSnapshots;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *sleepSnapshotOrder;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *sleepingTabIDs;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *pendingSleepSnapshotIDs;
+@property(nonatomic, strong) NSImageView *wakeOverlay;
+@property(nonatomic) uint32_t wakeOverlayTabID;
 @property(nonatomic, strong) FishExtensionWindow *extWindow;
 @property(nonatomic, strong) FishExtensionDelegate *extDelegate;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, FishExtensionTab *> *extTabs;
@@ -428,6 +462,8 @@ static void fishPerf(NSString *name) {
 - (void)performExtensionFill:(id)sender;
 - (void)notifyExtensionTabChanged:(FishPage *)page;
 - (void)installEdgeResizeMonitors;
+- (void)hideWakeOverlayAnimated:(BOOL)animated;
+- (void)sleepTabWithIdentity:(uint32_t)identity;
 - (void)removePage:(NSNumber *)key;
 - (BOOL)loadExtensionFixture;
 - (void)retireExtension;
@@ -490,6 +526,7 @@ static void fishPerf(NSString *name) {
 - (void)presentFloatingExtensionWebView:(WKWebView *)web width:(CGFloat)reqW height:(CGFloat)reqH {
     NSView *root = _clip.superview;
     if (!root || !web) return;
+    if (!web.appearance) fishApplyDarkWebViewDefaults(web);
     FishGlanceBackdrop *backdrop = [FishGlanceBackdrop new];
     backdrop.wantsLayer = YES;
     backdrop.layer.backgroundColor = NSColor.clearColor.CGColor;
@@ -981,8 +1018,94 @@ static void fishPerf(NSString *name) {
 }
 
 - (void)raiseOverlays {
+    if (_wakeOverlay.superview == _clip) [_clip addSubview:_wakeOverlay];
     if (_retry.superview == _clip) [_clip addSubview:_retry];
     if (_findCard.superview == _clip) [_clip addSubview:_findCard];
+}
+
+- (void)hideWakeOverlayAnimated:(BOOL)animated {
+    if (!_wakeOverlay || _wakeOverlay.hidden) {
+        _wakeOverlayTabID = 0;
+        return;
+    }
+    uint32_t targetID = _wakeOverlayTabID;
+    if (!animated) {
+        _wakeOverlay.hidden = YES;
+        _wakeOverlay.image = nil;
+        _wakeOverlay.alphaValue = 1.0;
+        _wakeOverlayTabID = 0;
+        return;
+    }
+    __weak FishPages *weakSelf = self;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.12;
+        self.wakeOverlay.animator.alphaValue = 0.0;
+    } completionHandler:^{
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached || owner.wakeOverlayTabID != targetID) return;
+        owner.wakeOverlay.hidden = YES;
+        owner.wakeOverlay.image = nil;
+        owner.wakeOverlay.alphaValue = 1.0;
+        owner.wakeOverlayTabID = 0;
+    }];
+}
+
+- (void)sleepTabWithIdentity:(uint32_t)identity {
+    if (_detached || !identity || identity == _selected) return;
+    NSNumber *key = @(identity);
+    [_sleepingTabIDs addObject:key];
+    FishPage *page = _pages[key];
+    if (!page) return;
+    id state = page.interactionState;
+    if (state) _savedInteractionStates[key] = state;
+    NSURL *u = page.URL ?: page.intendedURL;
+    if (u && allowsHTTP(u)) _savedSleepURLs[key] = u;
+    if ([page respondsToSelector:@selector(pauseAllMediaPlaybackWithCompletionHandler:)]) {
+        [page pauseAllMediaPlaybackWithCompletionHandler:nil];
+    }
+    if (page.bounds.size.width > 16.0 && page.bounds.size.height > 16.0 && ![_pendingSleepSnapshotIDs containsObject:key]) {
+        [_pendingSleepSnapshotIDs addObject:key];
+        page.hidden = YES;
+        WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
+        sc.snapshotWidth = @(MIN(page.bounds.size.width, 1280.0));
+        __weak FishPages *weakSelf = self;
+        __weak FishPage *weakPage = page;
+        [page takeSnapshotWithConfiguration:sc completionHandler:^(NSImage *img, NSError *err) {
+            void (^apply)(void) = ^{
+                FishPages *owner = weakSelf;
+                FishPage *snapPage = weakPage;
+                if (!owner || owner.detached) return;
+                if (img && !err) {
+                    owner.sleepSnapshots[key] = img;
+                    [owner.sleepSnapshotOrder removeObject:key];
+                    [owner.sleepSnapshotOrder addObject:key];
+                    while (owner.sleepSnapshotOrder.count > 24) {
+                        NSNumber *old = owner.sleepSnapshotOrder.firstObject;
+                        [owner.sleepSnapshotOrder removeObjectAtIndex:0];
+                        if (old) [owner.sleepSnapshots removeObjectForKey:old];
+                    }
+                }
+                [owner.pendingSleepSnapshotIDs removeObject:key];
+                if (snapPage && [owner.sleepingTabIDs containsObject:key] && owner.selected != identity && owner.pages[key] == snapPage) {
+                    [owner removePage:key];
+                }
+            };
+            if ([NSThread isMainThread]) apply();
+            else dispatch_async(dispatch_get_main_queue(), apply);
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            FishPage *snapPage = weakPage;
+            if (!owner || owner.detached) return;
+            if (![owner.pendingSleepSnapshotIDs containsObject:key]) return;
+            [owner.pendingSleepSnapshotIDs removeObject:key];
+            if (snapPage && [owner.sleepingTabIDs containsObject:key] && owner.selected != identity && owner.pages[key] == snapPage) {
+                [owner removePage:key];
+            }
+        });
+    } else {
+        [self removePage:key];
+    }
 }
 
 - (void)closeSuggestions {
@@ -1035,6 +1158,7 @@ static void fishPerf(NSString *name) {
 }
 
 - (void)attach:(NSView *)root {
+    if (NSApp) NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _clip = [NSView new];
     _clip.wantsLayer = YES;
     _clip.layer.cornerRadius = 12;
@@ -1182,6 +1306,12 @@ static void fishPerf(NSString *name) {
     _findCard.translatesAutoresizingMaskIntoConstraints = NO;
     [_findCard addSubview:_findBar];
     [_clip addSubview:_findCard];
+    _wakeOverlay = [NSImageView new];
+    _wakeOverlay.translatesAutoresizingMaskIntoConstraints = NO;
+    _wakeOverlay.imageScaling = NSImageScaleAxesIndependently;
+    _wakeOverlay.hidden = YES;
+    _wakeOverlay.wantsLayer = YES;
+    [_clip addSubview:_wakeOverlay];
     NSLayoutConstraint *addrCenterX = [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
     addrCenterX.priority = NSLayoutPriorityDefaultHigh - 1;
     _addressTrailing = [_addressBox.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-236];
@@ -1220,11 +1350,21 @@ static void fishPerf(NSString *name) {
         [_findBar.leadingAnchor constraintEqualToAnchor:_findCard.leadingAnchor constant:8],
         [_findBar.trailingAnchor constraintEqualToAnchor:_findCard.trailingAnchor constant:-8],
         [_findCard.topAnchor constraintEqualToAnchor:_clip.topAnchor constant:8],
-        [_findCard.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8]
+        [_findCard.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor constant:-8],
+        [_wakeOverlay.leadingAnchor constraintEqualToAnchor:_clip.leadingAnchor],
+        [_wakeOverlay.trailingAnchor constraintEqualToAnchor:_clip.trailingAnchor],
+        [_wakeOverlay.topAnchor constraintEqualToAnchor:_clip.topAnchor],
+        [_wakeOverlay.bottomAnchor constraintEqualToAnchor:_clip.bottomAnchor]
     ]];
     _pages = [NSMutableDictionary dictionary];
     _orderList = [NSMutableArray array];
     _downloads = [NSMutableArray array];
+    _savedInteractionStates = [NSMutableDictionary dictionary];
+    _savedSleepURLs = [NSMutableDictionary dictionary];
+    _sleepSnapshots = [NSMutableDictionary dictionary];
+    _sleepSnapshotOrder = [NSMutableArray array];
+    _sleepingTabIDs = [NSMutableSet set];
+    _pendingSleepSnapshotIDs = [NSMutableSet set];
     _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
     _privateTabIDs = [NSMutableSet set];
     _pendingNewTabURLs = [NSMutableArray array];
@@ -1289,6 +1429,13 @@ static void fishPerf(NSString *name) {
     [page removeObserver:self forKeyPath:@"canGoForward"];
     [_audioPlaying removeObject:key];
     [_privateTabIDs removeObject:key];
+    if (![_sleepingTabIDs containsObject:key]) {
+        [_savedInteractionStates removeObjectForKey:key];
+        [_savedSleepURLs removeObjectForKey:key];
+        [_sleepSnapshots removeObjectForKey:key];
+        [_sleepSnapshotOrder removeObject:key];
+        [_pendingSleepSnapshotIDs removeObject:key];
+    }
     _audioCount = (uint32_t)_audioPlaying.count;
     [self recountFullscreen];
     [self detachExtensionTab:key];
@@ -1479,6 +1626,9 @@ static NSString *fishSessionKey(BOOL persistent) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = privateTab ? (_privateStore ?: WKWebsiteDataStore.nonPersistentDataStore) : _store;
     config.webExtensionController = _extController;
+    if (!extension) {
+        config.applicationNameForUserAgent = fishSafariApplicationNameForUserAgent();
+    }
     [_rules applyToController:config.userContentController protected:_shield];
     return config;
 }
@@ -1501,6 +1651,7 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension {
     BOOL isPrivate = [_privateTabIDs containsObject:@(identity)];
     FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension privateTab:isPrivate]];
+    fishApplyDarkWebViewDefaults(page);
     page.extensionView = extension;
     page.allowsBackForwardNavigationGestures = YES;
     page.allowsMagnification = YES;
@@ -1544,6 +1695,15 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (latched) {
         page.intendedURL = _extContext.optionsPageURL;
         [page loadRequest:[NSURLRequest requestWithURL:page.intendedURL]];
+        return;
+    }
+    id savedState = _savedInteractionStates[@(identity)];
+    if (savedState != nil) {
+        [_savedInteractionStates removeObjectForKey:@(identity)];
+        NSURL *savedURL = _savedSleepURLs[@(identity)];
+        [_savedSleepURLs removeObjectForKey:@(identity)];
+        if (savedURL) page.intendedURL = savedURL;
+        page.interactionState = savedState;
         return;
     }
     // Restored extension pages (options/setup tabs from a prior session)
@@ -1610,8 +1770,29 @@ static NSString *fishSessionKey(BOOL persistent) {
         [_details close];
         [self closeSuggestions];
         [_clip.window makeFirstResponder:nil];
+        NSImage *snap = _sleepSnapshots[@(selected)];
+        if (snap && !_pages[@(selected)]) {
+            _wakeOverlay.image = snap;
+            _wakeOverlay.alphaValue = 1.0;
+            _wakeOverlay.hidden = NO;
+            _wakeOverlayTabID = selected;
+            uint32_t targetID = selected;
+            __weak FishPages *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (owner && !owner.detached && owner.wakeOverlayTabID == targetID) {
+                    [owner hideWakeOverlayAnimated:YES];
+                }
+            });
+        } else {
+            [self hideWakeOverlayAnimated:NO];
+        }
     }
     for (NSNumber *key in _pages.allKeys) {
+        if (!switching && ![live containsObject:key] && [_pendingSleepSnapshotIDs containsObject:key]) {
+            _pages[key].hidden = YES;
+            continue;
+        }
         if (switching || ![live containsObject:key]) [self removePage:key];
     }
     if (switching) {
@@ -1633,7 +1814,12 @@ static NSString *fishSessionKey(BOOL persistent) {
         [self refresh];
         return;
     }
-    for (uint32_t i = 0; i < count; i++) [self ensurePage:order[i] atIndex:i];
+    for (uint32_t i = 0; i < count; i++) {
+        NSNumber *ok = @(order[i]);
+        [_sleepingTabIDs removeObject:ok];
+        [_pendingSleepSnapshotIDs removeObject:ok];
+        [self ensurePage:order[i] atIndex:i];
+    }
     // F13: the find query survives tab switches and re-runs on the new page.
     if (_findOpen && _findQuery.length) [self runFind:_findBackwards];
     if (reordered) {
@@ -1884,10 +2070,24 @@ static NSString *fishSessionKey(BOOL persistent) {
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
     if (allowed && page != _glanceWeb && page != _extPopupWebView && _glanceShiftClick &&
         action.navigationType == WKNavigationTypeLinkActivated &&
-        (action.modifierFlags & NSEventModifierFlagShift) != 0 && allowsHTTP(url)) {
+        (action.modifierFlags & NSEventModifierFlagShift) != 0 &&
+        (action.modifierFlags & NSEventModifierFlagCommand) == 0 && allowsHTTP(url)) {
         [self openGlanceURL:url];
         reply(WKNavigationActionPolicyCancel);
         return;
+    }
+    if (allowed && page != _glanceWeb && page != _extPopupWebView &&
+        action.navigationType == WKNavigationTypeLinkActivated && allowsHTTP(url)) {
+        BOOL cmdHeld = (action.modifierFlags & NSEventModifierFlagCommand) != 0;
+        BOOL shiftHeld = (action.modifierFlags & NSEventModifierFlagShift) != 0;
+        BOOL middleClick = (action.buttonNumber == 2);
+        if (cmdHeld || middleClick) {
+            BOOL openInBg = !shiftHeld;
+            [_pendingNewTabURLs addObject:url.absoluteString];
+            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(openInBg ? 1 : 0)];
+            reply(WKNavigationActionPolicyCancel);
+            return;
+        }
     }
     if (!allowed && action.navigationType == WKNavigationTypeLinkActivated && allowsExternalAppScheme(url)) {
         if ([NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url]) {
@@ -1917,8 +2117,12 @@ static NSString *fishSessionKey(BOOL persistent) {
     (void)windowFeatures;
     NSURL *url = navigationAction.request.URL;
     if (url && allowsHTTP(url)) {
+        BOOL cmdHeld = (navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0;
+        BOOL shiftHeld = (navigationAction.modifierFlags & NSEventModifierFlagShift) != 0;
+        BOOL middleClick = (navigationAction.buttonNumber == 2);
+        BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
         [_pendingNewTabURLs addObject:url.absoluteString];
-        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(openInBg ? 1 : 0)];
     }
     return nil;
 }
@@ -2050,7 +2254,23 @@ static NSString *fishSessionKey(BOOL persistent) {
     } else if (!error) {
         if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
     }
+    if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
+        [self hideWakeOverlayAnimated:YES];
+    }
     if (page == self.current) [self refresh];
+}
+- (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
+        uint32_t targetID = _wakeOverlayTabID;
+        __weak FishPages *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (owner && !owner.detached && owner.wakeOverlayTabID == targetID) {
+                [owner hideWakeOverlayAnimated:YES];
+            }
+        });
+    }
 }
 // Favicon capture runs inside the page (its CSP, data store and proxy
 // apply): WebKit decodes the icon candidates and rasterizes the winner to
@@ -4480,6 +4700,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     }
 
     WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:[self configurationForExtension:NO privateTab:NO]];
+    fishApplyDarkWebViewDefaults(web);
     web.allowsBackForwardNavigationGestures = YES;
     web.allowsMagnification = YES;
     web.navigationDelegate = self;
@@ -4590,6 +4811,15 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [self closeSuggestions];
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
+    [_wakeOverlay removeFromSuperview];
+    _wakeOverlay = nil;
+    _wakeOverlayTabID = 0;
+    [_savedInteractionStates removeAllObjects];
+    [_savedSleepURLs removeAllObjects];
+    [_sleepSnapshots removeAllObjects];
+    [_sleepSnapshotOrder removeAllObjects];
+    [_sleepingTabIDs removeAllObjects];
+    [_pendingSleepSnapshotIDs removeAllObjects];
     [_railGrip removeFromSuperview];
     [_navCluster removeFromSuperview];
     [_addressBox removeFromSuperview];
@@ -5107,6 +5337,7 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
             [owner closeExtensionPopup];
             WKWebViewConfiguration *cfg = extensionContext.webViewConfiguration ?: [owner configurationForExtension:NO privateTab:NO];
             WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+            fishApplyDarkWebViewDefaults(web);
             web.UIDelegate = owner;
             web.navigationDelegate = owner;
             CGFloat reqW = isnan(configuration.frame.size.width) || configuration.frame.size.width < 200 ? 500.0 : configuration.frame.size.width;
@@ -5565,7 +5796,11 @@ uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t c
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) return 0;
-    NSString *url = (page.retryURL ?: page.URL).absoluteString ?: @"";
+    NSURL *u = page.retryURL ?: page.URL;
+    if ((!u || [u.absoluteString isEqualToString:@"about:blank"]) && page.intendedURL) {
+        u = page.intendedURL;
+    }
+    NSString *url = u.absoluteString ?: @"";
     return fishCopyUTF8(url, dst, cap);
 }
 
@@ -5867,7 +6102,7 @@ void fish_set_shield_script(uint64_t host, const uint8_t *jsBytes, uint64_t len)
 void fish_sleep_tab(uint64_t host, uint32_t identity) {
     if (![NSThread isMainThread] || !active || active.host != host || !identity || identity == active.selected) return;
     @autoreleasepool {
-        if (active.pages[@(identity)]) [active removePage:@(identity)];
+        [active sleepTabWithIdentity:identity];
     }
 }
 

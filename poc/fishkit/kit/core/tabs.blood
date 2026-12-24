@@ -20,6 +20,7 @@ pub struct Tab {
     pub can_go_back: bool = false
     pub can_go_forward: bool = false
     pub zoom_percent: u32 = 100u32
+    pub last_active_ns: u64 = 0u64
     // Uploaded 32x32 favicon texture id (0 = none captured yet) and the URL
     // it was captured for, so the host uploads at most once per navigation.
     pub favicon_tex: u32 = 0u32
@@ -116,6 +117,67 @@ pub fn TabStore.open(mut s: TabStore, url: str, title: str, pinned: bool, privat
     }
     s.selected = id
     id
+}
+
+pub fn TabStore.open_background(mut s: TabStore, url: str, title: str, sleeping: bool) -> u32 {
+    if s.clock == u32.MAX { return 0u32 }
+    s.clock += 1u32
+    let id = s.clock
+    let label = if title.is_empty() {
+        if url.is_empty() { "New Tab" } else { url.clone() }
+    } else {
+        title.clone()
+    }
+    let tab = Tab {
+        id,
+        title: move label,
+        url: url.clone(),
+        pinned: false,
+        private_tab: false,
+        sleeping: if s.selected == 0u32 { false } else { sleeping },
+        space: s.active_space,
+    }
+    if s.selected == 0u32 {
+        s.tabs.push(move tab)
+        s.selected = id
+        return id
+    }
+    let insert_at = if s.selected_index() is .Some(sel_ix) && !s.tabs[sel_ix].pinned && s.tabs[sel_ix].space == s.active_space {
+        sel_ix + 1u64
+    } else {
+        s.tabs.len()
+    }
+    s.tabs.push(move tab)
+    let i = s.tabs.len() - 1u64
+    while i > insert_at {
+        let tmp = std.mem.replace(mut s.tabs[i], Tab { id: 0u32 })
+        let prev = std.mem.replace(mut s.tabs[i - 1u64], move tmp)
+        let _ = std.mem.replace(mut s.tabs[i], move prev)
+        i -= 1u64
+    }
+    id
+}
+
+pub fn TabStore.mark_active(mut s: TabStore, id: u32, now_ns: u64) {
+    let .Some(ix) = s.index_of(id) else { return }
+    s.tabs[ix].last_active_ns = now_ns
+}
+
+pub fn TabStore.sleep_idle(mut s: TabStore, now_ns: u64, threshold_ns: u64) -> Vec<u32> {
+    let slept: Vec<u32> = []
+    if threshold_ns == 0u64 { return move slept }
+    for i in 0u64..s.tabs.len() {
+        let id = s.tabs[i].id
+        let last = s.tabs[i].last_active_ns
+        if id == s.selected || s.tabs[i].sleeping || s.tabs[i].pinned || s.tabs[i].audio || s.tabs[i].fullscreen || last == 0u64 || !s.tabs[i].url.starts_with("http") {
+            continue
+        }
+        if now_ns > last && (now_ns - last) >= threshold_ns {
+            s.tabs[i].sleeping = true
+            slept.push(id)
+        }
+    }
+    move slept
 }
 
 pub fn TabStore.select(mut s: TabStore, id: u32) -> bool {
@@ -309,6 +371,49 @@ pub fn TabStore.move_tab(mut s: TabStore, id: u32, to: u64) -> bool {
         }
     }
     true
+}
+
+pub fn TabStore.pinned_ids_in_space(s: TabStore, space: u32) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].pinned && s.tabs[i].space == space {
+            ids.push(s.tabs[i].id)
+        }
+    }
+    move ids
+}
+
+pub fn TabStore.move_pinned_in_space(mut s: TabStore, id: u32, to_slot: u64) -> bool {
+    let .Some(from) = s.index_of(id) else { return false }
+    if !s.tabs[from].pinned { return false }
+    let space = s.tabs[from].space
+    let pinned_indices: Vec<u64> = []
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].pinned && s.tabs[i].space == space {
+            pinned_indices.push(i)
+        }
+    }
+    if pinned_indices.len() <= 1u64 { return false }
+    let clamped_slot = if to_slot < pinned_indices.len() { to_slot } else { pinned_indices.len() - 1u64 }
+    let target_ix = pinned_indices[clamped_slot]
+    if target_ix == from { return false }
+    s.move_tab(id, target_ix)
+}
+
+pub fn pin_hit_from_coord(coord: f32, origin: f32, tile_size: f32, stride: f32, count: u64) -> Option<u64> {
+    if count == 0u64 || stride <= 0.0 || tile_size <= 0.0 || coord < origin { return .None }
+    let rel = coord - origin
+    let slot = (rel / stride).to_u64()
+    if slot >= count { return .None }
+    let within = rel - slot.to_f32() * stride
+    if within <= tile_size { .Some(slot) } else { .None }
+}
+
+pub fn pin_slot_from_coord(coord: f32, origin: f32, stride: f32, count: u64) -> Option<u64> {
+    if count == 0u64 || stride <= 0.0 { return .None }
+    if coord <= origin { return .Some(0u64) }
+    let slot = ((coord - origin) / stride).to_u64()
+    .Some(if slot < count { slot } else { count - 1u64 })
 }
 
 pub fn TabStore.toggle_pin(mut s: TabStore, id: u32) -> bool {

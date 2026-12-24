@@ -207,3 +207,230 @@ test "tab move_to_space and close_others preserve pinned tabs and active space" 
     assert closed == 1u32
     assert ts.index_of(p1) is .Some(_) && ts.index_of(t1) is .Some(_) && ts.index_of(t2) is .None && ts.index_of(t3) is .Some(_)
 }
+
+test "pinned_ids_in_space and move_pinned_in_space reorder within space only" {
+    let ts = TabStore.new()
+    let p0a = ts.open("https://a.example", "A", true, false)
+    let p0b = ts.open("https://b.example", "B", true, false)
+    ts.switch_space(1u32)
+    let p1a = ts.open("https://w1.example", "W1", true, false)
+    let p1b = ts.open("https://w2.example", "W2", true, false)
+    let u1 = ts.open("https://u1.example", "U1", false, false)
+    ts.switch_space(0u32)
+    let p0c = ts.open("https://c.example", "C", true, false)
+    let u0 = ts.open("https://u0.example", "U0", false, false)
+
+    let s0_init = ts.pinned_ids_in_space(0u32)
+    assert s0_init.len() == 3u64 && s0_init[0u64] == p0a && s0_init[1u64] == p0b && s0_init[2u64] == p0c
+    let s1_init = ts.pinned_ids_in_space(1u32)
+    assert s1_init.len() == 2u64 && s1_init[0u64] == p1a && s1_init[1u64] == p1b
+    assert ts.pinned_ids_in_space(2u32).is_empty()
+
+    // Non-pinned tab, unknown id, and same-slot move return false
+    assert !ts.move_pinned_in_space(u0, 0u64)
+    assert !ts.move_pinned_in_space(u1, 0u64)
+    assert !ts.move_pinned_in_space(999u32, 0u64)
+    assert !ts.move_pinned_in_space(p0a, 0u64)
+    assert !ts.move_pinned_in_space(p0c, 2u64)
+
+    // Move p0c to slot 0 in space 0
+    assert ts.move_pinned_in_space(p0c, 0u64)
+    let s0_after1 = ts.pinned_ids_in_space(0u32)
+    assert s0_after1.len() == 3u64 && s0_after1[0u64] == p0c && s0_after1[1u64] == p0a && s0_after1[2u64] == p0b
+
+    // Out-of-range slot clamps to last pinned slot in space 0
+    assert ts.move_pinned_in_space(p0c, 99u64)
+    let s0_after2 = ts.pinned_ids_in_space(0u32)
+    assert s0_after2.len() == 3u64 && s0_after2[0u64] == p0a && s0_after2[1u64] == p0b && s0_after2[2u64] == p0c
+
+    // Space 1 pinned tabs remain untouched and unpinned tabs stay outside pinned cluster
+    let s1_after = ts.pinned_ids_in_space(1u32)
+    assert s1_after.len() == 2u64 && s1_after[0u64] == p1a && s1_after[1u64] == p1b
+    let pcount = ts.pinned_count()
+    assert pcount == 5u64
+    let .Some(u0_ix) = ts.index_of(u0) else { assert false }
+    let .Some(u1_ix) = ts.index_of(u1) else { assert false }
+    assert u0_ix >= pcount && u1_ix >= pcount
+
+    // Single pinned tab in a space cannot move
+    ts.switch_space(2u32)
+    let p2_only = ts.open("https://solo.example", "Solo", true, false)
+    assert !ts.move_pinned_in_space(p2_only, 0u64)
+    assert !ts.move_pinned_in_space(p2_only, 5u64)
+}
+
+test "pin_hit_from_coord matches tiles and rejects gaps and bounds" {
+    // Origin 10, tile 32, stride 40 (8px gap), 3 tiles: [10..42], [50..82], [90..122]
+    assert pin_hit_from_coord(10.0, 10.0, 32.0, 40.0, 3u64) is .Some(s0) && s0 == 0u64
+    assert pin_hit_from_coord(26.0, 10.0, 32.0, 40.0, 3u64) is .Some(s0b) && s0b == 0u64
+    assert pin_hit_from_coord(42.0, 10.0, 32.0, 40.0, 3u64) is .Some(s0c) && s0c == 0u64
+    assert pin_hit_from_coord(55.0, 10.0, 32.0, 40.0, 3u64) is .Some(s1) && s1 == 1u64
+    assert pin_hit_from_coord(122.0, 10.0, 32.0, 40.0, 3u64) is .Some(s2) && s2 == 2u64
+
+    // Before origin, in inter-tile gap, and past last tile
+    assert pin_hit_from_coord(9.5, 10.0, 32.0, 40.0, 3u64) is .None
+    assert pin_hit_from_coord(43.0, 10.0, 32.0, 40.0, 3u64) is .None
+    assert pin_hit_from_coord(89.0, 10.0, 32.0, 40.0, 3u64) is .None
+    assert pin_hit_from_coord(123.0, 10.0, 32.0, 40.0, 3u64) is .None
+    assert pin_hit_from_coord(200.0, 10.0, 32.0, 40.0, 3u64) is .None
+
+    // Empty count and invalid dimensions
+    assert pin_hit_from_coord(15.0, 10.0, 32.0, 40.0, 0u64) is .None
+    assert pin_hit_from_coord(15.0, 10.0, 32.0, 0.0, 3u64) is .None
+    assert pin_hit_from_coord(15.0, 10.0, 32.0, -5.0, 3u64) is .None
+    assert pin_hit_from_coord(15.0, 10.0, 0.0, 40.0, 3u64) is .None
+    assert pin_hit_from_coord(15.0, 10.0, -1.0, 40.0, 3u64) is .None
+}
+
+test "pin_slot_from_coord clamps to valid slot range" {
+    assert pin_slot_from_coord(-10.0, 10.0, 40.0, 3u64) is .Some(a) && a == 0u64
+    assert pin_slot_from_coord(10.0, 10.0, 40.0, 3u64) is .Some(b) && b == 0u64
+    assert pin_slot_from_coord(49.9, 10.0, 40.0, 3u64) is .Some(c) && c == 0u64
+    assert pin_slot_from_coord(50.0, 10.0, 40.0, 3u64) is .Some(d) && d == 1u64
+    assert pin_slot_from_coord(89.9, 10.0, 40.0, 3u64) is .Some(e) && e == 1u64
+    assert pin_slot_from_coord(90.0, 10.0, 40.0, 3u64) is .Some(f) && f == 2u64
+    assert pin_slot_from_coord(999.0, 10.0, 40.0, 3u64) is .Some(g) && g == 2u64
+
+    // Empty count and invalid stride
+    assert pin_slot_from_coord(20.0, 10.0, 40.0, 0u64) is .None
+    assert pin_slot_from_coord(20.0, 10.0, 0.0, 3u64) is .None
+    assert pin_slot_from_coord(20.0, 10.0, -4.0, 3u64) is .None
+}
+
+test "open_background inserts after selected unpinned tab, preserves selection, and handles edge cases" {
+    let ts = TabStore.new()
+    // Empty store: selects the new tab and forces sleeping = false
+    let first = ts.open_background("https://first.example/", "", true)
+    assert first == 1u32 && ts.selected == first
+    assert !ts.tabs[0u64].sleeping && ts.tabs[0u64].title == "https://first.example/"
+
+    // Append another tab, then select first so background tab inserts between first and second
+    let second = ts.open("https://second.example/", "Second", false, false)
+    assert ts.select(first)
+    let bg = ts.open_background("https://bg.example/", "BG", true)
+    assert ts.selected == first && ts.count() == 3u64
+    assert ts.tabs[0u64].id == first
+    assert ts.tabs[1u64].id == bg && ts.tabs[1u64].sleeping && !ts.tabs[1u64].pinned
+    assert ts.tabs[2u64].id == second
+
+    // When selected tab is pinned, background tab appends to the end
+    let pin = ts.open("https://pin.example/", "Pin", true, false)
+    assert ts.selected == pin
+    let bg_after_pin = ts.open_background("https://after-pin.example/", "After Pin", false)
+    assert ts.selected == pin
+    assert ts.tabs[ts.count() - 1u64].id == bg_after_pin
+    assert !ts.tabs[ts.count() - 1u64].sleeping
+
+    // When selected tab is in another space, background tab appends to the end
+    let other_space_tab = ts.open("https://s0.example/", "S0", false, false)
+    ts.active_space = 1u32
+    assert ts.selected == other_space_tab
+    let bg_other_space = ts.open_background("https://s1.example/", "S1", true)
+    assert ts.selected == other_space_tab
+    assert ts.tabs[ts.count() - 1u64].id == bg_other_space
+    assert ts.tabs[ts.count() - 1u64].space == 1u32
+    assert ts.tabs[ts.count() - 1u64].sleeping
+}
+
+test "mark_active and sleep_idle sleep only eligible idle http(s) background tabs" {
+    let ts = TabStore.new()
+    let t_http = ts.open("http://old.example/", "HTTP", false, false)
+    let t_https = ts.open("https://old.example/", "HTTPS", false, false)
+    let t_recent = ts.open("https://recent.example/", "Recent", false, false)
+    let t_pinned = ts.open("https://pinned.example/", "Pinned", true, false)
+    let t_audio = ts.open("https://audio.example/", "Audio", false, false)
+    let t_fs = ts.open("https://fs.example/", "FS", false, false)
+    let t_new = ts.open("", "New Tab", false, false)
+    let t_ext = ts.open("webkit-extension://abc/options.html", "Ext", false, false)
+    let t_zero = ts.open("https://never.example/", "Never", false, false)
+    let t_sel = ts.open("https://selected.example/", "Selected", false, false)
+
+    let _ = ts.update_meta(t_audio, "Audio", "https://audio.example/", false, true, false, false, false)
+    let _ = ts.update_meta(t_fs, "FS", "https://fs.example/", false, false, true, false, false)
+
+    let base: u64 = 1000u64
+    let threshold: u64 = 300u64
+    let now: u64 = base + threshold
+    ts.mark_active(t_http, base)
+    ts.mark_active(t_https, base)
+    ts.mark_active(t_recent, base + 1u64)
+    ts.mark_active(t_pinned, base)
+    ts.mark_active(t_audio, base)
+    ts.mark_active(t_fs, base)
+    ts.mark_active(t_new, base)
+    ts.mark_active(t_ext, base)
+    ts.mark_active(t_sel, base)
+    ts.mark_active(999u32, base)
+    // t_zero keeps last_active_ns == 0u64
+
+    // threshold_ns == 0 sleeps nothing
+    assert ts.sleep_idle(now, 0u64).is_empty()
+    assert ts.sleeping_count() == 0u32
+
+    // Eligible: t_http and t_https only
+    let slept = ts.sleep_idle(now, threshold)
+    assert slept.len() == 2u64
+    assert slept[0u64] == t_http && slept[1u64] == t_https
+    assert ts.sleeping_count() == 2u32
+
+    // Running again at the same time does not re-sleep already sleeping tabs
+    assert ts.sleep_idle(now, threshold).is_empty()
+
+    // Non-eligible tabs remain awake
+    let .Some(ix_recent) = ts.index_of(t_recent) else { assert false }
+    let .Some(ix_pinned) = ts.index_of(t_pinned) else { assert false }
+    let .Some(ix_audio) = ts.index_of(t_audio) else { assert false }
+    let .Some(ix_fs) = ts.index_of(t_fs) else { assert false }
+    let .Some(ix_new) = ts.index_of(t_new) else { assert false }
+    let .Some(ix_ext) = ts.index_of(t_ext) else { assert false }
+    let .Some(ix_zero) = ts.index_of(t_zero) else { assert false }
+    let .Some(ix_sel) = ts.index_of(t_sel) else { assert false }
+    assert !ts.tabs[ix_recent].sleeping
+    assert !ts.tabs[ix_pinned].sleeping
+    assert !ts.tabs[ix_audio].sleeping
+    assert !ts.tabs[ix_fs].sleeping
+    assert !ts.tabs[ix_new].sleeping
+    assert !ts.tabs[ix_ext].sleeping
+    assert !ts.tabs[ix_zero].sleeping
+    assert !ts.tabs[ix_sel].sleeping
+}
+
+test "sleep_after helpers and FishSettings.decode backward compatibility" {
+    assert next_sleep_after_secs(0u32) == 60u32
+    assert next_sleep_after_secs(30u32) == 60u32
+    assert next_sleep_after_secs(60u32) == 180u32
+    assert next_sleep_after_secs(120u32) == 180u32
+    assert next_sleep_after_secs(180u32) == 300u32
+    assert next_sleep_after_secs(240u32) == 300u32
+    assert next_sleep_after_secs(300u32) == 900u32
+    assert next_sleep_after_secs(600u32) == 900u32
+    assert next_sleep_after_secs(900u32) == 0u32
+    assert next_sleep_after_secs(1800u32) == 0u32
+
+    assert sleep_after_label(0u32) == "Off"
+    assert sleep_after_label(60u32) == "1 min"
+    assert sleep_after_label(180u32) == "3 min"
+    assert sleep_after_label(300u32) == "5 min"
+    assert sleep_after_label(900u32) == "15 min"
+    assert sleep_after_label(600u32) == "10 min"
+
+    // Legacy JSON without sleep_after_secs must preserve all fields and default sleep_after_secs to 300
+    let legacy = "{\"schema\":1,\"rail_pinned\":false,\"rail_width\":260.0,\"material\":2,\"shield_enabled\":false,\"e0\":11,\"e1\":22,\"e2\":33,\"e3\":44,\"zoom_percent\":125,\"search_engine\":\"brave\",\"https_only\":false,\"hover_peek_rail\":false,\"glance_shift_click\":false}"
+    let .Some(s) = FishSettings.decode(legacy) else { assert false }
+    assert s.schema == 1u32
+    assert !s.rail_pinned
+    assert s.rail_width > 259.5 && s.rail_width < 260.5
+    assert s.material == 2u32
+    assert !s.shield_enabled
+    assert s.e0 == 11u64 && s.e1 == 22u64 && s.e2 == 33u64 && s.e3 == 44u64
+    assert s.zoom_percent == 125u32
+    assert s.search_engine == "brave"
+    assert !s.https_only
+    assert !s.hover_peek_rail
+    assert !s.glance_shift_click
+    assert s.sleep_after_secs == 300u32
+
+    // Round-trip preserves explicit sleep_after_secs
+    let custom = FishSettings { schema: 1u32, sleep_after_secs: 900u32 }
+    assert FishSettings.decode(custom.encode()) is .Some(rt) && rt.sleep_after_secs == 900u32
+}

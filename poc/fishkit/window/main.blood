@@ -170,6 +170,7 @@ pub enum Msg {
     SwitchSpace { space: u32 }
     SleepTab { id: u32 }
     SleepInactiveTabs
+    CycleAutoSleep
     ToggleHoverPeek
     ToggleGlanceShift
     OpenGlancePreset { preset: u32 }
@@ -273,9 +274,13 @@ pub struct State {
     last_anim_ns: u64 = 0u64
     hover_leave_ns: u64 = 0u64
     last_stats_ns: u64 = 0u64
+    last_sleep_sweep_ns: u64 = 0u64
     shelf: bool = false
     shelf_anim_w: f32 = 0.0
     alt_context_click: bool = false
+    cmd_held: bool = false
+    pin_drag_id: u32 = 0u32
+    pin_drag_moved: bool = false
     shelf_tab: ShelfTab = .Tools
     settings_open: bool = false
     settings_section: SettingsSection = .General
@@ -825,6 +830,10 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             let _ = s.tabs.sleep_inactive()
             .SleepInactiveTabs
         }
+        .CycleAutoSleep => {
+            s.settings.sleep_after_secs = fishkit_core.next_sleep_after_secs(s.settings.sleep_after_secs)
+            .PersistSettings
+        }
         .ToggleHoverPeek => {
             s.settings.hover_peek_rail = !s.settings.hover_peek_rail
             .PersistSettings
@@ -1069,6 +1078,19 @@ fn restore(mut s: State) needs { Pages } {
     }
 }
 
+fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
+    let now = ui.WindowHost.now_ns()
+    s.tabs.mark_active(s.tabs.selected, now)
+    layout(s)
+    let url = active_tab_url(s)
+    if !url.is_empty() && s.tabs.selected != 0u32 {
+        let current_native = read_tab_url(s.host, s.tabs.selected)
+        if current_native.is_empty() || !current_native.starts_with("http") {
+            open_url_in_host(s.host, s.tabs.selected, url)
+        }
+    }
+}
+
 fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     match eff {
         .NoSync => return
@@ -1110,25 +1132,10 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
                 }
                 return
             }
-            layout(s)
-            // If the selected tab just woke from sleep, reload its saved URL.
-            let url = active_tab_url(s)
-            if !url.is_empty() && s.tabs.selected != 0u32 {
-                let current_native = read_tab_url(s.host, s.tabs.selected)
-                if current_native.is_empty() || !current_native.starts_with("http") {
-                    open_url_in_host(s.host, s.tabs.selected, url)
-                }
-            }
+            wake_selected_tab(mut s)
         }
         .SwitchSpace => {
-            layout(s)
-            let url = active_tab_url(s)
-            if !url.is_empty() && s.tabs.selected != 0u32 {
-                let current_native = read_tab_url(s.host, s.tabs.selected)
-                if current_native.is_empty() || !current_native.starts_with("http") {
-                    open_url_in_host(s.host, s.tabs.selected, url)
-                }
-            }
+            wake_selected_tab(mut s)
         }
         .OpenGlancePreset { preset } => {
             let url = quick_preset_url(preset)
@@ -1304,7 +1311,11 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
 }
 
 fn dispatch(mut s: State, move msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let prev_selected = s.tabs.selected
     let eff = update_with_effect(mut s, move msg)
+    if prev_selected != 0u32 && prev_selected != s.tabs.selected {
+        s.tabs.mark_active(prev_selected, ui.WindowHost.now_ns())
+    }
     apply_effect(mut s, eff)
 }
 
@@ -1332,14 +1343,19 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .ZoomReset)
     } else if cmd == fishkit_ui.CMD_SELECT_INDEX {
         if arg >= 0i32 {
+            s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
             dispatch(mut s, .Select { index: arg.to_u32() })
         }
     } else if cmd == fishkit_ui.CMD_NEXT_TAB {
+        s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_next()
+        wake_selected_tab(mut s)
         sync(mut s)
         layout(s)
     } else if cmd == fishkit_ui.CMD_PREV_TAB {
+        s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_prev()
+        wake_selected_tab(mut s)
         sync(mut s)
         layout(s)
     } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
@@ -1371,23 +1387,36 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_OPEN_URL_TAB {
         let url = read_pending_new_tab_url(s.host)
         if !url.is_empty() {
-            s.settings_open = false
-            s.palette = false
-            let host_lbl = fishkit_core.url_host(url)
-            let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
-            let _ = s.tabs.open(url, lbl, false, false)
-            layout(s)
-            open_url_in_host(s.host, s.tabs.selected, url)
-            s.history.record(url, fishkit_core.url_host(url))
-            sync(mut s)
+            if arg == 1i32 {
+                let host_lbl = fishkit_core.url_host(url)
+                let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+                let _ = s.tabs.open_background(url, lbl, true)
+                s.history.record(url, fishkit_core.url_host(url))
+                sync(mut s)
+            } else {
+                s.settings_open = false
+                s.palette = false
+                let host_lbl = fishkit_core.url_host(url)
+                let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+                let now = ui.WindowHost.now_ns()
+                s.tabs.mark_active(s.tabs.selected, now)
+                let _ = s.tabs.open(url, lbl, false, false)
+                s.tabs.mark_active(s.tabs.selected, now)
+                layout(s)
+                open_url_in_host(s.host, s.tabs.selected, url)
+                s.history.record(url, fishkit_core.url_host(url))
+                sync(mut s)
+            }
         }
     } else if cmd == fishkit_ui.CMD_ACTIVATE_TAB_ID {
         if arg > 0i32 {
             let tid = arg.to_u32()
             if s.tabs.index_of(tid) is .Some(ix) {
+                s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
                 let _ = s.tabs.select_index(ix)
                 s.settings_open = false
                 s.palette = false
+                wake_selected_tab(mut s)
                 sync(mut s)
                 layout(s)
             }
@@ -1501,13 +1530,36 @@ fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme
 // Icon-only rail tile used for pinned tabs (horizontal strip in the wide
 // sidebar) and every tab in the collapsed rail: favicon when captured,
 // monogram badge otherwise, SF Symbol for sleeping/private tabs.
-fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+// `drag_state`: 0 = normal, 1 = Cmd-armed pinned tile, 2 = actively dragged.
+fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_state: u8, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
-    let bg = if active { p.selected_bg } else { ui.Color.clear() }
+    let bg = if drag_state == 2u8 {
+        p.accent_bg
+    } else if active {
+        p.selected_bg
+    } else {
+        ui.Color.clear()
+    }
+    let border_w: f32 = if drag_state == 2u8 {
+        1.5
+    } else if drag_state == 1u8 {
+        1.0
+    } else {
+        0.0
+    }
+    let border: Option<ui.Color> = if drag_state == 2u8 {
+        .Some(p.accent)
+    } else if drag_state == 1u8 {
+        .Some(p.hairline)
+    } else {
+        .None
+    }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.hover_bg)
         pressed_bg: .Some(p.press_bg)
+        border_w
+        border
         radius: 9.0
         corners: .Rounded
     })
@@ -1808,6 +1860,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.setting_row(mut v, "sr_prof", "Session Profile", "Switch between ephemeral and persistent WebKit data stores (reopens tabs).", if s.persistent { "Persistent" } else { "Ephemeral" }, s.persistent, false, theme, .Profile)
                     fishkit_ui.setting_row(mut v, "sr_zoom", "Page Zoom", "Click to reset the active page back to 100%.", "${s.zoom_percent}%", s.zoom_percent != 100u32, false, theme, .ZoomReset)
                     fishkit_ui.setting_row(mut v, "sr_glance", "Shift+Click Opens Glance", "Peek any link in a floating preview sheet; Esc dismisses or Open in Tab promotes.", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, theme, .ToggleGlanceShift)
+                    fishkit_ui.setting_row(mut v, "sr_autosleep", "Auto-Sleep Background Tabs", "Hibernate idle background tabs with instant snapshot & scroll restore (skips pinned & audio).", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
                     fishkit_ui.setting_row(mut v, "sr_sleep", "Memory Saver · Sleep Inactive Tabs", "Unload WebKit views for background tabs (${s.tabs.sleeping_count()} sleeping now).", "Sleep Now", s.tabs.sleeping_count() > 0u32, false, theme, .SleepInactiveTabs)
                     let imp_hint = if s.import_note.is_empty() { "Import bookmarks from Chrome, Safari, or Electron Surffish Netscape HTML export." } else { s.import_note.clone() }
                     fishkit_ui.setting_row(mut v, "sr_imp", "Import Bookmarks (HTML…)", imp_hint, "Import…", false, false, theme, .ImportBookmarksHtml)
@@ -2304,73 +2357,12 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
 
     if wide {
-        // Calm, airy Liquid Glass sidebar flowing seamlessly beneath the top address bar:
-        // 1) Compact 4-icon Favorites row (zero borders, soft glass hover)
-        // 2) Space header ("Space" / "Personal" + quick New Tab "+")
-        // 3) Pinned + Today vertical tabs + "+ New Tab" / Private row
+        // Calm, airy Liquid Glass sidebar matching Electron Surffish Sidebar.tsx:
+        // 1) Pinned tabs icon-only horizontal strip (when present)
+        // 2) Vertical tab list + "+ New Tab" / Private row + Reopen Closed
+        // 3) Quiet hairline + Space switcher (Home / Work / Play)
         // 4) Quiet bottom footer
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
-            // Compact 4-icon Favorites strip (matches Surffish hero.webp)
-            let fav_st = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.015))
-                hover_bg: .Some(p.selected_bg)
-                pressed_bg: .Some(p.press_bg)
-                radius: 9.0
-                corners: .Rounded
-            })
-            v.row("fav_grid", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 36.0 }).with_pad_xy(12.0, 0.0)) { mut v =>
-                v.row("fav_gh", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.OpenQuick { preset: 2u32 })
-                    v.describe(0u8, "Blood on GitHub")
-                    v.system_symbol("ic", "chevron.left.forwardslash.chevron.right", 15.0, 13.0, 1u8, .Color { color: p.accent })
-                }
-                v.row("fav_ddg", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.OpenQuick { preset: 1u32 })
-                    v.describe(0u8, "DuckDuckGo")
-                    v.system_symbol("ic", "magnifyingglass", 15.0, 13.0, 1u8, .Color { color: p.text })
-                }
-                v.row("fav_hn", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.OpenQuick { preset: 3u32 })
-                    v.describe(0u8, "Hacker News")
-                    v.system_symbol("ic", "newspaper", 15.0, 13.0, 1u8, .Color { color: p.warn })
-                }
-                v.row("fav_lib", ui.Box { style: fav_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(.SetShelfTab { tab: .Library })
-                    v.describe(0u8, "Library & Bookmarks")
-                    v.system_symbol("ic", "bookmark.fill", 15.0, 13.0, 1u8, .Color { color: p.muted })
-                }
-            }
-
-            // Space switcher strip (Zephium-style Personal / Work / Play) + quick "+" button
-            v.row("space_bar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
-                for sp in 0u32..3u32 {
-                    let active_sp = s.tabs.active_space == sp
-                    let sp_st = v.style(ui.Style {
-                        bg: .Some(if active_sp { p.selected_bg } else { ui.Color.clear() })
-                        hover_bg: .Some(p.hover_bg)
-                        pressed_bg: .Some(p.press_bg)
-                        radius: 8.0
-                        corners: .Rounded
-                        pad: ui.Insets.xy(4.0, 0.0)
-                    })
-                    // Label only on the active pill: three labelled pills
-                    // truncate ("Ho…") at compact rail widths.
-                    let sp_w = if active_sp { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: 30.0 } }
-                    v.row("sp_$sp", ui.Box { style: sp_st, w: sp_w, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(.SwitchSpace { space: sp })
-                        v.describe(0u8, fishkit_core.space_name(sp))
-                        v.system_symbol("ic", fishkit_core.space_symbol(sp), 12.0, 11.0, 1u8, .Color { color: if active_sp { p.accent } else { p.muted } })
-                        if active_sp {
-                            let ls = v.style(ui.Style {
-                                font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
-                                color: .Some(p.text)
-                            })
-                            v.text_box("lbl", fishkit_core.space_name(sp), .Fill, .Hug, ls)
-                        }
-                    }
-                }
-            }
-
             // Pinned tabs: icon-only horizontal strip fixed above the tab
             // list (titles stay in the tooltip/accessibility label). Pinned
             // tabs are excluded from the vertical list below.
@@ -2385,8 +2377,9 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         let tab = s.tabs.tabs[i]
                         if !tab.pinned || tab.space != s.tabs.active_space { continue }
                         let active = !s.settings_open && s.tabs.selected == tab.id
+                        let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held && shown_pins >= 2u64 { 1u8 } else { 0u8 }
                         v.row("pin$i", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                            draw_rail_tab_tile(tab, active, i.to_u32(), mut v, theme)
+                            draw_rail_tab_tile(tab, active, i.to_u32(), ds, mut v, theme)
                         }
                     }
                 }
@@ -2456,6 +2449,39 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
             }
 
+            // Quiet hairline + Space switcher strip (Home / Work / Play) directly above footer
+            v.col("space_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 2.0, left: 16.0, right: 16.0, bottom: 2.0 })) { mut v =>
+                fishkit_ui.hairline(mut v, "space_sep", theme)
+            }
+            v.row("space_bar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+                for sp in 0u32..3u32 {
+                    let active_sp = s.tabs.active_space == sp
+                    let sp_st = v.style(ui.Style {
+                        bg: .Some(if active_sp { p.selected_bg } else { ui.Color.clear() })
+                        hover_bg: .Some(p.hover_bg)
+                        pressed_bg: .Some(p.press_bg)
+                        radius: 8.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(4.0, 0.0)
+                    })
+                    // Label only on the active pill: three labelled pills
+                    // truncate ("Ho…") at compact rail widths.
+                    let sp_w = if active_sp { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: 30.0 } }
+                    v.row("sp_$sp", ui.Box { style: sp_st, w: sp_w, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(.SwitchSpace { space: sp })
+                        v.describe(0u8, fishkit_core.space_name(sp))
+                        v.system_symbol("ic", fishkit_core.space_symbol(sp), 12.0, 11.0, 1u8, .Color { color: if active_sp { p.accent } else { p.muted } })
+                        if active_sp {
+                            let ls = v.style(ui.Style {
+                                font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                                color: .Some(p.text)
+                            })
+                            v.text_box("lbl", fishkit_core.space_name(sp), .Fill, .Hug, ls)
+                        }
+                    }
+                }
+            }
+
             // Quiet bottom sidebar footer (matches hero.webp & Zephium)
             v.row("rail_footer", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 10.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
                 fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Collapse Sidebar", .Muted, false, theme, .ToggleRail)
@@ -2469,12 +2495,14 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                let c_pins: u64 = s.tabs.pinned_ids_in_space(s.tabs.active_space).len()
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
                     if tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
+                    let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held && tab.pinned && c_pins >= 2u64 { 1u8 } else { 0u8 }
                     v.row("cr$i", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                        draw_rail_tab_tile(tab, active, i.to_u32(), mut v, theme)
+                        draw_rail_tab_tile(tab, active, i.to_u32(), ds, mut v, theme)
                     }
                 }
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
@@ -2615,6 +2643,42 @@ pub fn main() -> u8 {
                     need_redraw = true
                     continue
                 }
+                if ev.kind == ui.engine.EV_MODS {
+                    let next_cmd = (ev.mods & 1u32) != 0u32
+                    if next_cmd != s.cmd_held {
+                        s.cmd_held = next_cmd
+                        if s.tabs.pinned_ids_in_space(s.tabs.active_space).len() >= 2u64 || s.pin_drag_id != 0u32 {
+                            need_redraw = true
+                        }
+                    }
+                }
+                if ev.kind == ui.engine.EV_BLUR {
+                    if s.cmd_held || s.pin_drag_id != 0u32 {
+                        s.cmd_held = false
+                        s.pin_drag_id = 0u32
+                        s.pin_drag_moved = false
+                        need_redraw = true
+                    }
+                }
+                if ev.kind == ui.engine.EV_MOVE && s.pin_drag_id != 0u32 {
+                    let x_pt = ev.a.to_f32() / 16.0
+                    let y_pt = ev.b.to_f32() / 16.0
+                    let wide = s.rail_expanded || left_w(s) > 72.0
+                    let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+                    let target_slot = if wide {
+                        fishkit_core.pin_slot_from_coord(x_pt, 10.0, 40.0, pins.len())
+                    } else {
+                        fishkit_core.pin_slot_from_coord(y_pt, 46.0, 38.0, pins.len())
+                    }
+                    if target_slot is .Some(slot) {
+                        if s.tabs.move_pinned_in_space(s.pin_drag_id, slot) {
+                            s.pin_drag_moved = true
+                            layout(s)
+                            need_redraw = true
+                        }
+                    }
+                    continue
+                }
                 if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
                     let x_pt = ev.a / 16i32
                     let want = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
@@ -2631,9 +2695,33 @@ pub fn main() -> u8 {
                     }
                 }
                 if ev.kind == ui.engine.EV_DOWN {
+                    s.cmd_held = (ev.mods & 1u32) != 0u32
                     let x_pt = ev.a / 16i32
-                    let is_alt = (ev.mods & (ui.tokens.MOD_ALT.to_u32() | ui.tokens.MOD_CTRL.to_u32())) != 0u32
+                    let is_alt = (ev.mods & (4u32 | 8u32)) != 0u32
                     let is_right = !(ui.engine.button_from_mods(ev.mods) is .Left)
+                    if !is_right && s.cmd_held && !s.settings_open && !s.palette {
+                        let x_f = ev.a.to_f32() / 16.0
+                        let y_f = ev.b.to_f32() / 16.0
+                        let wide = s.rail_expanded || left_w(s) > 72.0
+                        let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+                        if pins.len() >= 2u64 {
+                            let hit_slot: Option<u64> = if wide && y_f >= 46.0 && y_f <= 86.0 {
+                                fishkit_core.pin_hit_from_coord(x_f, 10.0, 34.0, 40.0, pins.len())
+                            } else if !wide && x_f >= 8.0 && x_f <= 48.0 {
+                                fishkit_core.pin_hit_from_coord(y_f, 46.0, 34.0, 38.0, pins.len())
+                            } else {
+                                .None
+                            }
+                            if hit_slot is .Some(slot) {
+                                if slot < pins.len() {
+                                    s.pin_drag_id = pins[slot]
+                                    s.pin_drag_moved = false
+                                    need_redraw = true
+                                    continue
+                                }
+                            }
+                        }
+                    }
                     if is_right && x_pt >= 0i32 && x_pt <= left_w(s).to_i32() {
                         s.alt_context_click = true
                         let ldown = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns }
@@ -2653,6 +2741,27 @@ pub fn main() -> u8 {
                         continue
                     }
                     s.alt_context_click = is_alt
+                }
+                if ev.kind == ui.engine.EV_UP {
+                    s.cmd_held = (ev.mods & 1u32) != 0u32
+                    if s.pin_drag_id != 0u32 {
+                        let dragged = s.pin_drag_id
+                        let moved = s.pin_drag_moved
+                        s.pin_drag_id = 0u32
+                        s.pin_drag_moved = false
+                        s.alt_context_click = false
+                        if !moved {
+                            s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
+                            let _ = s.tabs.select(dragged)
+                            wake_selected_tab(mut s)
+                            sync(mut s)
+                            layout(s)
+                        } else {
+                            layout(s)
+                        }
+                        need_redraw = true
+                        continue
+                    }
                 }
                 if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 {
                     if Pages.glance_active(s.host) != 0u32 {
@@ -2682,7 +2791,7 @@ pub fn main() -> u8 {
             }
             if scene.quit || !sh.is_open() { break }
             let now_ns = ui.WindowHost.now_ns()
-            if !s.settings.rail_pinned && s.rail_expanded && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
+            if !s.settings.rail_pinned && s.rail_expanded && s.pin_drag_id == 0u32 && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
                 s.rail_expanded = false
                 s.hover_leave_ns = 0u64
                 need_redraw = true
@@ -2717,6 +2826,19 @@ pub fn main() -> u8 {
                 s.last_stats_ns = now_ns
                 if (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy) {
                     need_redraw = true
+                }
+            }
+            if s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64) {
+                let first_sweep = s.last_sleep_sweep_ns == 0u64
+                s.last_sleep_sweep_ns = now_ns
+                if s.tabs.selected != 0u32 { s.tabs.mark_active(s.tabs.selected, now_ns) }
+                if !first_sweep && now_ns > 0u64 && s.settings.sleep_after_secs > 0u32 {
+                    let slept = s.tabs.sleep_idle(now_ns, s.settings.sleep_after_secs.to_u64() * 1_000_000_000u64)
+                    if !slept.is_empty() {
+                        for si in 0u64..slept.len() { Pages.sleep_tab(s.host, slept[si]) }
+                        layout(s)
+                        need_redraw = true
+                    }
                 }
             }
             if need_redraw { scene.invalidate() }
@@ -2954,5 +3076,75 @@ test "topbar, bottom-left sidebar toggle, and dirty/clean Connection render clea
     state.proxy_port_field.set("1080")
     scene.invalidate()
     let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+}
+
+test "sidebar removes fav_grid and renders pinned-tab drag states in expanded and collapsed rails" {
+    let state = State { host: 0u64, rail_expanded: true }
+    let gh = state.tabs.open("https://github.com/", "GitHub", true, false)
+    let ddg = state.tabs.open("https://duckduckgo.com/", "DuckDuckGo", true, false)
+    let _ = state.tabs.open("https://news.ycombinator.com/", "Hacker News", false, false)
+    assert state.tabs.pinned_ids_in_space(state.tabs.active_space).len() == 2u64
+
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+
+    // Expanded rail: normal, Cmd-armed, and actively dragging.
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail_id.child("fav_grid")) is .None
+    assert scene.rect_of(rail_id.child("pin_strip")) is .Some(_)
+    assert scene.rect_of(rail_id.child("space_sep_wrap")) is .Some(_)
+    assert scene.rect_of(rail_id.child("space_bar")) is .Some(_)
+
+    state.cmd_held = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+
+    state.pin_drag_id = gh
+    state.pin_drag_moved = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+
+    // Collapsed rail: Cmd-armed and actively dragging.
+    state.rail_expanded = false
+    state.pin_drag_id = 0u32
+    state.pin_drag_moved = false
+    state.cmd_held = true
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+
+    state.pin_drag_id = ddg
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+}
+
+test "CycleAutoSleep cycles threshold, persists settings, and General renders cleanly" {
+    let s = State { host: 0u64 }
+    assert s.settings.sleep_after_secs == 300u32
+    assert update_with_effect(mut s, .CycleAutoSleep) == EffectTag.PersistSettings
+    assert s.settings.sleep_after_secs == 900u32
+    assert update_with_effect(mut s, .CycleAutoSleep) == EffectTag.PersistSettings
+    assert s.settings.sleep_after_secs == 0u32
+    assert update_with_effect(mut s, .CycleAutoSleep) == EffectTag.PersistSettings
+    assert s.settings.sleep_after_secs == 60u32
+    assert update_with_effect(mut s, .CycleAutoSleep) == EffectTag.PersistSettings
+    assert s.settings.sleep_after_secs == 180u32
+    assert update_with_effect(mut s, .CycleAutoSleep) == EffectTag.PersistSettings
+    assert s.settings.sleep_after_secs == 300u32
+
+    update(mut s, .Open)
+    update(mut s, .SetSettingsSection { section: .General })
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.surface(1u32) is .None
     assert scene.node_count() > 20u64
 }

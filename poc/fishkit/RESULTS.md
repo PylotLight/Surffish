@@ -874,6 +874,64 @@ or Firefox Add-ons…`), `.crx` local-file support, per-extension
   pre-existing top-level `return result;` in
   `poc/fishkit/resources/bramble_unlock.js`).
 
+## MVP polish 6 — Safari UA, dark defaults, cleaned sidebar, Cmd+drag pins, Cmd+Click bg tabs & instant-wake sleep
+
+- **Authentic Safari User-Agent (`PageHost.m`)**: Added
+  `dispatch_once`-memoized `fishSafariApplicationNameForUserAgent()`
+  reading `CFBundleShortVersionString` from
+  `/Applications/Safari.app/Contents/Info.plist` (OS major fallback) and
+  set `config.applicationNameForUserAgent` for non-extension web
+  configurations so sites like Gmail no longer show an unsupported-browser
+  banner (no WebKit update required).
+- **Dark mode defaults (`PageHost.m`)**: Set `NSApp.appearance` to
+  `NSAppearanceNameDarkAqua` in `attach:` and added
+  `fishApplyDarkWebViewDefaults(...)` (dark `appearance` + dark
+  `underPageBackgroundColor`) across tabs, Glance, popout windows, and
+  extension popups.
+- **Cleaned sidebar top & bottom Spaces (`main.blood`)**: Removed the
+  hardcoded 4-button `fav_grid` from the expanded sidebar so pinned tabs
+  and open tabs start cleanly at the top, and moved `space_bar`
+  (`Home` / `Work` / `Play`) down above `rail_footer` behind a subtle
+  hairline.
+- **Cmd+drag pinned-tab sorting (`tabs.blood`, `core_tests.blood`,
+  `main.blood`)**: Added space-aware pure-Blood helpers
+  (`TabStore.pinned_ids_in_space`, `TabStore.move_pinned_in_space`,
+  `pin_hit_from_coord`, `pin_slot_from_coord`) with unit tests. Wired
+  `EV_MODS`, `EV_BLUR`, `EV_DOWN`, `EV_MOVE`, and `EV_UP` in `main.blood`
+  for Cmd+drag reordering in both the expanded horizontal pin strip and
+  the collapsed vertical rail (with subtle armed/active borders, tap-to-select
+  when released without moving, hover-leave suppression while dragging,
+  and fixed `is_alt` bit mask for Option/Control).
+- **Cmd+Click / Middle-Click lazy background tabs (`PageHost.m`,
+  `tabs.blood`, `main.blood`)**: Intercepted Cmd+Click and middle-click
+  HTTP(S) links in `decidePolicyForNavigationAction:` (leaving
+  `Cmd+Shift+Click` for foreground tabs and plain `Shift+Click` for
+  Glance) and `createWebViewWithConfiguration:`, posting
+  `FISH_CMD_OPEN_URL_TAB` with `arg: 1` for background. Background opens
+  use `TabStore.open_background` (inserted right after the active
+  unpinned tab, keeping selection unchanged) in a sleeping state so no
+  WebKit view spawns until the user clicks the tab.
+- **Instant-wake auto-sleep (`PageHost.m`, `settings.blood`,
+  `tabs.blood`, `core_tests.blood`, `main.blood`)**: Added
+  `FishSettings.sleep_after_secs` (default `300 s`, cycling
+  `Off / 1 / 3 / 5 / 15 min` via Settings → General
+  `Auto-Sleep Background Tabs`, preserving legacy JSON files),
+  `Tab.last_active_ns`, `TabStore.mark_active`, and
+  `TabStore.sleep_idle` (skipping selected, pinned, audio, fullscreen,
+  and non-HTTP tabs). `PageHost.m` captures `WKWebView.interactionState`,
+  pauses media, saves a `<= 1280px` snapshot (LRU cap 24) before removing
+  the page, restores `intendedURL` + `interactionState` on wake, and
+  cross-fades a full-size `_wakeOverlay` over `0.12 s` on commit/finish.
+  `fish_tab_url` falls back to `intendedURL` so `wake_selected_tab` does
+  not clobber restored `interactionState`.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 57/57 Blood tests, 13/13 headless probes, 4/4 signed arm64
+  builds, `audit`, `budget`, `report`; Surffish: 18 system libraries,
+  102 Blood objects). Root `bun run format:check`, `bun run typecheck`,
+  and `bun run test` (1,244/1,244) passed (`bun lint` flagged only the
+  pre-existing top-level `return result;` in
+  `poc/fishkit/resources/bramble_unlock.js`).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

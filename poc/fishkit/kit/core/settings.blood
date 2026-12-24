@@ -30,6 +30,7 @@ pub struct FishSettings {
     // window host no longer gates on this flag.
     pub hover_peek_rail: bool = true
     pub glance_shift_click: bool = true
+    pub sleep_after_secs: u32 = 300u32
 }
 
 pub fn FishSettings.defaults() -> FishSettings {
@@ -50,6 +51,28 @@ pub fn clamp_zoom(z: u32) -> u32 {
     if z < ZOOM_MIN { ZOOM_MIN }
     else if z > ZOOM_MAX { ZOOM_MAX }
     else { z }
+}
+
+pub fn next_sleep_after_secs(cur: u32) -> u32 {
+    if cur < 60u32 { 60u32 }
+    else if cur < 180u32 { 180u32 }
+    else if cur < 300u32 { 300u32 }
+    else if cur < 900u32 { 900u32 }
+    else { 0u32 }
+}
+
+pub fn sleep_after_label(secs: u32) -> str {
+    match secs {
+        0u32 => "Off"
+        60u32 => "1 min"
+        180u32 => "3 min"
+        300u32 => "5 min"
+        900u32 => "15 min"
+        _ => {
+            let mins = secs / 60u32
+            "$mins min"
+        }
+    }
 }
 
 pub fn FishSettings.encode(s: FishSettings) -> str {
