@@ -41,6 +41,13 @@ static const int64_t FISH_CMD_ACTIVATE_TAB_ID = 21;
 static const int64_t FISH_CMD_ADBLOCK_READY = 22;
 static const int64_t FISH_CMD_SLEEP_TAB = 23;
 static const int64_t FISH_CMD_GLANCE_PROMOTE = 25;
+static const int64_t FISH_CMD_RELOAD_TAB = 27;
+static const int64_t FISH_CMD_BOOKMARK_TAB = 28;
+static const int64_t FISH_CMD_READING_TAB = 29;
+static const int64_t FISH_CMD_COPY_CLEAN_TAB = 30;
+static const int64_t FISH_CMD_MOVE_TAB_SPACE = 31;
+static const int64_t FISH_CMD_CLOSE_OTHER_TABS = 32;
+static const int64_t FISH_CMD_OPEN_SETTINGS_SECTION = 33;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -265,7 +272,12 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) WKWebExtensionContext *extContext;
 @property(nonatomic, strong) NSMutableArray<WKWebExtensionContext *> *extContexts;
 @property(nonatomic, strong) NSMutableArray<NSString *> *extNames;
+@property(nonatomic, strong) NSMutableArray<NSString *> *extIDs;
+@property(nonatomic, strong) NSMutableArray<NSString *> *extPaths;
+@property(nonatomic, strong) NSMutableArray<NSString *> *extKinds;
+@property(nonatomic, strong) NSMutableArray<NSImage *> *extImages;
 @property(nonatomic, strong) NSMutableArray<NSData *> *extIcons;
+@property(nonatomic, strong) NSPopover *extListPopover;
 @property(nonatomic, strong) NSMutableSet *nativePorts;
 @property(nonatomic, copy) NSString *adblockFeedStatus;
 // Tier 3 (Glance): floating preview overlay over the current window.
@@ -399,6 +411,15 @@ static void fishPerf(NSString *name) {
 - (void)contextMenuDuplicate:(id)sender { (void)sender; [self postCmd:FISH_CMD_DUPLICATE_TAB arg:(int64_t)_contextTabID]; }
 - (void)contextMenuSleep:(id)sender { (void)sender; [self postCmd:FISH_CMD_SLEEP_TAB arg:(int64_t)_contextTabID]; }
 - (void)contextMenuClose:(id)sender { (void)sender; [self postCmd:FISH_CMD_CLOSE_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuReload:(id)sender { (void)sender; [self postCmd:FISH_CMD_RELOAD_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuBookmark:(id)sender { (void)sender; [self postCmd:FISH_CMD_BOOKMARK_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuReading:(id)sender { (void)sender; [self postCmd:FISH_CMD_READING_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuCopyClean:(id)sender { (void)sender; [self postCmd:FISH_CMD_COPY_CLEAN_TAB arg:(int64_t)_contextTabID]; }
+- (void)contextMenuCloseOthers:(id)sender { (void)sender; [self postCmd:FISH_CMD_CLOSE_OTHER_TABS arg:(int64_t)_contextTabID]; }
+- (void)contextMenuMoveSpace:(NSMenuItem *)sender {
+    int64_t space = sender.tag & 3;
+    [self postCmd:FISH_CMD_MOVE_TAB_SPACE arg:(((int64_t)_contextTabID << 2) | space)];
+}
 - (void)contextMenuCopy:(id)sender {
     (void)sender;
     FishPage *page = _pages[@(_contextTabID)];
@@ -754,6 +775,10 @@ static void fishPerf(NSString *name) {
     _extTabs = [NSMutableDictionary dictionary];
     _extContexts = [NSMutableArray array];
     _extNames = [NSMutableArray array];
+    _extIDs = [NSMutableArray array];
+    _extPaths = [NSMutableArray array];
+    _extKinds = [NSMutableArray array];
+    _extImages = [NSMutableArray array];
     _extIcons = [NSMutableArray array];
     _nativePorts = [NSMutableSet set];
     _adblockFeedStatus = @"Curated v1";
@@ -1848,12 +1873,61 @@ static NSString *fishSanitizeExtID(NSString *raw) {
         [fm fileExistsAtPath:[destDir stringByAppendingPathComponent:@"manifest.json"]];
 }
 
+- (BOOL)unpackCRXAtPath:(NSString *)crxPath intoDirectory:(NSString *)destDir {
+    NSData *raw = [NSData dataWithContentsOfFile:crxPath];
+    if (raw.length < 16) return NO;
+    const uint8_t *b = (const uint8_t *)raw.bytes;
+    if (b[0] != 'C' || b[1] != 'r' || b[2] != '2' || b[3] != '4') {
+        return [self unzipArchiveAtPath:crxPath intoDirectory:destDir];
+    }
+    uint32_t ver = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+    NSUInteger zipOff = 0;
+    if (ver == 3) {
+        uint32_t hdrLen = (uint32_t)b[8] | ((uint32_t)b[9] << 8) | ((uint32_t)b[10] << 16) | ((uint32_t)b[11] << 24);
+        zipOff = (NSUInteger)12 + hdrLen;
+    } else if (ver == 2) {
+        uint32_t keyLen = (uint32_t)b[8] | ((uint32_t)b[9] << 8) | ((uint32_t)b[10] << 16) | ((uint32_t)b[11] << 24);
+        uint32_t sigLen = (uint32_t)b[12] | ((uint32_t)b[13] << 8) | ((uint32_t)b[14] << 16) | ((uint32_t)b[15] << 24);
+        zipOff = (NSUInteger)16 + keyLen + sigLen;
+    } else {
+        return NO;
+    }
+    if (zipOff + 4 > raw.length) return NO;
+    if (b[zipOff] != 'P' || b[zipOff + 1] != 'K') return NO;
+    NSData *zipData = [raw subdataWithRange:NSMakeRange(zipOff, raw.length - zipOff)];
+    NSString *tmpZip = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"fishkit-crx-%u.zip", arc4random()]];
+    if (![zipData writeToFile:tmpZip atomically:YES]) return NO;
+    BOOL ok = [self unzipArchiveAtPath:tmpZip intoDirectory:destDir];
+    [[NSFileManager defaultManager] removeItemAtPath:tmpZip error:nil];
+    return ok;
+}
+
+- (nullable NSString *)compatibilityBlockerInDir:(NSString *)dir {
+    NSString *mp = [dir stringByAppendingPathComponent:@"manifest.json"];
+    NSData *data = [NSData dataWithContentsOfFile:mp];
+    if (!data.length) return @"Missing manifest.json";
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) return @"Invalid manifest.json";
+    NSArray *perms = [parsed[@"permissions"] isKindOfClass:NSArray.class] ? parsed[@"permissions"] : @[];
+    for (id p in perms) {
+        if (![p isKindOfClass:NSString.class]) continue;
+        NSString *low = [(NSString *)p lowercaseString];
+        if ([low isEqualToString:@"debugger"]) return @"Requires chrome.debugger (not supported in WebKit)";
+        if ([low isEqualToString:@"proxy"]) return @"Requires chrome.proxy (Surffish manages proxy directly)";
+        if ([low isEqualToString:@"vpnprovider"] || [low isEqualToString:@"platformkeys"]) {
+            return @"Requires ChromeOS-only API";
+        }
+    }
+    return nil;
+}
+
 - (void)installExtensionFromPanel {
     NSWindow *win = _clip.window;
     NSString *extRoot = fishExtensionsDirPath();
     if (!win || !extRoot.length) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.message = @"Select an unpacked extension folder (containing manifest.json) or an .xpi/.zip package.";
+    panel.message = @"Select an unpacked extension folder (containing manifest.json) or a .crx / .xpi / .zip package.";
     panel.canChooseDirectories = YES;
     panel.canChooseFiles = YES;
     panel.allowsMultipleSelection = NO;
@@ -1882,16 +1956,184 @@ static NSString *fishSanitizeExtID(NSString *raw) {
                 return;
             }
         } else {
-            if (![owner unzipArchiveAtPath:picked.path intoDirectory:dest]) {
+            BOOL ok = [picked.pathExtension.lowercaseString isEqualToString:@"crx"]
+                ? [owner unpackCRXAtPath:picked.path intoDirectory:dest]
+                : [owner unzipArchiveAtPath:picked.path intoDirectory:dest];
+            if (!ok) {
                 owner.extDiagnostic = @"Archive failed to unpack or lacks manifest.json";
                 [owner wakeBlood];
                 return;
             }
         }
+        NSString *blocker = [owner compatibilityBlockerInDir:dest];
+        if (blocker.length) {
+            [fm removeItemAtPath:dest error:nil];
+            owner.extDiagnostic = [NSString stringWithFormat:@"Incompatible: %@", blocker];
+            [owner wakeBlood];
+            return;
+        }
         owner.extDiagnostic = [NSString stringWithFormat:@"Installed %@", name];
         [owner loadExtensionFixture];
         [owner wakeBlood];
     }];
+}
+
+- (BOOL)installExtensionFromChrome:(NSString *)extID {
+    NSString *trimmed = [[extID stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    NSString *extRoot = fishExtensionsDirPath();
+    if (trimmed.length != 32 || !extRoot.length) return NO;
+    for (NSUInteger i = 0; i < 32; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if (c < 'a' || c > 'p') return NO;
+    }
+    NSString *urlStr = [NSString stringWithFormat:
+        @"https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%%3D%@%%26uc",
+        trimmed];
+    NSURL *crxURL = [NSURL URLWithString:urlStr];
+    if (!crxURL) return NO;
+    _extDiagnostic = [NSString stringWithFormat:@"Fetching Chrome extension %@…", trimmed];
+    [self wakeBlood];
+    __weak FishPages *weakSelf = self;
+    NSURLSessionDownloadTask *dlTask = [NSURLSession.sharedSession downloadTaskWithURL:crxURL
+        completionHandler:^(NSURL *location, NSURLResponse *dlResp, NSError *dlErr) {
+        NSInteger status = [dlResp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)dlResp).statusCode : 0;
+        if (dlErr || !location || (status && (status < 200 || status >= 300))) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extDiagnostic = dlErr.localizedDescription ?: @"Chrome Web Store download failed";
+                [owner wakeBlood];
+            });
+            return;
+        }
+        NSString *folderName = [NSString stringWithFormat:@"cws-%@", trimmed];
+        NSString *dest = [extRoot stringByAppendingPathComponent:folderName];
+        [[NSFileManager defaultManager] createDirectoryAtPath:extRoot withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *tmpCopy = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.crx", folderName]];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
+        [[NSFileManager defaultManager] copyItemAtPath:location.path toPath:tmpCopy error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) return;
+            BOOL ok = [owner unpackCRXAtPath:tmpCopy intoDirectory:dest];
+            [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
+            if (!ok) {
+                owner.extDiagnostic = @"Failed to unpack Chrome CRX package";
+                [owner wakeBlood];
+                return;
+            }
+            NSString *blocker = [owner compatibilityBlockerInDir:dest];
+            if (blocker.length) {
+                [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+                owner.extDiagnostic = [NSString stringWithFormat:@"Incompatible: %@", blocker];
+                [owner wakeBlood];
+                return;
+            }
+            owner.extDiagnostic = [NSString stringWithFormat:@"Installed Chrome extension %@", trimmed];
+            [owner loadExtensionFixture];
+            [owner wakeBlood];
+        });
+    }];
+    [dlTask resume];
+    return YES;
+}
+
+- (void)installExtensionFromStorePrompt {
+    NSWindow *win = _clip.window;
+    if (!win) return;
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = @"Install Chrome or Firefox Extension";
+    alert.informativeText = @"Paste a Chrome Web Store URL, 32-character Chrome extension ID, Firefox Add-ons URL, or AMO add-on ID. Compatible MV3 extensions unpack and load immediately.";
+    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 360, 24)];
+    input.placeholderString = @"https://chromewebstore.google.com/detail/… or addons.mozilla.org/…";
+    NSString *clipStr = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString] ?: @"";
+    if ([clipStr.lowercaseString containsString:@"chromewebstore.google.com"] ||
+        [clipStr.lowercaseString containsString:@"chrome.google.com/webstore"] ||
+        [clipStr.lowercaseString containsString:@"addons.mozilla.org"]) {
+        input.stringValue = [clipStr stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    alert.accessoryView = input;
+    [alert addButtonWithTitle:@"Install"];
+    [alert addButtonWithTitle:@"Cancel"];
+    __weak FishPages *weakSelf = self;
+    [alert beginSheetModalForWindow:win completionHandler:^(NSModalResponse resp) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached || resp != NSAlertFirstButtonReturn) return;
+        NSString *raw = [input.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!raw.length) return;
+        NSString *low = raw.lowercaseString;
+        // 1) Chrome Web Store URL or bare 32-char a-p ID
+        if ([low containsString:@"chromewebstore.google.com/"] || [low containsString:@"chrome.google.com/webstore/"]) {
+            NSRange r = [low rangeOfString:@"/detail/"];
+            if (r.location != NSNotFound) {
+                NSString *rest = [low substringFromIndex:NSMaxRange(r)];
+                NSRange q = [rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+                if (q.location != NSNotFound) rest = [rest substringToIndex:q.location];
+                NSString *cand = nil;
+                for (NSString *seg in [rest componentsSeparatedByString:@"/"]) {
+                    if (seg.length) cand = seg;
+                }
+                if (cand.length == 32 && [owner installExtensionFromChrome:cand]) return;
+            }
+        }
+        if (low.length == 32 && [owner installExtensionFromChrome:low]) return;
+        // 2) Firefox AMO URL or GUID/slug
+        if ([low containsString:@"addons.mozilla.org/"]) {
+            NSRange r = [low rangeOfString:@"/addon/"];
+            if (r.location != NSNotFound) {
+                NSString *rest = [raw substringFromIndex:NSMaxRange(r)];
+                NSRange s = [rest rangeOfString:@"/"];
+                NSString *slug = s.location != NSNotFound ? [rest substringToIndex:s.location] : rest;
+                if (slug.length && [owner installExtensionFromAMO:slug]) return;
+            }
+        }
+        if ([owner installExtensionFromAMO:raw]) return;
+        owner.extDiagnostic = @"Unrecognized Chrome Web Store or Firefox Add-ons URL/ID";
+        [owner wakeBlood];
+    }];
+}
+
+- (BOOL)isExtensionPinnedByID:(NSString *)ident {
+    if (!ident.length) return NO;
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"fishkit.extensions.pinned"];
+    id val = saved[ident];
+    if ([val isKindOfClass:NSNumber.class]) return [val boolValue];
+    return [ident.lowercaseString containsString:@"bramble"];
+}
+
+- (void)toggleExtensionPinAtIndex:(NSUInteger)index {
+    if (index >= _extIDs.count) return;
+    NSString *ident = _extIDs[index];
+    NSMutableDictionary *saved = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"fishkit.extensions.pinned"] mutableCopy]
+        ?: [NSMutableDictionary dictionary];
+    BOOL nowPinned = ![self isExtensionPinnedByID:ident];
+    saved[ident] = @(nowPinned);
+    [NSUserDefaults.standardUserDefaults setObject:saved forKey:@"fishkit.extensions.pinned"];
+    [self wakeBlood];
+}
+
+- (BOOL)isExtensionRemovableAtIndex:(NSUInteger)index {
+    if (index >= _extPaths.count) return NO;
+    NSString *extRoot = fishExtensionsDirPath();
+    NSString *p = _extPaths[index];
+    return extRoot.length && p.length && [p hasPrefix:extRoot];
+}
+
+- (BOOL)removeExtensionAtIndex:(NSUInteger)index {
+    if (![self isExtensionRemovableAtIndex:index]) return NO;
+    NSString *p = _extPaths[index];
+    NSString *name = index < _extNames.count ? _extNames[index] : @"extension";
+    NSError *err = nil;
+    if (![NSFileManager.defaultManager removeItemAtPath:p error:&err]) {
+        _extDiagnostic = err.localizedDescription ?: @"Could not remove extension";
+        [self wakeBlood];
+        return NO;
+    }
+    _extDiagnostic = [NSString stringWithFormat:@"Removed %@", name];
+    [self loadExtensionFixture];
+    [self wakeBlood];
+    return YES;
 }
 
 - (BOOL)installExtensionFromAMO:(NSString *)guid {
@@ -2060,6 +2302,19 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     [_extContexts addObject:context];
     NSString *display = webExtension.displayName.length ? webExtension.displayName : identifier;
     [_extNames addObject:display];
+    [_extIDs addObject:identifier ?: display];
+    [_extPaths addObject:sourceDir ?: @""];
+    NSString *kindLabel = @"Background only";
+    id actObj = manifest[@"action"] ?: manifest[@"browser_action"];
+    BOOL hasPopup = [actObj isKindOfClass:NSDictionary.class] && [actObj[@"default_popup"] isKindOfClass:NSString.class] && [(NSString *)actObj[@"default_popup"] length] > 0;
+    if ([display.lowercaseString containsString:@"bramble"]) {
+        kindLabel = @"Built in";
+    } else if (hasPopup) {
+        kindLabel = @"Popup";
+    } else if (context.optionsPageURL != nil) {
+        kindLabel = @"Options only";
+    }
+    [_extKinds addObject:kindLabel];
     NSImage *iconImg = nil;
     if (sourceDir.length) {
         for (NSString *rel in @[@"icons/icon-32-dark.png", @"icons/icon-48-dark.png", @"icons/icon-16-dark.png"]) {
@@ -2080,6 +2335,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
             }
         }
     }
+    [_extImages addObject:iconImg ?: [NSImage imageWithSystemSymbolName:@"puzzlepiece.extension.fill" accessibilityDescription:display]];
     NSData *iconRGBA = [NSData data];
     if (iconImg) {
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
@@ -2254,6 +2510,8 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     [_nativePorts removeAllObjects];
     [_extPopup close];
     _extPopup = nil;
+    [_extListPopover close];
+    _extListPopover = nil;
     if (_extController) {
         for (NSNumber *key in _extTabs.allKeys) [self detachExtensionTab:key];
         [_extWindow.tabs removeAllObjects];
@@ -2265,6 +2523,10 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     }
     [_extContexts removeAllObjects];
     [_extNames removeAllObjects];
+    [_extIDs removeAllObjects];
+    [_extPaths removeAllObjects];
+    [_extKinds removeAllObjects];
+    [_extImages removeAllObjects];
     [_extIcons removeAllObjects];
     _extController = nil;
     _extContext = nil;
@@ -2420,63 +2682,207 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     return 0;
 }
 
-// Extensions overflow menu (the puzzle button): per-extension popup and
-// options actions, anchored under the topbar. Per-extension toolbar
-// buttons in Blood perform the same popup action directly.
+// Rich Extensions glass popover (the puzzle button): real icons,
+// type subtitles (Built in / Popup / Options only / Background only),
+// per-extension toolbar pin toggle, and Manage extensions footer.
 - (void)showExtensionMenu {
-    NSMenu *menu = [NSMenu new];
-    if (_extContexts.count) {
-        for (NSUInteger i = 0; i < _extContexts.count; i++) {
-            NSString *name = i < _extNames.count && _extNames[i].length ? _extNames[i] : @"Extension";
-            NSMenuItem *header = [menu addItemWithTitle:name action:nil keyEquivalent:@""];
-            header.enabled = NO;
-            NSMenuItem *open = [menu addItemWithTitle:@"Open Popup" action:@selector(extensionMenuAction:) keyEquivalent:@""];
-            open.target = self;
-            open.tag = (NSInteger)i * 10;
-            WKWebExtensionContext *ctx = _extContexts[i];
-            NSMenuItem *opts = [menu addItemWithTitle:@"Options" action:@selector(extensionMenuAction:) keyEquivalent:@""];
-            opts.target = self;
-            opts.tag = (NSInteger)i * 10 + 1;
-            opts.enabled = ctx.optionsPageURL != nil;
-            if (i + 1 < _extContexts.count) [menu addItem:[NSMenuItem separatorItem]];
-        }
-    } else {
-        NSMenuItem *none = [menu addItemWithTitle:@"No extensions loaded" action:nil keyEquivalent:@""];
-        none.enabled = NO;
+    if (_extListPopover.isShown) {
+        [_extListPopover close];
+        return;
     }
-    [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *reload = [menu addItemWithTitle:@"Reload Extensions" action:@selector(extensionMenuAction:) keyEquivalent:@""];
-    reload.target = self;
-    reload.tag = 9001;
-    NSMenuItem *manage = [menu addItemWithTitle:@"Manage Extensions…" action:@selector(extensionMenuAction:) keyEquivalent:@""];
-    manage.target = self;
-    manage.tag = 9002;
-    CGFloat width = self.clip.bounds.size.width;
-    CGFloat height = self.clip.bounds.size.height;
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(MAX(0, width - 180), MAX(0, height - 44)) inView:self.clip];
+    NSWindow *win = _clip.window;
+    if (!win) return;
+    NSUInteger count = _extContexts.count;
+    CGFloat rowH = 44.0;
+    CGFloat headerH = 40.0;
+    CGFloat footerH = 44.0;
+    CGFloat bodyH = count > 0 ? (count * rowH + 8.0) : 44.0;
+    CGFloat totalH = MIN(420.0, headerH + bodyH + footerH);
+    CGFloat popW = 296.0;
+
+    NSVisualEffectView *root = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, popW, totalH)];
+    root.material = NSVisualEffectMaterialPopover;
+    root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    root.state = NSVisualEffectStateActive;
+    root.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+
+    NSStackView *stack = [NSStackView new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 2;
+    stack.edgeInsets = NSEdgeInsetsMake(10, 12, 10, 12);
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+    ]];
+
+    // Header: "Extensions" + "N active"
+    NSStackView *hdr = [NSStackView new];
+    hdr.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    hdr.alignment = NSLayoutAttributeCenterY;
+    hdr.translatesAutoresizingMaskIntoConstraints = NO;
+    NSTextField *titleLbl = [NSTextField labelWithString:@"Extensions"];
+    titleLbl.font = [NSFont systemFontOfSize:14.0 weight:NSFontWeightSemibold];
+    titleLbl.textColor = [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.0 alpha:0.96];
+    NSView *hdrSpacer = [NSView new];
+    [hdrSpacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSTextField *cntLbl = [NSTextField labelWithString:[NSString stringWithFormat:@"%lu active", (unsigned long)count]];
+    cntLbl.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+    cntLbl.textColor = [NSColor colorWithSRGBRed:0.80 green:0.85 blue:0.92 alpha:0.62];
+    [hdr addArrangedSubview:titleLbl];
+    [hdr addArrangedSubview:hdrSpacer];
+    [hdr addArrangedSubview:cntLbl];
+    [stack addArrangedSubview:hdr];
+    [hdr.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-24].active = YES;
+    [hdr.heightAnchor constraintEqualToConstant:26].active = YES;
+
+    if (count == 0) {
+        NSTextField *emptyLbl = [NSTextField labelWithString:@"No extensions loaded"];
+        emptyLbl.font = [NSFont systemFontOfSize:12.5];
+        emptyLbl.textColor = NSColor.secondaryLabelColor;
+        [stack addArrangedSubview:emptyLbl];
+    } else {
+        for (NSUInteger i = 0; i < count; i++) {
+            NSString *name = i < _extNames.count ? _extNames[i] : @"Extension";
+            NSString *kind = i < _extKinds.count ? _extKinds[i] : @"Extension";
+            NSString *ident = i < _extIDs.count ? _extIDs[i] : name;
+            BOOL pinned = [self isExtensionPinnedByID:ident];
+
+            NSView *row = [NSView new];
+            row.translatesAutoresizingMaskIntoConstraints = NO;
+            [row.heightAnchor constraintEqualToConstant:40].active = YES;
+
+            NSImageView *iv = [NSImageView new];
+            iv.translatesAutoresizingMaskIntoConstraints = NO;
+            iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+            if (i < _extImages.count) iv.image = _extImages[i];
+            iv.wantsLayer = YES;
+            iv.layer.cornerRadius = 5;
+            iv.layer.masksToBounds = YES;
+
+            NSButton *openBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(extPopoverOpen:)];
+            openBtn.bordered = NO;
+            openBtn.tag = (NSInteger)i;
+            openBtn.translatesAutoresizingMaskIntoConstraints = NO;
+
+            NSTextField *nameLbl = [NSTextField labelWithString:name];
+            nameLbl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+            nameLbl.textColor = [NSColor colorWithSRGBRed:0.95 green:0.97 blue:1.0 alpha:0.96];
+            nameLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+            nameLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+            NSTextField *subLbl = [NSTextField labelWithString:kind];
+            subLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+            subLbl.textColor = [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.60];
+            subLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+            NSButton *pinBtn = [NSButton buttonWithImage:
+                [NSImage imageWithSystemSymbolName:(pinned ? @"pin.fill" : @"pin") accessibilityDescription:@"Pin to toolbar"]
+                target:self action:@selector(extPopoverTogglePin:)];
+            pinBtn.bordered = NO;
+            pinBtn.tag = (NSInteger)i;
+            pinBtn.contentTintColor = pinned
+                ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.96]
+                : [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.45];
+            pinBtn.toolTip = pinned ? @"Unpin from toolbar" : @"Pin to toolbar";
+            pinBtn.translatesAutoresizingMaskIntoConstraints = NO;
+
+            [row addSubview:openBtn];
+            [row addSubview:iv];
+            [row addSubview:nameLbl];
+            [row addSubview:subLbl];
+            [row addSubview:pinBtn];
+            [NSLayoutConstraint activateConstraints:@[
+                [openBtn.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+                [openBtn.trailingAnchor constraintEqualToAnchor:pinBtn.leadingAnchor constant:-4],
+                [openBtn.topAnchor constraintEqualToAnchor:row.topAnchor],
+                [openBtn.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+                [iv.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:2],
+                [iv.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+                [iv.widthAnchor constraintEqualToConstant:22],
+                [iv.heightAnchor constraintEqualToConstant:22],
+                [nameLbl.leadingAnchor constraintEqualToAnchor:iv.trailingAnchor constant:10],
+                [nameLbl.trailingAnchor constraintLessThanOrEqualToAnchor:pinBtn.leadingAnchor constant:-8],
+                [nameLbl.topAnchor constraintEqualToAnchor:row.topAnchor constant:4],
+                [subLbl.leadingAnchor constraintEqualToAnchor:nameLbl.leadingAnchor],
+                [subLbl.topAnchor constraintEqualToAnchor:nameLbl.bottomAnchor constant:1],
+                [pinBtn.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-2],
+                [pinBtn.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+                [pinBtn.widthAnchor constraintEqualToConstant:24],
+                [pinBtn.heightAnchor constraintEqualToConstant:24],
+            ]];
+            [stack addArrangedSubview:row];
+            [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-24].active = YES;
+        }
+    }
+
+    NSBox *sep = [NSBox new];
+    sep.boxType = NSBoxSeparator;
+    sep.translatesAutoresizingMaskIntoConstraints = NO;
+    [stack addArrangedSubview:sep];
+    [sep.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-24].active = YES;
+
+    NSButton *manageBtn = [NSButton buttonWithTitle:@"  Manage extensions"
+        image:[NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Manage extensions"]
+        target:self action:@selector(extPopoverManage:)];
+    manageBtn.bordered = NO;
+    manageBtn.imagePosition = NSImageLeft;
+    manageBtn.alignment = NSTextAlignmentLeft;
+    manageBtn.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    manageBtn.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.92];
+    manageBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [stack addArrangedSubview:manageBtn];
+    [manageBtn.widthAnchor constraintEqualToAnchor:stack.widthAnchor constant:-24].active = YES;
+    [manageBtn.heightAnchor constraintEqualToConstant:30].active = YES;
+
+    NSViewController *vc = [NSViewController new];
+    vc.view = root;
+    _extListPopover = [NSPopover new];
+    _extListPopover.behavior = NSPopoverBehaviorTransient;
+    _extListPopover.contentViewController = vc;
+    _extListPopover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat w = _clip.bounds.size.width;
+    CGFloat h = _clip.bounds.size.height;
+    CGRect anchor = NSMakeRect(MAX(0, w - 92), MAX(0, h - 2), 28, 2);
+    [_extListPopover showRelativeToRect:anchor ofView:_clip preferredEdge:NSRectEdgeMaxY];
 }
 
-- (void)extensionMenuAction:(NSMenuItem *)item {
-    if (item.tag == 9001) {
-        [self loadExtensionFixture];
-        [self wakeBlood];
-        return;
-    }
-    if (item.tag == 9002) {
-        [self postCmd:FISH_CMD_TOGGLE_SETTINGS arg:0];
-        return;
-    }
-    NSUInteger index = (NSUInteger)item.tag / 10;
+- (void)extPopoverOpen:(NSButton *)sender {
+    NSUInteger index = (NSUInteger)sender.tag;
+    [_extListPopover close];
     if (index >= _extContexts.count) return;
     WKWebExtensionContext *ctx = _extContexts[index];
-    if (item.tag % 10 == 1) {
+    NSString *kind = index < _extKinds.count ? _extKinds[index] : @"";
+    if ([kind isEqualToString:@"Options only"] && ctx.optionsPageURL) {
         _extContext = ctx;
-        [self openExtensionOptions];
+        [_pendingNewTabURLs addObject:ctx.optionsPageURL.absoluteString];
+        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
         return;
     }
     FishExtensionTab *tab = _extTabs[@(_selected)];
     if (tab && ctx.loaded) [ctx performActionForTab:tab];
     [self wakeBlood];
+}
+
+- (void)extPopoverTogglePin:(NSButton *)sender {
+    NSUInteger index = (NSUInteger)sender.tag;
+    [self toggleExtensionPinAtIndex:index];
+    [_extListPopover close];
+    [self showExtensionMenu];
+}
+
+- (void)extPopoverManage:(id)sender {
+    (void)sender;
+    [_extListPopover close];
+    [self postCmd:FISH_CMD_OPEN_SETTINGS_SECTION arg:3];
+}
+
+- (void)extensionMenuAction:(NSMenuItem *)item {
+    (void)item;
 }
 
 // Right/bottom edge resize: AppKit gives titled full-size-content
@@ -2488,12 +2894,25 @@ static NSString *fishSanitizeExtID(NSString *raw) {
 - (void)installEdgeResizeMonitors {
     if (_edgeDownMon) return;
     __weak FishPages *weakSelf = self;
-    _edgeDownMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+    _edgeDownMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
         handler:^NSEvent *(NSEvent *event) {
             FishPages *owner = weakSelf;
             NSWindow *window = event.window;
             if (!owner || !window || window != owner.clip.window) return event;
             if (owner.detached || owner.glanceWeb.superview != nil) return event;
+            NSView *root = window.contentView;
+            if (event.type == NSEventTypeRightMouseDown && root) {
+                NSPoint pt = [root convertPoint:event.locationInWindow fromView:nil];
+                CGFloat bloodY = root.isFlipped ? pt.y : (root.bounds.size.height - pt.y);
+                if (pt.x >= 0 && pt.x <= owner.left.constant && bloodY >= 44.0) {
+                    int64_t fx = (int64_t)llround(pt.x * 16.0);
+                    int64_t fy = (int64_t)llround(bloodY * 16.0);
+                    blood_ui_post_event(owner.host, 4u, 2u, fx, fy);
+                    blood_ui_post_event(owner.host, 5u, 2u, fx, fy);
+                    return nil;
+                }
+                return event;
+            }
             if (window.styleMask & NSWindowStyleMaskFullScreen) return event;
             NSPoint point = event.locationInWindow;
             NSSize size = window.frame.size;
@@ -3504,6 +3923,14 @@ uint32_t fish_fullscreen_count(uint64_t host) {
     return active.fullscreenCount;
 }
 
+void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    active.left.constant = (CGFloat)left;
+    active.right.constant = -(CGFloat)right;
+    active.railGrip.hidden = left < 140;
+    [active.clip.superview layoutSubtreeIfNeeded];
+}
+
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
@@ -3665,12 +4092,37 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
     @autoreleasepool {
         active.contextTabID = identity;
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Tab"];
+
+        NSMenuItem *copyRoot = [menu addItemWithTitle:@"Copy Link" action:nil keyEquivalent:@""];
+        NSMenu *copySub = [[NSMenu alloc] initWithTitle:@"Copy Link"];
+        [copySub addItemWithTitle:@"Copy URL" action:@selector(contextMenuCopy:) keyEquivalent:@""].target = active;
+        [copySub addItemWithTitle:@"Copy Clean Link" action:@selector(contextMenuCopyClean:) keyEquivalent:@""].target = active;
+        copyRoot.submenu = copySub;
+
+        [menu addItem:NSMenuItem.separatorItem];
+        [menu addItemWithTitle:@"Bookmark Tab" action:@selector(contextMenuBookmark:) keyEquivalent:@""].target = active;
+        [menu addItemWithTitle:@"Add to Reading List" action:@selector(contextMenuReading:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:pinned ? @"Unpin Tab" : @"Pin Tab" action:@selector(contextMenuPin:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Duplicate Tab" action:@selector(contextMenuDuplicate:) keyEquivalent:@""].target = active;
+        [menu addItemWithTitle:@"Reload Tab" action:@selector(contextMenuReload:) keyEquivalent:@""].target = active;
+
+        [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Sleep Tab" action:@selector(contextMenuSleep:) keyEquivalent:@""].target = active;
-        [menu addItemWithTitle:@"Copy URL" action:@selector(contextMenuCopy:) keyEquivalent:@""].target = active;
+
+        NSMenuItem *spaceRoot = [menu addItemWithTitle:@"Move to Space" action:nil keyEquivalent:@""];
+        NSMenu *spaceSub = [[NSMenu alloc] initWithTitle:@"Move to Space"];
+        NSArray<NSString *> *spaces = @[@"Home", @"Work", @"Play"];
+        for (NSInteger sp = 0; sp < 3; sp++) {
+            NSMenuItem *si = [spaceSub addItemWithTitle:spaces[(NSUInteger)sp] action:@selector(contextMenuMoveSpace:) keyEquivalent:@""];
+            si.target = active;
+            si.tag = sp;
+        }
+        spaceRoot.submenu = spaceSub;
+
+        [menu addItemWithTitle:@"Close Other Tabs" action:@selector(contextMenuCloseOthers:) keyEquivalent:@""].target = active;
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Close Tab" action:@selector(contextMenuClose:) keyEquivalent:@""].target = active;
+
         [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
     }
 }
@@ -3877,6 +4329,51 @@ uint64_t fish_extension_icon(uint64_t host, uint32_t index, uint8_t *dst, uint64
     if (rgba.length != 32 * 32 * 4) return 0;
     memcpy(dst, rgba.bytes, 32 * 32 * 4);
     return 32 * 32 * 4;
+}
+
+uint64_t fish_extension_kind(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if ((NSUInteger)index >= active.extKinds.count) return 0;
+    return fishCopyUTF8(active.extKinds[(NSUInteger)index] ?: @"Extension", dst, cap);
+}
+
+uint32_t fish_extension_pinned(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if ((NSUInteger)index >= active.extIDs.count) return 0;
+    return [active isExtensionPinnedByID:active.extIDs[(NSUInteger)index]] ? 1 : 0;
+}
+
+void fish_extension_toggle_pin(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active toggleExtensionPinAtIndex:(NSUInteger)index];
+}
+
+uint32_t fish_extension_removable(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active isExtensionRemovableAtIndex:(NSUInteger)index] ? 1 : 0;
+}
+
+uint32_t fish_extension_remove(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return [active removeExtensionAtIndex:(NSUInteger)index] ? 1 : 0;
+}
+
+uint64_t fish_extension_status(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.extDiagnostic ?: @"", dst, cap);
+}
+
+uint32_t fish_extension_install_chrome(uint64_t host, const uint8_t *idBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !idBytes || !len) return 0;
+    @autoreleasepool {
+        NSString *eid = [[NSString alloc] initWithBytes:idBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        return [active installExtensionFromChrome:eid] ? 1 : 0;
+    }
+}
+
+void fish_extension_install_store_prompt(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active installExtensionFromStorePrompt];
 }
 
 uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {

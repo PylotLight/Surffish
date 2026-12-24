@@ -184,6 +184,41 @@ pub fn TabStore.space_tab_count(s: TabStore, space: u32) -> u64 {
     n
 }
 
+pub fn TabStore.move_to_space(mut s: TabStore, id: u32, space: u32) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    let target = space % 3u32
+    if s.tabs[ix].space == target { return false }
+    s.tabs[ix].space = target
+    if s.selected == id && target != s.active_space {
+        // Select another tab in the active Space if one exists.
+        for i in 0u64..s.tabs.len() {
+            if s.tabs[i].space == s.active_space {
+                s.selected = s.tabs[i].id
+                return true
+            }
+        }
+    }
+    true
+}
+
+pub fn TabStore.close_others(mut s: TabStore, keep_id: u32) -> u32 {
+    let .Some(kix) = s.index_of(keep_id) else { return 0u32 }
+    let target_space = s.tabs[kix].space
+    let to_close: Vec<u32> = []
+    for i in 0u64..s.tabs.len() {
+        let t = s.tabs[i]
+        if t.id != keep_id && !t.pinned && t.space == target_space {
+            to_close.push(t.id)
+        }
+    }
+    let closed: u32 = 0u32
+    for i in 0u64..to_close.len() {
+        if s.close(to_close[i]) { closed += 1u32 }
+    }
+    let _ = s.select(keep_id)
+    closed
+}
+
 pub fn TabStore.select_next(mut s: TabStore) -> bool {
     let n = s.tabs.len()
     if n <= 1u64 { return false }

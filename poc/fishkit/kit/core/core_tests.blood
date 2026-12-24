@@ -182,3 +182,28 @@ test "brave search engine resolves default queries, prefix keywords, and bangs" 
     assert resolve_omnibox("b blood lang", "ddg", true) == "https://search.brave.com/search?q=blood+lang"
     assert resolve_omnibox("webkit glass !brave", "ddg", true) == "https://search.brave.com/search?q=webkit+glass"
 }
+
+test "chrome web store url parsing and webkit compatibility screening" {
+    assert is_chrome_extension_id("dabkegjlekdcmefifaolmdhnhdcplklo")
+    assert !is_chrome_extension_id("not-an-id")
+    assert parse_chrome_store_id("https://chromewebstore.google.com/detail/modern-for-hacker-news/dabkegjlekdcmefifaolmdhnhdcplklo?hl=en") is .Some(id1) && id1 == "dabkegjlekdcmefifaolmdhnhdcplklo"
+    assert parse_chrome_store_id("https://chrome.google.com/webstore/detail/dabkegjlekdcmefifaolmdhnhdcplklo") is .Some(id2) && id2 == "dabkegjlekdcmefifaolmdhnhdcplklo"
+    assert parse_chrome_store_id("https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/") is .None
+    assert chrome_crx_url("dabkegjlekdcmefifaolmdhnhdcplklo").contains("id%3Ddabkegjlekdcmefifaolmdhnhdcplklo%26uc")
+    assert check_webkit_compat("{\"permissions\":[\"storage\",\"activeTab\"]}") == "Supported"
+    assert check_webkit_compat("{\"permissions\":[\"sidePanel\"]}").starts_with("Partial:")
+    assert check_webkit_compat("{\"permissions\":[\"debugger\"]}").starts_with("Unsupported:")
+}
+
+test "tab move_to_space and close_others preserve pinned tabs and active space" {
+    let ts = TabStore.new()
+    let p1 = ts.open("https://github.com", "GitHub", true, false)
+    let t1 = ts.open("https://a.example", "A", false, false)
+    let t2 = ts.open("https://b.example", "B", false, false)
+    let t3 = ts.open("https://c.example", "C", false, false)
+    assert ts.move_to_space(t3, 1u32)
+    assert ts.space_tab_count(1u32) == 1u64
+    let closed = ts.close_others(t1)
+    assert closed == 1u32
+    assert ts.index_of(p1) is .Some(_) && ts.index_of(t1) is .Some(_) && ts.index_of(t2) is .None && ts.index_of(t3) is .Some(_)
+}

@@ -83,6 +83,58 @@ pub fn verify_sha256_hex(expected: str, actual: str) -> bool {
     true
 }
 
+pub fn is_chrome_extension_id(input: str) -> bool {
+    let s = ascii_lower(input.trim())
+    if s.len() != 32u64 { return false }
+    for i in 0u64..32u64 {
+        let b = s.byte(i)
+        if b < 97u8 || b > 112u8 { return false }
+    }
+    true
+}
+
+pub fn parse_chrome_store_id(input: str) -> Option<str> {
+    let s = input.trim()
+    if s.is_empty() { return .None }
+    let low = ascii_lower(s)
+    if is_chrome_extension_id(low) { return .Some(move low) }
+    if !low.contains("chromewebstore.google.com/") && !low.contains("chrome.google.com/webstore/") {
+        return .None
+    }
+    let marker = low.find("/detail/") catch { std.NotFound {} => return .None }
+    let rest = low[(marker + 8u64)..low.len()]
+    let cut_q = rest.find("?") catch { std.NotFound {} => rest.len() }
+    let cut_h = rest.find("#") catch { std.NotFound {} => rest.len() }
+    let end = if cut_q < cut_h { cut_q } else { cut_h }
+    let clean = rest[0u64..end].clone()
+    let parts = clean.split("/")
+    let last_id = ""
+    for i in 0u64..parts.len() {
+        let seg = parts[i].trim()
+        if !seg.is_empty() { last_id = seg.clone() }
+    }
+    if is_chrome_extension_id(last_id) { .Some(move last_id) } else { .None }
+}
+
+pub fn chrome_crx_url(id: str) -> str {
+    let low = ascii_lower(id.trim())
+    "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D$low%26uc"
+}
+
+// Static WebKit compatibility screen for unpacked manifest.json text.
+// Returns "Supported", "Partial: ...", or "Unsupported: ...".
+pub fn check_webkit_compat(manifest_json: str) -> str {
+    let low = ascii_lower(manifest_json)
+    if low.contains("\"debugger\"") { return "Unsupported: requires chrome.debugger" }
+    if low.contains("\"proxy\"") { return "Unsupported: requires chrome.proxy" }
+    if low.contains("\"vpnprovider\"") { return "Unsupported: requires ChromeOS vpnProvider" }
+    if low.contains("\"platformkeys\"") { return "Unsupported: requires ChromeOS platformKeys" }
+    if low.contains("\"sidepanel\"") { return "Partial: sidePanel UI is unavailable in WebKit" }
+    if low.contains("\"offscreen\"") { return "Partial: offscreen documents are limited in WebKit" }
+    if low.contains("\"tabgroups\"") { return "Partial: tabGroups API is unavailable" }
+    "Supported"
+}
+
 pub fn pinned_default_extensions() -> ExtensionInventory {
     let items: Vec<StoreExtension> = []
     items.push(StoreExtension {
@@ -96,7 +148,35 @@ pub fn pinned_default_extensions() -> ExtensionInventory {
         store_key: amo_store_key("uBOLiteRedux@raymondhill.net")
         guid: "uBOLiteRedux@raymondhill.net"
         name: "uBlock Origin Lite"
-        version: "2026.1223.54"
+        version: "MV3 · Firefox AMO"
+        enabled: false
+    })
+    items.push(StoreExtension {
+        store_key: amo_store_key("{a4c4eda4-fb84-4a84-b4a1-f7c1cbf2a1ad}")
+        guid: "{a4c4eda4-fb84-4a84-b4a1-f7c1cbf2a1ad}"
+        name: "Refined GitHub"
+        version: "Firefox AMO"
+        enabled: false
+    })
+    items.push(StoreExtension {
+        store_key: amo_store_key("addon@darkreader.org")
+        guid: "addon@darkreader.org"
+        name: "Dark Reader"
+        version: "Firefox AMO"
+        enabled: false
+    })
+    items.push(StoreExtension {
+        store_key: amo_store_key("sponsorBlocker@ajay.app")
+        guid: "sponsorBlocker@ajay.app"
+        name: "SponsorBlock for YouTube"
+        version: "Firefox AMO"
+        enabled: false
+    })
+    items.push(StoreExtension {
+        store_key: "cws:dabkegjlekdcmefifaolmdhnhdcplklo"
+        guid: "dabkegjlekdcmefifaolmdhnhdcplklo"
+        name: "Modern for Hacker News"
+        version: "Chrome Web Store"
         enabled: false
     })
     ExtensionInventory { schema: 1u32, items: move items }

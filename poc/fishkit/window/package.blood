@@ -8,12 +8,15 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "fish_attach", "fish_sync_tabs", "fish_layout", "fish_navigate", "fish_detach",
+            "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_layout", "fish_navigate", "fish_detach",
             "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_rule_count",
             "fish_session_count", "fish_session_selected",
             "fish_extension_load", "fish_extension_state", "fish_extension_perform", "fish_extension_options",
-            "fish_extension_count", "fish_extension_name", "fish_extension_icon", "fish_extension_perform_index",
-            "fish_extension_options_index", "fish_extension_menu", "fish_extension_install_folder", "fish_extension_install_amo",
+            "fish_extension_count", "fish_extension_name", "fish_extension_icon", "fish_extension_kind",
+            "fish_extension_pinned", "fish_extension_toggle_pin", "fish_extension_removable", "fish_extension_remove",
+            "fish_extension_status", "fish_extension_perform_index",
+            "fish_extension_options_index", "fish_extension_menu", "fish_extension_install_folder",
+            "fish_extension_install_amo", "fish_extension_install_chrome", "fish_extension_install_store_prompt",
             "fish_adblock_fetch_lists", "fish_adblock_feed_status",
             "fish_find_toggle", "fish_zoom", "fish_zoom_percent", "fish_zoom_reset", "fish_focus_address",
             "fish_download_total", "fish_download_running", "fish_download_done", "fish_download_failed",

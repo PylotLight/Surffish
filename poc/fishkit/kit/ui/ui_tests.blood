@@ -56,3 +56,10 @@ test "tab monogram and truncation helpers handle ascii and empty titles" {
     assert truncate_label("Short", 20u64) == "Short"
     assert truncate_label("A very long browser tab title here", 12u64).ends_with("…")
 }
+
+test "sidebar and shelf width animation steps smoothly and snaps near target" {
+    let w = step_width_anim(56.0, 220.0, 0.25)
+    assert w > 90.0 && w < 105.0
+    assert step_width_anim(219.7, 220.0, 0.25) == 220.0
+    assert step_width_anim(220.0, 56.0, 0.25) < 185.0
+}

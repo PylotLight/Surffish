@@ -709,6 +709,39 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   returned Bramble Desktop's live "Open Connect a browser in the
   desktop app, then try again." response.
 
+## MVP polish 3 — tab context menu, animated sidebar/shelf, Extensions popover & Chrome/Firefox store installer
+
+- **Right-click / Option-click / Control-click tab menu**: `PageHost.m`
+  forwards sidebar right-clicks into Blood's hit-tester with `MOD_ALT`,
+  and `main.blood` handles Option-click, Control-click, and right-click
+  on any pinned tile, vertical tab row, or collapsed rail icon to open
+  the full native tab menu (`Copy Link → Copy URL / Copy Clean Link`,
+  `Bookmark Tab`, `Add to Reading List`, `Pin/Unpin Tab`,
+  `Duplicate Tab`, `Reload Tab`, `Sleep Tab`, `Move to Space → Home /
+Work / Play`, `Close Other Tabs`, `Close Tab`). Pure-Blood helpers
+  `TabStore.move_to_space` and `TabStore.close_others` added with unit
+  tests.
+- **Smooth sidebar & shelf transitions**: Pure-Blood `step_width_anim`
+  interpolates `rail_anim_w` and `shelf_anim_w` at 120 Hz via the
+  lightweight `fish_set_insets` FFI (updating only Auto Layout constants
+  without full tab/shield reconciliation), snapping immediately on
+  manual grip drag.
+- **Extensions glass popover, toolbar pinning & Chrome/Firefox store
+  installer**:
+  - Clicking the puzzle button now opens a translucent `NSPopover`
+    showing `Extensions`, active count, each extension's real icon and
+    kind (`Built in` / `Popup` / `Options only` / `Background only`),
+    a persisted per-extension toolbar pin toggle (`pin.fill`), and a
+    `Manage extensions` footer opening Settings → Extensions directly.
+  - Added pure-Blood Chrome Web Store URL/ID parsing + WebKit
+    compatibility screening (`kit/core/store.blood`) and native CRX2/CRX3
+    unpacking (`unpackCRXAtPath:` + `installExtensionFromChrome:`),
+    a paste-any-URL/ID installer sheet (`Install from Chrome Web Store
+or Firefox Add-ons…`), `.crx` local-file support, per-extension
+    remove, and a curated compatible store catalog (uBlock Origin Lite,
+    Refined GitHub, Dark Reader, SponsorBlock, Modern for Hacker News,
+    Bramble).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

@@ -3,6 +3,7 @@ namespace fishwindow
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
     fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
+    fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
     fn open_url(host: u64, id: u32, url: [u8]) = "fish_open_url"
     fn tab_title(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_title"
@@ -29,11 +30,19 @@ extern service Pages {
     fn extension_count(host: u64) -> u32 = "fish_extension_count"
     fn extension_name(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_name"
     fn extension_icon(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_icon"
+    fn extension_kind(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_kind"
+    fn extension_pinned(host: u64, index: u32) -> u32 = "fish_extension_pinned"
+    fn extension_toggle_pin(host: u64, index: u32) = "fish_extension_toggle_pin"
+    fn extension_removable(host: u64, index: u32) -> u32 = "fish_extension_removable"
+    fn extension_remove(host: u64, index: u32) -> u32 = "fish_extension_remove"
+    fn extension_status(host: u64, mut dst: [u8]) -> u64 = "fish_extension_status"
     fn extension_perform_index(host: u64, index: u32) -> u32 = "fish_extension_perform_index"
     fn extension_options_index(host: u64, index: u32) -> u32 = "fish_extension_options_index"
     fn extension_menu(host: u64) = "fish_extension_menu"
     fn extension_install_folder(host: u64) -> u32 = "fish_extension_install_folder"
     fn extension_install_amo(host: u64, guid: [u8]) -> u32 = "fish_extension_install_amo"
+    fn extension_install_chrome(host: u64, id: [u8]) -> u32 = "fish_extension_install_chrome"
+    fn extension_install_store_prompt(host: u64) = "fish_extension_install_store_prompt"
     fn adblock_fetch_lists(host: u64) -> u32 = "fish_adblock_fetch_lists"
     fn adblock_feed_status(host: u64, mut dst: [u8]) -> u64 = "fish_adblock_feed_status"
     fn find_toggle(host: u64) -> u32 = "fish_find_toggle"
@@ -129,8 +138,13 @@ pub enum Msg {
     ExtensionOptions
     ExtensionPerformAt { index: u32 }
     ExtensionOptionsAt { index: u32 }
+    ToggleExtPin { index: u32 }
+    RemoveExt { index: u32 }
     InstallExtensionFolder
     InstallExtensionAmo { index: u32 }
+    InstallStorePrompt
+    MoveTabSpace { id: u32, space: u32 }
+    CloseOtherTabs { id: u32 }
     UpdateAdblockLists
     FindToggle
     ZoomIn
@@ -167,11 +181,18 @@ pub struct State {
     downloads_view: Vec<DownloadViewItem> = []
     loaded_ext_names: Vec<str> = []
     loaded_ext_icons: Vec<u32> = []
+    loaded_ext_kinds: Vec<str> = []
+    loaded_ext_pinned: Vec<bool> = []
+    loaded_ext_removable: Vec<bool> = []
+    ext_status: str = ""
     adblock_feed: str = "Curated v1"
     adblock_shards: u32 = 1u32
     import_note: str = ""
     rail_expanded: bool = true
+    rail_anim_w: f32 = 0.0
     shelf: bool = false
+    shelf_anim_w: f32 = 0.0
+    alt_context_click: bool = false
     shelf_tab: ShelfTab = .Tools
     settings_open: bool = false
     settings_section: SettingsSection = .General
@@ -197,8 +218,12 @@ pub struct State {
     fullscreen: u32 = 0u32
 }
 
-fn left_w(s: State) -> f32 {
+fn target_left_w(s: State) -> f32 {
     fishkit_ui.rail_width(s.rail_expanded, s.settings.rail_width)
+}
+
+fn left_w(s: State) -> f32 {
+    if s.rail_anim_w > 0.0 { s.rail_anim_w } else { target_left_w(s) }
 }
 
 // Sidebar hover reveal: a pinned-open rail always stays expanded. An
@@ -214,8 +239,12 @@ fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> 
     x_pt <= wide_w.to_i32() + 14i32
 }
 
-fn right_w(s: State) -> f32 {
+fn target_right_w(s: State) -> f32 {
     fishkit_ui.shelf_width(s.shelf)
+}
+
+fn right_w(s: State) -> f32 {
+    if s.shelf_anim_w > 0.0 { s.shelf_anim_w } else { target_right_w(s) }
 }
 
 fn excepted(s: State) -> bool {
@@ -283,6 +312,19 @@ fn read_download_name(host: u64, index: u32) -> str needs { Pages } {
 fn read_extension_name(host: u64, index: u32) -> str needs { Pages } {
     let scratch: [u8; 256] = [0u8; 256]
     let n = Pages.extension_name(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_kind(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 64] = [0u8; 64]
+    let n = Pages.extension_kind(host, index, mut scratch)
+    let k = read_utf8_buf(n, scratch)
+    if k.is_empty() { "Extension" } else { move k }
+}
+
+fn read_extension_status(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.extension_status(host, mut scratch)
     read_utf8_buf(n, scratch)
 }
 
@@ -382,6 +424,7 @@ fn update(mut s: State, msg: Msg) {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(width.to_f32())
+            if s.rail_anim_w > 0.0 { s.rail_anim_w = s.settings.rail_width }
         }
         .Shelf => s.shelf = !s.shelf
         .CloseShelf => s.shelf = false
@@ -479,9 +522,17 @@ fn update(mut s: State, msg: Msg) {
             if target != 0u32 { let _ = s.tabs.duplicate(target) }
         }
         .Select { index } => {
-            let _ = s.tabs.select_index(index.to_u64())
-            s.settings_open = false
-            s.palette = false
+            if !s.alt_context_click {
+                let _ = s.tabs.select_index(index.to_u64())
+                s.settings_open = false
+                s.palette = false
+            }
+        }
+        .MoveTabSpace { id, space } => {
+            let _ = s.tabs.move_to_space(id, space)
+        }
+        .CloseOtherTabs { id } => {
+            let _ = s.tabs.close_others(id)
         }
         .MoveUp { index } => {
             let ix = index.to_u64()
@@ -555,6 +606,7 @@ fn update(mut s: State, msg: Msg) {
         }
         .ToggleSshTunnel | .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
         | .Extension | .ExtensionMenu | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
+        | .ToggleExtPin { .. } | .RemoveExt { .. } | .InstallStorePrompt
         | .InstallExtensionFolder | .InstallExtensionAmo { .. } | .UpdateAdblockLists
         | .ImportBookmarksHtml
         | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset | .RevealDownload { .. } => {}
@@ -584,8 +636,14 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     let prev_icons = s.loaded_ext_icons
     let next_names: Vec<str> = []
     let next_icons: Vec<u32> = []
+    let next_kinds: Vec<str> = []
+    let next_pinned: Vec<bool> = []
+    let next_removable: Vec<bool> = []
     for ei in 0u32..ecap {
         let ename = read_extension_name(s.host, ei)
+        let ekind = read_extension_kind(s.host, ei)
+        let epinned = Pages.extension_pinned(s.host, ei) != 0u32
+        let erem = Pages.extension_removable(s.host, ei) != 0u32
         let idx = ei.to_u64()
         let tex: u32 = if idx < prev_names.len() && idx < prev_icons.len() && prev_names[idx] == ename && prev_icons[idx] != 0u32 {
             prev_icons[idx]
@@ -600,9 +658,16 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
         }
         next_names.push(move ename)
         next_icons.push(tex)
+        next_kinds.push(move ekind)
+        next_pinned.push(epinned)
+        next_removable.push(erem)
     }
     s.loaded_ext_names = move next_names
     s.loaded_ext_icons = move next_icons
+    s.loaded_ext_kinds = move next_kinds
+    s.loaded_ext_pinned = move next_pinned
+    s.loaded_ext_removable = move next_removable
+    s.ext_status = read_extension_status(s.host)
     s.adblock_feed = read_adblock_feed_status(s.host)
     let zp = Pages.zoom_percent(s.host)
     if zp > 0u32 { s.zoom_percent = zp }
@@ -738,9 +803,28 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
                 }
             }
         }
-        .Select { .. } | .SwitchSpace { .. } => {
+        .Select { index } => {
+            if s.alt_context_click {
+                s.alt_context_click = false
+                let ix = index.to_u64()
+                if ix < s.tabs.count() {
+                    let tab = s.tabs.tabs[ix]
+                    Pages.tab_menu(s.host, tab.id, if tab.pinned { 1u32 } else { 0u32 })
+                }
+                return
+            }
             layout(s)
             // If the selected tab just woke from sleep, reload its saved URL.
+            let url = active_tab_url(s)
+            if !url.is_empty() && s.tabs.selected != 0u32 {
+                let current_native = read_tab_url(s.host, s.tabs.selected)
+                if current_native.is_empty() || !current_native.starts_with("http") {
+                    open_url_in_host(s.host, s.tabs.selected, url)
+                }
+            }
+        }
+        .SwitchSpace { .. } => {
+            layout(s)
             let url = active_tab_url(s)
             if !url.is_empty() && s.tabs.selected != 0u32 {
                 let current_native = read_tab_url(s.host, s.tabs.selected)
@@ -848,15 +932,28 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
             layout(s)
             let _ = Pages.extension_options_index(s.host, index)
         }
+        .ToggleExtPin { index } => {
+            Pages.extension_toggle_pin(s.host, index)
+        }
+        .RemoveExt { index } => {
+            let _ = Pages.extension_remove(s.host, index)
+        }
+        .InstallStorePrompt => {
+            Pages.extension_install_store_prompt(s.host)
+        }
         .InstallExtensionFolder => {
             let _ = Pages.extension_install_folder(s.host)
         }
         .InstallExtensionAmo { index } => {
             let ix = index.to_u64()
             if ix < s.extensions.items.len() {
-                let guid = s.extensions.items[ix].guid.clone()
-                let bytes = std.bytes.of_str(guid)
-                let _ = Pages.extension_install_amo(s.host, bytes.view_of())
+                let item = s.extensions.items[ix]
+                let bytes = std.bytes.of_str(item.guid)
+                if item.store_key.starts_with("cws:") {
+                    let _ = Pages.extension_install_chrome(s.host, bytes.view_of())
+                } else {
+                    let _ = Pages.extension_install_amo(s.host, bytes.view_of())
+                }
             }
         }
         .UpdateAdblockLists => {
@@ -1001,6 +1098,65 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             open_url_in_host(s.host, s.tabs.selected, url)
             s.history.record(url, fishkit_core.url_host(url))
             let _ = fishkit_core.save_history(s.support_dir, s.history)
+            sync(mut s)
+        }
+    } else if cmd == fishkit_ui.CMD_RELOAD_TAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if tid != 0u32 { Pages.navigate(s.host, tid, 3u32) }
+    } else if cmd == fishkit_ui.CMD_BOOKMARK_TAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if s.tabs.index_of(tid) is .Some(ix) {
+            let t = s.tabs.tabs[ix]
+            if !t.url.is_empty() {
+                let _ = s.library.toggle_bookmark(t.title.clone(), t.url.clone())
+                let _ = fishkit_core.save_library(s.support_dir, s.library)
+            }
+        }
+    } else if cmd == fishkit_ui.CMD_READING_TAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if s.tabs.index_of(tid) is .Some(ix) {
+            let t = s.tabs.tabs[ix]
+            if !t.url.is_empty() {
+                let _ = s.library.add_reading(t.title.clone(), t.url.clone())
+                let _ = fishkit_core.save_library(s.support_dir, s.library)
+            }
+        }
+    } else if cmd == fishkit_ui.CMD_COPY_CLEAN_TAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if s.tabs.index_of(tid) is .Some(ix) {
+            let cleaned = fishkit_core.clean_link(s.tabs.tabs[ix].url)
+            copy_to_clipboard(cleaned)
+        }
+    } else if cmd == fishkit_ui.CMD_MOVE_TAB_SPACE {
+        let tid = (arg >> 2i32).to_u32()
+        let space = (arg & 3i32).to_u32()
+        if tid != 0u32 {
+            let msg = Msg.MoveTabSpace { id: tid, space }
+            update(mut s, msg)
+            apply_side_effects(mut s, msg)
+        }
+    } else if cmd == fishkit_ui.CMD_CLOSE_OTHER_TABS {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if tid != 0u32 {
+            let msg = Msg.CloseOtherTabs { id: tid }
+            update(mut s, msg)
+            apply_side_effects(mut s, msg)
+        }
+    } else if cmd == fishkit_ui.CMD_OPEN_SETTINGS_SECTION {
+        let sec = match arg {
+            1i32 => SettingsSection.Appearance
+            2i32 => SettingsSection.Privacy
+            3i32 => SettingsSection.Extensions
+            4i32 => SettingsSection.Connection
+            5i32 => SettingsSection.About
+            _ => SettingsSection.General
+        }
+        let msg = Msg.SetSettingsSection { section: sec }
+        update(mut s, msg)
+        apply_side_effects(mut s, msg)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_EXT_PIN {
+        if arg >= 0i32 {
+            Pages.extension_toggle_pin(s.host, arg.to_u32())
             sync(mut s)
         }
     }
@@ -1367,26 +1523,41 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
                 .Extensions => {
                     fishkit_ui.title_label(mut v, "st_ext", "Extensions & Bramble", theme)
-                    fishkit_ui.body_label(mut v, "sd_ext", "Multi-extension WKWebExtension host with persistent storage and Bramble Touch ID quick-unlock.", theme)
+                    fishkit_ui.body_label(mut v, "sd_ext", "Native WKWebExtension host supporting compatible Chrome Web Store (.crx) and Firefox Add-ons (.xpi) extensions.", theme)
+                    if !s.ext_status.is_empty() {
+                        fishkit_ui.body_label(mut v, "sd_ext_st", "Status: ${s.ext_status}", theme)
+                    }
                     fishkit_ui.hairline(mut v, "ehr1", theme)
 
-                    fishkit_ui.section_label(mut v, "sh_loaded", "LOADED EXTENSIONS (${s.loaded_ext_names.len()})", theme)
+                    fishkit_ui.section_label(mut v, "sh_loaded", "ACTIVE EXTENSIONS (${s.loaded_ext_names.len()})", theme)
                     if s.loaded_ext_names.is_empty() {
                         fishkit_ui.setting_row(mut v, "sr_ext_act", "No Extensions Loaded", "Click to scan ~/Library/Application Support/FishKit/Extensions.", "Reload", false, false, theme, .Extension)
                     } else {
                         for i in 0u64..s.loaded_ext_names.len() {
                             let ename = s.loaded_ext_names[i]
-                            fishkit_ui.setting_row(mut v, "ext_pop_$i", ename, "Bramble ceremony: ${s.bramble}. Click to trigger popup.", "Open Popup", true, false, theme, .ExtensionPerformAt { index: i.to_u32() })
+                            let ekind = if i < s.loaded_ext_kinds.len() { s.loaded_ext_kinds[i] } else { "Extension" }
+                            let epinned = if i < s.loaded_ext_pinned.len() { s.loaded_ext_pinned[i] } else { false }
+                            let erem = if i < s.loaded_ext_removable.len() { s.loaded_ext_removable[i] } else { false }
+                            let sub = if ename == "Bramble" { "$ekind · Desktop link & quick unlock (${s.bramble})" } else { "$ekind · Click to open" }
+                            fishkit_ui.setting_row(mut v, "ext_pop_$i", ename, sub, if ekind == "Options only" { "Options" } else { "Open" }, true, false, theme, .ExtensionPerformAt { index: i.to_u32() })
+                            fishkit_ui.list_row(mut v, "ext_pin_$i", if epinned { "pin.fill" } else { "pin" }, if epinned { "Pinned to Toolbar" } else { "Pin to Toolbar" }, if epinned { "Pinned" } else { "Hidden" }, epinned, epinned, false, theme, .ToggleExtPin { index: i.to_u32() })
                             fishkit_ui.list_row(mut v, "ext_opt_$i", "gearshape", "$ename Options", "", false, false, false, theme, .ExtensionOptionsAt { index: i.to_u32() })
+                            if erem {
+                                fishkit_ui.list_row(mut v, "ext_rm_$i", "trash", "Remove $ename", "", false, false, true, theme, .RemoveExt { index: i.to_u32() })
+                            }
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "ehr2", theme)
-                    fishkit_ui.section_label(mut v, "sh_inst", "INSTALL EXTENSIONS", theme)
-                    fishkit_ui.setting_row(mut v, "sr_ext_dir", "Install Unpacked Folder or .xpi…", "Copies/unpacks into ~/Library/Application Support/FishKit/Extensions and loads immediately.", "Choose…", false, false, theme, .InstallExtensionFolder)
+                    fishkit_ui.section_label(mut v, "sh_inst", "INSTALL CHROME OR FIREFOX EXTENSIONS", theme)
+                    fishkit_ui.setting_row(mut v, "sr_ext_store", "Install from Chrome Web Store or Firefox Add-ons…", "Paste any Chrome Web Store URL/ID or Firefox AMO URL/ID (auto-checked for WebKit compatibility).", "Paste URL…", true, false, theme, .InstallStorePrompt)
+                    fishkit_ui.setting_row(mut v, "sr_ext_dir", "Install Local Folder, .crx, or .xpi…", "Unpacks into ~/Library/Application Support/FishKit/Extensions and loads immediately.", "Choose…", false, false, theme, .InstallExtensionFolder)
+
+                    fishkit_ui.hairline(mut v, "ehr3", theme)
+                    fishkit_ui.section_label(mut v, "sh_cat", "COMPATIBLE STORE CATALOG", theme)
                     for i in 0u64..s.extensions.items.len() {
                         let e = s.extensions.items[i]
-                        fishkit_ui.setting_row(mut v, "amo_$i", "Install ${e.name}", "AMO ${e.guid} · pinned v${e.version}", "Install", false, false, theme, .InstallExtensionAmo { index: i.to_u32() })
+                        fishkit_ui.setting_row(mut v, "amo_$i", "Install ${e.name}", "${e.version} · ${e.guid}", "Install", false, false, theme, .InstallExtensionAmo { index: i.to_u32() })
                     }
                 }
                 .Connection => {
@@ -1462,11 +1633,15 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         fishkit_ui.symbol_button(mut v, "tb_bm", if is_bm { "star.fill" } else { "star" }, if is_bm { "Remove Bookmark" } else { "Bookmark Page" }, if is_bm { .Accent } else { .Muted }, false, theme, .ToggleBookmark)
         fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, theme, .Shield)
         fishkit_ui.symbol_button(mut v, "tb_proxy", "network", "SSH Proxy", proxy_tone, s.shelf && s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
-        // Per-extension action buttons (real extension icon when available,
-        // e.g. Bramble's own mark), then the puzzle overflow menu.
-        let ext_shown = if s.loaded_ext_names.len() > 3u64 { 3u64 } else { s.loaded_ext_names.len() }
+        // Pinned extension buttons (real extension icon when available,
+        // e.g. Bramble's own mark), then the puzzle Extensions popover button.
         let p = fishkit_ui.palette(theme)
-        for ei in 0u64..ext_shown {
+        let shown_pinned: u64 = 0u64
+        for ei in 0u64..s.loaded_ext_names.len() {
+            if shown_pinned >= 4u64 { break }
+            let is_pinned = if ei < s.loaded_ext_pinned.len() { s.loaded_ext_pinned[ei] } else { true }
+            if !is_pinned { continue }
+            shown_pinned += 1u64
             let ename = s.loaded_ext_names[ei].clone()
             let icon_tex = if ei < s.loaded_ext_icons.len() { s.loaded_ext_icons[ei] } else { 0u32 }
             if icon_tex != 0u32 {
@@ -1498,7 +1673,7 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
 fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let rw = left_w(s)
-    let wide = s.rail_expanded
+    let wide = rw >= 120.0
     let p = fishkit_ui.palette(theme)
 
     if wide {
@@ -1753,10 +1928,14 @@ pub fn main() -> u8 {
         defer Pages.detach(host)
         let _ = sh.set_min_size(800.0, 480.0)
 
+        let init_left = fishkit_ui.rail_width(loaded_settings.rail_pinned, loaded_settings.rail_width)
+        let init_right = fishkit_ui.shelf_width(false)
         let s = State {
             host
             support_dir: move support
             rail_expanded: loaded_settings.rail_pinned
+            rail_anim_w: init_left
+            shelf_anim_w: init_right
             settings: move loaded_settings
             history: move loaded_hist
             library: move loaded_lib
@@ -1784,7 +1963,13 @@ pub fn main() -> u8 {
 
         loop {
             if scene.quit || !sh.is_open() { break }
-            let n = sh.poll_window(16u64, mut evs, mut scene, text)
+            let t_left = target_left_w(s)
+            let t_right = target_right_w(s)
+            let dl = t_left - s.rail_anim_w
+            let dr = t_right - s.shelf_anim_w
+            let animating = (dl > 0.4 || dl < -0.4) || (dr > 0.4 || dr < -0.4)
+            let wait_ms: u64 = if animating { 8u64 } else { 16u64 }
+            let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
             let need_redraw = false
             for i in 0u64..n {
                 let ev = evs[i]
@@ -1800,12 +1985,37 @@ pub fn main() -> u8 {
                 }
                 if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
                     let x_pt = ev.a / 16i32
-                    let target = rail_hover_expanded(false, s.rail_expanded, x_pt, left_w(s))
+                    let target = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
                     if target != s.rail_expanded {
                         s.rail_expanded = target
-                        layout(s)
                         need_redraw = true
                     }
+                }
+                if ev.kind == ui.engine.EV_DOWN {
+                    let x_pt = ev.a / 16i32
+                    let is_alt = (ev.mods & (ui.tokens.MOD_ALT.to_u32() | ui.tokens.MOD_CTRL.to_u32())) != 0u32
+                    let is_right = !(ui.engine.button_from_mods(ev.mods) is .Left)
+                    if is_right && x_pt >= 0i32 && x_pt <= left_w(s).to_i32() {
+                        s.alt_context_click = true
+                        let ldown = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns }
+                        let lup = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns + 1u64 }
+                        let _ = sh.route_event_with(ldown, mut scene, mut s, draw) { mut state, move msg, move cmds =>
+                            sync(mut state)
+                            update(mut state, msg)
+                            apply_side_effects(mut state, msg)
+                            move cmds
+                        }
+                        let _ = sh.route_event_with(lup, mut scene, mut s, draw) { mut state, move msg, move cmds =>
+                            sync(mut state)
+                            update(mut state, msg)
+                            apply_side_effects(mut state, msg)
+                            move cmds
+                        }
+                        s.alt_context_click = false
+                        need_redraw = true
+                        continue
+                    }
+                    s.alt_context_click = is_alt
                 }
                 if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 {
                     if Pages.glance_active(s.host) != 0u32 {
@@ -1828,15 +2038,25 @@ pub fn main() -> u8 {
                     apply_side_effects(mut state, msg)
                     move cmds
                 }
+                if ev.kind == ui.engine.EV_UP { s.alt_context_click = false }
                 if !alive {
                     scene.quit = true
                     break
                 }
             }
             if scene.quit || !sh.is_open() { break }
+            let next_left = fishkit_ui.step_width_anim(s.rail_anim_w, target_left_w(s), 0.28)
+            let next_right = fishkit_ui.step_width_anim(s.shelf_anim_w, target_right_w(s), 0.28)
+            if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
+                s.rail_anim_w = next_left
+                s.shelf_anim_w = next_right
+                Pages.set_insets(s.host, s.rail_anim_w.to_u32(), s.shelf_anim_w.to_u32())
+                need_redraw = true
+            }
+            let still_anim = s.rail_anim_w != target_left_w(s) || s.shelf_anim_w != target_right_w(s)
             if need_redraw { scene.invalidate() }
             let kind = scene.step_with(s, mut sh, text, draw)
-            let active = scene.wants_frame()
+            let active = scene.wants_frame() || still_anim
             if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
                 let _ = sh.present(mut scene, kind, active)
             }

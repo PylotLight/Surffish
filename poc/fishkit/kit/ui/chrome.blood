@@ -42,6 +42,23 @@ pub const CMD_SLEEP_TAB: i32 = 23i32
 pub const CMD_OPEN_GLANCE: i32 = 24i32
 pub const CMD_GLANCE_PROMOTE: i32 = 25i32
 pub const CMD_GLANCE_CLOSE: i32 = 26i32
+pub const CMD_RELOAD_TAB: i32 = 27i32
+pub const CMD_BOOKMARK_TAB: i32 = 28i32
+pub const CMD_READING_TAB: i32 = 29i32
+pub const CMD_COPY_CLEAN_TAB: i32 = 30i32
+pub const CMD_MOVE_TAB_SPACE: i32 = 31i32
+pub const CMD_CLOSE_OTHER_TABS: i32 = 32i32
+pub const CMD_OPEN_SETTINGS_SECTION: i32 = 33i32
+pub const CMD_TOGGLE_EXT_PIN: i32 = 34i32
+
+// Smooth critically-damped width interpolation for sidebar & shelf transitions.
+pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {
+    let diff = target - current
+    let adiff = if diff < 0.0 { -diff } else { diff }
+    if adiff <= 0.5 { return target }
+    let f = if factor < 0.05 { 0.05 } else if factor > 1.0 { 1.0 } else { factor }
+    current + diff * f
+}
 
 pub fn rail_width(expanded: bool, saved_width: f32) -> f32 {
     if expanded { fishkit_core.clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }
