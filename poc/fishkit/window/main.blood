@@ -742,8 +742,14 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 s.proxy_host_field.set(alias)
                 s.ssh_picker_open = false
                 s.ssh_last_error = ""
+                s.ssh_test_result = ""
             }
-            .PersistAndApplyProxy
+            let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+            if running && !s.proxy.target.is_empty() {
+                .SaveAndConnectProxy
+            } else {
+                .PersistAndApplyProxy
+            }
         }
         .SaveAndConnectProxy => {
             let .Some(valid_port) = fishkit_core.parse_proxy_port(s.proxy_port_field.value) else {
@@ -771,7 +777,13 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 else if s.proxy.port == 1081u32 { 9050u32 }
                 else { 1088u32 }
             s.proxy_port_field.set("${s.proxy.port}")
-            .PersistAndApplyProxy
+            s.ssh_test_result = ""
+            let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+            if running && !s.proxy.target.is_empty() {
+                .SaveAndConnectProxy
+            } else {
+                .PersistAndApplyProxy
+            }
         }
         .ToggleKillSwitch => {
             s.proxy.kill_switch = !s.proxy.kill_switch
@@ -826,7 +838,25 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.settings_open = false
             .OpenGlancePreset { preset }
         }
-        .ToggleSshTunnel => .ToggleSshTunnel
+        .ToggleSshTunnel => {
+            let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+            if running {
+                .ToggleSshTunnel
+            } else {
+                let .Some(valid_port) = fishkit_core.parse_proxy_port(s.proxy_port_field.value) else {
+                    return .ToggleSshTunnel
+                }
+                let .Some(valid_host) = fishkit_core.validate_ssh_target(s.proxy_host_field.value) else {
+                    return .ToggleSshTunnel
+                }
+                s.proxy.port = valid_port
+                s.proxy.target = valid_host
+                s.ssh_last_error = ""
+                s.ssh_test_result = ""
+                s.ssh_picker_open = false
+                .SaveAndConnectProxy
+            }
+        }
         .Back => .Back
         .Forward => .Forward
         .Reload => .Reload
@@ -1863,6 +1893,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.hairline(mut v, "chr1", theme)
 
                     let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
+                    let port_trimmed = s.proxy_port_field.value.trim()
+                    let host_trimmed = s.proxy_host_field.value.trim()
+                    let dirty = port_trimmed != "${s.proxy.port}" || host_trimmed != s.proxy.target
                     let banner_bg = match s.proxy_phase {
                         .Connected => p.accent_bg
                         .Failed => p.danger_bg
@@ -1963,7 +1996,16 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             font: ui.Font.sized(12.0, ui.FACE_REGULAR)
                             color: .Some(p.muted)
                         })
-                        v.text_box("px_port_hint", "127.0.0.1:${s.proxy.port}", .Hug, .Hug, hint_lbl)
+                        let port_hint_txt = if dirty && running {
+                            "Unsaved — click Save & Reconnect"
+                        } else if dirty {
+                            "Will use 127.0.0.1:${port_trimmed}"
+                        } else if running {
+                            "Active on 127.0.0.1:${s.proxy.port}"
+                        } else {
+                            "127.0.0.1:${s.proxy.port}"
+                        }
+                        v.text_box("px_port_hint", port_hint_txt, .Hug, .Hug, hint_lbl)
                     }
                     fishkit_ui.body_label(mut v, "px_port_help", "Surffish and other apps share 127.0.0.1:${s.proxy.port}. Choose a free port; the SSH-side listener is private and selected automatically.", theme)
 
@@ -1971,19 +2013,21 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     v.row("px_host_row", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
                         v.text_field("px_host_in", "SSH host alias", s.proxy_host_field, host_spec, |move c| Msg.ProxyHostInput { change: move c })
                         let btn_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
                             bg: .Some(if s.ssh_picker_open { p.accent_bg } else { p.hover_bg })
                             hover_bg: .Some(p.selected_bg)
                             pressed_bg: .Some(p.press_bg)
-                            color: .Some(if s.ssh_picker_open { p.accent } else { p.text })
                             radius: 8.0
                             corners: .Rounded
                             pad: ui.Insets.xy(12.0, 0.0)
                         })
+                        let btn_lbl_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                            color: .Some(if s.ssh_picker_open { p.accent } else { p.text })
+                        })
                         v.row("ssh_pick_btn", ui.Box { style: btn_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
                             v.on_click(.ToggleSshPicker)
                             v.describe(0u8, "Search SSH config")
-                            v.text_box("lbl", "Search SSH config", .Hug, .Hug, btn_st)
+                            v.text_box("lbl", "Search SSH config", .Hug, .Hug, btn_lbl_st)
                         }
                         fishkit_ui.symbol_button(mut v, "ssh_refresh", "arrow.clockwise", "Refresh SSH Config", .Muted, false, theme, .RefreshSshHosts)
                     }
@@ -2048,41 +2092,68 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                     v.row("px_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
                         let act_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
                             bg: .Some(p.hover_bg)
                             hover_bg: .Some(p.selected_bg)
                             pressed_bg: .Some(p.press_bg)
-                            color: .Some(p.text)
                             radius: 8.0
                             corners: .Rounded
                             pad: ui.Insets.xy(14.0, 0.0)
                         })
-                        let prim_st = v.style(ui.Style {
+                        let act_lbl_st = v.style(ui.Style {
                             font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-                            bg: .Some(if running { p.danger_bg } else { p.accent_bg })
+                            color: .Some(p.text)
+                        })
+                        let save_st = v.style(ui.Style {
+                            bg: .Some(p.accent_bg)
                             hover_bg: .Some(p.selected_bg)
                             pressed_bg: .Some(p.press_bg)
-                            color: .Some(if running { p.danger } else { p.accent })
                             radius: 8.0
                             corners: .Rounded
                             pad: ui.Insets.xy(14.0, 0.0)
+                        })
+                        let save_lbl_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+                            color: .Some(p.accent)
+                        })
+                        let stop_st = v.style(ui.Style {
+                            bg: .Some(p.danger_bg)
+                            hover_bg: .Some(p.selected_bg)
+                            pressed_bg: .Some(p.press_bg)
+                            radius: 8.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(14.0, 0.0)
+                        })
+                        let stop_lbl_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+                            color: .Some(p.danger)
                         })
                         v.row("px_test_btn", ui.Box { style: act_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
                             v.on_click(.TestProxyEndpoint)
                             v.describe(0u8, "Test endpoint")
-                            v.text_box("lbl", "Test endpoint", .Hug, .Hug, act_st)
+                            v.text_box("lbl", "Test endpoint", .Hug, .Hug, act_lbl_st)
                         }
-                        if running {
-                            v.row("px_stop_btn", ui.Box { style: prim_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                        if running && dirty {
+                            v.row("px_reconnect_btn", ui.Box { style: save_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.SaveAndConnectProxy)
+                                v.describe(0u8, "Save & Reconnect")
+                                v.text_box("lbl", "Save & Reconnect", .Hug, .Hug, save_lbl_st)
+                            }
+                            v.row("px_stop_btn", ui.Box { style: stop_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
                                 v.on_click(.ToggleSshTunnel)
                                 v.describe(0u8, "Stop Tunnel")
-                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, prim_st)
+                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, stop_lbl_st)
+                            }
+                        } else if running {
+                            v.row("px_stop_btn", ui.Box { style: stop_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.ToggleSshTunnel)
+                                v.describe(0u8, "Stop Tunnel")
+                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, stop_lbl_st)
                             }
                         } else {
-                            v.row("px_save_btn", ui.Box { style: prim_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.row("px_save_btn", ui.Box { style: save_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
                                 v.on_click(.SaveAndConnectProxy)
                                 v.describe(0u8, "Save & Connect")
-                                v.text_box("lbl", "Save & Connect", .Hug, .Hug, prim_st)
+                                v.text_box("lbl", "Save & Connect", .Hug, .Hug, save_lbl_st)
                             }
                         }
                         if !s.ssh_test_result.is_empty() {
@@ -2098,24 +2169,26 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.section_label(mut v, "sh_logs", "PROXY LOGS", theme)
                     v.row("px_log_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
                         let lb_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
                             bg: .Some(p.hover_bg)
                             hover_bg: .Some(p.selected_bg)
                             pressed_bg: .Some(p.press_bg)
-                            color: .Some(p.text)
                             radius: 7.0
                             corners: .Rounded
                             pad: ui.Insets.xy(10.0, 0.0)
                         })
+                        let lb_lbl_st = v.style(ui.Style {
+                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                            color: .Some(p.text)
+                        })
                         v.row("px_copy_logs", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
                             v.on_click(.CopyProxyLogs)
                             v.describe(0u8, "Copy Logs")
-                            v.text_box("lbl", "Copy Logs", .Hug, .Hug, lb_st)
+                            v.text_box("lbl", "Copy Logs", .Hug, .Hug, lb_lbl_st)
                         }
                         v.row("px_reveal_log", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
                             v.on_click(.RevealProxyLog)
                             v.describe(0u8, "Reveal Log File")
-                            v.text_box("lbl", "Reveal Log File", .Hug, .Hug, lb_st)
+                            v.text_box("lbl", "Reveal Log File", .Hug, .Hug, lb_lbl_st)
                         }
                         let lp_st = v.style(ui.Style {
                             font: ui.Font.sized(11.0, ui.FACE_REGULAR)
@@ -2166,7 +2239,6 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 }
 
 fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
-    let is_loading = if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].loading } else { false }
     let is_bm = s.library.is_bookmarked(active_tab_url(s))
     let shield_tone = if s.settings.shield_enabled { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Danger }
     let proxy_tone = if s.proxy_phase == .Connected { fishkit_ui.IconTone.Accent }
@@ -2175,19 +2247,11 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let ext_tone = if s.ext_loaded { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Muted }
 
     // Traditional full-width 44 pt Liquid Glass top chrome bar (Zephium + Surffish hero layout):
-    // Left: Traffic lights + sidebar toggle + back/fwd/reload
+    // Left: Traffic lights
     // Center: Native centered translucent glass address pill (_addressBox)
     // Right: Quiet borderless SF Symbol utility icons (no text boxes or pills)
     v.row("topbar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
         v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
-        fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", if s.rail_expanded { "Collapse Sidebar" } else { "Expand Sidebar" }, .Muted, false, theme, .ToggleRail)
-        fishkit_ui.symbol_button(mut v, "tb_back", "arrow.left", "Back", .Muted, false, theme, .Back)
-        fishkit_ui.symbol_button(mut v, "tb_fwd", "arrow.right", "Forward", .Muted, false, theme, .Forward)
-        if is_loading {
-            fishkit_ui.symbol_button(mut v, "tb_stop", "xmark", "Stop Loading", .Muted, false, theme, .Stop)
-        } else {
-            fishkit_ui.symbol_button(mut v, "tb_reload", "arrow.clockwise", "Reload", .Muted, false, theme, .Reload)
-        }
 
         // Centered address bar zone (native AppKit translucent pill sits above this spacer)
         v.spacer("addr_gap", .Fill, .Hug)
@@ -2393,7 +2457,8 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             }
 
             // Quiet bottom sidebar footer (matches hero.webp & Zephium)
-            v.row("rail_footer", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
+            v.row("rail_footer", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 10.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
+                fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Collapse Sidebar", .Muted, false, theme, .ToggleRail)
                 fishkit_ui.symbol_button(mut v, "f_lib", "bookmark", "Library", if s.shelf && s.shelf_tab == .Library { .Accent } else { .Muted }, s.shelf && s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
                 fishkit_ui.symbol_button(mut v, "f_hist", "clock.arrow.circlepath", "History", .Muted, false, theme, .SetShelfTab { tab: .Library })
                 v.spacer("fsp", .Fill, .Hug)
@@ -2402,7 +2467,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         }
     } else {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
-        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0, align: .Center }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
+        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
@@ -2416,7 +2481,12 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.symbol_button(mut v, "open", "plus", "New Tab", .Muted, false, theme, .Open)
                 }
             }
-            fishkit_ui.symbol_button(mut v, "c_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
+            v.row("c_prefs_row", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
+                fishkit_ui.symbol_button(mut v, "c_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
+            }
+            v.row("c_footer", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
+                fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Expand Sidebar", .Muted, false, theme, .ToggleRail)
+            }
         }
     }
 }
@@ -2805,4 +2875,84 @@ test "committed Metal surface agrees with the AppKit page constraints across siz
             }
         }
     }
+}
+
+test "proxy edits reconnect when running and commit on ToggleSshTunnel when stopped" {
+    // CycleProxyPort while Connected with non-empty target -> SaveAndConnectProxy, clears ssh_test_result
+    let s1 = State { host: 0u64, proxy_phase: .Connected, ssh_test_result: "ok" }
+    s1.proxy.target = "home-box"
+    s1.proxy.port = 1088u32
+    let eff1 = update_with_effect(mut s1, .CycleProxyPort)
+    assert eff1 == EffectTag.SaveAndConnectProxy
+    assert s1.proxy.port == 1080u32
+    assert s1.proxy_port_field.value == "1080"
+    assert s1.ssh_test_result.is_empty()
+
+    // CycleProxyPort while Stopped -> PersistAndApplyProxy
+    let s2 = State { host: 0u64, proxy_phase: .Stopped }
+    s2.proxy.target = "home-box"
+    s2.proxy.port = 1088u32
+    let eff2 = update_with_effect(mut s2, .CycleProxyPort)
+    assert eff2 == EffectTag.PersistAndApplyProxy
+    assert s2.proxy.port == 1080u32
+
+    // SelectSshHost while Connected -> SaveAndConnectProxy, clears ssh_test_result
+    let s3 = State { host: 0u64, proxy_phase: .Connected, ssh_test_result: "ok", ssh_picker_open: true, ssh_last_error: "old" }
+    s3.ssh_hosts.push("edge-box")
+    let eff3 = update_with_effect(mut s3, .SelectSshHost { index: 0u32 })
+    assert eff3 == EffectTag.SaveAndConnectProxy
+    assert s3.proxy.target == "edge-box"
+    assert s3.proxy_host_field.value == "edge-box"
+    assert !s3.ssh_picker_open
+    assert s3.ssh_last_error.is_empty()
+    assert s3.ssh_test_result.is_empty()
+
+    // ToggleSshTunnel while Stopped with valid unsaved edits -> commits and returns SaveAndConnectProxy
+    let s4 = State { host: 0u64, proxy_phase: .Stopped, ssh_test_result: "stale", ssh_last_error: "err", ssh_picker_open: true }
+    s4.proxy.target = "old-box"
+    s4.proxy.port = 1088u32
+    s4.proxy_host_field.set("new-box")
+    s4.proxy_port_field.set("9050")
+    let eff4 = update_with_effect(mut s4, .ToggleSshTunnel)
+    assert eff4 == EffectTag.SaveAndConnectProxy
+    assert s4.proxy.target == "new-box"
+    assert s4.proxy.port == 9050u32
+    assert s4.ssh_last_error.is_empty()
+    assert s4.ssh_test_result.is_empty()
+    assert !s4.ssh_picker_open
+}
+
+test "topbar, bottom-left sidebar toggle, and dirty/clean Connection render cleanly" {
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+
+    // Expanded and collapsed states
+    let state = State { host: 0u64, rail_expanded: true }
+    update(mut state, .Open)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+
+    update(mut state, .ToggleRail)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
+
+    // Connection settings: running && !dirty
+    state.settings_open = true
+    state.settings_section = .Connection
+    state.proxy_phase = .Connected
+    state.proxy.target = "home-box"
+    state.proxy.port = 1088u32
+    state.proxy_host_field.set("home-box")
+    state.proxy_port_field.set("1088")
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+
+    // Connection settings: running && dirty
+    state.proxy_port_field.set("1080")
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
 }

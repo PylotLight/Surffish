@@ -83,6 +83,51 @@ static const int64_t FISH_CMD_OPEN_SETTINGS_SECTION = 33;
 }
 @end
 
+@interface FishToolbarButton : NSButton
+@property(nonatomic, strong) NSTrackingArea *hoverArea;
+@property(nonatomic) BOOL hovered;
+@end
+
+@implementation FishToolbarButton
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    if (!(self = [super initWithFrame:frameRect])) return nil;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 8.0;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
+    return self;
+}
+- (void)updateHoverBackground {
+    if (!self.layer) return;
+    BOOL active = self.hovered && self.isEnabled;
+    self.layer.backgroundColor = active
+        ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.08].CGColor
+        : NSColor.clearColor.CGColor;
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_hoverArea) [self removeTrackingArea:_hoverArea];
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+    _hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:self userInfo:nil];
+    [self addTrackingArea:_hoverArea];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    _hovered = YES;
+    [self updateHoverBackground];
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    _hovered = NO;
+    [self updateHoverBackground];
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    if (!enabled) _hovered = NO;
+    [self updateHoverBackground];
+}
+@end
+
 static uint64_t fishCopyUTF8(NSString *str, uint8_t *dst, uint64_t cap) {
     if (!str.length || !dst || cap == 0) return 0;
     const char *utf8 = str.UTF8String;
@@ -176,6 +221,8 @@ static void fishPerf(NSString *name) {
 // and the selection follows syncOrder, so the rail stays the only source of
 // tab order and identity.
 @class FishPages;
+@class FishExtensionPopupWindow;
+@class FishExtensionPopupTab;
 
 @interface FishExtensionTab : NSObject <WKWebExtensionTab>
 @property(nonatomic, weak) FishPages *owner;
@@ -187,6 +234,18 @@ static void fishPerf(NSString *name) {
 @interface FishExtensionWindow : NSObject <WKWebExtensionWindow>
 @property(nonatomic, strong) NSMutableArray<FishExtensionTab *> *tabs;
 @property(nonatomic, weak) FishExtensionTab *activeTab;
+@end
+
+@interface FishExtensionPopupWindow : NSObject <WKWebExtensionWindow>
+@property(nonatomic, weak) FishPages *owner;
+@property(nonatomic, strong) FishExtensionPopupTab *tab;
+@property(nonatomic) CGRect popupFrame;
+@end
+
+@interface FishExtensionPopupTab : NSObject <WKWebExtensionTab>
+@property(nonatomic, weak) FishPages *owner;
+@property(nonatomic, weak) FishExtensionPopupWindow *popupWindow;
+@property(nonatomic, strong) WKWebView *webView;
 @end
 
 @interface FishExtensionDelegate : NSObject <WKWebExtensionControllerDelegate>
@@ -234,6 +293,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) dispatch_source_t sshRetryTimer;
 @property(nonatomic) uint32_t sshPhase;
 @property(nonatomic) uint32_t proxyPort;
+@property(nonatomic) uint32_t brokerPort;
+@property(nonatomic, strong) dispatch_semaphore_t brokerClosedSem;
 @property(nonatomic) uint32_t sshPrivatePort;
 @property(nonatomic) uint32_t sshRetryAttempt;
 @property(nonatomic) uint64_t sshGeneration;
@@ -250,9 +311,14 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) FishRailGrip *railGrip;
+@property(nonatomic, strong) NSStackView *navCluster;
+@property(nonatomic, strong) FishToolbarButton *backBtn;
+@property(nonatomic, strong) FishToolbarButton *fwdBtn;
+@property(nonatomic, strong) FishToolbarButton *reloadBtn;
 @property(nonatomic, strong) NSView *addressBox;
 @property(nonatomic, strong) NSView *insecureBadge;
 @property(nonatomic, strong) NSLayoutConstraint *addressWidth;
+@property(nonatomic, strong) NSLayoutConstraint *addressTrailing;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSLayoutConstraint *left;
 @property(nonatomic, strong) NSLayoutConstraint *right;
@@ -326,9 +392,14 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) uint32_t extLoads;
 @property(nonatomic) BOOL extOptionsLatch;
 @property(nonatomic) BOOL extPersistent;
-@property(nonatomic, strong) NSPopover *extPopup;
-@property(nonatomic, weak) WKWebView *extPopupWebView;
+@property(nonatomic, strong) FishGlanceBackdrop *extPopupBackdrop;
+@property(nonatomic, strong) NSView *extPopupCard;
+@property(nonatomic, strong) WKWebView *extPopupWebView;
+@property(nonatomic, strong) WKWebExtensionAction *extPopupAction;
+@property(nonatomic, weak) WKWebExtensionContext *extPopupContext;
 @property(nonatomic) BOOL extPopupPinned;
+@property(nonatomic, strong) FishExtensionPopupWindow *extPopoutWindow;
+@property(nonatomic, strong) FishExtensionPopupTab *extPopoutTab;
 @property(nonatomic, strong) id extPopupKeyMon;
 @property(nonatomic, copy) NSString *brambleSourcePath;
 @property(nonatomic, copy) NSString *brambleStagedPath;
@@ -342,7 +413,11 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) NSPoint edgeStartPt;
 @property(nonatomic) NSRect edgeStartFrame;
 @property(nonatomic) NSInteger edgeSides; // bit0 right, bit1 bottom
+- (CGFloat)topbarRightStripWidth;
+- (void)updateNavButtons;
 - (void)focusExtensionPopup;
+- (void)closeExtensionPopup;
+- (void)presentFloatingExtensionWebView:(WKWebView *)web width:(CGFloat)reqW height:(CGFloat)reqH;
 - (void)setExtensionPopupPinned:(BOOL)pinned;
 - (WKWebExtensionContext *)extensionContextForURL:(NSURL *)url;
 - (void)showExtensionMenu;
@@ -355,6 +430,7 @@ static void fishPerf(NSString *name) {
 - (void)retireExtension;
 - (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller;
 - (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller identifier:(NSString *)identifier sourceDir:(NSString *)sourceDir isBrambleTouchID:(BOOL)isBrambleTouchID;
+- (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension privateTab:(BOOL)privateTab;
 - (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension;
 - (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension;
 - (void)ensurePage:(uint32_t)identity atIndex:(NSUInteger)index;
@@ -399,19 +475,146 @@ static void fishPerf(NSString *name) {
     return self;
 }
 
+- (CGFloat)topbarRightStripWidth {
+    NSUInteger pinned = 0;
+    for (NSString *ident in _extIDs) {
+        if (pinned >= 4) break;
+        if ([self isExtensionPinnedByID:ident]) pinned += 1;
+    }
+    return 10.0 + (CGFloat)(6 + pinned) * 32.0 + 4.0;
+}
+
+- (void)presentFloatingExtensionWebView:(WKWebView *)web width:(CGFloat)reqW height:(CGFloat)reqH {
+    NSView *root = _clip.superview;
+    if (!root || !web) return;
+    FishGlanceBackdrop *backdrop = [FishGlanceBackdrop new];
+    backdrop.wantsLayer = YES;
+    backdrop.layer.backgroundColor = NSColor.clearColor.CGColor;
+    backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak FishPages *weakSelf = self;
+    backdrop.onDismiss = ^{
+        FishPages *o = weakSelf;
+        if (o && !o.extPopupPinned) [o closeExtensionPopup];
+    };
+
+    NSView *card = [NSView new];
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.backgroundColor = [NSColor colorWithSRGBRed:0.11 green:0.12 blue:0.15 alpha:0.98].CGColor;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.16].CGColor;
+    card.layer.masksToBounds = NO;
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowOffset = NSMakeSize(0, -10);
+    shadow.shadowBlurRadius = 28.0;
+    shadow.shadowColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.48];
+    card.shadow = shadow;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSView *clipInner = [NSView new];
+    clipInner.wantsLayer = YES;
+    clipInner.layer.cornerRadius = 14.0;
+    clipInner.layer.cornerCurve = kCACornerCurveContinuous;
+    clipInner.layer.masksToBounds = YES;
+    clipInner.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [web removeFromSuperview];
+    web.translatesAutoresizingMaskIntoConstraints = NO;
+    [clipInner addSubview:web];
+    [card addSubview:clipInner];
+    [backdrop addSubview:card];
+    [root addSubview:backdrop];
+
+    CGFloat clampedW = MIN(MAX(340.0, reqW), MAX(340.0, root.bounds.size.width - 32.0));
+    CGFloat clampedH = MIN(MAX(360.0, reqH), MAX(360.0, root.bounds.size.height - 64.0));
+
+    [NSLayoutConstraint activateConstraints:@[
+        [backdrop.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [backdrop.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [backdrop.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [backdrop.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [card.topAnchor constraintEqualToAnchor:root.topAnchor constant:46.0],
+        [card.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-12.0],
+        [card.widthAnchor constraintEqualToConstant:clampedW],
+        [card.heightAnchor constraintEqualToConstant:clampedH],
+        [clipInner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [clipInner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [clipInner.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [clipInner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        [web.leadingAnchor constraintEqualToAnchor:clipInner.leadingAnchor],
+        [web.trailingAnchor constraintEqualToAnchor:clipInner.trailingAnchor],
+        [web.topAnchor constraintEqualToAnchor:clipInner.topAnchor],
+        [web.bottomAnchor constraintEqualToAnchor:clipInner.bottomAnchor],
+    ]];
+
+    _extPopupBackdrop = backdrop;
+    _extPopupCard = card;
+    if (_extPopoutWindow) {
+        _extPopoutWindow.popupFrame = NSMakeRect(0, 0, clampedW, clampedH);
+    }
+    [self focusExtensionPopup];
+    __weak FishGlanceBackdrop *weakBackdrop = backdrop;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FishPages *strongOwner = weakSelf;
+        FishGlanceBackdrop *strongBackdrop = weakBackdrop;
+        if (strongOwner && !strongOwner.detached && strongOwner.extPopupBackdrop == strongBackdrop) {
+            [strongOwner focusExtensionPopup];
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FishPages *strongOwner = weakSelf;
+        FishGlanceBackdrop *strongBackdrop = weakBackdrop;
+        if (strongOwner && !strongOwner.detached && strongOwner.extPopupBackdrop == strongBackdrop) {
+            [strongOwner focusExtensionPopup];
+        }
+    });
+}
+
 - (void)focusExtensionPopup {
-    NSWindow *popWin = _extPopup.contentViewController.view.window;
-    if (popWin && popWin.isVisible) {
-        [popWin makeKeyAndOrderFront:nil];
-        if (_extPopupWebView) [popWin makeFirstResponder:_extPopupWebView];
+    if (!_extPopupBackdrop || !_extPopupWebView) return;
+    NSWindow *win = _clip.window;
+    if (win) {
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:_extPopupWebView];
     }
 }
 
 - (void)setExtensionPopupPinned:(BOOL)pinned {
     _extPopupPinned = pinned;
-    if (_extPopup) {
-        _extPopup.behavior = pinned ? NSPopoverBehaviorApplicationDefined : NSPopoverBehaviorTransient;
+    if (!pinned && _extPopupBackdrop && _extPopupWebView) [self focusExtensionPopup];
+}
+
+- (void)closeExtensionPopup {
+    WKWebExtensionAction *act = _extPopupAction;
+    FishExtensionPopupWindow *popWin = _extPopoutWindow;
+    FishExtensionPopupTab *popTab = _extPopoutTab;
+    WKWebView *web = _extPopupWebView;
+    FishGlanceBackdrop *bd = _extPopupBackdrop;
+    _extPopupAction = nil;
+    _extPopoutWindow = nil;
+    _extPopoutTab = nil;
+    _extPopupWebView = nil;
+    _extPopupContext = nil;
+    _extPopupCard = nil;
+    _extPopupBackdrop = nil;
+    _extPopupPinned = NO;
+    [web removeFromSuperview];
+    [bd removeFromSuperview];
+    if (act != nil) {
+        [act closePopup];
     }
+    if (popWin != nil) {
+        web.UIDelegate = nil;
+        web.navigationDelegate = nil;
+        [web stopLoading];
+        if (_extController && popTab) [_extController didCloseTab:popTab windowIsClosing:YES];
+        if (_extController) [_extController didCloseWindow:popWin];
+    }
+    if (bd != nil && !_detached && !_glanceBackdrop && self.current && !self.current.hidden) {
+        [_clip.window makeFirstResponder:self.current];
+    }
+    [self wakeBlood];
 }
 - (void)refreshBackdrop:(NSNotification *)note {
     GlassKnobs knobs = {
@@ -643,6 +846,40 @@ static void fishPerf(NSString *name) {
     else if (!page.URL || [page.URL.scheme isEqual:@"about"]) [page loadHTMLString:page.fixture baseURL:nil];
     else [page reload];
 }
+- (void)reloadOrStop:(id)sender {
+    if (self.current.isLoading) {
+        self.current.pending = nil;
+        [self.current stopLoading];
+        [self refresh];
+    } else {
+        [self reload:sender];
+    }
+}
+
+- (void)updateNavButtons {
+    FishPage *page = self.current;
+    BOOL canBack = page.canGoBack;
+    BOOL canFwd = page.canGoForward;
+    BOOL loading = page.isLoading;
+    _backBtn.enabled = canBack;
+    _fwdBtn.enabled = canFwd;
+    _backBtn.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:(canBack ? 0.90 : 0.34)];
+    _fwdBtn.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:(canFwd ? 0.90 : 0.34)];
+    if (_reloadBtn) {
+        NSImageSymbolConfiguration *symCfg = [NSImageSymbolConfiguration configurationWithPointSize:14.5 weight:NSFontWeightMedium];
+        NSString *symName = loading ? @"xmark" : @"arrow.clockwise";
+        NSString *tip = loading ? @"Stop Loading" : @"Reload";
+        NSImage *img = [NSImage imageWithSystemSymbolName:symName accessibilityDescription:tip];
+        if (img && symCfg) img = [img imageWithSymbolConfiguration:symCfg];
+        _reloadBtn.image = img;
+        _reloadBtn.toolTip = tip;
+        _reloadBtn.enabled = page != nil;
+        _reloadBtn.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:(page ? 0.90 : 0.34)];
+    }
+    if (_addressTrailing) {
+        _addressTrailing.constant = -([self topbarRightStripWidth] + 6.0);
+    }
+}
 
 - (void)raiseOverlays {
     if (_retry.superview == _clip) [_clip addSubview:_retry];
@@ -677,6 +914,7 @@ static void fishPerf(NSString *name) {
     _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Search or enter address";
     if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
     [self updateSecurityBadgeForPage:page];
+    [self updateNavButtons];
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
     for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
@@ -775,7 +1013,32 @@ static void fishPerf(NSString *name) {
     addrRow.translatesAutoresizingMaskIntoConstraints = NO;
     [_addressBox addSubview:addrRow];
 
-    for (NSView *child in @[_clip, _addressBox]) {
+    NSImageSymbolConfiguration *navSymCfg = [NSImageSymbolConfiguration configurationWithPointSize:14.5 weight:NSFontWeightMedium];
+    NSColor *navTint = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.84];
+    FishToolbarButton *(^makeNavBtn)(NSString *, SEL, NSString *) = ^FishToolbarButton *(NSString *sym, SEL sel, NSString *tip) {
+        FishToolbarButton *b = [[FishToolbarButton alloc] initWithFrame:NSZeroRect];
+        b.bordered = NO;
+        b.imagePosition = NSImageOnly;
+        NSImage *img = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:tip];
+        if (img && navSymCfg) img = [img imageWithSymbolConfiguration:navSymCfg];
+        b.image = img;
+        b.contentTintColor = navTint;
+        b.toolTip = tip;
+        b.target = self;
+        b.action = sel;
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+        [b setAccessibilityLabel:tip];
+        return b;
+    };
+    _backBtn = makeNavBtn(@"arrow.left", @selector(back:), @"Back");
+    _fwdBtn = makeNavBtn(@"arrow.right", @selector(forward:), @"Forward");
+    _reloadBtn = makeNavBtn(@"arrow.clockwise", @selector(reloadOrStop:), @"Reload");
+    _navCluster = [NSStackView stackViewWithViews:@[_backBtn, _fwdBtn, _reloadBtn]];
+    _navCluster.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _navCluster.alignment = NSLayoutAttributeCenterY;
+    _navCluster.spacing = 2.0;
+
+    for (NSView *child in @[_clip, _navCluster, _addressBox]) {
         child.translatesAutoresizingMaskIntoConstraints = NO;
         [root addSubview:child];
     }
@@ -820,17 +1083,29 @@ static void fishPerf(NSString *name) {
     _findCard.translatesAutoresizingMaskIntoConstraints = NO;
     [_findCard addSubview:_findBar];
     [_clip addSubview:_findCard];
+    NSLayoutConstraint *addrCenterX = [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
+    addrCenterX.priority = NSLayoutPriorityDefaultHigh - 1;
+    _addressTrailing = [_addressBox.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-236];
     [NSLayoutConstraint activateConstraints:@[
         _left, _right, [_clip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_clip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
-        [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
+        addrCenterX,
         [_addressBox.topAnchor constraintEqualToAnchor:root.topAnchor constant:7],
-        [_addressBox.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:214],
-        [_addressBox.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-214],
+        [_addressBox.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:176],
+        _addressTrailing,
         [_addressBox.widthAnchor constraintGreaterThanOrEqualToConstant:260],
         [_addressBox.widthAnchor constraintLessThanOrEqualToConstant:560],
         _addressWidth,
         [_addressBox.heightAnchor constraintEqualToConstant:30],
+        [_navCluster.trailingAnchor constraintEqualToAnchor:_addressBox.leadingAnchor constant:-6],
+        [_navCluster.centerYAnchor constraintEqualToAnchor:_addressBox.centerYAnchor],
+        [_navCluster.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.leadingAnchor constant:82],
+        [_backBtn.widthAnchor constraintEqualToConstant:28],
+        [_backBtn.heightAnchor constraintEqualToConstant:28],
+        [_fwdBtn.widthAnchor constraintEqualToConstant:28],
+        [_fwdBtn.heightAnchor constraintEqualToConstant:28],
+        [_reloadBtn.widthAnchor constraintEqualToConstant:28],
+        [_reloadBtn.heightAnchor constraintEqualToConstant:28],
         [_railGrip.trailingAnchor constraintEqualToAnchor:_clip.leadingAnchor constant:2],
         [_railGrip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_railGrip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
@@ -899,6 +1174,7 @@ static void fishPerf(NSString *name) {
     [_retry.centerXAnchor constraintEqualToAnchor:_clip.centerXAnchor].active = YES;
     [_retry.centerYAnchor constraintEqualToAnchor:_clip.centerYAnchor].active = YES;
     [self installMenu];
+    [self updateNavButtons];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(refreshBackdrop:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
 }
@@ -910,6 +1186,8 @@ static void fishPerf(NSString *name) {
     [page removeObserver:self forKeyPath:@"title"];
     [page removeObserver:self forKeyPath:@"URL"];
     [page removeObserver:self forKeyPath:@"loading"];
+    [page removeObserver:self forKeyPath:@"canGoBack"];
+    [page removeObserver:self forKeyPath:@"canGoForward"];
     [_audioPlaying removeObject:key];
     [_privateTabIDs removeObject:key];
     _audioCount = (uint32_t)_audioPlaying.count;
@@ -941,6 +1219,7 @@ static const void *fishMetaContext = &fishMetaContext;
             if (object == self.current) {
                 if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
                 [self updateSecurityBadgeForPage:page];
+                [self updateNavButtons];
             }
         }
         [self wakeBlood];
@@ -1140,6 +1419,10 @@ static NSString *fishSessionKey(BOOL persistent) {
     [page addObserver:self forKeyPath:@"URL"
              options:NSKeyValueObservingOptionNew context:&fishMetaContext];
     [page addObserver:self forKeyPath:@"loading"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"canGoBack"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"canGoForward"
              options:NSKeyValueObservingOptionNew context:&fishMetaContext];
     _pages[@(identity)] = page;
     [_clip addSubview:page];
@@ -1500,7 +1783,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
-    if (allowed && page != _glanceWeb && _glanceShiftClick &&
+    if (allowed && page != _glanceWeb && page != _extPopupWebView && _glanceShiftClick &&
         action.navigationType == WKNavigationTypeLinkActivated &&
         (action.modifierFlags & NSEventModifierFlagShift) != 0 && allowsHTTP(url)) {
         [self openGlanceURL:url];
@@ -1514,11 +1797,15 @@ static NSString *fishSessionKey(BOOL persistent) {
         reply(WKNavigationActionPolicyCancel);
         return;
     }
-    if (allowed) {
+    if (allowed && [page isKindOfClass:FishPage.class]) {
         [_rules applyToController:((FishPage *)page).configuration.userContentController
                         protected:[self protectedHost:url.host.length ? url.host : nil]];
     }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)webViewDidClose:(WKWebView *)webView {
+    if (webView == _extPopupWebView) [self closeExtensionPopup];
 }
 
 // Tier 1A: target="_blank" and window.open open a real tab in Blood's rail.
@@ -2199,6 +2486,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     BOOL nowPinned = ![self isExtensionPinnedByID:ident];
     saved[ident] = @(nowPinned);
     [NSUserDefaults.standardUserDefaults setObject:saved forKey:@"fishkit.extensions.pinned"];
+    [self updateNavButtons];
     [self wakeBlood];
 }
 
@@ -2221,6 +2509,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     }
     _extDiagnostic = [NSString stringWithFormat:@"Removed %@", name];
     [self loadExtensionFixture];
+    [self updateNavButtons];
     [self wakeBlood];
     return YES;
 }
@@ -2480,6 +2769,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     if (!_extContext) _extContext = context;
     _extDiagnostic = nil;
     [self rebuildExtensionPages];
+    [self updateNavButtons];
     [self wakeBlood];
 }
 
@@ -2651,10 +2941,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
         if ([bridge respondsToSelector:@selector(close)]) [bridge performSelector:@selector(close)];
     }
     [_nativePorts removeAllObjects];
-    [_extPopup close];
-    _extPopup = nil;
-    _extPopupWebView = nil;
-    _extPopupPinned = NO;
+    [self closeExtensionPopup];
     _brambleTouchIDContext = nil;
     [_extListPopover close];
     _extListPopover = nil;
@@ -2679,6 +2966,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     _extDelegate = nil;
     _extWindow = nil;
     _extIdentifier = nil;
+    [self updateNavButtons];
 }
 
 - (void)attachExtensionTab:(FishPage *)page identity:(uint32_t)identity {
@@ -2711,7 +2999,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     FishExtensionTab *active = _extTabs[@(_selected)];
     FishExtensionTab *previous = _extWindow.activeTab;
     if (active == previous) return;
-    if (_extPopup.isShown) [_extPopup close];
+    if (_extPopupBackdrop != nil) [self closeExtensionPopup];
     for (FishExtensionTab *tab in _extWindow.tabs) tab.selectedTab = (tab == active);
     _extWindow.activeTab = active;
     if (_extContext && active) {
@@ -2797,6 +3085,8 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     [old removeObserver:self forKeyPath:@"title"];
     [old removeObserver:self forKeyPath:@"URL"];
     [old removeObserver:self forKeyPath:@"loading"];
+    [old removeObserver:self forKeyPath:@"canGoBack"];
+    [old removeObserver:self forKeyPath:@"canGoForward"];
     [self detachExtensionTab:@(identity)];
     old.navigationDelegate = nil;
     old.pending = nil;
@@ -3040,50 +3330,18 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
 - (void)installEdgeResizeMonitors {
     __weak FishPages *weakSelf = self;
     if (!_extPopupKeyMon) {
-        _extPopupKeyMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskKeyDown | NSEventMaskKeyUp)
+        _extPopupKeyMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
             handler:^NSEvent *(NSEvent *event) {
                 FishPages *owner = weakSelf;
-                if (!owner || owner.detached || !owner.extPopup.isShown) return event;
-                NSWindow *popWin = owner.extPopup.contentViewController.view.window;
-                if (!popWin || !popWin.isVisible) return event;
-                if (event.type == NSEventTypeLeftMouseDown) {
-                    if (event.window == popWin) {
-                        [popWin makeKeyWindow];
-                        if (owner.extPopupWebView && ![popWin.firstResponder isKindOfClass:WKWebView.class]) {
-                            [popWin makeFirstResponder:owner.extPopupWebView];
-                        }
+                if (!owner || owner.detached || event.window != owner.clip.window) return event;
+                if (event.keyCode == 53) {
+                    if (owner.glanceBackdrop != nil) {
+                        [owner closeGlance];
+                        return nil;
                     }
-                    return event;
-                }
-                if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
-                    if (event.window == popWin) return event;
-                    if (event.window == owner.clip.window && !owner.address.currentEditor && !owner.findField.currentEditor) {
-                        if (event.type == NSEventTypeKeyDown && event.keyCode == 53 && !owner.extPopupPinned) {
-                            [owner.extPopup close];
-                            return nil;
-                        }
-                        if ((event.modifierFlags & NSEventModifierFlagCommand) &&
-                            [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) {
-                            return event;
-                        }
-                        [popWin makeKeyWindow];
-                        if (owner.extPopupWebView && ![popWin.firstResponder isKindOfClass:WKWebView.class]) {
-                            [popWin makeFirstResponder:owner.extPopupWebView];
-                        }
-                        NSEvent *retargeted = [NSEvent keyEventWithType:event.type
-                                                               location:NSZeroPoint
-                                                          modifierFlags:event.modifierFlags
-                                                              timestamp:event.timestamp
-                                                           windowNumber:popWin.windowNumber
-                                                                context:nil
-                                                             characters:(event.characters ?: @"")
-                                            charactersIgnoringModifiers:(event.charactersIgnoringModifiers ?: @"")
-                                                              isARepeat:event.isARepeat
-                                                                keyCode:event.keyCode];
-                        if (retargeted) {
-                            [NSApp sendEvent:retargeted];
-                            return nil;
-                        }
+                    if (owner.extPopupBackdrop != nil && !owner.extPopupPinned) {
+                        [owner closeExtensionPopup];
+                        return nil;
                     }
                 }
                 return event;
@@ -3110,6 +3368,27 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
                 return event;
             }
             if (window.styleMask & NSWindowStyleMaskFullScreen) return event;
+            if (event.type == NSEventTypeLeftMouseDown && event.clickCount == 2 && root &&
+                owner.glanceBackdrop == nil && owner.extPopupBackdrop == nil) {
+                NSPoint pt = [root convertPoint:event.locationInWindow fromView:nil];
+                CGFloat bloodY = root.isFlipped ? pt.y : (root.bounds.size.height - pt.y);
+                if (bloodY >= 0.0 && bloodY < 44.0 && pt.x > 76.0 &&
+                    pt.x < root.bounds.size.width - [owner topbarRightStripWidth]) {
+                    NSView *hit = [root hitTest:pt];
+                    BOOL inAddress = hit && (hit == owner.addressBox || (owner.addressBox && [hit isDescendantOf:owner.addressBox]));
+                    BOOL inNav = hit && (hit == owner.navCluster || (owner.navCluster && [hit isDescendantOf:owner.navCluster]));
+                    if (!inAddress && !inNav) {
+                        NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+                        if ([action isEqualToString:@"None"]) return event;
+                        if ([action isEqualToString:@"Minimize"]) {
+                            [window performMiniaturize:nil];
+                            return nil;
+                        }
+                        [window performZoom:nil];
+                        return nil;
+                    }
+                }
+            }
             NSPoint point = event.locationInWindow;
             NSSize size = window.frame.size;
             const CGFloat band = 6.0;
@@ -3537,14 +3816,21 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 
 - (void)closeSharedBroker {
     _brokerGeneration += 1;
+    dispatch_semaphore_t sem = _brokerClosedSem;
+    _brokerClosedSem = nil;
+    _brokerPort = 0;
     if (_socksListenSource) {
         dispatch_source_t src = _socksListenSource;
         _socksListenSource = nil;
         _socksListenFD = -1;
         dispatch_source_cancel(src);
+        if (sem != nil) {
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)));
+        }
     } else if (_socksListenFD >= 0) {
         close(_socksListenFD);
         _socksListenFD = -1;
+        if (sem != nil) dispatch_semaphore_signal(sem);
     }
     NSArray<NSNumber *> *activeFDs = nil;
     @synchronized(_socksActiveFDs) {
@@ -3661,6 +3947,9 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         return NO;
     }
     uint64_t gen = ++_brokerGeneration;
+    dispatch_semaphore_t closedSem = dispatch_semaphore_create(0);
+    _brokerClosedSem = closedSem;
+    _brokerPort = port;
     _socksListenFD = fd;
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, _socksBrokerQueue);
     __weak FishPages *weakSelf = self;
@@ -3687,6 +3976,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     });
     dispatch_source_set_cancel_handler(src, ^{
         close(fd);
+        dispatch_semaphore_signal(closedSem);
     });
     _socksListenSource = src;
     dispatch_resume(src);
@@ -3891,9 +4181,13 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
                         return;
                     }
                     readyOwner.sshPhase = 2; // Connected
+                    readyOwner.proxyPort = sharedPort;
+                    readyOwner.proxyActive = YES;
                     readyOwner.sshWasConnected = YES;
                     readyOwner.sshLastError = @"";
                     readyOwner.sshRetryAttempt = 0;
+                    [readyOwner applyProxyToStore:readyOwner.store];
+                    [readyOwner applyProxyToStore:readyOwner.privateStore];
                     [readyOwner appendSSHLog:[NSString stringWithFormat:@"SSH SOCKS5 tunnel ready (private 127.0.0.1:%u, shared 127.0.0.1:%u)", privatePort, sharedPort]];
                     [readyOwner wakeBlood];
                 });
@@ -3917,7 +4211,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 }
 
 - (uint32_t)startSSHTest {
-    uint32_t port = _proxyPort;
+    uint32_t port = _brokerPort ? _brokerPort : _proxyPort;
     if (port < 1024 || port > 65535) {
         _sshTestResult = @"Failed: No proxy port configured";
         [self appendSSHLog:[NSString stringWithFormat:@"Test %@", _sshTestResult]];
@@ -3987,6 +4281,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _sshPrivatePort = 0;
     _sshWasConnected = NO;
     _sshRetryAttempt = 0;
+    _sshTestResult = @"";
     [self closeSharedBroker];
     _sshPhase = 0;
     [self wakeBlood];
@@ -3994,6 +4289,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 
 - (uint32_t)startSSH:(NSString *)target port:(uint32_t)port {
     [self stopSSH];
+    _sshTestResult = @"";
     if (!target.length || port < 1024 || port > 65535) {
         _sshLastError = @"Invalid SSH target or proxy port (must be 1024–65535).";
         _sshPhase = 5;
@@ -4137,6 +4433,11 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _glanceCard = card;
     _glanceWeb = web;
     _glanceTitle = title;
+    NSWindow *win = root.window;
+    if (win) {
+        [win makeKeyAndOrderFront:nil];
+        [win makeFirstResponder:web];
+    }
     [self wakeBlood];
 }
 
@@ -4151,6 +4452,9 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _glanceBackdrop = nil;
     _glanceCard = nil;
     _glanceTitle = nil;
+    if (!_detached && !_extPopupBackdrop && self.current && !self.current.hidden) {
+        [_clip.window makeFirstResponder:self.current];
+    }
     [self wakeBlood];
 }
 
@@ -4188,6 +4492,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_browserMenu.menu removeItem:_browserMenu];
     for (NSNumber *key in _pages.allKeys) [self removePage:key];
     [_railGrip removeFromSuperview];
+    [_navCluster removeFromSuperview];
     [_addressBox removeFromSuperview];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
@@ -4276,6 +4581,84 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 }
 - (BOOL)isPrivateForWebExtensionContext:(WKWebExtensionContext *)context { return NO; }
 - (CGRect)frameForWebExtensionContext:(WKWebExtensionContext *)context { return NSMakeRect(0, 0, 1100, 760); }
+@end
+
+@implementation FishExtensionPopupWindow
+
+- (WKWebExtensionWindowType)windowTypeForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return WKWebExtensionWindowTypePopup;
+}
+- (NSArray<id <WKWebExtensionTab>> *)tabsForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.tab ? @[self.tab] : @[];
+}
+- (id <WKWebExtensionTab>)activeTabForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.tab;
+}
+- (BOOL)isPrivateForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return NO;
+}
+- (CGRect)frameForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.popupFrame;
+}
+- (void)focusForWebExtensionContext:(WKWebExtensionContext *)context
+                  completionHandler:(void (^)(NSError *))completionHandler {
+    (void)context;
+    [self.owner focusExtensionPopup];
+    completionHandler(nil);
+}
+- (void)closeForWebExtensionContext:(WKWebExtensionContext *)context
+                  completionHandler:(void (^)(NSError *))completionHandler {
+    (void)context;
+    [self.owner closeExtensionPopup];
+    completionHandler(nil);
+}
+@end
+
+@implementation FishExtensionPopupTab
+
+- (id <WKWebExtensionWindow>)windowForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.popupWindow;
+}
+- (NSUInteger)indexInWindowForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return 0;
+}
+- (WKWebView *)webViewForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.webView;
+}
+- (NSString *)titleForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.webView.title;
+}
+- (NSURL *)urlForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.webView.URL;
+}
+- (NSURL *)pendingURLForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return self.webView.URL;
+}
+- (BOOL)isLoadingCompleteForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return !self.webView.isLoading;
+}
+- (BOOL)isSelectedForWebExtensionContext:(WKWebExtensionContext *)context {
+    (void)context;
+    return YES;
+}
+- (void)closeForWebExtensionContext:(WKWebExtensionContext *)context
+                  completionHandler:(void (^)(NSError *))completionHandler {
+    (void)context;
+    [self.owner closeExtensionPopup];
+    completionHandler(nil);
+}
 @end
 
 static NSString *const kFishBrambleNativeHost = @"app.bramble.desktop";
@@ -4486,6 +4869,23 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
     return self;
 }
 
+- (NSArray<id <WKWebExtensionWindow>> *)webExtensionController:(WKWebExtensionController *)controller
+                                openWindowsForExtensionContext:(WKWebExtensionContext *)context {
+    (void)controller; (void)context;
+    FishPages *owner = self.owner;
+    if (!owner) return @[];
+    if (owner.extPopoutWindow && owner.extWindow) return @[owner.extWindow, owner.extPopoutWindow];
+    if (owner.extWindow) return @[owner.extWindow];
+    return owner.extPopoutWindow ? @[owner.extPopoutWindow] : @[];
+}
+
+- (id <WKWebExtensionWindow>)webExtensionController:(WKWebExtensionController *)controller
+                    focusedWindowForExtensionContext:(WKWebExtensionContext *)context {
+    (void)controller; (void)context;
+    FishPages *owner = self.owner;
+    return owner.extPopoutWindow ?: owner.extWindow;
+}
+
 - (void)webExtensionController:(WKWebExtensionController *)controller
     openNewTabUsingConfiguration:(WKWebExtensionTabConfiguration *)configuration
     forExtensionContext:(WKWebExtensionContext *)extensionContext
@@ -4535,46 +4935,26 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
            presentPopupForAction:(WKWebExtensionAction *)action
               forExtensionContext:(WKWebExtensionContext *)context
                 completionHandler:(void (^)(NSError *))completionHandler {
+    (void)controller;
     FishPages *owner = self.owner;
     self.popupRequests += 1;
-    // WebKit's own popover carries the popup page, preloaded and sized to
-    // its content; the app owns the anchor and the transient behaviour.
-    NSPopover *popover = action.popupPopover;
-    if (popover && owner && !owner.detached && owner.clip.window) {
-        [owner.extPopup close];
-        popover.behavior = NSPopoverBehaviorTransient;
-        popover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
-        owner.extPopup = popover;
-        owner.extPopupWebView = action.popupWebView;
-        owner.extPopupPinned = NO;
-        // Anchor near the clip's toolbar edge; anchoring to the exact Blood
-        // button stays a manual real-window check (F12 deferral).
-        CGFloat width = MIN(240, owner.clip.bounds.size.width);
-        CGRect anchor = NSMakeRect(MAX(0, owner.clip.bounds.size.width - width - 16),
-                                   MAX(0, owner.clip.bounds.size.height - 16), width, 12);
-        [popover showRelativeToRect:anchor ofView:owner.clip preferredEdge:NSRectEdgeMaxY];
+    WKWebView *popup = action.popupWebView;
+    if (owner && owner.extPopupAction == action && owner.extPopupBackdrop != nil && owner.extPopupWebView == popup) {
         [owner focusExtensionPopup];
-        __weak FishPages *weakOwner = owner;
-        __weak NSPopover *weakPopover = popover;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            FishPages *strongOwner = weakOwner;
-            NSPopover *strongPopover = weakPopover;
-            if (strongOwner && !strongOwner.detached && strongOwner.extPopup == strongPopover && strongPopover.isShown) {
-                [strongOwner focusExtensionPopup];
-            }
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            FishPages *strongOwner = weakOwner;
-            NSPopover *strongPopover = weakPopover;
-            if (strongOwner && !strongOwner.detached && strongOwner.extPopup == strongPopover && strongPopover.isShown) {
-                [strongOwner focusExtensionPopup];
-            }
-        });
+        completionHandler(nil);
+        return;
+    }
+    if (popup && owner && !owner.detached && owner.clip.window) {
+        [owner closeExtensionPopup];
+        owner.extPopupAction = action;
+        owner.extPopupContext = context;
+        owner.extPopupWebView = popup;
+        owner.extPopupPinned = NO;
+        [owner presentFloatingExtensionWebView:popup width:380.0 height:540.0];
         // F19: the Bramble ceremony runs over the real popup — the body
         // needs the popup document, so the trigger waits for its commit.
         if ([context.webExtension.displayName.lowercaseString containsString:@"bramble"]) {
-            WKWebView *popup = action.popupWebView;
-            if (popup) [owner runBrambleCeremonyOverPopup:popup attempt:0];
+            [owner runBrambleCeremonyOverPopup:popup attempt:0];
         }
     }
     completionHandler(nil);
@@ -4621,10 +5001,39 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
     openNewWindowUsingConfiguration:(WKWebExtensionWindowConfiguration *)configuration
     forExtensionContext:(WKWebExtensionContext *)extensionContext
     completionHandler:(void (^)(id <WKWebExtensionWindow>, NSError *))completionHandler {
-    (void)controller;
-    (void)extensionContext;
     FishPages *owner = self.owner;
     if (owner && !owner.detached && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+        if (configuration.windowType == WKWebExtensionWindowTypePopup && configuration.tabURLs.count > 0) {
+            [owner closeExtensionPopup];
+            WKWebViewConfiguration *cfg = extensionContext.webViewConfiguration ?: [owner configurationForExtension:NO privateTab:NO];
+            WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+            web.UIDelegate = owner;
+            web.navigationDelegate = owner;
+            CGFloat reqW = isnan(configuration.frame.size.width) || configuration.frame.size.width < 200 ? 420.0 : configuration.frame.size.width;
+            CGFloat reqH = isnan(configuration.frame.size.height) || configuration.frame.size.height < 200 ? 560.0 : configuration.frame.size.height;
+            FishExtensionPopupWindow *popWin = [FishExtensionPopupWindow new];
+            FishExtensionPopupTab *popTab = [FishExtensionPopupTab new];
+            popWin.owner = owner;
+            popWin.tab = popTab;
+            popWin.popupFrame = NSMakeRect(0, 0, reqW, reqH);
+            popTab.owner = owner;
+            popTab.popupWindow = popWin;
+            popTab.webView = web;
+            owner.extPopoutWindow = popWin;
+            owner.extPopoutTab = popTab;
+            owner.extPopupContext = extensionContext;
+            owner.extPopupWebView = web;
+            owner.extPopupPinned = NO;
+            [controller didOpenWindow:popWin];
+            [controller didOpenTab:popTab];
+            [owner presentFloatingExtensionWebView:web width:reqW height:reqH];
+            [web loadRequest:[NSURLRequest requestWithURL:configuration.tabURLs.firstObject]];
+            if ([extensionContext.webExtension.displayName.lowercaseString containsString:@"bramble"]) {
+                [owner runBrambleCeremonyOverPopup:web attempt:0];
+            }
+            completionHandler(popWin, nil);
+            return;
+        }
         for (NSURL *u in configuration.tabURLs) {
             NSString *urlStr = u.absoluteString ?: @"";
             if (urlStr.length) {
@@ -5242,6 +5651,7 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
+        if (port != active.proxyPort) active.sshTestResult = @"";
         active.proxyActive = enabled != 0;
         active.proxyPort = port;
         active.proxyExclusions = (exclusions && len)
@@ -5523,6 +5933,10 @@ uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {
     if ((NSUInteger)index >= active.extContexts.count) return 0;
     FishExtensionTab *tab = active.extTabs[@(active.selected)];
     WKWebExtensionContext *ctx = active.extContexts[(NSUInteger)index];
+    if (active.extPopupBackdrop != nil && active.extPopupContext == ctx) {
+        [active closeExtensionPopup];
+        return 1;
+    }
     if (!tab || !ctx.loaded) return 0;
     [ctx performActionForTab:tab];
     return active.extDelegate.popupRequests ? 1 : 0;

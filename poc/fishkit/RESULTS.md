@@ -815,6 +815,65 @@ or Firefox Add-ons…`), `.crx` local-file support, per-extension
   pre-existing top-level `return result;` in
   `poc/fishkit/resources/bramble_unlock.js`).
 
+## MVP polish 5 — top-frame double-click zoom, in-window popup/popout input, Esc Glance, proxy sync, nav cluster & fixed sidebar toggle
+
+- **Top-frame double-click zoom/minimize (`PageHost.m`)**: Added
+  `topbarRightStripWidth` and a double-click handler in `_edgeDownMon`
+  for the empty top 44 pt chrome band (excluding traffic lights, right
+  utility icons, `addressBox`, `navCluster`, Glance, popups, and
+  fullscreen), honoring macOS `AppleActionOnDoubleClick` (`None`,
+  `Minimize`, or default zoom).
+- **In-window extension popup & detached popout (`PageHost.m`)**:
+  Replaced `NSPopover *_extPopup` with an in-window floating card above
+  `metal_view` and `_clip` (`presentFloatingExtensionWebView:width:height:`,
+  transparent click-outside dismiss backdrop, shadow card + rounded clip,
+  focus promotion, and `closeExtensionPopup`), eliminating the
+  `_NSPopoverWindow` key-window routing failure so typing works directly
+  through Blood's sibling-above-metal path. Added
+  `FishExtensionPopupWindow` / `FishExtensionPopupTab`,
+  `openWindowsForExtensionContext:` / `focusedWindowForExtensionContext:`,
+  and `WKWebExtensionWindowTypePopup` handling in
+  `openNewWindowUsingConfiguration:` so Bramble's unlock/autofill icon
+  opens in the floating card instead of a full tab. `presentPopupForAction:`
+  uses `action.popupWebView` directly without touching `action.popupPopover`
+  and preserves the active popup when re-invoked for the same action
+  (keeping `PageExtensions.m` intact); `fish_extension_perform_index`
+  toggles closed on repeat toolbar clicks. Guarded
+  `decidePolicyForNavigationAction:` for non-`FishPage` popup/popout views.
+- **`Esc` closes Glance and unpinned popups (`PageHost.m`)**: Focused
+  Glance `WKWebView` on open, restored focus to the active page on close,
+  and replaced `_extPopupKeyMon` with an `NSEventMaskKeyDown` monitor
+  closing Glance or an unpinned extension popup/popout on `keyCode == 53`.
+- **Proxy broker close sync, port sync & Connection UX (`PageHost.m`,
+  `main.blood`)**: Added `brokerPort` and `brokerClosedSem` so
+  `closeSharedBroker` waits for socket close before rebinding, cleared
+  stale `_sshTestResult` on stop/start/port change, applied WebKit proxy
+  configs immediately on SSH readiness before `wakeBlood`, and tested
+  `_brokerPort ? _brokerPort : _proxyPort` in `startSSHTest`. In
+  `main.blood`, separated pill button container and label styles (fixing
+  `Copy Lo...` truncation across all `.Connection` buttons), added
+  dirty-state hints and `Save & Reconnect` when running with unsaved
+  edits, switched running `CycleProxyPort` / `SelectSshHost` to
+  `.SaveAndConnectProxy`, and committed valid unsaved edits on
+  `ToggleSshTunnel` when starting.
+- **Nav cluster beside URL bar & fixed bottom-left sidebar toggle
+  (`PageHost.m`, `main.blood`)**: Added `FishToolbarButton` and a native
+  28×28 `Back` / `Forward` / `Reload`/`Stop` `navCluster` glued 6 pt left
+  of `_addressBox` (with `canGoBack`/`canGoForward` KVO and dynamic
+  trailing constraint synced to pinned extensions). Removed `toggle`,
+  `tb_back`, `tb_fwd`, `tb_stop`, and `tb_reload` from `draw_topbar`, and
+  placed the sidebar toggle at the fixed bottom-left coordinates
+  (`left: 14.0`, `bottom: 8.0`, 30 pt footer row) in both expanded and
+  collapsed states. Added 2 Blood unit tests covering proxy reconnect/commit
+  logic and expanded/collapsed/dirty `.Connection` rendering.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 49/49 Blood tests, 13/13 headless probes, 4/4 signed arm64
+  builds, `audit`, `budget`, `report`; Surffish: 18 system libraries,
+  102 Blood objects). Root `bun run format:check`, `bun run typecheck`,
+  and `bun run test` (1,244/1,244) passed (`bun lint` flagged only the
+  pre-existing top-level `return result;` in
+  `poc/fishkit/resources/bramble_unlock.js`).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial
