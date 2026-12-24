@@ -633,6 +633,42 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   (F15), playback and fullscreen (F18) and geolocation (F20) are all
   wired; what remains there is product work, not delegates.
 
+## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
+
+- **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
+  title "Surffish", `CFBundleDisplayName` Surffish, and the test fixture
+  (`page.html`, `test-ext`) no longer ships in it — lab hosts keep theirs.
+  The bundle id stays `com.pylotlight.fishkit.FishWindow` so cookies,
+  logins and defaults survive the rename. The Settings → Diagnostics
+  section and the shelf counter line (test elements) are removed; Page
+  Details now reads site/security/shield/profile in product terms.
+- **Sidebar hover replaces toggle-only**: an unpinned rail expands at the
+  left edge and collapses past the rail or on pointer exit (`mouseExited`
+  arrives as `EV_MOVE` at (-1,-1), which the first cut treated as
+  "inside"); the toolbar button pins it open. The old opt-in setting is
+  retired (field kept for persisted-settings compatibility), and address
+  focus no longer force-pins the rail.
+- **Real favicons**: `FishPage` captures a 32×32 RGBA raster inside the
+  page on navigation finish (the NSH `readFavicon` body via
+  `callAsyncJavaScript` in the default client world — WebKit decodes,
+  chrome only receives texels), exposed as `fish_tab_favicon` and uploaded
+  once per URL via `WindowHost.image`. A first-cut race recorded failed
+  captures before the async JS returned; sync now retries until a raster
+  exists. Sites that block canvas capture keep the monogram badge, whose
+  letter now keys off the www-stripped host (`www.github.com` → G, not W)
+  in both the badge hue and the collapsed/pinned tiles, which previously
+  showed a generic globe for every tab.
+- **Pinned tabs are an icon-only horizontal strip** above the vertical
+  list in the wide sidebar (tooltip/accessibility label carries the
+  title) and exclude themselves from that list; the collapsed rail shows
+  the same tiles for every tab in the active Space. Space pills show the
+  label only on the active pill, which no longer truncates at compact
+  rail widths.
+- Verified live in the background (no focus or pointer theft) against
+  this machine's restored session: GitHub/righto favicons render in all
+  three rail forms, hover expand/collapse cycles, and the app launches
+  and identifies as Surffish.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

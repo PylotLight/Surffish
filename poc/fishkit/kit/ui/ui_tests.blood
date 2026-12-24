@@ -35,6 +35,20 @@ test "fishkit_ui borderless SF Symbol controls and settings rows render in FakeS
     assert scene.node_count() > 14u64
 }
 
+test "site favicon monogram strips www and keys off the registrable host" {
+    assert badge_host("www.github.com") == "github.com"
+    assert badge_host("WWW.Example.COM") == "Example.COM"
+    assert badge_host("duckduckgo.com") == "duckduckgo.com"
+    assert badge_host("www.com") == "com"
+    assert site_monogram("www.github.com") == "G"
+    assert site_monogram("duckduckgo.com") == "D"
+    assert site_monogram("news.ycombinator.com") == "N"
+    assert site_monogram("www.bbc.co.uk") == "B"
+    assert site_monogram("") == "S"
+    // Badge hue keys off the stripped host too, so www/non-www agree.
+    assert site_badge_color("www.github.com") == site_badge_color("github.com")
+}
+
 test "tab monogram and truncation helpers handle ascii and empty titles" {
     assert tab_monogram("GitHub", 0u64) == "G"
     assert tab_monogram("lagoon", 1u64) == "L"

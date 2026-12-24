@@ -8,6 +8,7 @@ extern service Pages {
     fn tab_title(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_title"
     fn tab_url(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_url"
     fn tab_flags(host: u64, id: u32) -> u32 = "fish_tab_flags"
+    fn tab_favicon(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_favicon"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
     fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
     fn mark_private(host: u64, id: u32) = "fish_mark_private"
@@ -72,7 +73,7 @@ extern service Pages {
 pub enum ShelfTab { Tools, Proxy, Library, Settings }
 
 @derive(Copy, Eq)
-pub enum SettingsSection { General, Appearance, Privacy, Extensions, Connection, Diagnostics, About }
+pub enum SettingsSection { General, Appearance, Privacy, Extensions, Connection, About }
 
 @derive(Copy, Eq)
 pub enum Msg {
@@ -194,6 +195,19 @@ pub struct State {
 
 fn left_w(s: State) -> f32 {
     fishkit_ui.rail_width(s.rail_expanded, s.settings.rail_width)
+}
+
+// Sidebar hover reveal: a pinned-open rail always stays expanded. An
+// unpinned rail expands while the pointer is over the collapsed icon rail
+// (or within the expanded sidebar) and collapses once the pointer moves
+// comfortably past the sidebar's right edge into the page.
+fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool {
+    if pinned { return true }
+    // The shell reports mouseExited (pointer crossed onto a native sibling
+    // WKWebView or left the window) as EV_MOVE at (-1, -1): collapse.
+    if x_pt < 0i32 { return false }
+    if !expanded { return x_pt < 56i32 }
+    x_pt <= wide_w.to_i32() + 14i32
 }
 
 fn right_w(s: State) -> f32 {
@@ -383,8 +397,9 @@ fn update(mut s: State, msg: Msg) {
         }
         .SetMaterial { mode } => { s.settings.material = mode % 3u32 }
         .FocusAddress => {
+            // Reveal the sidebar without pinning it: hover/collapse rules
+            // still govern it after the address bar loses focus.
             s.rail_expanded = true
-            s.settings.rail_pinned = true
             s.settings_open = false
         }
         .Palette => {
@@ -542,7 +557,7 @@ fn update(mut s: State, msg: Msg) {
     }
 }
 
-fn sync(mut s: State) needs { Pages, std.sys.Fs } {
+fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     if s.host == 0u64 { return }
     s.current_host = if s.tabs.selected != 0u32 { Pages.host_id(s.host, s.tabs.selected) } else { 0u64 }
     let rstate = Pages.rule_state(s.host)
@@ -604,6 +619,18 @@ fn sync(mut s: State) needs { Pages, std.sys.Fs } {
             s.history.record(url, title)
             let _ = fishkit_core.save_history(s.support_dir, s.history)
         }
+        // Favicon: upload the host-captured 32x32 RGBA raster once per URL.
+        // Capture is async inside the page, so a miss (n == 0) leaves the
+        // record untouched and a later sync round retries; only a captured
+        // raster (uploaded, or upload unsupported -> tex 0) is recorded.
+        if !s.tabs.tabs[i].private_tab && !url.is_empty() && s.tabs.tabs[i].favicon_url != url {
+            let scratch: [u8; 4096] = [0u8; 4096]
+            let n = Pages.tab_favicon(s.host, id, mut scratch)
+            if n == 4096u64 {
+                let tex = ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
+                let _ = s.tabs.set_favicon(id, url.clone(), tex)
+            }
+        }
     }
 }
 
@@ -658,7 +685,7 @@ fn restore(mut s: State) needs { Pages } {
     }
 }
 
-fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
+fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs } {
     match msg {
         .Profile => {
             restore(mut s)
@@ -823,7 +850,7 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, std.sys.Fs } {
     layout(s)
 }
 
-fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, std.sys.Fs } {
+fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowHost, std.sys.Fs } {
     if cmd == fishkit_ui.CMD_NEW_TAB {
         update(mut s, .Open)
         apply_side_effects(mut s, .Open)
@@ -969,11 +996,36 @@ fn tab_symbol(tab: fishkit_core.Tab) -> str {
 fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
     let host = fishkit_core.url_host(tab.url)
-    if !tab.sleeping && !tab.private_tab && !tab.loading && !tab.audio && !host.is_empty() {
-        fishkit_ui.site_badge(mut v, "ic", host, false)
-    } else {
+    if tab.sleeping || tab.private_tab {
         let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
         v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
+    } else if tab.favicon_tex != 0u32 && tab.favicon_url == tab.url {
+        v.image("ic", ui.Size { w: 18.0, h: 18.0 }, ui.ImageId { raw: tab.favicon_tex })
+    } else if !host.is_empty() {
+        fishkit_ui.site_badge(mut v, "ic", host, false)
+    } else {
+        let color = if active { p.accent } else { p.muted }
+        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
+    }
+}
+
+// Icon-only rail tile used for pinned tabs (horizontal strip in the wide
+// sidebar) and every tab in the collapsed rail: favicon when captured,
+// monogram badge otherwise, SF Symbol for sleeping/private tabs.
+fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let bg = if active { p.selected_bg } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        radius: 9.0
+        corners: .Rounded
+    })
+    v.row("tile", ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Select { index })
+        v.describe(0u8, tab.title)
+        draw_tab_icon(tab, active, mut v, theme)
     }
 }
 
@@ -1069,7 +1121,6 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         theme,
                         .Profile,
                     )
-                    fishkit_ui.body_label(mut v, "diag", "DL ${s.dl_total} · Auth ${s.challenges} · Media ${s.permissions} · Geo ${s.geolocations}", theme)
                 }
                 .Proxy => {
                     fishkit_ui.section_label(mut v, "px_hdr", "SSH SOCKS5 TUNNEL", theme)
@@ -1217,7 +1268,6 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             fishkit_ui.list_row(mut v, "nav_con", "network", "Connection", "", s.settings_section == .Connection, false, false, theme, .SetSettingsSection { section: .Connection })
 
             fishkit_ui.section_label(mut v, "g_ab", "ABOUT & HELP", theme)
-            fishkit_ui.list_row(mut v, "nav_diag", "waveform.path.ecg", "Diagnostics", "", s.settings_section == .Diagnostics, false, false, theme, .SetSettingsSection { section: .Diagnostics })
             fishkit_ui.list_row(mut v, "nav_abt", "info.circle", "About", "", s.settings_section == .About, false, false, theme, .SetSettingsSection { section: .About })
 
             v.spacer("nav_sp", .Fill, .Fill)
@@ -1273,7 +1323,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.list_row(mut v, "rw_240", "sidebar.left", "Standard Sidebar", "240 pt", rw_now > 210u32 && rw_now <= 264u32, false, false, theme, .SetRailWidth { width: 240u32 })
                     fishkit_ui.list_row(mut v, "rw_288", "sidebar.left", "Wide Sidebar", "288 pt", rw_now > 264u32, false, false, theme, .SetRailWidth { width: 288u32 })
                     fishkit_ui.setting_row(mut v, "sr_shelf", "Right Shelf Panel", "Show Library, Proxy, and Page Tools alongside the page.", if s.shelf { "Open" } else { "Hidden" }, s.shelf, false, theme, .Shelf)
-                    fishkit_ui.setting_row(mut v, "sr_peek", "Hover-Peek Collapsed Sidebar", "Temporarily reveal labels when hovering over the collapsed icon rail.", if s.settings.hover_peek_rail { "On" } else { "Off" }, s.settings.hover_peek_rail, false, theme, .ToggleHoverPeek)
+                    fishkit_ui.body_label(mut v, "sr_peek_hint", "Hover the left edge to reveal the sidebar; the toolbar button pins it open.", theme)
                 }
                 .Privacy => {
                     fishkit_ui.title_label(mut v, "st_pr", "Privacy & Shield", theme)
@@ -1338,21 +1388,10 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         }
                     }
                 }
-                .Diagnostics => {
-                    fishkit_ui.title_label(mut v, "st_diag", "Diagnostics", theme)
-                    fishkit_ui.body_label(mut v, "sd_diag", "Live WebKit delegate mirrors, tab inventory, and settings schema state.", theme)
-                    fishkit_ui.hairline(mut v, "dhr1", theme)
-
-                    fishkit_ui.body_label(mut v, "d_tabs", "Open tabs: ${s.tabs.count()} (${s.tabs.pinned_count()} pinned, ${s.tabs.closed.len()} closed)", theme)
-                    fishkit_ui.body_label(mut v, "d_dl", "Downloads: ${s.dl_total} total · ${s.dl_running} running · ${s.dl_done} done · ${s.dl_failed} failed", theme)
-                    fishkit_ui.body_label(mut v, "d_perm", "Auth challenges: ${s.challenges} · Media permissions: ${s.permissions} · Geolocation grants: ${s.geolocations}", theme)
-                    fishkit_ui.body_label(mut v, "d_med", "Audio playing: ${s.audio} · Fullscreen pages: ${s.fullscreen}", theme)
-                    fishkit_ui.body_label(mut v, "d_lib", "Bookmarks: ${s.library.bookmarks.len()} · Reading list: ${s.library.reading_list.len()} · Session history: ${s.history.entries.len()}", theme)
-                    fishkit_ui.body_label(mut v, "d_sch", "Settings store schema v${s.settings.schema} · Native rules: ${s.rule_count}", theme)
-                }
                 .About => {
                     fishkit_ui.title_label(mut v, "st_abt", "About Surffish", theme)
-                    fishkit_ui.body_label(mut v, "sd_abt", "Pure Blood UI + Metal + native macOS WebKit browser. Zero Rust, zero Swift runtime in FishWindow.", theme)
+                    fishkit_ui.body_label(mut v, "sd_abt", "A calm, private macOS browser built on Blood UI, Metal and native WebKit.", theme)
+                    fishkit_ui.body_label(mut v, "sd_ver", "Version 0.1 · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
                     fishkit_ui.hairline(mut v, "bhr1", theme)
 
                     fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
@@ -1456,65 +1495,55 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         pressed_bg: .Some(p.press_bg)
                         radius: 8.0
                         corners: .Rounded
-                        pad: ui.Insets.xy(6.0, 0.0)
+                        pad: ui.Insets.xy(4.0, 0.0)
                     })
-                    v.row("sp_$sp", ui.Box { style: sp_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+                    // Label only on the active pill: three labelled pills
+                    // truncate ("Ho…") at compact rail widths.
+                    let sp_w = if active_sp { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: 30.0 } }
+                    v.row("sp_$sp", ui.Box { style: sp_st, w: sp_w, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(.SwitchSpace { space: sp })
                         v.describe(0u8, fishkit_core.space_name(sp))
                         v.system_symbol("ic", fishkit_core.space_symbol(sp), 12.0, 11.0, 1u8, .Color { color: if active_sp { p.accent } else { p.muted } })
-                        let ls = v.style(ui.Style {
-                            font: ui.Font.sized(11.5, if active_sp { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                            color: .Some(if active_sp { p.text } else { p.muted })
-                        })
-                        v.text_box("lbl", "${fishkit_core.space_name(sp)} ", .Hug, .Hug, ls)
+                        if active_sp {
+                            let ls = v.style(ui.Style {
+                                font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                                color: .Some(p.text)
+                            })
+                            v.text_box("lbl", fishkit_core.space_name(sp), .Fill, .Hug, ls)
+                        }
                     }
                 }
             }
 
-            // Vertical tab list (filtered to active Space)
-            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
-                let pcount = s.tabs.pinned_count()
-                let shown_pins: u64 = 0u64
-                for i in 0u64..pcount {
-                    let tab = s.tabs.tabs[i]
-                    if tab.space != s.tabs.active_space { continue }
-                    shown_pins += 1u64
-                    let active = !s.settings_open && s.tabs.selected == tab.id
-                    let row_key = "pinrow$i"
-                    let row_id = v.scope_id().child(row_key)
-                    let hovered = v.hover_within(row_id)
-                    let row_st = v.style(ui.Style {
-                        bg: .Some(if active { p.selected_bg } else { ui.Color.clear() })
-                        hover_bg: .Some(p.hover_bg)
-                        pressed_bg: .Some(p.press_bg)
-                        radius: 9.0
-                        corners: .Rounded
-                        pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
-                    })
-                    v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 9.0, align: .Center }) { mut v =>
-                        v.on_click(.Select { index: i.to_u32() })
-                        v.describe(0u8, tab.title)
-                        draw_tab_icon(tab, active, mut v, theme)
-                        let ts = v.style(ui.Style {
-                            font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                            color: .Some(if active { p.text } else { p.muted })
-                        })
-                        v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
-                        if active || hovered {
-                            fishkit_ui.mini_symbol_button(mut v, "pmenu$i", "ellipsis", "Tab Menu", .Muted, theme, .TabMenu { id: tab.id })
+            // Pinned tabs: icon-only horizontal strip fixed above the tab
+            // list (titles stay in the tooltip/accessibility label). Pinned
+            // tabs are excluded from the vertical list below.
+            let shown_pins: u64 = 0u64
+            for i in 0u64..s.tabs.count() {
+                let tab = s.tabs.tabs[i]
+                if tab.pinned && tab.space == s.tabs.active_space { shown_pins += 1u64 }
+            }
+            if shown_pins > 0u64 {
+                v.row("pin_strip", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 40.0 }).with_pad_xy(10.0, 2.0).with_align(.Center)) { mut v =>
+                    for i in 0u64..s.tabs.count() {
+                        let tab = s.tabs.tabs[i]
+                        if !tab.pinned || tab.space != s.tabs.active_space { continue }
+                        let active = !s.settings_open && s.tabs.selected == tab.id
+                        v.row("pin$i", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            draw_rail_tab_tile(tab, active, i.to_u32(), mut v, theme)
                         }
                     }
                 }
-
-                if shown_pins > 0u64 {
-                    v.col("today_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 4.0, left: 6.0, right: 6.0, bottom: 4.0 })) { mut v =>
-                        fishkit_ui.hairline(mut v, "today_sep", theme)
-                    }
+                v.col("pin_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 2.0, left: 16.0, right: 16.0, bottom: 4.0 })) { mut v =>
+                    fishkit_ui.hairline(mut v, "pin_sep", theme)
                 }
+            }
 
-                for i in pcount..s.tabs.count() {
+            // Vertical tab list (filtered to active Space, pinned excluded)
+            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
+                for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
-                    if tab.space != s.tabs.active_space { continue }
+                    if tab.pinned || tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
                     let row_key = "row$i"
                     let row_id = v.scope_id().child(row_key)
@@ -1585,10 +1614,10 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
+                    if tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
-                    let mono = fishkit_ui.tab_monogram(tab.title, i)
                     v.row("cr$i", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                        fishkit_ui.rail_icon_tile(mut v, "tab$i", tab_symbol(tab), mono, true, tab.title, active, theme, .Select { index: i.to_u32() })
+                        draw_rail_tab_tile(tab, active, i.to_u32(), mut v, theme)
                     }
                 }
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
@@ -1662,7 +1691,7 @@ pub fn main() -> u8 {
             initial_proxy.target = ssh_hosts[0u64].clone()
         }
 
-        let sh = ui.Window.open(1100.0, 760.0, "Surffish · Blood UI", ui.tokens.Theme.Dark, .Standard {})
+        let sh = ui.Window.open(1100.0, 760.0, "Surffish", ui.tokens.Theme.Dark, .Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         let host = sh.host_handle()
@@ -1715,14 +1744,11 @@ pub fn main() -> u8 {
                     need_redraw = true
                     continue
                 }
-                if ev.kind == ui.engine.EV_MOVE && s.settings.hover_peek_rail && !s.settings.rail_pinned {
+                if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
                     let x_pt = ev.a / 16i32
-                    if !s.rail_expanded && x_pt >= 0i32 && x_pt < 54i32 {
-                        s.rail_expanded = true
-                        layout(s)
-                        need_redraw = true
-                    } else if s.rail_expanded && x_pt > left_w(s).to_i32() + 14i32 {
-                        s.rail_expanded = false
+                    let target = rail_hover_expanded(false, s.rail_expanded, x_pt, left_w(s))
+                    if target != s.rail_expanded {
+                        s.rail_expanded = target
                         layout(s)
                         need_redraw = true
                     }
@@ -1822,6 +1848,27 @@ test "shield toggles and per-host exceptions round-trip" {
     assert !has_exception(s, 7u64) && s.settings.e0 == 0u64
 }
 
+test "sidebar hover reveal expands at the left edge and collapses past the rail" {
+    // Pinned-open rail never collapses on hover.
+    assert rail_hover_expanded(true, true, 900i32, 240.0)
+    assert rail_hover_expanded(true, false, 900i32, 240.0)
+    // Collapsed rail expands only over the icon rail itself.
+    assert rail_hover_expanded(false, false, 0i32, 240.0)
+    assert rail_hover_expanded(false, false, 55i32, 240.0)
+    assert !rail_hover_expanded(false, false, 56i32, 240.0)
+    assert !rail_hover_expanded(false, false, 400i32, 240.0)
+    // Expanded (peek) rail stays while hovered inside it, collapses beyond
+    // the rail width plus the hysteresis margin.
+    assert rail_hover_expanded(false, true, 240i32, 240.0)
+    assert rail_hover_expanded(false, true, 254i32, 240.0)
+    assert !rail_hover_expanded(false, true, 255i32, 240.0)
+    // Pointer-exit sentinel (mouseExited over a native sibling / window
+    // edge) collapses an unpinned peek rail but never a pinned one.
+    assert !rail_hover_expanded(false, true, -1i32, 240.0)
+    assert !rail_hover_expanded(false, false, -1i32, 240.0)
+    assert rail_hover_expanded(true, true, -1i32, 240.0)
+}
+
 test "full-page settings sections and collapsed rail render cleanly in FakeShell" {
     let state = State { host: 0u64 }
     update(mut state, .Open)
@@ -1836,7 +1883,6 @@ test "full-page settings sections and collapsed rail render cleanly in FakeShell
         SettingsSection.Privacy,
         SettingsSection.Extensions,
         SettingsSection.Connection,
-        SettingsSection.Diagnostics,
         SettingsSection.About,
     ] {
         update(mut state, .SetSettingsSection { section: sec })
@@ -1851,6 +1897,27 @@ test "full-page settings sections and collapsed rail render cleanly in FakeShell
     let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
     let expected = fishkit_ui.content_rect(1100.0, 760.0, fishkit_ui.RAIL_COLLAPSED_W, fishkit_ui.CONTENT_INSET)
     assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
+}
+
+test "pinned tabs render as an icon-only strip in the wide sidebar and as rail tiles when collapsed" {
+    let state = State { host: 0u64 }
+    let gh = state.tabs.open("https://github.com/", "GitHub", false, false)
+    let _ = state.tabs.open("https://duckduckgo.com/", "DuckDuckGo", false, false)
+    update(mut state, .TogglePin { id: gh })
+    assert state.tabs.tabs[0u64].pinned && state.tabs.tabs[0u64].id == gh
+    // A captured favicon exercises the texture image path in both rails.
+    assert state.tabs.set_favicon(gh, "https://github.com/", 3u32)
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    // Wide (pinned-open) rail: strip + vertical list.
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20u64
+    // Collapsed rail: icon tiles only.
+    update(mut state, .ToggleRail)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10u64
 }
 
 test "committed Metal surface agrees with the AppKit page constraints across sizes" {

@@ -66,6 +66,46 @@ pub fn truncate_label(s: str, max_bytes: u64) -> str {
     "$prefix…"
 }
 
+// Host with a leading "www." label stripped (case-insensitive), so the
+// favicon badge keys off the registrable name: www.github.com -> github.com.
+pub fn badge_host(host: str) -> str {
+    let h = host.trim()
+    if h.len() > 4u64 {
+        let w0 = h.byte(0u64)
+        let w1 = h.byte(1u64)
+        let w2 = h.byte(2u64)
+        let is_w = w0 == 119u8 || w0 == 87u8
+        let is_w2 = w1 == 119u8 || w1 == 87u8
+        let is_w3 = w2 == 119u8 || w2 == 87u8
+        if is_w && is_w2 && is_w3 && h.byte(3u64) == 46u8 {
+            return h[4u64..h.len()].clone()
+        }
+    }
+    h.clone()
+}
+
+// One-letter favicon monogram for a host: first alphanumeric of the
+// www-stripped host, uppercased. Mirrors the NSH hostInitial fallback.
+pub fn site_monogram(host: str) -> str {
+    let h = badge_host(host)
+    for i in 0u64..h.len() {
+        let b = h.byte(i)
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            let up = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+            let buf = std.bytes.Bytes.with_capacity(1u64)
+            buf.push_byte(up)
+            return buf.to_str() catch { std.Malformed { .. } => "S" }
+        }
+        if b >= 65u8 && b <= 90u8 {
+            let buf = std.bytes.Bytes.with_capacity(1u64)
+            buf.push_byte(b)
+            return buf.to_str() catch { std.Malformed { .. } => "S" }
+        }
+        if b == 46u8 { break }
+    }
+    "S"
+}
+
 // One-character uppercase monogram for collapsed rail tabs.
 pub fn tab_monogram(title: str, fallback_index: u64) -> str {
     let trimmed = title.trim()

@@ -5,7 +5,7 @@ import path from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const OUT = path.join(ROOT, "out");
-const TARGETS = ["FishWindow", "FishKitLab", "FishKitControl"];
+const TARGETS = ["Surffish", "FishKitLab", "FishKitControl"];
 const NSH = path.join(
   ROOT,
   "..",

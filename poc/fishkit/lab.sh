@@ -133,15 +133,19 @@ finish_bundle() {
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/Resources"
     if [[ "$target" != FishStatus ]]; then
-        cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+        if [[ "$target" != Surffish ]]; then
+            # Lab hosts keep the fixture page and test extension; the shipping
+            # Surffish bundle carries only user-facing resources.
+            cp "$project/fixtures/page.html" "$dir/Resources/page.html"
+            rm -rf "$dir/Resources/test-ext"
+            cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
+        fi
         cp "$project/resources/newtab.html" "$dir/Resources/newtab.html"
         cp "$project/../nsh/assets/tranquil-mountain-lake.webp" "$dir/Resources/tranquil-mountain-lake.webp"
         cp "$project/../nsh/assets/forest-lake.webp" "$dir/Resources/forest-lake.webp"
-        rm -rf "$dir/Resources/test-ext"
-        cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
         cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"
-        if [[ "$target" == FishWindow && -f "$project/../../src/resources/icons/Surffish.icns" ]]; then
+        if [[ "$target" == Surffish && -f "$project/../../src/resources/icons/Surffish.icns" ]]; then
             cp "$project/../../src/resources/icons/Surffish.icns" "$dir/Resources/Surffish.icns"
         fi
     fi
@@ -150,7 +154,11 @@ finish_bundle() {
         cp "$out/blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$dir/Resources/Blood/"
     fi
     local extra_plist=""
-    if [[ "$target" == FishWindow ]]; then
+    local bundle_id="com.pylotlight.fishkit.$target"
+    if [[ "$target" == Surffish ]]; then
+        # Stable identifier from the FishWindow era keeps cookies, logins and
+        # defaults across the rename.
+        bundle_id="com.pylotlight.fishkit.FishWindow"
         extra_plist='<key>CFBundleDisplayName</key><string>Surffish</string>
 <key>CFBundleIconFile</key><string>Surffish</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
@@ -159,7 +167,7 @@ finish_bundle() {
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.pylotlight.fishkit.$target</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundleName</key><string>$target</string>
 <key>CFBundleExecutable</key><string>$target</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -409,12 +417,12 @@ case "${1:-}" in
     cost) bun tools/cost.ts ;;
     fast)
         # Blood-first inner dev loop: incremental builds, parallel headless
-        # PageHost probes, FishWindow build only, zero GUI windows launched.
+        # PageHost probes, Surffish build only, zero GUI windows launched.
         echo "== FishKit fast: prebuild + Blood tests =="
         core
         pagehost_obj
         "$blood" test
-        echo "== FishKit fast: parallel probes + FishWindow build =="
+        echo "== FishKit fast: parallel probes + Surffish build =="
         run_parallel test-fixtures test-session test-downloads test-diagnostics test-window-extensions window
         echo "== FishKit fast: green =="
         ;;
@@ -448,12 +456,13 @@ case "${1:-}" in
         need_blood
         cd window
         "$blood" check
-        mkdir -p "$out/FishWindow.app/Contents/MacOS"
+        rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
+        mkdir -p "$out/Surffish.app/Contents/MacOS"
         install -m 755 "$project/tools/compiler.sh" "$out/fishkit-cc"
-        export BLOOD_CC="$out/fishkit-cc" FISHKIT_LINK_MAP="$out/FishWindow.map" FISHKIT_CC_LOG="$out/FishWindow.cc.log"
+        export BLOOD_CC="$out/fishkit-cc" FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
         : > "$FISHKIT_CC_LOG"
-        "$blood" build --release -o "$out/FishWindow.app/Contents/MacOS/FishWindow"
-        finish_bundle FishWindow
+        "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
+        finish_bundle Surffish
         ;;
     cli)
         need_blood
@@ -471,7 +480,7 @@ case "${1:-}" in
         finish_bundle FishStatus
         ;;
     inspect)
-        for target in FishKitControl FishKitLab FishWindow FishStatus; do
+        for target in FishKitControl FishKitLab Surffish FishStatus; do
             exe="$out/$target.app/Contents/MacOS/$target"
             file "$exe"
             otool -L "$exe"

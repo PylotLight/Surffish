@@ -8,7 +8,7 @@ Always record the build, macOS version and hardware with the observations.
 
 ## Highest-value checks first
 
-1. **Composition:** In FishWindow, open Shelf, collapse Sidebar, then
+1. **Composition:** In Surffish, open Shelf, collapse Sidebar, then
    expand it. Resize continuously. The web page should stay inset below
    one 37 pt strip. Watch the page corners, toolbar junction and bottom
    edge. Compare with FishKitLab and the Swift-only FishKitControl.
@@ -16,11 +16,11 @@ Always record the build, macOS version and hardware with the observations.
 2. **Keyboard ownership:** Type different non-sensitive text in each page.
    Select, copy, switch tabs, paste, scroll and return. Try IME composition
    in both the address field and the page. Check Cmd+L returns focus to
-   the field. On FishWindow open Browser → Page Details (Cmd+I) while
+   the field. On Surffish open Browser → Page Details (Cmd+I) while
    WebKit has focus. The popover should be above the page and dismiss
    without leaving a dead click region. Test right click on the page.
 3. **Material:** Compare Auto over dark and bright backgrounds while
-   active and inactive. FishWindow cycles Auto/Frost/Solid; the Swift
+   active and inactive. Surffish cycles Auto/Frost/Solid; the Swift
    hosts expose Auto/Glass/Vibrancy/Opaque. Frost and sidebar vibrancy
    use different system materials. Record which mode is actually visible.
    On a system with Reduce Transparency active, all should be opaque.
@@ -29,7 +29,7 @@ Always record the build, macOS version and hardware with the observations.
    The diagnostics shelf (Cmd+D) should show two pages with eight KVO
    registrations, falling to zero after closing both. Verify the rail
    width and pinned state survive relaunch. Compare Reduce Motion where
-   available. FishWindow supports Open/Close tab and the shared reducer;
+   available. Surffish supports Open/Close tab and the shared reducer;
    hover reveal, pinning, edge dragging, middle-click and diagnostics counts
    remain Swift-only.
 
@@ -53,7 +53,7 @@ origin stays constant. No SSH, accounts, network downloads or remote driver.
 - Record the visit counter. Switch the test profile and navigate to the
   same URL. Persistent and ephemeral counters are independent. Relaunch,
   explicitly select the persistent profile, revisit, clear data and revisit
-  again. Swift clears from the shelf; FishWindow closes both tabs and uses
+  again. Swift clears from the shelf; Surffish closes both tabs and uses
   Browser → Clear Test Site Data. Each app's persistent profile is separate,
   and all three start ephemeral.
 
@@ -64,7 +64,7 @@ Use one record per target, OS and hardware combination. Example:
 
 ```json
 {
-  "target": "FishWindow",
+  "target": "Surffish",
   "sha256": "copy the current executable SHA-256 from bash lab.sh report",
   "os": "macOS version and build",
   "hardware": "Mac model and display scale",
@@ -85,7 +85,7 @@ other required images in the notes. Use `bash lab.sh report` to validate.
 The report groups current results by cohort, excludes old binaries and
 does not judge image content. A passing script alone never closes F2.
 
-The current route is Blood-owned FishWindow, with FishKitLab as fallback.
+The current route is Blood-owned Surffish, with FishKitLab as fallback.
 Revisit that choice if focus, overlay order, IME or clipping fail on a live
 window. Prefer Swift + Blood if the native integration requires a renderer
 fork. A failure in both hosts is a reason to inspect shared AppKit/WebKit

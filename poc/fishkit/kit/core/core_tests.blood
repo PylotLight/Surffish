@@ -164,6 +164,19 @@ test "spaces partition tabs and tab sleep spares active, pinned, and audio tabs"
     assert !ts.set_sleeping(t2, true)
 }
 
+test "favicon texture record uploads once per url and resets on navigation" {
+    let ts = TabStore.new()
+    let t1 = ts.open("https://www.github.com/", "GitHub", false, false)
+    assert ts.set_favicon(t1, "https://www.github.com/", 7u32)
+    assert !ts.set_favicon(t1, "https://www.github.com/", 7u32)
+    let .Some(ix) = ts.index_of(t1) else { assert false }
+    assert ts.tabs[ix].favicon_tex == 7u32
+    // A failed capture (tex 0) is still recorded so sync does not refetch.
+    assert ts.set_favicon(t1, "https://example.com/", 0u32)
+    assert ts.tabs[ix].favicon_tex == 0u32 && ts.tabs[ix].favicon_url == "https://example.com/"
+    assert !ts.set_favicon(999u32, "https://example.com/", 3u32)
+}
+
 test "brave search engine resolves default queries, prefix keywords, and bangs" {
     assert resolve_omnibox("surffish browser", "brave", true) == "https://search.brave.com/search?q=surffish+browser"
     assert resolve_omnibox("b blood lang", "ddg", true) == "https://search.brave.com/search?q=blood+lang"

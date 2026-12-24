@@ -1,6 +1,6 @@
 # FishKit for macOS — Surffish feasibility study
 
-Design and implementation handoff · 2026-12-23 · **Three WebKit probes build. Blood-owned FishWindow is the primary F2 route; real-window checks remain manual.**
+Design and implementation handoff · 2026-12-23 · **Three WebKit probes build. Blood-owned Surffish (`out/Surffish.app`) is the primary route; real-window checks remain manual.**
 
 Build a small standalone Mac browser named **FishKit Lab**. Find out whether
 Blood can own the application, draw the Surffish frame over real macOS
@@ -40,7 +40,7 @@ bash lab.sh doctor
 bash lab.sh test       # headless; no window launches
 bash lab.sh control    # out/FishKitControl.app, Swift only
 bash lab.sh build      # out/FishKitLab.app, Swift calls Blood
-bash lab.sh window     # out/FishWindow.app, standalone Blood UI; first fetch needs network
+bash lab.sh window     # out/Surffish.app, the Blood-native Surffish browser; first fetch needs network
 bash lab.sh verify     # workspace tests, three signed builds, audits and report
 bash lab.sh inspect    # inventory, not a full supply-chain audit
 bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
@@ -68,15 +68,15 @@ The stop button cancels an in-flight navigation. Auto selects system glass
 on macOS 26+ and vibrancy on earlier systems. Reduce Transparency wins
 over all choices. Test only with disposable data.
 
-**FishWindow** owns its window through Blood `ui.Window` and draws the chrome
-in Metal. `core` and `window` form one Blood workspace, so FishWindow uses the
+**Surffish** owns its window through Blood `ui.Window` and draws the chrome
+in Metal. `core` and `window` form one Blood workspace, so Surffish uses the
 same tested tab reducer as the Swift hosts. A small ARC adapter creates and
 retires native WebKit pages on demand and attaches them to that window.
 Try Sidebar, Shelf, the material cycle, Open/Close tab, Back/Forward/Reload/Stop,
 the ephemeral/persistent profile switch, Shield on/off, per-site exceptions,
 and Browser → Page Details. To clear
 the persistent test store, close both tabs and use Browser → Clear Test Site
-Data. FishWindow always starts ephemeral.
+Data. Surffish starts in the persistent Personal profile.
 
 **FishKitLab** and **FishKitControl** use the same Swift views with different
 reducers. They add close/reopen, hover and pin, resizing, retry, a diagnostics
@@ -91,7 +91,7 @@ and storage checks. The tracked checkbox list is
 The Lab is experimental: keep real credentials and
 production profiles out of all three apps.
 
-**F2 decision:** continue with Blood-owned FishWindow as the primary route.
+**F2 decision:** continue with Blood-owned Surffish as the primary route.
 FishKitLab remains the Swift + Blood fallback and comparison host. If live
 checks expose a focus, IME, overlay-order, clipping or resize failure that
 needs a renderer fork or competing event loop, switch to FishKitLab rather

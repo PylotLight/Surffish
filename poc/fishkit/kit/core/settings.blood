@@ -25,7 +25,10 @@ pub struct FishSettings {
     pub zoom_percent: u32 = 100u32
     pub search_engine: str = "ddg"
     pub https_only: bool = true
-    pub hover_peek_rail: bool = false
+    // Retained for persisted-settings compatibility: hover reveal is now the
+    // default sidebar behavior whenever the rail is not pinned open, so the
+    // window host no longer gates on this flag.
+    pub hover_peek_rail: bool = true
     pub glance_shift_click: bool = true
 }
 

@@ -65,7 +65,7 @@ function report(): void {
   );
   const owners = inventory.targets;
   const expectedOwners = [
-    "FishWindow",
+    "Surffish",
     "FishKitControl",
     "FishKitLab",
     "FishStatus",

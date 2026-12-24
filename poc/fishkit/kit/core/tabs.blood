@@ -20,6 +20,10 @@ pub struct Tab {
     pub can_go_back: bool = false
     pub can_go_forward: bool = false
     pub zoom_percent: u32 = 100u32
+    // Uploaded 32x32 favicon texture id (0 = none captured yet) and the URL
+    // it was captured for, so the host uploads at most once per navigation.
+    pub favicon_tex: u32 = 0u32
+    pub favicon_url: str = ""
 }
 
 pub struct ClosedTab {
@@ -352,6 +356,17 @@ pub fn TabStore.update_meta(
         changed = true
     }
     changed
+}
+
+// Records the favicon texture uploaded for `url` (0 = capture attempted,
+// none found). Returns false when the tab is unknown or the record already
+// matches, so callers can skip redundant uploads on later sync rounds.
+pub fn TabStore.set_favicon(mut s: TabStore, id: u32, url: str, tex: u32) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    if s.tabs[ix].favicon_url == url && s.tabs[ix].favicon_tex == tex { return false }
+    s.tabs[ix].favicon_url = url.clone()
+    s.tabs[ix].favicon_tex = tex
+    true
 }
 
 pub fn TabStore.clear_all(mut s: TabStore) {

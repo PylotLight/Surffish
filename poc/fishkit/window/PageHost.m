@@ -132,6 +132,11 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSURL *intendedURL;
 @property(nonatomic) BOOL extensionView;
 @property(nonatomic) BOOL triedHTTPFallback;
+// 32x32 straight-alpha RGBA favicon raster captured inside the page on
+// navigation finish (nil until captured); faviconURL names the URL it was
+// captured for so a late completion cannot stamp a stale icon.
+@property(nonatomic, strong) NSData *faviconRGBA;
+@property(nonatomic, copy) NSString *faviconURL;
 @end
 @implementation FishPage
 @end
@@ -329,16 +334,19 @@ static void fishPerf(NSString *name) {
         return;
     }
     NSViewController *controller = [NSViewController new];
-    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 226)];
+    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 170)];
+    NSURL *shownURL = self.current.URL;
+    NSString *site = shownURL.host.length ? shownURL.host : @"New Tab";
+    NSString *security = [shownURL.scheme.lowercaseString isEqualToString:@"https"] ? @"Secure connection (HTTPS)"
+        : ([shownURL.scheme.lowercaseString isEqualToString:@"http"] ? @"Not secure (HTTP)" : @"Local page");
+    BOOL siteProtected = shownURL.host.length ? [self protectedHost:shownURL.host] : _shield;
     NSTextField *label = [NSTextField wrappingLabelWithString:[NSString stringWithFormat:
-        @"Blood UI  /  Metal\n%@\nPage ID %u · %.0f × %.0f pt\n%@ · %lu live views\nShield: %@\nRules: %@ · %lu rules · rev %lu\nSite exception: %@\nExtension: %@\nBramble: %@",
-        _backdropName, _selected, _clip.bounds.size.width, _clip.bounds.size.height,
-        _store.isPersistent ? @"Persistent" : @"Ephemeral", (unsigned long)_pages.count,
-        _shield ? @"On" : @"Off",
-        _rules.ruleList ? @"Ready" : @"Unavailable", (unsigned long)_rules.ruleCount, (unsigned long)_rules.revision,
-        _rules.diagnostic ?: (self.current.URL.host.length && [self protectedHost:self.current.URL.host] ? @"Protected" : @"None"),
-        _extContext.loaded ? _extIdentifier : (_extDiagnostic.length ? _extDiagnostic : @"Not loaded"),
-        _brambleNote ?: @"off"]];
+        @"%@\n%@\n\nAd Shield: %@ · %lu rules\nThis site: %@\nProfile: %@ · %lu tabs\nExtensions: %lu loaded",
+        site, security,
+        _shield ? @"On" : @"Off", (unsigned long)_rules.ruleCount,
+        siteProtected ? @"Protected" : @"Allowed (exception)",
+        _store.isPersistent ? @"Personal" : @"Private", (unsigned long)_pages.count,
+        (unsigned long)_extContexts.count]];
     label.frame = NSInsetRect(controller.view.bounds, 16, 16);
     label.selectable = YES;
     [controller.view addSubview:label];
@@ -1453,6 +1461,8 @@ static NSString *fishSessionKey(BOOL persistent) {
     page.pending = navigation;
     page.failure = nil;
     page.retryURL = nil;
+    page.faviconRGBA = nil;
+    page.faviconURL = nil;
     if (page == self.current) [self refresh];
 }
 
@@ -1493,6 +1503,71 @@ static NSString *fishSessionKey(BOOL persistent) {
     }
     if (page == self.current) [self refresh];
 }
+// Favicon capture runs inside the page (its CSP, data store and proxy
+// apply): WebKit decodes the icon candidates and rasterizes the winner to
+// a 32x32 PNG data URL, and only those bytes cross back to chrome. Mirrors
+// the NSH surffish-nsh-native readFavicon body.
+static NSString *fishFaviconScript(void) {
+    return @"async function readFavicon(){"
+        "if(!/^https?:$/.test(location.protocol))return '';"
+        "var urls=new Set();"
+        "document.querySelectorAll('link[href][rel]').forEach(function(l){"
+        "if(!/(?:^|\\s)(?:icon|apple-touch-icon)(?:\\s|$)/i.test(l.rel))return;"
+        "if(/^https?:\\/\\//i.test(l.href)||(l.href.length<131072&&/^data:image\\//i.test(l.href)))urls.add(l.href);"
+        "if(urls.size===4)return;});"
+        "urls.add(new URL('/favicon.ico',location.origin).href);"
+        "for(var url of urls){"
+        "var img=new Image();img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';"
+        "var ok=await new Promise(function(res){var t=setTimeout(function(){res(false)},1800);"
+        "img.onload=function(){clearTimeout(t);res(true)};"
+        "img.onerror=function(){clearTimeout(t);res(false)};img.src=url;});"
+        "if(!ok||!img.naturalWidth||!img.naturalHeight)continue;"
+        "try{var c=document.createElement('canvas');c.width=32;c.height=32;"
+        "var sc=32/Math.max(img.naturalWidth,img.naturalHeight);"
+        "var w=img.naturalWidth*sc,h=img.naturalHeight*sc;"
+        "c.getContext('2d').drawImage(img,(32-w)/2,(32-h)/2,w,h);"
+        "return c.toDataURL('image/png');}catch(e){continue;}}"
+        "return '';}"
+        "return await readFavicon();";
+}
+
+- (void)captureFaviconForPage:(FishPage *)page {
+    NSURL *url = page.URL;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!url.host.length || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) return;
+    NSString *urlStr = url.absoluteString;
+    if (page.faviconRGBA && [page.faviconURL isEqualToString:urlStr]) return;
+    __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = page;
+    [page callAsyncJavaScript:fishFaviconScript() arguments:@{} inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+        completionHandler:^(id result, NSError *error) {
+            FishPages *owner = weakSelf;
+            FishPage *favPage = weakPage;
+            if (!owner || !favPage || error || ![result isKindOfClass:NSString.class]) return;
+            NSString *dataURL = (NSString *)result;
+            NSString *prefix = @"data:image/png;base64,";
+            if (![dataURL hasPrefix:prefix]) return;
+            NSData *png = [[NSData alloc] initWithBase64EncodedString:[dataURL substringFromIndex:prefix.length] options:0];
+            NSImage *img = png.length ? [[NSImage alloc] initWithData:png] : nil;
+            if (!img) return;
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+                colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:0 bytesPerRow:128 bitsPerPixel:32];
+            if (!rep || !rep.bitmapData) return;
+            [NSGraphicsContext saveGraphicsState];
+            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+            [img drawInRect:NSMakeRect(0, 0, 32, 32)
+                   fromRect:NSMakeRect(0, 0, img.size.width, img.size.height)
+                  operation:NSCompositingOperationCopy fraction:1.0];
+            [NSGraphicsContext restoreGraphicsState];
+            NSData *rgba = [NSData dataWithBytes:rep.bitmapData length:32 * 32 * 4];
+            if (![favPage.URL.absoluteString isEqualToString:urlStr]) return;
+            favPage.faviconRGBA = rgba;
+            favPage.faviconURL = urlStr;
+            [owner wakeBlood];
+        }];
+}
+
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
     if (page == _glanceWeb) {
         NSString *t = page.title.length ? page.title : (page.URL.host ?: @"Glance");
@@ -1502,6 +1577,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (![page isKindOfClass:FishPage.class]) return;
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
     [self recordHistory:page.URL];
+    [self captureFaviconForPage:(FishPage *)page];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -1672,7 +1748,7 @@ static NSString *fishSessionKey(BOOL persistent) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if ([fm fileExistsAtPath:expanded]) return [NSURL fileURLWithPath:expanded isDirectory:YES];
     if (![expanded hasPrefix:@"/"]) {
-        // When launched via `open FishWindow.app`, cwd is `/`; walk up from the
+        // When launched via `open Surffish.app`, cwd is `/`; walk up from the
         // app bundle path so repo-relative overrides like `poc/nsh/extensions/bramble` work.
         NSString *probe = NSBundle.mainBundle.bundlePath;
         for (int i = 0; i < 6 && probe.length > 1; i++) {
@@ -1989,7 +2065,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
         return YES;
     }
 
-    // Tier 1B: multi-extension discovery for FishWindow.app.
+    // Tier 1B: multi-extension discovery for Surffish.app.
     // Loads all unpacked extensions from ~/Library/Application Support/FishKit/Extensions/
     // plus any FISHKIT_EXTENSION_DIR override (or repo Bramble if none installed yet).
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -2027,12 +2103,6 @@ static NSString *fishSanitizeExtID(NSString *raw) {
         NSURL *bramble = [self resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
         if (bramble && [fm fileExistsAtPath:[bramble.path stringByAppendingPathComponent:@"manifest.json"]]) {
             [targets addObject:@{ @"url": bramble, @"id": @"fish-ext-bramble" }];
-        } else {
-            NSURL *bundled = [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
-            if (bundled && [fm fileExistsAtPath:bundled.path]) {
-                NSURL *staged = [self stageFixture:bundled];
-                [targets addObject:@{ @"url": staged, @"id": @"fishwindow-1" }];
-            }
         }
     }
 
@@ -2934,6 +3004,16 @@ uint32_t fish_tab_flags(uint64_t host, uint32_t identity) {
     if (page.canGoBack) flags |= 8u;
     if (page.canGoForward) flags |= 16u;
     return flags;
+}
+
+uint64_t fish_tab_favicon(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst) return 0;
+    FishPage *page = active.pages[@(identity)];
+    NSData *fav = page.faviconRGBA;
+    if (!fav.length) return 0;
+    uint64_t n = (uint64_t)fav.length < cap ? (uint64_t)fav.length : cap;
+    memcpy(dst, fav.bytes, (size_t)n);
+    return n;
 }
 
 uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap) {

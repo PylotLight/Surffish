@@ -203,7 +203,7 @@ function linkInputs(target: string): LinkInputs {
       continue;
     }
     if (
-      target === "FishWindow" &&
+      target === "Surffish" &&
       /^\.blood\/store-main\/k2-objects\/c[0-9a-f]{64}\.o$/.test(object)
     ) {
       const symbols = run("nm", "-gU", path.join(ROOT, "window", object));
@@ -217,7 +217,7 @@ function linkInputs(target: string): LinkInputs {
       native[markers[0]!] = object;
       continue;
     }
-    if (target !== "FishWindow" && object === "out/ShieldRules.o") {
+    if (target !== "Surffish" && object === "out/ShieldRules.o") {
       const symbols = run("nm", "-gU", path.join(ROOT, "out", "ShieldRules.o"));
       check(
         symbols.includes(" T _FishHostID\n") && !RUST.test(symbols),
@@ -226,7 +226,7 @@ function linkInputs(target: string): LinkInputs {
       native["_FishHostID"] = object;
       continue;
     }
-    if (target !== "FishWindow" && object === "out/BrambleKeys.o") {
+    if (target !== "Surffish" && object === "out/BrambleKeys.o") {
       const symbols = run("nm", "-gU", path.join(ROOT, "out", "BrambleKeys.o"));
       check(
         symbols.includes(" T _FishBrambleChannel\n") && !RUST.test(symbols),
@@ -236,7 +236,7 @@ function linkInputs(target: string): LinkInputs {
       continue;
     }
     if (
-      target === "FishWindow" &&
+      target === "Surffish" &&
       /^\.blood\/store-main\/k2-objects\/o[0-9a-f]{64}\.o$/.test(object)
     ) {
       check(
@@ -255,7 +255,7 @@ function linkInputs(target: string): LinkInputs {
     }
     const name = path.basename(object).match(/^(.+)-\d+\.o$/);
     if (
-      target !== "FishWindow" &&
+      target !== "Surffish" &&
       name &&
       swift.has(name[1]!) &&
       object.includes("/TemporaryDirectory.")
@@ -266,13 +266,13 @@ function linkInputs(target: string): LinkInputs {
     throw new Error(`${target}: unrecognized link input ${object}`);
   }
   check(
-    target === "FishWindow" ||
+    target === "Surffish" ||
       (found.size === swift.size &&
         [...swift].every((source) => found.has(source))),
     `${target}: stale Swift source list`,
   );
   check(
-    target !== "FishWindow" ||
+    target !== "Surffish" ||
       (Object.keys(native).length === NATIVE_MARKERS.length &&
         NATIVE_MARKERS.every((marker) => marker in native)),
     "Incomplete native host",
@@ -301,8 +301,16 @@ function bundle(target: string): BundleAudit {
     "_CodeSignature/CodeResources",
     `MacOS/${target}`,
   ]);
-  if (target !== "FishStatus") {
+  const labHost = target !== "FishStatus" && target !== "Surffish";
+  if (labHost) {
     files.add("Resources/page.html");
+    const fixture = path.join(ROOT, "fixtures", "test-ext");
+    for (const entry of walk(fixture)) {
+      if (isFile(path.join(fixture, entry)))
+        files.add(`Resources/test-ext/${entry}`);
+    }
+  }
+  if (target !== "FishStatus") {
     files.add("Resources/newtab.html");
     files.add("Resources/tranquil-mountain-lake.webp");
     files.add("Resources/forest-lake.webp");
@@ -323,13 +331,8 @@ function bundle(target: string): BundleAudit {
         digest(path.join(ROOT, "resources", "adblock-v1.json")),
       "Wrong adblock-v1.json",
     );
-    const fixture = path.join(ROOT, "fixtures", "test-ext");
-    for (const entry of walk(fixture)) {
-      if (isFile(path.join(fixture, entry)))
-        files.add(`Resources/test-ext/${entry}`);
-    }
   }
-  if (target === "FishWindow") {
+  if (target === "Surffish") {
     files.add("Resources/Surffish.icns");
   }
   if (target !== "FishKitControl" && target !== "FishStatus") {
@@ -360,7 +363,7 @@ function bundle(target: string): BundleAudit {
       [...expectedFiles].every((file) => shipped.has(file)),
     `${target}: unexpected bundle contents`,
   );
-  if (target !== "FishStatus") {
+  if (labHost) {
     check(
       digest(path.join(resources, "page.html")) ===
         digest(path.join(ROOT, "fixtures", "page.html")),
@@ -387,7 +390,8 @@ function bundle(target: string): BundleAudit {
     ),
   ) as Record<string, unknown>;
   check(
-    info["CFBundleIdentifier"] === `com.pylotlight.fishkit.${target}` &&
+    info["CFBundleIdentifier"] ===
+      `com.pylotlight.fishkit.${target === "Surffish" ? "FishWindow" : target}` &&
       info["CFBundleExecutable"] === target,
     `${target}: wrong identity`,
   );
@@ -416,7 +420,7 @@ function bundle(target: string): BundleAudit {
     symbols.includes(" _fish_step\n") === (target === "FishKitLab"),
     `${target}: wrong reducer`,
   );
-  if (target === "FishWindow") {
+  if (target === "Surffish") {
     for (const symbol of [
       "_blood_mac_nswindow",
       "_blood_ui_post_event",
@@ -467,7 +471,7 @@ function main(): void {
   for (const name of [
     "FishKitControl",
     "FishKitLab",
-    "FishWindow",
+    "Surffish",
     "FishStatus",
   ]) {
     targets[name] = bundle(name);

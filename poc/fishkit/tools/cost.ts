@@ -10,7 +10,7 @@ import path from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const OUT = path.join(ROOT, "out");
-const TARGETS = ["FishWindow", "FishKitLab", "FishKitControl"];
+const TARGETS = ["Surffish", "FishKitLab", "FishKitControl"];
 const TAB_COUNTS = [0, 1, 5, 20];
 const SESSION_KEY = "fishkit.session.ephemeral";
 const TIMEOUT = 10;
@@ -87,7 +87,7 @@ function restoreDomain(domain: string, prior: string | null): void {
 function seed(domain: string, target: string, tabs: number): void {
   const urls = Array.from({ length: tabs }, () => "<string></string>").join("");
   const record =
-    target === "FishWindow"
+    target === "Surffish"
       ? `<dict>\n<key>urls</key><array>${urls}</array>\n<key>selected</key><integer>0</integer>\n</dict>`
       : (() => {
           const json = `{"urls":[${Array.from({ length: tabs }, () => '""').join(",")}],"selected":0,"pinned":false}`;
