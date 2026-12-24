@@ -669,6 +669,46 @@ failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   three rail forms, hover expand/collapse cycles, and the app launches
   and identifies as Surffish.
 
+## MVP polish 2 — edge resize, extension buttons, Bramble setup end-to-end
+
+- **Window edge resize**: titled full-size-content windows get AppKit
+  corner/titlebar/left-edge zones but no right/bottom edge zones, and the
+  stage WKWebView sits inside those edges — right/bottom drags did
+  nothing (reproduced with exact-coordinate drags). PageHost now installs
+  local monitors claiming the outermost 6pt right/bottom bands (skipped
+  in Glance/fullscreen) and drives the frame directly; Blood's
+  `setFrameSize` relayout adopts the size. Verified live: right edge
+  +100pt and bottom edge drags resize and relayout.
+- **Extension buttons split & real icons**: each loaded extension gets
+  its own topbar button rendered with its real 32×32 icon via
+  `fish_extension_icon` (preferring dark-mode `icons/icon-32-dark.png`
+  when shipped, such as Bramble's mark, and reused as the sidebar tab
+  favicon for `webkit-extension://` tabs), and the puzzle button is now
+  an overflow menu (`fish_extension_menu`): per-extension Open Popup /
+  Options, Reload Extensions, Manage Extensions… (posts the settings
+  toggle).
+- **Extension setup pages & window routing**: Bramble's Create/Join
+  vault (`tabs.create`), `runtime.openOptionsPage()` (opened in a new
+  tab), `windows.create` ("Open in window" / "Continue in a window"),
+  and `tabs.update` (`loadURL:`) all swap into the owning
+  `WKWebExtensionContext` configuration cleanly; `swapPage:` now cleans
+  up KVO observers before retiring the old view; tab URL/title/loading
+  changes notify `WKWebExtensionController` (`didChangeTabProperties:`);
+  switching tabs dismisses open popups; and `⌘⇧L` triggers Bramble's
+  `fill-login` command directly.
+- **Bramble desktop-app native messaging (`app.bramble.desktop`)**:
+  `FishExtensionDelegate` now answers `promptForPermissions:` with a
+  native macOS confirmation sheet and bridges
+  `connectUsingMessagePort:` for `app.bramble.desktop` via
+  `FishBrambleNativePort` — validating `app.bramble.desktop.json`
+  across macOS `NativeMessagingHosts` dirs (or `Bramble.app` fallback)
+  and pumping 4-byte little-endian framed JSON bidirectionally with
+  `bramble-proxy` (leaving non-`.app` headless probes on the X01–X12
+  echo stub). Verified live against the installed `Bramble.app`:
+  Join → Link → native permission sheet → `bramble-proxy` handshake
+  returned Bramble Desktop's live "Open Connect a browser in the
+  desktop app, then try again." response.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

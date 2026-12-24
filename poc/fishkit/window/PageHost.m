@@ -265,6 +265,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) WKWebExtensionContext *extContext;
 @property(nonatomic, strong) NSMutableArray<WKWebExtensionContext *> *extContexts;
 @property(nonatomic, strong) NSMutableArray<NSString *> *extNames;
+@property(nonatomic, strong) NSMutableArray<NSData *> *extIcons;
+@property(nonatomic, strong) NSMutableSet *nativePorts;
 @property(nonatomic, copy) NSString *adblockFeedStatus;
 // Tier 3 (Glance): floating preview overlay over the current window.
 @property(nonatomic, strong) FishGlanceBackdrop *glanceBackdrop;
@@ -283,6 +285,20 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL extOptionsLatch;
 @property(nonatomic) BOOL extPersistent;
 @property(nonatomic, strong) NSPopover *extPopup;
+// Right/bottom edge-resize monitors (AppKit gives full-size-content
+// windows no right/bottom edge zones; corners and titlebar only).
+@property(nonatomic, strong) id edgeDownMon;
+@property(nonatomic, strong) id edgeDragMon;
+@property(nonatomic, strong) id edgeUpMon;
+@property(nonatomic) NSPoint edgeStartPt;
+@property(nonatomic) NSRect edgeStartFrame;
+@property(nonatomic) NSInteger edgeSides; // bit0 right, bit1 bottom
+- (WKWebExtensionContext *)extensionContextForURL:(NSURL *)url;
+- (void)showExtensionMenu;
+- (void)extensionMenuAction:(NSMenuItem *)item;
+- (void)performExtensionFill:(id)sender;
+- (void)notifyExtensionTabChanged:(FishPage *)page;
+- (void)installEdgeResizeMonitors;
 - (void)removePage:(NSNumber *)key;
 - (BOOL)loadExtensionFixture;
 - (void)retireExtension;
@@ -420,6 +436,9 @@ static void fishPerf(NSString *name) {
     [menu addItem:NSMenuItem.separatorItem];
 
     [menu addItemWithTitle:@"Open Location" action:@selector(focus:) keyEquivalent:@"l"].target = self;
+    NSMenuItem *fillLogin = [menu addItemWithTitle:@"Autofill Login" action:@selector(performExtensionFill:) keyEquivalent:@"l"];
+    fillLogin.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    fillLogin.target = self;
     NSMenuItem *settingsItem = [menu addItemWithTitle:@"Settings…" action:@selector(menuCmd:) keyEquivalent:@","];
     settingsItem.target = self; settingsItem.tag = FISH_CMD_TOGGLE_SETTINGS;
     NSMenuItem *palette = [menu addItemWithTitle:@"Command Palette" action:@selector(menuCmd:) keyEquivalent:@"k"];
@@ -735,6 +754,8 @@ static void fishPerf(NSString *name) {
     _extTabs = [NSMutableDictionary dictionary];
     _extContexts = [NSMutableArray array];
     _extNames = [NSMutableArray array];
+    _extIcons = [NSMutableArray array];
+    _nativePorts = [NSMutableSet set];
     _adblockFeedStatus = @"Curated v1";
     _glanceShiftClick = YES;
     __weak FishPages *weakSelf = self;
@@ -800,10 +821,13 @@ static const void *fishMetaContext = &fishMetaContext;
         return;
     }
     if (context == fishMetaContext) {
-        if (object == self.current) {
+        if ([object isKindOfClass:FishPage.class]) {
             FishPage *page = (FishPage *)object;
-            if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
-            [self updateSecurityBadgeForPage:page];
+            [self notifyExtensionTabChanged:page];
+            if (object == self.current) {
+                if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
+                [self updateSecurityBadgeForPage:page];
+            }
         }
         [self wakeBlood];
         return;
@@ -971,6 +995,17 @@ static NSString *fishSessionKey(BOOL persistent) {
     return [self configurationForExtension:extension privateTab:NO];
 }
 
+// The loaded context whose webkit-extension:// base owns `url`, if any.
+// Extension pages (options, tabs.create targets) only commit inside a
+// page built over that context's webViewConfiguration.
+- (WKWebExtensionContext *)extensionContextForURL:(NSURL *)url {
+    if (![url.scheme.lowercaseString isEqualToString:@"webkit-extension"]) return nil;
+    for (WKWebExtensionContext *ctx in _extContexts) {
+        if ([ctx.baseURL.host isEqualToString:url.host]) return ctx;
+    }
+    return [url.host isEqualToString:_extContext.baseURL.host] ? _extContext : nil;
+}
+
 - (FishPage *)makePage:(uint32_t)identity extension:(BOOL)extension {
     BOOL isPrivate = [_privateTabIDs containsObject:@(identity)];
     FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension privateTab:isPrivate]];
@@ -1014,6 +1049,20 @@ static NSString *fishSessionKey(BOOL persistent) {
         page.intendedURL = _extContext.optionsPageURL;
         [page loadRequest:[NSURLRequest requestWithURL:page.intendedURL]];
         return;
+    }
+    // Restored extension pages (options/setup tabs from a prior session)
+    // rebuild over their owning context instead of the fixture path.
+    if (_restoreQueue.count) {
+        NSURL *restored = [NSURL URLWithString:_restoreQueue.firstObject];
+        WKWebExtensionContext *restoredCtx = [self extensionContextForURL:restored];
+        if (restoredCtx) {
+            _restoreQueue = [_restoreQueue subarrayWithRange:NSMakeRange(1, _restoreQueue.count - 1)];
+            _extContext = restoredCtx;
+            // The page above was built over the previous context's
+            // configuration; rebuild it over the owning context.
+            [self swapPage:identity toExtension:YES target:restored];
+            return;
+        }
     }
     // F10: a restored tab consumes its persisted URL before falling back to
     // the bundled fixture; non-http or empty entries keep the fixture.
@@ -1578,6 +1627,7 @@ static NSString *fishFaviconScript(void) {
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
     [self recordHistory:page.URL];
     [self captureFaviconForPage:(FishPage *)page];
+    [self notifyExtensionTabChanged:(FishPage *)page];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -2010,6 +2060,42 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     [_extContexts addObject:context];
     NSString *display = webExtension.displayName.length ? webExtension.displayName : identifier;
     [_extNames addObject:display];
+    NSImage *iconImg = nil;
+    if (sourceDir.length) {
+        for (NSString *rel in @[@"icons/icon-32-dark.png", @"icons/icon-48-dark.png", @"icons/icon-16-dark.png"]) {
+            NSString *cand = [sourceDir stringByAppendingPathComponent:rel];
+            if ([NSFileManager.defaultManager fileExistsAtPath:cand]) {
+                iconImg = [[NSImage alloc] initWithContentsOfFile:cand];
+                if (iconImg) break;
+            }
+        }
+    }
+    if (!iconImg) iconImg = [webExtension iconForSize:NSMakeSize(32, 32)];
+    if (!iconImg && sourceDir.length) {
+        for (NSString *rel in @[@"icons/icon-48.png", @"icons/icon-32.png", @"icons/icon-128.png", @"icons/icon-16.png"]) {
+            NSString *cand = [sourceDir stringByAppendingPathComponent:rel];
+            if ([NSFileManager.defaultManager fileExistsAtPath:cand]) {
+                iconImg = [[NSImage alloc] initWithContentsOfFile:cand];
+                if (iconImg) break;
+            }
+        }
+    }
+    NSData *iconRGBA = [NSData data];
+    if (iconImg) {
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+            colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:0 bytesPerRow:128 bitsPerPixel:32];
+        if (rep && rep.bitmapData) {
+            [NSGraphicsContext saveGraphicsState];
+            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+            [iconImg drawInRect:NSMakeRect(0, 0, 32, 32)
+                       fromRect:NSMakeRect(0, 0, iconImg.size.width, iconImg.size.height)
+                      operation:NSCompositingOperationCopy fraction:1.0];
+            [NSGraphicsContext restoreGraphicsState];
+            iconRGBA = [NSData dataWithBytes:rep.bitmapData length:32 * 32 * 4];
+        }
+    }
+    [_extIcons addObject:iconRGBA];
     if (!_extContext) _extContext = context;
     _extDiagnostic = nil;
     [self rebuildExtensionPages];
@@ -2162,6 +2248,10 @@ static NSString *fishSanitizeExtID(NSString *raw) {
 }
 
 - (void)retireExtension {
+    for (id bridge in _nativePorts.allObjects) {
+        if ([bridge respondsToSelector:@selector(close)]) [bridge performSelector:@selector(close)];
+    }
+    [_nativePorts removeAllObjects];
     [_extPopup close];
     _extPopup = nil;
     if (_extController) {
@@ -2175,6 +2265,7 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     }
     [_extContexts removeAllObjects];
     [_extNames removeAllObjects];
+    [_extIcons removeAllObjects];
     _extController = nil;
     _extContext = nil;
     _extDelegate = nil;
@@ -2212,11 +2303,38 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     FishExtensionTab *active = _extTabs[@(_selected)];
     FishExtensionTab *previous = _extWindow.activeTab;
     if (active == previous) return;
+    if (_extPopup.isShown) [_extPopup close];
     for (FishExtensionTab *tab in _extWindow.tabs) tab.selectedTab = (tab == active);
     _extWindow.activeTab = active;
     if (_extContext && active) {
         [_extController didActivateTab:active previousActiveTab:previous];
         [_extController didSelectTabs:@[active]];
+    }
+}
+
+- (void)notifyExtensionTabChanged:(FishPage *)page {
+    if (!_extController || !page) return;
+    for (FishExtensionTab *tab in _extTabs.allValues) {
+        if (tab.page == page) {
+            [_extController didChangeTabProperties:(WKWebExtensionTabChangedPropertiesURL |
+                                                    WKWebExtensionTabChangedPropertiesTitle |
+                                                    WKWebExtensionTabChangedPropertiesLoading)
+                                            forTab:tab];
+            break;
+        }
+    }
+}
+
+- (void)performExtensionFill:(id)sender {
+    (void)sender;
+    for (WKWebExtensionContext *ctx in _extContexts) {
+        if (!ctx.loaded) continue;
+        for (WKWebExtensionCommand *cmd in ctx.commands) {
+            if ([cmd.identifier isEqualToString:@"fill-login"]) {
+                [ctx performCommand:cmd];
+                return;
+            }
+        }
     }
 }
 
@@ -2267,6 +2385,10 @@ static NSString *fishSanitizeExtID(NSString *raw) {
 - (void)swapPage:(uint32_t)identity toExtension:(BOOL)extension target:(NSURL *)target {
     FishPage *old = _pages[@(identity)];
     if (!old) return;
+    [old removeObserver:self forKeyPath:@"fullscreenState"];
+    [old removeObserver:self forKeyPath:@"title"];
+    [old removeObserver:self forKeyPath:@"URL"];
+    [old removeObserver:self forKeyPath:@"loading"];
     [self detachExtensionTab:@(identity)];
     old.navigationDelegate = nil;
     old.pending = nil;
@@ -2296,6 +2418,133 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     }
     _extOptionsLatch = YES;
     return 0;
+}
+
+// Extensions overflow menu (the puzzle button): per-extension popup and
+// options actions, anchored under the topbar. Per-extension toolbar
+// buttons in Blood perform the same popup action directly.
+- (void)showExtensionMenu {
+    NSMenu *menu = [NSMenu new];
+    if (_extContexts.count) {
+        for (NSUInteger i = 0; i < _extContexts.count; i++) {
+            NSString *name = i < _extNames.count && _extNames[i].length ? _extNames[i] : @"Extension";
+            NSMenuItem *header = [menu addItemWithTitle:name action:nil keyEquivalent:@""];
+            header.enabled = NO;
+            NSMenuItem *open = [menu addItemWithTitle:@"Open Popup" action:@selector(extensionMenuAction:) keyEquivalent:@""];
+            open.target = self;
+            open.tag = (NSInteger)i * 10;
+            WKWebExtensionContext *ctx = _extContexts[i];
+            NSMenuItem *opts = [menu addItemWithTitle:@"Options" action:@selector(extensionMenuAction:) keyEquivalent:@""];
+            opts.target = self;
+            opts.tag = (NSInteger)i * 10 + 1;
+            opts.enabled = ctx.optionsPageURL != nil;
+            if (i + 1 < _extContexts.count) [menu addItem:[NSMenuItem separatorItem]];
+        }
+    } else {
+        NSMenuItem *none = [menu addItemWithTitle:@"No extensions loaded" action:nil keyEquivalent:@""];
+        none.enabled = NO;
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *reload = [menu addItemWithTitle:@"Reload Extensions" action:@selector(extensionMenuAction:) keyEquivalent:@""];
+    reload.target = self;
+    reload.tag = 9001;
+    NSMenuItem *manage = [menu addItemWithTitle:@"Manage Extensions…" action:@selector(extensionMenuAction:) keyEquivalent:@""];
+    manage.target = self;
+    manage.tag = 9002;
+    CGFloat width = self.clip.bounds.size.width;
+    CGFloat height = self.clip.bounds.size.height;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(MAX(0, width - 180), MAX(0, height - 44)) inView:self.clip];
+}
+
+- (void)extensionMenuAction:(NSMenuItem *)item {
+    if (item.tag == 9001) {
+        [self loadExtensionFixture];
+        [self wakeBlood];
+        return;
+    }
+    if (item.tag == 9002) {
+        [self postCmd:FISH_CMD_TOGGLE_SETTINGS arg:0];
+        return;
+    }
+    NSUInteger index = (NSUInteger)item.tag / 10;
+    if (index >= _extContexts.count) return;
+    WKWebExtensionContext *ctx = _extContexts[index];
+    if (item.tag % 10 == 1) {
+        _extContext = ctx;
+        [self openExtensionOptions];
+        return;
+    }
+    FishExtensionTab *tab = _extTabs[@(_selected)];
+    if (tab && ctx.loaded) [ctx performActionForTab:tab];
+    [self wakeBlood];
+}
+
+// Right/bottom edge resize: AppKit gives titled full-size-content
+// windows corner and titlebar resize zones but no right/bottom edge
+// zones, and our stage WKWebView sits inside those edges. A local
+// monitor claims mouse-downs in the outermost 6pt right/bottom bands
+// (skipped during Glance/fullscreen) and drives the frame directly;
+// Blood's setFrameSize relayout adopts the new size.
+- (void)installEdgeResizeMonitors {
+    if (_edgeDownMon) return;
+    __weak FishPages *weakSelf = self;
+    _edgeDownMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+        handler:^NSEvent *(NSEvent *event) {
+            FishPages *owner = weakSelf;
+            NSWindow *window = event.window;
+            if (!owner || !window || window != owner.clip.window) return event;
+            if (owner.detached || owner.glanceWeb.superview != nil) return event;
+            if (window.styleMask & NSWindowStyleMaskFullScreen) return event;
+            NSPoint point = event.locationInWindow;
+            NSSize size = window.frame.size;
+            const CGFloat band = 6.0;
+            NSInteger sides = 0;
+            if (point.x > size.width - band) sides |= 1;
+            if (point.y < band) sides |= 2;
+            if (!sides) return event;
+            owner.edgeSides = sides;
+            owner.edgeStartPt = point;
+            owner.edgeStartFrame = window.frame;
+            if (owner.edgeDragMon || owner.edgeUpMon) return nil;
+            owner.edgeDragMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged
+                handler:^NSEvent *(NSEvent *drag) {
+                    FishPages *dragOwner = weakSelf;
+                    if (!dragOwner || drag.window != window) return drag;
+                    NSPoint now = drag.locationInWindow;
+                    NSRect frame = dragOwner.edgeStartFrame;
+                    CGFloat dx = now.x - dragOwner.edgeStartPt.x;
+                    CGFloat dy = now.y - dragOwner.edgeStartPt.y;
+                    if (dragOwner.edgeSides & 1) frame.size.width += dx;
+                    if (dragOwner.edgeSides & 2) {
+                        frame.origin.y += dy;
+                        frame.size.height -= dy;
+                    }
+                    NSSize minSize = window.contentMinSize;
+                    NSRect content = [window contentRectForFrameRect:frame];
+                    if (minSize.width > 0 && content.size.width < minSize.width) {
+                        content.size.width = minSize.width;
+                        if (dragOwner.edgeSides & 1) frame = [window frameRectForContentRect:content];
+                    }
+                    if (minSize.height > 0 && content.size.height < minSize.height) {
+                        content.size.height = minSize.height;
+                        frame = [window frameRectForContentRect:content];
+                        if (dragOwner.edgeSides & 2) frame.origin.y = dragOwner.edgeStartFrame.origin.y + dragOwner.edgeStartFrame.size.height - frame.size.height;
+                    }
+                    [window setFrame:frame display:NO];
+                    return nil;
+                }];
+            owner.edgeUpMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp
+                handler:^NSEvent *(NSEvent *up) {
+                    FishPages *upOwner = weakSelf;
+                    if (upOwner.edgeDragMon) [NSEvent removeMonitor:upOwner.edgeDragMon];
+                    if (upOwner.edgeUpMon) [NSEvent removeMonitor:upOwner.edgeUpMon];
+                    upOwner.edgeDragMon = nil;
+                    upOwner.edgeUpMon = nil;
+                    upOwner.edgeSides = 0;
+                    return up;
+                }];
+            return nil;
+        }];
 }
 
 - (void)applyProxyToStore:(WKWebsiteDataStore *)store {
@@ -2541,6 +2790,12 @@ static BOOL fishPortListening(uint32_t port) {
 
 - (void)detach {
     _detached = YES;
+    if (_edgeDownMon) [NSEvent removeMonitor:_edgeDownMon];
+    if (_edgeDragMon) [NSEvent removeMonitor:_edgeDragMon];
+    if (_edgeUpMon) [NSEvent removeMonitor:_edgeUpMon];
+    _edgeDownMon = nil;
+    _edgeDragMon = nil;
+    _edgeUpMon = nil;
     [self closeGlance];
     [self stopSSH];
     [_playbackTimer invalidate];
@@ -2594,6 +2849,32 @@ static BOOL fishPortListening(uint32_t port) {
     completionHandler(nil);
 }
 
+- (void)loadURL:(NSURL *)url forWebExtensionContext:(WKWebExtensionContext *)context
+    completionHandler:(void (^)(NSError *))completionHandler {
+    (void)context;
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached && url) {
+        WKWebExtensionContext *extCtx = [owner extensionContextForURL:url];
+        if (extCtx) {
+            owner.extContext = extCtx;
+            if (self.page.extensionView) {
+                self.page.intendedURL = url;
+                [self.page loadRequest:[NSURLRequest requestWithURL:url]];
+            } else {
+                [owner swapPage:self.identity toExtension:YES target:url];
+            }
+        } else if (allowsHTTP(url)) {
+            if (self.page.extensionView) {
+                [owner swapPage:self.identity toExtension:NO target:url];
+            } else {
+                self.page.intendedURL = url;
+                [self.page loadRequest:[NSURLRequest requestWithURL:url]];
+            }
+        }
+    }
+    completionHandler(nil);
+}
+
 - (void)closeForWebExtensionContext:(WKWebExtensionContext *)context
     completionHandler:(void (^)(NSError *))completionHandler {
     FishPages *owner = self.owner;
@@ -2613,6 +2894,204 @@ static BOOL fishPortListening(uint32_t port) {
 }
 - (BOOL)isPrivateForWebExtensionContext:(WKWebExtensionContext *)context { return NO; }
 - (CGRect)frameForWebExtensionContext:(WKWebExtensionContext *)context { return NSMakeRect(0, 0, 1100, 760); }
+@end
+
+static NSString *const kFishBrambleNativeHost = @"app.bramble.desktop";
+static NSString *const kFishBrambleNativeOrigin = @"chrome-extension://kmokhdhoggbdcgoepifeckhgbfakaknm/";
+static NSString *const kFishBrambleFirefoxID = @"firefox@bramble.app";
+static const uint32_t kFishBrambleMaxFrame = 1024u * 1024u;
+
+static NSString *fishDiscoverBrambleProxyPath(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *home = NSHomeDirectory();
+    NSString *appSup = [home stringByAppendingPathComponent:@"Library/Application Support"];
+    NSArray<NSString *> *browsers = @[
+        @"Mozilla",
+        @"Google/Chrome",
+        @"Google/Chrome Beta",
+        @"Google/Chrome Canary",
+        @"Chromium",
+        @"BraveSoftware/Brave-Browser",
+        @"Microsoft Edge",
+        @"Vivaldi",
+        @"Arc/User Data",
+        @"Orion",
+        @"com.operasoftware.Opera",
+    ];
+    for (NSString *browser in browsers) {
+        NSString *manifestPath = [[appSup stringByAppendingPathComponent:browser]
+            stringByAppendingPathComponent:@"NativeMessagingHosts/app.bramble.desktop.json"];
+        NSData *data = [NSData dataWithContentsOfFile:manifestPath];
+        if (!data.length) continue;
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![parsed isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *dict = (NSDictionary *)parsed;
+        if (![dict[@"name"] isEqual:kFishBrambleNativeHost]) continue;
+        if (![dict[@"type"] isEqual:@"stdio"]) continue;
+        NSString *exe = [dict[@"path"] isKindOfClass:NSString.class] ? dict[@"path"] : nil;
+        if (!exe.length || ![fm isExecutableFileAtPath:exe]) continue;
+        NSArray *origins = [dict[@"allowed_origins"] isKindOfClass:NSArray.class] ? dict[@"allowed_origins"] : @[];
+        NSArray *exts = [dict[@"allowed_extensions"] isKindOfClass:NSArray.class] ? dict[@"allowed_extensions"] : @[];
+        if ([origins containsObject:kFishBrambleNativeOrigin] || [exts containsObject:kFishBrambleFirefoxID]) {
+            return exe;
+        }
+    }
+    NSArray<NSString *> *fallbacks = @[
+        [home stringByAppendingPathComponent:@"Applications/Bramble.app/Contents/Helpers/bramble-proxy"],
+        @"/Applications/Bramble.app/Contents/Helpers/bramble-proxy",
+        [home stringByAppendingPathComponent:@"Applications/Bramble.app/Contents/MacOS/bramble-proxy"],
+        @"/Applications/Bramble.app/Contents/MacOS/bramble-proxy",
+    ];
+    for (NSString *cand in fallbacks) {
+        if ([fm isExecutableFileAtPath:cand]) return cand;
+    }
+    return nil;
+}
+
+// Length-prefixed JSON stdio bridge between WKWebExtensionMessagePort and
+// Bramble's desktop-app proxy (app.bramble.desktop). Mirrors Electron's
+// src/main/bramble-native-messaging.ts without parsing vault contents.
+@interface FishBrambleNativePort : NSObject
+@property(nonatomic, weak) FishPages *owner;
+@property(nonatomic, strong) WKWebExtensionMessagePort *port;
+@property(nonatomic, strong) NSTask *task;
+@property(nonatomic, strong) NSPipe *stdinPipe;
+@property(nonatomic, strong) NSPipe *stdoutPipe;
+@property(nonatomic, strong) NSPipe *stderrPipe;
+@property(nonatomic, strong) NSMutableData *buffer;
+@property(nonatomic, strong) dispatch_queue_t ioQueue;
+@property(nonatomic) BOOL closed;
+- (instancetype)initWithPort:(WKWebExtensionMessagePort *)port proxyPath:(NSString *)proxyPath owner:(FishPages *)owner;
+- (void)close;
+@end
+
+@implementation FishBrambleNativePort
+- (instancetype)initWithPort:(WKWebExtensionMessagePort *)port proxyPath:(NSString *)proxyPath owner:(FishPages *)owner {
+    if (!(self = [super init])) return nil;
+    _owner = owner;
+    _port = port;
+    _buffer = [NSMutableData data];
+    _ioQueue = dispatch_queue_create("com.pylotlight.surffish.bramble.native", DISPATCH_QUEUE_SERIAL);
+    _stdinPipe = [NSPipe pipe];
+    _stdoutPipe = [NSPipe pipe];
+    _stderrPipe = [NSPipe pipe];
+
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:proxyPath];
+    task.arguments = @[kFishBrambleNativeOrigin];
+    task.standardInput = _stdinPipe;
+    task.standardOutput = _stdoutPipe;
+    task.standardError = _stderrPipe;
+    _task = task;
+
+    __weak FishBrambleNativePort *weakSelf = self;
+    _stdoutPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
+        NSData *chunk = [handle availableData];
+        FishBrambleNativePort *strong = weakSelf;
+        if (!strong) return;
+        if (!chunk.length) {
+            handle.readabilityHandler = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strong closeWithReason:@"Native messaging host closed stdout"];
+            });
+            return;
+        }
+        dispatch_async(strong.ioQueue, ^{
+            if (strong.closed) return;
+            [strong.buffer appendData:chunk];
+            while (strong.buffer.length >= 4) {
+                uint32_t frameLen = 0;
+                [strong.buffer getBytes:&frameLen length:4];
+                frameLen = CFSwapInt32LittleToHost(frameLen);
+                if (frameLen == 0 || frameLen > kFishBrambleMaxFrame) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [strong closeWithReason:@"Invalid Bramble native frame length"];
+                    });
+                    return;
+                }
+                if (strong.buffer.length < (NSUInteger)4 + frameLen) break;
+                NSData *body = [strong.buffer subdataWithRange:NSMakeRange(4, frameLen)];
+                [strong.buffer replaceBytesInRange:NSMakeRange(0, 4 + frameLen) withBytes:NULL length:0];
+                NSError *jsonErr = nil;
+                id parsed = [NSJSONSerialization JSONObjectWithData:body options:0 error:&jsonErr];
+                if (parsed && !jsonErr) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!strong.closed && !strong.port.isDisconnected) {
+                            [strong.port sendMessage:parsed completionHandler:nil];
+                        }
+                    });
+                }
+            }
+        });
+    };
+
+    port.messageHandler = ^(id message, NSError *error) {
+        FishBrambleNativePort *strong = weakSelf;
+        if (!strong || strong.closed || error || !message) return;
+        NSError *serErr = nil;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:message options:0 error:&serErr];
+        if (!json || serErr || json.length > kFishBrambleMaxFrame) return;
+        uint32_t leLen = CFSwapInt32HostToLittle((uint32_t)json.length);
+        NSMutableData *frame = [NSMutableData dataWithCapacity:4 + json.length];
+        [frame appendBytes:&leLen length:4];
+        [frame appendData:json];
+        dispatch_async(strong.ioQueue, ^{
+            if (strong.closed) return;
+            @try {
+                [strong.stdinPipe.fileHandleForWriting writeData:frame];
+            } @catch (NSException *ex) {
+                (void)ex;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [strong closeWithReason:@"Bramble native pipe closed"];
+                });
+            }
+        });
+    };
+
+    port.disconnectHandler = ^(NSError *error) {
+        (void)error;
+        [weakSelf close];
+    };
+
+    task.terminationHandler = ^(NSTask *ended) {
+        int code = ended.terminationStatus;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf closeWithReason:[NSString stringWithFormat:@"Native messaging host exited (%d)", code]];
+        });
+    };
+
+    NSError *launchErr = nil;
+    if (![task launchAndReturnError:&launchErr]) {
+        _closed = YES;
+        _stdoutPipe.fileHandleForReading.readabilityHandler = nil;
+        [port disconnectWithError:launchErr];
+        return nil;
+    }
+    return self;
+}
+
+- (void)closeWithReason:(NSString *)reason {
+    if (_closed) return;
+    _closed = YES;
+    _stdoutPipe.fileHandleForReading.readabilityHandler = nil;
+    _port.messageHandler = nil;
+    _port.disconnectHandler = nil;
+    @try { [_stdinPipe.fileHandleForWriting closeFile]; } @catch (NSException *e) { (void)e; }
+    if (_task.isRunning) [_task terminate];
+    if (!_port.isDisconnected) {
+        NSError *err = reason.length
+            ? [NSError errorWithDomain:WKWebExtensionMessagePortErrorDomain
+                                  code:WKWebExtensionMessagePortErrorNotConnected
+                              userInfo:@{ NSLocalizedDescriptionKey: reason }]
+            : nil;
+        [_port disconnectWithError:err];
+    }
+    [_owner.nativePorts removeObject:self];
+}
+
+- (void)close {
+    [self closeWithReason:nil];
+}
 @end
 
 @implementation FishExtensionDelegate
@@ -2647,6 +3126,27 @@ static BOOL fishPortListening(uint32_t port) {
     self.actionUpdated = YES;
     self.badgeText = action.badgeText;
     self.actionLabel = action.label;
+}
+
+// runtime.openOptionsPage() (Bramble's setup entry when no screen is
+// named): navigate the selected tab to the extension's options page over
+// its own configuration, the same latch/swap path as the settings rows.
+- (void)webExtensionController:(WKWebExtensionController *)controller
+    openOptionsPageForExtensionContext:(WKWebExtensionContext *)extensionContext
+                     completionHandler:(void (^)(NSError *))completionHandler {
+    (void)controller;
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached) {
+        owner.extContext = extensionContext;
+        NSURL *options = extensionContext.optionsPageURL;
+        if (options && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+            [owner.pendingNewTabURLs addObject:options.absoluteString];
+            [owner postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+        } else {
+            [owner openExtensionOptions];
+        }
+    }
+    completionHandler(nil);
 }
 
 - (void)webExtensionController:(WKWebExtensionController *)controller
@@ -2701,10 +3201,87 @@ static BOOL fishPortListening(uint32_t port) {
 }
 
 - (void)webExtensionController:(WKWebExtensionController *)controller
+    openNewWindowUsingConfiguration:(WKWebExtensionWindowConfiguration *)configuration
+    forExtensionContext:(WKWebExtensionContext *)extensionContext
+    completionHandler:(void (^)(id <WKWebExtensionWindow>, NSError *))completionHandler {
+    (void)controller;
+    (void)extensionContext;
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+        for (NSURL *u in configuration.tabURLs) {
+            NSString *urlStr = u.absoluteString ?: @"";
+            if (urlStr.length) {
+                [owner.pendingNewTabURLs addObject:urlStr];
+                [owner postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+            }
+        }
+        completionHandler(owner.extWindow, nil);
+        return;
+    }
+    completionHandler(nil, nil);
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
+    promptForPermissions:(NSSet<WKWebExtensionPermission> *)permissions
+    inTab:(id <WKWebExtensionTab>)tab
+    forExtensionContext:(WKWebExtensionContext *)extensionContext
+    completionHandler:(void (^)(NSSet<WKWebExtensionPermission> *, NSDate *))completionHandler {
+    (void)controller;
+    (void)tab;
+    FishPages *owner = self.owner;
+    if (!owner || owner.detached || ![NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || !owner.clip.window) {
+        completionHandler([NSSet set], nil);
+        return;
+    }
+    NSString *extName = extensionContext.webExtension.displayName ?: @"Extension";
+    BOOL asksNative = [permissions containsObject:WKWebExtensionPermissionNativeMessaging];
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleInformational;
+    if (asksNative && [extName.lowercaseString containsString:@"bramble"]) {
+        alert.messageText = @"Allow Bramble to connect to the desktop app?";
+        alert.informativeText = @"Bramble in Surffish will use the Bramble desktop app on this computer for your vault. Only allow this if you trust the desktop app.";
+    } else {
+        NSArray<NSString *> *sorted = [[permissions allObjects] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        alert.messageText = [NSString stringWithFormat:@"Allow %@ additional permissions?", extName];
+        alert.informativeText = [NSString stringWithFormat:@"Requested: %@", [sorted componentsJoinedByString:@", "]];
+    }
+    [alert addButtonWithTitle:@"Allow"];
+    [alert addButtonWithTitle:@"Don’t Allow"];
+    [alert beginSheetModalForWindow:owner.clip.window completionHandler:^(NSModalResponse response) {
+        completionHandler(response == NSAlertFirstButtonReturn ? permissions : [NSSet set], nil);
+    }];
+}
+
+- (void)webExtensionController:(WKWebExtensionController *)controller
             connectUsingMessagePort:(WKWebExtensionMessagePort *)port
                 forExtensionContext:(WKWebExtensionContext *)extensionContext
                   completionHandler:(void (^)(NSError *))completionHandler {
-    // The port retains its handler, so capture it weakly to avoid a cycle.
+    (void)controller;
+    (void)extensionContext;
+    FishPages *owner = self.owner;
+    if (owner && !owner.detached && [NSBundle.mainBundle.bundlePath hasSuffix:@".app"] &&
+        [port.applicationIdentifier isEqualToString:kFishBrambleNativeHost]) {
+        NSString *proxyPath = fishDiscoverBrambleProxyPath();
+        if (!proxyPath.length) {
+            NSError *err = [NSError errorWithDomain:WKWebExtensionMessagePortErrorDomain
+                                               code:WKWebExtensionMessagePortErrorNotConnected
+                                           userInfo:@{ NSLocalizedDescriptionKey: @"No such native application app.bramble.desktop" }];
+            completionHandler(err);
+            return;
+        }
+        FishBrambleNativePort *bridge = [[FishBrambleNativePort alloc] initWithPort:port proxyPath:proxyPath owner:owner];
+        if (!bridge) {
+            NSError *err = [NSError errorWithDomain:WKWebExtensionMessagePortErrorDomain
+                                               code:WKWebExtensionMessagePortErrorNotConnected
+                                           userInfo:@{ NSLocalizedDescriptionKey: @"Failed to launch Bramble desktop proxy" }];
+            completionHandler(err);
+            return;
+        }
+        [owner.nativePorts addObject:bridge];
+        completionHandler(nil);
+        return;
+    }
+    // Headless probe contract (X01-X12): keep the port-reply echo stub.
     __weak WKWebExtensionMessagePort *weakPort = port;
     port.messageHandler = ^(id message, NSError *error) {
         (void)error;
@@ -2728,6 +3305,7 @@ uint32_t fish_attach(uint64_t host) {
         active.host = host;
         active.material = UINT32_MAX;
         [active attach:window.contentView];
+        [active installEdgeResizeMonitors];
         fishPerf(@"attach");
         return 1;
     }
@@ -2966,6 +3544,23 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
         if (!url) return;
         FishPage *page = active.pages[@(identity ?: active.selected)];
         if (!page) return;
+        // Extension setup pages (tabs.create with a getURL target, e.g.
+        // Bramble's options.html?screen=...) only commit inside a page
+        // built over the owning context's configuration; swap to it the
+        // same way the options latch does instead of loading the
+        // webkit-extension:// URL into a regular page (which never
+        // commits and used to fall through to the new-tab fixture).
+        WKWebExtensionContext *extCtx = [active extensionContextForURL:url];
+        if (extCtx) {
+            active.extContext = extCtx;
+            if (page.extensionView) {
+                page.intendedURL = url;
+                [page loadRequest:[NSURLRequest requestWithURL:url]];
+            } else {
+                [active swapPage:identity ?: active.selected toExtension:YES target:url];
+            }
+            return;
+        }
         if (page.extensionView && allowsHTTP(url)) {
             [active swapPage:identity ?: active.selected toExtension:NO target:url];
             return;
@@ -3010,6 +3605,14 @@ uint64_t fish_tab_favicon(uint64_t host, uint32_t identity, uint8_t *dst, uint64
     if (![NSThread isMainThread] || !active || active.host != host || !dst) return 0;
     FishPage *page = active.pages[@(identity)];
     NSData *fav = page.faviconRGBA;
+    if (!fav.length && [page.URL.scheme.lowercaseString isEqualToString:@"webkit-extension"]) {
+        for (NSUInteger i = 0; i < active.extContexts.count && i < active.extIcons.count; i++) {
+            if ([active.extContexts[i].baseURL.host isEqualToString:page.URL.host]) {
+                fav = active.extIcons[i];
+                break;
+            }
+        }
+    }
     if (!fav.length) return 0;
     uint64_t n = (uint64_t)fav.length < cap ? (uint64_t)fav.length : cap;
     memcpy(dst, fav.bytes, (size_t)n);
@@ -3267,6 +3870,15 @@ uint64_t fish_extension_name(uint64_t host, uint32_t index, uint8_t *dst, uint64
     return fishCopyUTF8(active.extNames[(NSUInteger)index] ?: @"", dst, cap);
 }
 
+uint64_t fish_extension_icon(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || cap < 32 * 32 * 4) return 0;
+    if ((NSUInteger)index >= active.extIcons.count) return 0;
+    NSData *rgba = active.extIcons[(NSUInteger)index];
+    if (rgba.length != 32 * 32 * 4) return 0;
+    memcpy(dst, rgba.bytes, 32 * 32 * 4);
+    return 32 * 32 * 4;
+}
+
 uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     if ((NSUInteger)index >= active.extContexts.count) return 0;
@@ -3295,6 +3907,11 @@ uint32_t fish_extension_options_index(uint64_t host, uint32_t index) {
         return 1;
     }
     return 0;
+}
+
+void fish_extension_menu(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active showExtensionMenu];
 }
 
 uint32_t fish_extension_install_folder(uint64_t host) {

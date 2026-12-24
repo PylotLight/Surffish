@@ -28,8 +28,10 @@ extern service Pages {
     fn extension_options(host: u64) -> u32 = "fish_extension_options"
     fn extension_count(host: u64) -> u32 = "fish_extension_count"
     fn extension_name(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_name"
+    fn extension_icon(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_icon"
     fn extension_perform_index(host: u64, index: u32) -> u32 = "fish_extension_perform_index"
     fn extension_options_index(host: u64, index: u32) -> u32 = "fish_extension_options_index"
+    fn extension_menu(host: u64) = "fish_extension_menu"
     fn extension_install_folder(host: u64) -> u32 = "fish_extension_install_folder"
     fn extension_install_amo(host: u64, guid: [u8]) -> u32 = "fish_extension_install_amo"
     fn adblock_fetch_lists(host: u64) -> u32 = "fish_adblock_fetch_lists"
@@ -123,6 +125,7 @@ pub enum Msg {
     ToggleLanDirect
     ToggleDirectSite
     Extension
+    ExtensionMenu
     ExtensionOptions
     ExtensionPerformAt { index: u32 }
     ExtensionOptionsAt { index: u32 }
@@ -163,6 +166,7 @@ pub struct State {
     ssh_hosts: Vec<str> = []
     downloads_view: Vec<DownloadViewItem> = []
     loaded_ext_names: Vec<str> = []
+    loaded_ext_icons: Vec<u32> = []
     adblock_feed: str = "Curated v1"
     adblock_shards: u32 = 1u32
     import_note: str = ""
@@ -550,7 +554,7 @@ fn update(mut s: State, msg: Msg) {
             s.settings_open = false
         }
         .ToggleSshTunnel | .Back | .Forward | .Reload | .Stop | .CopyCleanLink | .TabMenu { .. }
-        | .Extension | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
+        | .Extension | .ExtensionMenu | .ExtensionOptions | .ExtensionPerformAt { .. } | .ExtensionOptionsAt { .. }
         | .InstallExtensionFolder | .InstallExtensionAmo { .. } | .UpdateAdblockLists
         | .ImportBookmarksHtml
         | .FindToggle | .ZoomIn | .ZoomOut | .ZoomReset | .RevealDownload { .. } => {}
@@ -574,12 +578,31 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.ext_loaded = (ext & 1u32) != 0u32
     s.ext_popup = (ext & 2u32) != 0u32
     s.ext_action = (ext & 4u32) != 0u32
-    s.loaded_ext_names = []
     let ecount = Pages.extension_count(s.host)
     let ecap = if ecount < 16u32 { ecount } else { 16u32 }
+    let prev_names = s.loaded_ext_names
+    let prev_icons = s.loaded_ext_icons
+    let next_names: Vec<str> = []
+    let next_icons: Vec<u32> = []
     for ei in 0u32..ecap {
-        s.loaded_ext_names.push(read_extension_name(s.host, ei))
+        let ename = read_extension_name(s.host, ei)
+        let idx = ei.to_u64()
+        let tex: u32 = if idx < prev_names.len() && idx < prev_icons.len() && prev_names[idx] == ename && prev_icons[idx] != 0u32 {
+            prev_icons[idx]
+        } else {
+            let scratch: [u8; 4096] = [0u8; 4096]
+            let n = Pages.extension_icon(s.host, ei, mut scratch)
+            if n == 4096u64 {
+                ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
+            } else {
+                0u32
+            }
+        }
+        next_names.push(move ename)
+        next_icons.push(tex)
     }
+    s.loaded_ext_names = move next_names
+    s.loaded_ext_icons = move next_icons
     s.adblock_feed = read_adblock_feed_status(s.host)
     let zp = Pages.zoom_percent(s.host)
     if zp > 0u32 { s.zoom_percent = zp }
@@ -794,6 +817,9 @@ fn apply_side_effects(mut s: State, msg: Msg) needs { Pages, ui.WindowHost, std.
                 if s.tabs.tabs[ix].pinned { 1u32 } else { 0u32 }
             } else { 0u32 }
             Pages.tab_menu(s.host, id, pinned)
+        }
+        .ExtensionMenu => {
+            Pages.extension_menu(s.host)
         }
         .Extension => {
             if s.ext_loaded {
@@ -1436,7 +1462,35 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         fishkit_ui.symbol_button(mut v, "tb_bm", if is_bm { "star.fill" } else { "star" }, if is_bm { "Remove Bookmark" } else { "Bookmark Page" }, if is_bm { .Accent } else { .Muted }, false, theme, .ToggleBookmark)
         fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, theme, .Shield)
         fishkit_ui.symbol_button(mut v, "tb_proxy", "network", "SSH Proxy", proxy_tone, s.shelf && s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
-        fishkit_ui.symbol_button(mut v, "extension", "puzzlepiece.extension", "Extensions", ext_tone, false, theme, .Extension)
+        // Per-extension action buttons (real extension icon when available,
+        // e.g. Bramble's own mark), then the puzzle overflow menu.
+        let ext_shown = if s.loaded_ext_names.len() > 3u64 { 3u64 } else { s.loaded_ext_names.len() }
+        let p = fishkit_ui.palette(theme)
+        for ei in 0u64..ext_shown {
+            let ename = s.loaded_ext_names[ei].clone()
+            let icon_tex = if ei < s.loaded_ext_icons.len() { s.loaded_ext_icons[ei] } else { 0u32 }
+            if icon_tex != 0u32 {
+                let bkey = "extbtn$ei"
+                let bid = v.scope_id().child(bkey)
+                let bst = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.hover_bg)
+                    pressed_bg: .Some(p.press_bg)
+                    radius: 8.0
+                    corners: .Rounded
+                    focus_for: bid
+                })
+                v.row(bkey, ui.Box { style: bst, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(.ExtensionPerformAt { index: ei.to_u32() })
+                    v.describe(0u8, ename)
+                    v.image("ic", ui.Size { w: 16.0, h: 16.0 }, ui.ImageId { raw: icon_tex })
+                }
+            } else {
+                let sym = if ename == "Bramble" { "key.fill" } else { "puzzlepiece.extension.fill" }
+                fishkit_ui.symbol_button(mut v, "extbtn$ei", sym, ename, ext_tone, false, theme, .ExtensionPerformAt { index: ei.to_u32() })
+            }
+        }
+        fishkit_ui.symbol_button(mut v, "extension", "puzzlepiece.extension", "Extensions", .Muted, false, theme, .ExtensionMenu)
         fishkit_ui.symbol_button(mut v, "shelf", "sidebar.right", "Toggle Shelf", if s.shelf { .Primary } else { .Muted }, s.shelf, theme, .Shelf)
         fishkit_ui.symbol_button(mut v, "prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
     }
