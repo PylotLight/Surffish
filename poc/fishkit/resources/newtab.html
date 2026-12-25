@@ -29,7 +29,7 @@
         background: #0c1420;
       }
 
-      /* Full-bleed Surffish offline scenic photo (matches Electron / NSH new-tab.webp) */
+      /* Full-bleed Surffish offline scenic photo */
       .photo {
         position: fixed;
         inset: 0;
@@ -39,7 +39,8 @@
         transform: scale(1.01);
         transition:
           opacity 240ms ease,
-          filter 240ms ease;
+          filter 240ms ease,
+          transform 240ms ease;
       }
 
       .photo.blurred {
@@ -47,7 +48,16 @@
         transform: scale(1.06);
       }
 
-      /* Subtle atmospheric scrim so clock and favourites stay effortlessly legible */
+      body.is-private .photo {
+        filter: saturate(0.35) brightness(0.45) hue-rotate(30deg);
+      }
+
+      body.is-private .photo.blurred {
+        filter: saturate(0.35) brightness(0.45) hue-rotate(30deg) blur(10px);
+        transform: scale(1.06);
+      }
+
+      /* Atmospheric scrim so clock and pinned sites stay legible */
       .scrim {
         position: fixed;
         inset: 0;
@@ -71,6 +81,22 @@
         );
       }
 
+      body.is-private .scrim {
+        background: radial-gradient(
+          ellipse at 50% 30%,
+          rgba(110, 70, 200, 0.35),
+          rgba(12, 8, 24, 0.78) 70%
+        );
+      }
+
+      body.is-private .scrim.dimmed {
+        background: radial-gradient(
+          ellipse at 50% 30%,
+          rgba(92, 54, 174, 0.32),
+          rgba(8, 5, 18, 0.88) 70%
+        );
+      }
+
       .shell {
         position: relative;
         z-index: 1;
@@ -82,7 +108,7 @@
         padding: 46px 24px 18px;
       }
 
-      /* Centered Surffish clock block in the upper sky (matches docs/assets/new-tab.webp) */
+      /* Centered Surffish clock block in the upper sky */
       .clock-block {
         display: flex;
         flex-direction: column;
@@ -124,30 +150,100 @@
         text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
       }
 
-      /* Favourites cluster positioned over the lower-middle lake (matches docs/assets/new-tab.webp) */
+      /* Private tab Liquid Glass hero card (matches Electron Browser.css) */
+      .private-hero {
+        display: none;
+        max-width: 520px;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        margin: 22px auto 0;
+        padding: 24px 28px 22px;
+        border: 1px solid rgba(190, 160, 255, 0.22);
+        border-radius: 22px;
+        background: rgba(30, 20, 52, 0.5);
+        box-shadow:
+          0 20px 60px rgba(0, 0, 0, 0.35),
+          inset 0 1px rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(24px) saturate(140%);
+        -webkit-backdrop-filter: blur(24px) saturate(140%);
+        color: rgba(240, 235, 255, 0.92);
+        text-align: center;
+      }
+
+      body.is-private .private-hero {
+        display: flex;
+      }
+
+      .private-icon {
+        display: grid;
+        width: 52px;
+        height: 52px;
+        place-items: center;
+        border-radius: 50%;
+        background: rgba(160, 125, 255, 0.24);
+        color: #e3d8ff;
+      }
+
+      .private-icon svg {
+        width: 28px;
+        height: 28px;
+      }
+
+      .private-hero strong {
+        font-size: 20px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+
+      .private-hero p {
+        margin: 0;
+        color: rgba(230, 222, 255, 0.74);
+        font-size: 13.5px;
+        line-height: 1.55;
+      }
+
+      /* Dynamic persisted pinned sites cluster */
       .favs-wrap {
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 10px;
         margin-top: auto;
-        margin-bottom: 18vh;
+        margin-bottom: 15vh;
+        width: 100%;
+        max-width: 720px;
       }
 
       .favs {
         display: flex;
-        align-items: center;
+        flex-wrap: wrap;
+        align-items: flex-start;
         justify-content: center;
-        gap: 14px;
+        gap: 12px 14px;
+      }
+
+      .pin-tile {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        width: 68px;
       }
 
       .fav {
-        width: 42px;
-        height: 42px;
-        border-radius: 12px;
+        position: relative;
+        width: 44px;
+        height: 44px;
+        border: 0;
+        border-radius: 13px;
         display: grid;
         place-items: center;
         text-decoration: none;
+        overflow: hidden;
+        color: #ffffff;
+        cursor: pointer;
         background: rgba(18, 24, 34, 0.48);
         backdrop-filter: blur(18px) saturate(1.45);
         -webkit-backdrop-filter: blur(18px) saturate(1.45);
@@ -156,33 +252,120 @@
           inset 0 1px 0 rgba(255, 255, 255, 0.22);
         transition:
           transform 140ms ease,
-          background 140ms ease;
+          background 140ms ease,
+          box-shadow 140ms ease;
       }
 
       .fav:hover {
         transform: translateY(-2px) scale(1.04);
-        background: rgba(28, 36, 48, 0.64);
+        box-shadow:
+          0 10px 26px rgba(0, 0, 0, 0.4),
+          inset 0 1px 0 rgba(255, 255, 255, 0.3);
       }
 
-      .fav.light-tile {
-        background: rgba(255, 255, 255, 0.94);
+      .pin-monogram {
+        font:
+          650 18px / 1 -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Display",
+          sans-serif;
+        color: rgba(255, 255, 255, 0.96);
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+        user-select: none;
       }
 
-      .fav.light-tile:hover {
-        background: #ffffff;
+      .pin-favicon {
+        position: absolute;
+        inset: 7px;
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        object-fit: contain;
+        opacity: 0;
+        transition: opacity 160ms ease;
       }
 
-      .fav.hn-tile {
-        background: #ff6600;
+      .pin-favicon.loaded {
+        opacity: 1;
       }
 
-      .fav.hn-tile:hover {
-        background: #ff7518;
+      .fav.has-favicon .pin-monogram {
+        opacity: 0;
       }
 
-      .fav svg {
-        width: 22px;
-        height: 22px;
+      .fav.add-tile {
+        background: rgba(20, 28, 40, 0.4);
+        border: 1px dashed rgba(255, 255, 255, 0.28);
+        box-shadow:
+          0 4px 16px rgba(0, 0, 0, 0.24),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        color: rgba(244, 249, 255, 0.88);
+      }
+
+      .fav.add-tile:hover {
+        background: rgba(34, 46, 62, 0.62);
+        border-color: rgba(126, 232, 218, 0.56);
+      }
+
+      .fav.add-tile svg {
+        width: 18px;
+        height: 18px;
+      }
+
+      .pin-label {
+        max-width: 68px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font:
+          500 11.5px / 1.2 -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        color: rgba(244, 248, 255, 0.9);
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.72);
+        user-select: none;
+        text-align: center;
+      }
+
+      .pin-remove {
+        position: absolute;
+        top: -5px;
+        right: 4px;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: rgba(16, 22, 32, 0.86);
+        color: rgba(245, 249, 255, 0.92);
+        font:
+          600 12px / 1 -apple-system,
+          sans-serif;
+        cursor: pointer;
+        opacity: 0;
+        transform: scale(0.86);
+        transition:
+          opacity 120ms ease,
+          transform 120ms ease,
+          background 120ms ease;
+      }
+
+      .pin-tile:hover .pin-remove,
+      .pin-remove:focus-visible {
+        opacity: 1;
+        transform: scale(1);
+      }
+
+      .pin-remove:hover {
+        background: rgba(220, 68, 68, 0.9);
+        border-color: rgba(255, 200, 200, 0.45);
+      }
+
+      body.is-private .pin-remove,
+      body.is-private .add-tile-wrap {
+        display: none !important;
       }
 
       .favs-label {
@@ -190,12 +373,115 @@
           500 12px / 1.2 -apple-system,
           BlinkMacSystemFont,
           sans-serif;
-        color: rgba(244, 248, 255, 0.88);
+        color: rgba(244, 248, 255, 0.86);
         text-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
         user-select: none;
       }
 
-      /* Footer attribution left + subtle round glass controls right (matches docs/assets/new-tab.webp) */
+      /* Compact frosted inline Add site form */
+      .add-form {
+        display: none;
+        width: min(380px, calc(100vw - 48px));
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 6px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(14, 20, 30, 0.68);
+        backdrop-filter: blur(22px) saturate(145%);
+        -webkit-backdrop-filter: blur(22px) saturate(145%);
+        box-shadow:
+          0 16px 40px rgba(0, 0, 0, 0.42),
+          inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      }
+
+      .add-form.open {
+        display: flex;
+      }
+
+      body.is-private .add-form {
+        display: none !important;
+      }
+
+      .add-form-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .add-input {
+        flex: 1;
+        min-width: 0;
+        height: 32px;
+        padding: 0 10px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: rgba(248, 251, 255, 0.98);
+        font:
+          400 12.5px / 1 -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        outline: none;
+      }
+
+      .add-input::placeholder {
+        color: rgba(226, 236, 248, 0.5);
+      }
+
+      .add-input:focus {
+        border-color: rgba(126, 232, 218, 0.68);
+        background: rgba(255, 255, 255, 0.12);
+      }
+
+      .add-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .add-error {
+        flex: 1;
+        font-size: 11.5px;
+        color: #fda4af;
+        min-height: 15px;
+      }
+
+      .add-btns {
+        display: flex;
+        gap: 6px;
+      }
+
+      .btn {
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.1);
+        color: rgba(244, 249, 255, 0.92);
+        font:
+          500 12px / 1 -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+      }
+
+      .btn.primary {
+        border-color: rgba(126, 232, 218, 0.55);
+        background: rgba(126, 232, 218, 0.24);
+        color: #e6fffb;
+      }
+
+      .btn.primary:hover {
+        background: rgba(126, 232, 218, 0.34);
+      }
+
+      /* Footer attribution left + subtle round glass controls right */
       .footer {
         width: 100%;
         display: flex;
@@ -260,72 +546,65 @@
         <div class="time" id="time">00:00</div>
         <div class="tz">Local time</div>
         <div class="date" id="date"></div>
-      </div>
 
-      <div class="favs-wrap">
-        <nav class="favs" aria-label="Favourites">
-          <a
-            class="fav"
-            href="https://github.com/PylotLight/Surffish"
-            title="GitHub — Surffish"
-          >
-            <svg viewBox="0 0 24 24" fill="#ffffff">
-              <path
-                d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"
-              />
-            </svg>
-          </a>
-          <a
-            class="fav"
-            href="https://github.com/anomalyco/blood"
-            title="Blood Language"
-          >
+        <section class="private-hero" id="privateHero" aria-label="Private tab">
+          <div class="private-icon" aria-hidden="true">
             <svg
               viewBox="0 0 24 24"
               fill="none"
-              stroke="#7ee8da"
-              stroke-width="2"
+              stroke="currentColor"
+              stroke-width="1.8"
               stroke-linecap="round"
               stroke-linejoin="round"
             >
-              <polygon points="12 2 2 7 12 12 22 7 12 2" />
-              <polyline points="2 17 12 22 22 17" />
-              <polyline points="2 12 12 17 22 12" />
+              <circle cx="6.5" cy="14.5" r="3.5" />
+              <circle cx="17.5" cy="14.5" r="3.5" />
+              <path d="M10 14.5c1-1.2 3-1.2 4 0" />
+              <path d="M3 13.5l2.2-6a2 2 0 0 1 1.9-1.3h1.4" />
+              <path d="M21 13.5l-2.2-6a2 2 0 0 0-1.9-1.3h-1.4" />
             </svg>
-          </a>
-          <a
-            class="fav light-tile"
-            href="https://duckduckgo.com/"
-            title="DuckDuckGo"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="#1b2733"
-              stroke-width="2.1"
-              stroke-linecap="round"
-            >
-              <circle cx="11" cy="11" r="6.5" />
-              <path d="M19.5 19.5L15.8 15.8" />
-            </svg>
-          </a>
-          <a
-            class="fav hn-tile"
-            href="https://news.ycombinator.com/"
-            title="Hacker News"
-          >
-            <svg viewBox="0 0 24 24" fill="none">
-              <path
-                d="M7.5 6.5L12 13l4.5-6.5M12 13v5.5"
-                stroke="#ffffff"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </a>
-        </nav>
-        <div class="favs-label">Favourites</div>
+          </div>
+          <strong>Private tab</strong>
+          <p>
+            Nothing here is saved to history, tabs, or session. Cookies and site
+            data are wiped when you close the last private tab. Extensions are
+            off; your proxy and ad shield still apply.
+          </p>
+        </section>
+      </div>
+
+      <div class="favs-wrap">
+        <nav class="favs" id="favsGrid" aria-label="Favourites"></nav>
+        <div class="favs-label" id="favsLabel">Favourites</div>
+
+        <form class="add-form" id="addForm" autocomplete="off" novalidate>
+          <div class="add-form-row">
+            <input
+              class="add-input"
+              id="addUrlInput"
+              type="text"
+              placeholder="Site (e.g. github.com)"
+              aria-label="Site URL"
+            />
+            <input
+              class="add-input"
+              id="addTitleInput"
+              type="text"
+              placeholder="Name (optional)"
+              aria-label="Site name"
+              style="max-width: 140px"
+            />
+          </div>
+          <div class="add-actions">
+            <span class="add-error" id="addError" role="alert"></span>
+            <div class="add-btns">
+              <button class="btn" id="addCancelBtn" type="button">
+                Cancel
+              </button>
+              <button class="btn primary" type="submit">Pin</button>
+            </div>
+          </div>
+        </form>
       </div>
 
       <div class="footer">
@@ -389,15 +668,263 @@
         },
       ];
 
-      let photoIdx = 0;
-      let dimMode = 0;
+      const MAX_PINS = 12;
+      const TILE_PALETTE = [
+        "linear-gradient(135deg, #0ea5e9, #2563eb)",
+        "linear-gradient(135deg, #10b981, #0d9488)",
+        "linear-gradient(135deg, #f97316, #ea580c)",
+        "linear-gradient(135deg, #8b5cf6, #6d28d9)",
+        "linear-gradient(135deg, #ec4899, #db2777)",
+        "linear-gradient(135deg, #06b6d4, #0284c7)",
+        "linear-gradient(135deg, #eab308, #ca8a04)",
+        "linear-gradient(135deg, #6366f1, #4f46e5)",
+      ];
+
+      const state = {
+        pins: [],
+        isPrivate: false,
+        photoIdx: 0,
+        dimMode: 0,
+        addOpen: false,
+      };
+
+      function postBridge(msg) {
+        try {
+          if (
+            window.webkit &&
+            window.webkit.messageHandlers &&
+            window.webkit.messageHandlers.surffishNewTab
+          ) {
+            window.webkit.messageHandlers.surffishNewTab.postMessage(msg);
+          }
+        } catch (_err) {}
+      }
 
       function applyPhoto() {
-        const p = PHOTOS[photoIdx % PHOTOS.length];
+        const p = PHOTOS[Math.abs(state.photoIdx) % PHOTOS.length];
         document.getElementById("photo").style.backgroundImage =
           "url('" + p.file + "')";
         document.getElementById("credit").textContent = p.credit;
       }
+
+      function applyDim() {
+        const photo = document.getElementById("photo");
+        const scrim = document.getElementById("scrim");
+        const mode = ((state.dimMode % 3) + 3) % 3;
+        scrim.classList.toggle("dimmed", mode === 1);
+        photo.classList.toggle("blurred", mode === 2);
+      }
+
+      function applyPrivate() {
+        document.body.classList.toggle("is-private", !!state.isPrivate);
+        if (state.isPrivate) {
+          closeAddForm();
+        }
+      }
+
+      function hashString(str) {
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 16777619) >>> 0;
+        }
+        return h;
+      }
+
+      function safeParseURL(raw) {
+        try {
+          const u = new URL(raw);
+          if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+          return u;
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function normalizeInputURL(raw) {
+        const trimmed = String(raw || "").trim();
+        if (!trimmed || /\s/.test(trimmed)) return null;
+        const candidate = /^https?:\/\//i.test(trimmed)
+          ? trimmed
+          : "https://" + trimmed;
+        const u = safeParseURL(candidate);
+        if (!u || !u.hostname || !u.hostname.includes(".")) return null;
+        return u;
+      }
+
+      function shortLabel(pin, parsed) {
+        if (pin.title && String(pin.title).trim()) {
+          return String(pin.title).trim();
+        }
+        return parsed.hostname.replace(/^www\./i, "");
+      }
+
+      function monogramFor(label, parsed) {
+        const src = (
+          label ||
+          parsed.hostname.replace(/^www\./i, "") ||
+          "?"
+        ).trim();
+        const ch = src.charAt(0).toUpperCase();
+        return ch || "?";
+      }
+
+      function requestRemovePin(url) {
+        if (state.isPrivate) return;
+        postBridge({ action: "remove", url: url });
+      }
+
+      function renderPins() {
+        const grid = document.getElementById("favsGrid");
+        const label = document.getElementById("favsLabel");
+        grid.textContent = "";
+
+        const validPins = Array.isArray(state.pins) ? state.pins : [];
+        let renderedCount = 0;
+
+        for (const pin of validPins) {
+          if (!pin || typeof pin.url !== "string") continue;
+          const parsed = safeParseURL(pin.url);
+          if (!parsed) continue;
+          renderedCount += 1;
+
+          const tile = document.createElement("div");
+          tile.className = "pin-tile";
+
+          const link = document.createElement("a");
+          link.className = "fav";
+          link.href = parsed.href;
+          const name = shortLabel(pin, parsed);
+          link.title = name + " — " + parsed.href;
+          link.style.background =
+            TILE_PALETTE[hashString(parsed.hostname) % TILE_PALETTE.length];
+
+          const mono = document.createElement("span");
+          mono.className = "pin-monogram";
+          mono.textContent = monogramFor(name, parsed);
+          link.appendChild(mono);
+
+          const icon = document.createElement("img");
+          icon.className = "pin-favicon";
+          icon.alt = "";
+          icon.loading = "lazy";
+          icon.decoding = "async";
+          icon.referrerPolicy = "no-referrer";
+          icon.addEventListener("load", function () {
+            if (icon.naturalWidth > 0) {
+              icon.classList.add("loaded");
+              link.classList.add("has-favicon");
+            }
+          });
+          icon.addEventListener("error", function () {
+            icon.remove();
+          });
+          icon.src = parsed.origin + "/favicon.ico";
+          link.appendChild(icon);
+
+          if (!state.isPrivate) {
+            link.addEventListener("contextmenu", function (ev) {
+              ev.preventDefault();
+              requestRemovePin(pin.url);
+            });
+          }
+
+          tile.appendChild(link);
+
+          if (!state.isPrivate) {
+            const rm = document.createElement("button");
+            rm.type = "button";
+            rm.className = "pin-remove";
+            rm.textContent = "×";
+            rm.title = "Unpin " + name;
+            rm.setAttribute("aria-label", "Unpin " + name);
+            rm.addEventListener("click", function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              requestRemovePin(pin.url);
+            });
+            tile.appendChild(rm);
+          }
+
+          const lbl = document.createElement("div");
+          lbl.className = "pin-label";
+          lbl.textContent = name;
+          tile.appendChild(lbl);
+
+          grid.appendChild(tile);
+        }
+
+        if (!state.isPrivate && renderedCount < MAX_PINS) {
+          const addWrap = document.createElement("div");
+          addWrap.className = "pin-tile add-tile-wrap";
+
+          const addBtn = document.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = "fav add-tile";
+          addBtn.title = "Add site";
+          addBtn.setAttribute("aria-label", "Add site");
+          addBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+          addBtn.addEventListener("click", function () {
+            if (state.addOpen) closeAddForm();
+            else openAddForm();
+          });
+          addWrap.appendChild(addBtn);
+
+          const addLbl = document.createElement("div");
+          addLbl.className = "pin-label";
+          addLbl.textContent = "Add site";
+          addWrap.appendChild(addLbl);
+
+          grid.appendChild(addWrap);
+        }
+
+        label.style.display =
+          renderedCount > 0 || !state.isPrivate ? "block" : "none";
+      }
+
+      function openAddForm() {
+        if (state.isPrivate) return;
+        state.addOpen = true;
+        const form = document.getElementById("addForm");
+        const err = document.getElementById("addError");
+        err.textContent = "";
+        form.classList.add("open");
+        document.getElementById("addUrlInput").focus();
+      }
+
+      function closeAddForm() {
+        state.addOpen = false;
+        const form = document.getElementById("addForm");
+        form.classList.remove("open");
+        document.getElementById("addError").textContent = "";
+      }
+
+      window.__surffishNewTabUpdate = function (payload) {
+        if (!payload || typeof payload !== "object") return;
+        if (Array.isArray(payload.pins)) {
+          state.pins = payload.pins;
+        }
+        if (typeof payload.isPrivate === "boolean") {
+          state.isPrivate = payload.isPrivate;
+        }
+        if (
+          typeof payload.photoIdx === "number" &&
+          Number.isFinite(payload.photoIdx)
+        ) {
+          state.photoIdx = Math.max(0, Math.floor(payload.photoIdx));
+        }
+        if (
+          typeof payload.dimMode === "number" &&
+          Number.isFinite(payload.dimMode)
+        ) {
+          state.dimMode = Math.max(0, Math.floor(payload.dimMode)) % 3;
+        }
+        applyPrivate();
+        applyPhoto();
+        applyDim();
+        renderPins();
+      };
 
       function updateClock() {
         const now = new Date();
@@ -410,24 +937,94 @@
         );
       }
 
-      applyPhoto();
-      updateClock();
-      setInterval(updateClock, 10000);
+      let clockTimer = 0;
+      function scheduleClock() {
+        if (clockTimer) {
+          clearTimeout(clockTimer);
+          clockTimer = 0;
+        }
+        if (document.hidden) return;
+        const msToNextMinute = 60000 - (Date.now() % 60000) + 50;
+        clockTimer = setTimeout(function () {
+          updateClock();
+          scheduleClock();
+        }, msToNextMinute);
+      }
+
+      document
+        .getElementById("addCancelBtn")
+        .addEventListener("click", closeAddForm);
+
+      document
+        .getElementById("addForm")
+        .addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          if (state.isPrivate) return;
+          const urlInput = document.getElementById("addUrlInput");
+          const titleInput = document.getElementById("addTitleInput");
+          const err = document.getElementById("addError");
+          const parsed = normalizeInputURL(urlInput.value);
+          if (!parsed) {
+            err.textContent = "Enter a valid site address (e.g. github.com).";
+            urlInput.focus();
+            return;
+          }
+          const title = String(titleInput.value || "").trim();
+          postBridge({
+            action: "add",
+            url: parsed.href,
+            title: title,
+          });
+          urlInput.value = "";
+          titleInput.value = "";
+          closeAddForm();
+        });
 
       document
         .getElementById("nextPhotoBtn")
         .addEventListener("click", function () {
-          photoIdx = (photoIdx + 1) % PHOTOS.length;
+          state.photoIdx = (state.photoIdx + 1) % PHOTOS.length;
           applyPhoto();
+          postBridge({
+            action: "prefs",
+            photoIdx: state.photoIdx,
+            dimMode: state.dimMode,
+          });
         });
 
       document.getElementById("dimBtn").addEventListener("click", function () {
-        dimMode = (dimMode + 1) % 3;
-        const photo = document.getElementById("photo");
-        const scrim = document.getElementById("scrim");
-        scrim.classList.toggle("dimmed", dimMode === 1);
-        photo.classList.toggle("blurred", dimMode === 2);
+        state.dimMode = (state.dimMode + 1) % 3;
+        applyDim();
+        postBridge({
+          action: "prefs",
+          photoIdx: state.photoIdx,
+          dimMode: state.dimMode,
+        });
       });
+
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && state.addOpen) {
+          closeAddForm();
+        }
+      });
+
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) {
+          updateClock();
+          scheduleClock();
+        } else if (clockTimer) {
+          clearTimeout(clockTimer);
+          clockTimer = 0;
+        }
+      });
+
+      applyPhoto();
+      applyDim();
+      applyPrivate();
+      renderPins();
+      updateClock();
+      scheduleClock();
+      postBridge({ action: "ready" });
     </script>
   </body>
 </html>

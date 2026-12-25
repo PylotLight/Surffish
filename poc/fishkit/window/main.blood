@@ -13,6 +13,8 @@ extern service Pages {
     fn tab_favicon(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_favicon"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
     fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
+    fn set_newtab_pins(host: u64, json: [u8]) = "fish_set_newtab_pins"
+    fn pending_newtab_pin(host: u64, mut dst: [u8]) -> u64 = "fish_pending_newtab_pin"
     fn mark_private(host: u64, id: u32) = "fish_mark_private"
     fn copy_text(src: [u8]) = "fish_copy_text"
     fn enabled(host: u64) -> u32 = "fish_enabled"
@@ -27,6 +29,11 @@ extern service Pages {
     fn set_bramble_stage(host: u64, src: [u8], staged: [u8]) = "fish_set_bramble_stage"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
     fn session_selected(host: u64, persistent: u32) -> u32 = "fish_session_selected"
+    fn session_url(host: u64, persistent: u32, index: u32, mut dst: [u8]) -> u64 = "fish_session_url"
+    fn save_session_urls(host: u64, persistent: u32, payload: [u8], selected: u32) = "fish_save_session_urls"
+    fn ext_revision(host: u64) -> u32 = "fish_ext_revision"
+    fn download_revision(host: u64) -> u32 = "fish_download_revision"
+    fn perf_mark(host: u64, name: [u8]) = "fish_perf_mark"
     fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
     fn extension_state(host: u64) -> u32 = "fish_extension_state"
     fn extension_perform(host: u64) -> u32 = "fish_extension_perform"
@@ -245,6 +252,7 @@ pub struct State {
     tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
     history: fishkit_core.HistoryStore = fishkit_core.HistoryStore.new()
     library: fishkit_core.LibraryStore = fishkit_core.LibraryStore.new()
+    newtab_pins: fishkit_core.NewTabPinsStore = fishkit_core.NewTabPinsStore.defaults()
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
     proxy_phase: fishkit_core.ProxyPhase = .Stopped
     proxy_host_field: ui.TextField = ui.TextField {}
@@ -260,12 +268,15 @@ pub struct State {
     socks_total_up: u64 = 0u64
     socks_total_down: u64 = 0u64
     ssh_hosts: Vec<str> = []
+    ssh_hosts_loaded: bool = false
     downloads_view: Vec<DownloadViewItem> = []
     loaded_ext_names: Vec<str> = []
     loaded_ext_icons: Vec<u32> = []
     loaded_ext_kinds: Vec<str> = []
     loaded_ext_pinned: Vec<bool> = []
     loaded_ext_removable: Vec<bool> = []
+    ext_rev: u32 = 4294967295u32
+    dl_rev: u32 = 4294967295u32
     ext_status: str = ""
     adblock_feed: str = "Curated v1"
     adblock_shards: u32 = 1u32
@@ -276,6 +287,9 @@ pub struct State {
     hover_leave_ns: u64 = 0u64
     last_stats_ns: u64 = 0u64
     last_sleep_sweep_ns: u64 = 0u64
+    history_dirty: bool = false
+    last_history_flush_ns: u64 = 0u64
+    startup_deferred_done: bool = false
     shelf: bool = false
     shelf_anim_w: f32 = 0.0
     alt_context_click: bool = false
@@ -348,6 +362,28 @@ fn active_tab_title(s: State) -> str {
     if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].title.clone() } else { "" }
 }
 
+fn active_tab_is_private(s: State) -> bool {
+    if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].private_tab } else { false }
+}
+
+fn sync_newtab_pins(s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let json = s.newtab_pins.encode()
+    let bytes = std.bytes.of_str(json)
+    Pages.set_newtab_pins(s.host, bytes.view_of())
+}
+
+fn read_pending_newtab_pin(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 1024] = [0u8; 1024]
+    let n = Pages.pending_newtab_pin(host, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn save_session_state(s: State) needs { std.sys.Fs } {
+    if s.support_dir.is_empty() { return }
+    let _ = fishkit_core.save_session(s.support_dir, s.persistent, s.tabs)
+}
+
 fn read_utf8_buf(n: u64, raw: [u8]) -> str {
     if n == 0u64 { return "" }
     let capped = if n <= raw.len { n } else { raw.len }
@@ -375,7 +411,7 @@ fn read_bramble_status(host: u64) -> str needs { Pages } {
     if text.is_empty() { "off" } else { move text }
 }
 
-fn prepare_and_register_bramble_stage(host: u64) -> str needs { Pages, ui.WindowHost, std.sys.Fs } {
+fn prepare_and_register_bramble_stage(host: u64, support_dir: str) -> str needs { Pages, ui.WindowHost, std.sys.Fs } {
     let src_buf: [u8; 1024] = [0u8; 1024]
     let src_n = Pages.bramble_source_dir(host, mut src_buf)
     let bramble_src = read_utf8_buf(src_n, src_buf)
@@ -387,6 +423,15 @@ fn prepare_and_register_bramble_stage(host: u64) -> str needs { Pages, ui.Window
     if res_path.is_empty() { return "" }
     let adapter_js = std.sys.Fs.read_text(res_path) catch { _ => "" }
     if adapter_js.is_empty() { return "" }
+    if !support_dir.is_empty() {
+        if fishkit_core.prepare_bramble_touch_id_stage_cached(bramble_src, support_dir, adapter_js) is .Some(cached_dir) {
+            let src_bytes = std.bytes.of_str(bramble_src)
+            let st_bytes = std.bytes.of_str(cached_dir)
+            Pages.set_bramble_stage(host, src_bytes.view_of(), st_bytes.view_of())
+            // Cached stage lives under support_dir; return "" so exit does not delete it.
+            return ""
+        }
+    }
     let stage_dir = "/tmp/surffish-bramble-${ui.WindowHost.now_ns()}"
     if fishkit_core.prepare_bramble_touch_id_stage(bramble_src, stage_dir, adapter_js) {
         let src_bytes = std.bytes.of_str(bramble_src)
@@ -455,12 +500,55 @@ fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
     let path = "${s.support_dir}/adblock-lists.txt"
     let raw = std.sys.Fs.read_text(path) catch { _ => return }
     if raw.is_empty() { return }
-    let sharded = fishkit_core.compile_filter_list_sharded(raw, 40000u32, 4u32)
-    if !sharded.shards.is_empty() {
-        let joined = std.text.join(sharded.shards, "\n")
+    let shards = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 4u32)
+    if !shards.is_empty() {
+        let joined = std.text.join(shards, "\n")
         let bytes = std.bytes.of_str(joined)
         s.adblock_shards = Pages.compile_rule_shards(s.host, bytes.view_of())
     }
+}
+
+fn ensure_ssh_hosts_loaded(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.ssh_hosts_loaded { return }
+    s.ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
+    s.ssh_hosts_loaded = true
+}
+
+fn flush_history_if_dirty(mut s: State, now_ns: u64, force: bool) needs { std.sys.Fs } {
+    if !s.history_dirty || s.support_dir.is_empty() { return }
+    if !force && s.last_history_flush_ns != 0u64 && now_ns >= s.last_history_flush_ns && now_ns - s.last_history_flush_ns < 10_000_000_000u64 {
+        return
+    }
+    let _ = fishkit_core.save_history(s.support_dir, s.history)
+    s.history_dirty = false
+    s.last_history_flush_ns = now_ns
+}
+
+pub fn has_sleepable_background_tab(s: State) -> bool {
+    if s.settings.sleep_after_secs == 0u32 { return false }
+    for i in 0u64..s.tabs.count() {
+        let t = s.tabs.tabs[i]
+        if t.id != s.tabs.selected && !t.sleeping && !t.pinned && !t.audio && !t.fullscreen && t.url.starts_with("http") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn compute_poll_wait_ms(
+    still_anim: bool,
+    scene_wants_frame: bool,
+    hover_pending: bool,
+    deferred_pending: bool,
+    live_proxy_visible: bool,
+    has_sleepable_bg: bool,
+) -> u64 {
+    if deferred_pending { return 1u64 }
+    if still_anim || scene_wants_frame { return 16u64 }
+    if hover_pending { return 25u64 }
+    if live_proxy_visible { return 1_000u64 }
+    if has_sleepable_bg { return 5_000u64 }
+    30_000u64
 }
 
 fn read_glance_promote_url(host: u64) -> str needs { Pages } {
@@ -944,9 +1032,11 @@ fn sync_proxy(mut s: State) needs { Pages } {
     let err_buf: [u8; 512] = [0u8; 512]
     let err_n = Pages.ssh_last_error(s.host, mut err_buf)
     s.ssh_last_error = read_utf8_buf(err_n, err_buf)
-    let log_buf: [u8; 8192] = [0u8; 8192]
-    let log_n = Pages.ssh_log_tail(s.host, mut log_buf)
-    s.ssh_log_tail = read_utf8_buf(log_n, log_buf)
+    if s.settings_open && s.settings_section == .Connection {
+        let log_buf: [u8; 8192] = [0u8; 8192]
+        let log_n = Pages.ssh_log_tail(s.host, mut log_buf)
+        s.ssh_log_tail = read_utf8_buf(log_n, log_buf)
+    }
     let test_buf: [u8; 256] = [0u8; 256]
     let test_n = Pages.ssh_test_result(s.host, mut test_buf)
     s.ssh_test_result = read_utf8_buf(test_n, test_buf)
@@ -973,57 +1063,65 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.ext_loaded = (ext & 1u32) != 0u32
     s.ext_popup = (ext & 2u32) != 0u32
     s.ext_action = (ext & 4u32) != 0u32
-    let ecount = Pages.extension_count(s.host)
-    let ecap = if ecount < 16u32 { ecount } else { 16u32 }
-    let prev_names = s.loaded_ext_names
-    let prev_icons = s.loaded_ext_icons
-    let next_names: Vec<str> = []
-    let next_icons: Vec<u32> = []
-    let next_kinds: Vec<str> = []
-    let next_pinned: Vec<bool> = []
-    let next_removable: Vec<bool> = []
-    for ei in 0u32..ecap {
-        let ename = read_extension_name(s.host, ei)
-        let ekind = read_extension_kind(s.host, ei)
-        let epinned = Pages.extension_pinned(s.host, ei) != 0u32
-        let erem = Pages.extension_removable(s.host, ei) != 0u32
-        let idx = ei.to_u64()
-        let tex: u32 = if idx < prev_names.len() && idx < prev_icons.len() && prev_names[idx] == ename && prev_icons[idx] != 0u32 {
-            prev_icons[idx]
-        } else {
-            let scratch: [u8; 4096] = [0u8; 4096]
-            let n = Pages.extension_icon(s.host, ei, mut scratch)
-            if n == 4096u64 {
-                ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
+    let cur_ext_rev = Pages.ext_revision(s.host)
+    if cur_ext_rev != s.ext_rev {
+        s.ext_rev = cur_ext_rev
+        let ecount = Pages.extension_count(s.host)
+        let ecap = if ecount < 16u32 { ecount } else { 16u32 }
+        let prev_names = s.loaded_ext_names
+        let prev_icons = s.loaded_ext_icons
+        let next_names: Vec<str> = []
+        let next_icons: Vec<u32> = []
+        let next_kinds: Vec<str> = []
+        let next_pinned: Vec<bool> = []
+        let next_removable: Vec<bool> = []
+        for ei in 0u32..ecap {
+            let ename = read_extension_name(s.host, ei)
+            let ekind = read_extension_kind(s.host, ei)
+            let epinned = Pages.extension_pinned(s.host, ei) != 0u32
+            let erem = Pages.extension_removable(s.host, ei) != 0u32
+            let idx = ei.to_u64()
+            let tex: u32 = if idx < prev_names.len() && idx < prev_icons.len() && prev_names[idx] == ename && prev_icons[idx] != 0u32 {
+                prev_icons[idx]
             } else {
-                0u32
+                let scratch: [u8; 4096] = [0u8; 4096]
+                let n = Pages.extension_icon(s.host, ei, mut scratch)
+                if n == 4096u64 {
+                    ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
+                } else {
+                    0u32
+                }
             }
+            next_names.push(move ename)
+            next_icons.push(tex)
+            next_kinds.push(move ekind)
+            next_pinned.push(epinned)
+            next_removable.push(erem)
         }
-        next_names.push(move ename)
-        next_icons.push(tex)
-        next_kinds.push(move ekind)
-        next_pinned.push(epinned)
-        next_removable.push(erem)
+        s.loaded_ext_names = move next_names
+        s.loaded_ext_icons = move next_icons
+        s.loaded_ext_kinds = move next_kinds
+        s.loaded_ext_pinned = move next_pinned
+        s.loaded_ext_removable = move next_removable
     }
-    s.loaded_ext_names = move next_names
-    s.loaded_ext_icons = move next_icons
-    s.loaded_ext_kinds = move next_kinds
-    s.loaded_ext_pinned = move next_pinned
-    s.loaded_ext_removable = move next_removable
     s.ext_status = read_extension_status(s.host)
     s.adblock_feed = read_adblock_feed_status(s.host)
     let zp = Pages.zoom_percent(s.host)
     if zp > 0u32 { s.zoom_percent = zp }
-    s.dl_total = Pages.download_total(s.host)
-    s.dl_running = Pages.download_running(s.host)
-    s.dl_done = Pages.download_done(s.host)
-    s.dl_failed = Pages.download_failed(s.host)
-    s.downloads_view = []
-    let dl_cap = if s.dl_total < 8u32 { s.dl_total } else { 8u32 }
-    for di in 0u32..dl_cap {
-        let dname = read_download_name(s.host, di)
-        let dstate = Pages.download_state(s.host, di)
-        s.downloads_view.push(DownloadViewItem { name: move dname, state: dstate })
+    let cur_dl_rev = Pages.download_revision(s.host)
+    if cur_dl_rev != s.dl_rev {
+        s.dl_rev = cur_dl_rev
+        s.dl_total = Pages.download_total(s.host)
+        s.dl_running = Pages.download_running(s.host)
+        s.dl_done = Pages.download_done(s.host)
+        s.dl_failed = Pages.download_failed(s.host)
+        s.downloads_view = []
+        let dl_cap = if s.dl_total < 8u32 { s.dl_total } else { 8u32 }
+        for di in 0u32..dl_cap {
+            let dname = read_download_name(s.host, di)
+            let dstate = Pages.download_state(s.host, di)
+            s.downloads_view.push(DownloadViewItem { name: move dname, state: dstate })
+        }
     }
     s.challenges = Pages.challenge_count(s.host)
     s.permissions = Pages.permission_count(s.host)
@@ -1031,11 +1129,16 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.audio = Pages.audio_count(s.host)
     s.fullscreen = Pages.fullscreen_count(s.host)
 
+    let url_changed = false
+    let any_tab_changed = false
     for i in 0u64..s.tabs.count() {
+        if s.tabs.tabs[i].sleeping { continue }
         let id = s.tabs.tabs[i].id
         let flags = Pages.tab_flags(s.host, id)
         let title = read_tab_title(s.host, id)
         let url = read_tab_url(s.host, id)
+        let prev_url = s.tabs.tabs[i].url.clone()
+        let prev_title = s.tabs.tabs[i].title.clone()
         let changed = s.tabs.update_meta(
             id,
             title,
@@ -1046,9 +1149,13 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
             (flags & 8u32) != 0u32,
             (flags & 16u32) != 0u32,
         )
+        if s.tabs.tabs[i].url != prev_url { url_changed = true }
+        if changed && !s.tabs.tabs[i].private_tab && (s.tabs.tabs[i].url != prev_url || s.tabs.tabs[i].title != prev_title) {
+            any_tab_changed = true
+        }
         if changed && !url.is_empty() && !s.tabs.tabs[i].private_tab {
             s.history.record(url, title)
-            let _ = fishkit_core.save_history(s.support_dir, s.history)
+            s.history_dirty = true
         }
         // Favicon: upload the host-captured 32x32 RGBA raster once per URL.
         // Capture is async inside the page, so a miss (n == 0) leaves the
@@ -1063,6 +1170,24 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
             }
         }
     }
+    if url_changed { persist_session(s) }
+    if any_tab_changed { save_session_state(s) }
+}
+
+fn persist_session(s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let urls: Vec<str> = []
+    let sel: u32 = 0u32
+    let out_ix: u32 = 0u32
+    for i in 0u64..s.tabs.count() {
+        if s.tabs.tabs[i].private_tab { continue }
+        if s.tabs.tabs[i].id == s.tabs.selected { sel = out_ix }
+        urls.push(s.tabs.tabs[i].url.clone())
+        out_ix += 1u32
+    }
+    let joined = std.text.join(urls, "\n")
+    let bytes = std.bytes.of_str(joined)
+    Pages.save_session_urls(s.host, if s.persistent { 1u32 } else { 0u32 }, bytes.view_of(), sel)
 }
 
 fn persist_settings(s: State) needs { Pages, std.sys.Fs } {
@@ -1098,18 +1223,55 @@ fn layout(s: State) needs { Pages } {
         s.settings.e2,
         s.settings.e3,
     )
+    persist_session(s)
 }
 
-fn restore(mut s: State) needs { Pages } {
+fn read_session_url(host: u64, persistent: u32, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = Pages.session_url(host, persistent, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+// Restores full tab session (pinned tabs, order, titles, spaces, selection)
+// from session.json when available, falling back to NSUserDefaults URLs for
+// first-time migration.
+fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
+    let raw = fishkit_core.load_session(s.support_dir, s.persistent)
+    if !raw.is_empty() && s.tabs.restore_session_json(raw) {
+        let now = ui.WindowHost.now_ns()
+        for i in 0u64..s.tabs.count() {
+            if s.tabs.tabs[i].id == s.tabs.selected {
+                s.tabs.mark_active(s.tabs.tabs[i].id, now)
+                if !s.tabs.tabs[i].url.is_empty() {
+                    open_url_in_host(s.host, s.tabs.tabs[i].id, s.tabs.tabs[i].url)
+                }
+            } else {
+                s.tabs.tabs[i].sleeping = true
+            }
+        }
+        return
+    }
     let flag = if s.persistent { 1u32 } else { 0u32 }
     let n = Pages.session_count(s.host, flag)
     if n > 0u32 {
-        for i in 0u32..n {
-            let _ = s.tabs.open("", "Tab ${i + 1u32}", false, false)
-        }
         let sel = Pages.session_selected(s.host, flag)
         let at = if sel < n { sel } else { n - 1u32 }
+        for i in 0u32..n {
+            let url = read_session_url(s.host, flag, i)
+            let host_lbl = fishkit_core.url_host(url)
+            let title = if !host_lbl.is_empty() { move host_lbl } else { "New Tab" }
+            let id = s.tabs.open(url, title, false, false)
+            if i != at {
+                if s.tabs.index_of(id) is .Some(ix) {
+                    s.tabs.tabs[ix].sleeping = true
+                }
+            }
+        }
         let _ = s.tabs.select_index(at.to_u64())
+        let active_url = active_tab_url(s)
+        if !active_url.is_empty() && s.tabs.selected != 0u32 {
+            open_url_in_host(s.host, s.tabs.selected, active_url)
+        }
     } else {
         let _ = s.tabs.open("", "New Tab", false, false)
         let _ = s.tabs.select_index(0u64)
@@ -1119,6 +1281,9 @@ fn restore(mut s: State) needs { Pages } {
 fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
     let now = ui.WindowHost.now_ns()
     s.tabs.mark_active(s.tabs.selected, now)
+    if active_tab_is_private(s) && s.host != 0u64 && s.tabs.selected != 0u32 {
+        Pages.mark_private(s.host, s.tabs.selected)
+    }
     let url = active_tab_url(s)
     if !url.is_empty() && !fishkit_core.ascii_lower(url).starts_with("file:") && s.tabs.selected != 0u32 {
         let current_native = read_tab_url(s.host, s.tabs.selected)
@@ -1127,6 +1292,13 @@ fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
         }
     }
     layout(s)
+}
+
+fn effect_skips_session_save(eff: EffectTag) -> bool {
+    match eff {
+        .NoSync | .TestProxyEndpoint | .CopyProxyLogs | .RevealProxyLog | .RefreshSshHosts | .TabMenu { .. } | .ExtensionMenu => true
+        _ => false
+    }
 }
 
 fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
@@ -1268,6 +1440,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             s.ssh_test_result = "Testing…"
         }
         .CopyProxyLogs => {
+            let log_buf: [u8; 8192] = [0u8; 8192]
+            let log_n = Pages.ssh_log_tail(s.host, mut log_buf)
+            s.ssh_log_tail = read_utf8_buf(log_n, log_buf)
             copy_to_clipboard(s.ssh_log_tail)
         }
         .RevealProxyLog => {
@@ -1275,6 +1450,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         }
         .RefreshSshHosts => {
             s.ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
+            s.ssh_hosts_loaded = true
         }
         .TabMenu { id } => {
             let pinned: u32 = if s.tabs.index_of(id) is .Some(ix) {
@@ -1336,15 +1512,24 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .Reload => { Pages.navigate(s.host, s.tabs.selected, 3u32) }
         .Stop => { Pages.navigate(s.host, s.tabs.selected, 4u32) }
     }
+    if !effect_skips_session_save(eff) {
+        save_session_state(s)
+    }
     sync(mut s)
     layout(s)
 }
 
 fn dispatch(mut s: State, move msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    if !s.alt_context_click && (msg is .Profile) {
+        save_session_state(s)
+    }
     let prev_selected = s.tabs.selected
     let eff = update_with_effect(mut s, move msg)
     if prev_selected != 0u32 && prev_selected != s.tabs.selected {
         s.tabs.mark_active(prev_selected, ui.WindowHost.now_ns())
+    }
+    if (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy) {
+        ensure_ssh_hosts_loaded(mut s)
     }
     apply_effect(mut s, eff)
 }
@@ -1381,12 +1566,14 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_next()
         wake_selected_tab(mut s)
+        save_session_state(s)
         sync(mut s)
         layout(s)
     } else if cmd == fishkit_ui.CMD_PREV_TAB {
         s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_prev()
         wake_selected_tab(mut s)
+        save_session_state(s)
         sync(mut s)
         layout(s)
     } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
@@ -1412,23 +1599,61 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             }
             open_url_in_host(s.host, s.tabs.selected, resolved)
             layout(s)
-            s.history.record(resolved, fishkit_core.url_host(resolved))
+            if !active_tab_is_private(s) {
+                s.history.record(resolved, fishkit_core.url_host(resolved))
+                if !s.support_dir.is_empty() {
+                    let _ = fishkit_core.save_history(s.support_dir, s.history)
+                }
+                s.history_dirty = false
+                save_session_state(s)
+            }
             sync(mut s)
         }
     } else if cmd == fishkit_ui.CMD_OPEN_URL_TAB {
         let url = read_pending_new_tab_url(s.host)
         if !url.is_empty() {
-            if arg == 1i32 {
-                let host_lbl = fishkit_core.url_host(url)
-                let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+            let open_bg = (arg & 1i32) != 0i32
+            let open_priv = (arg & 2i32) != 0i32 || active_tab_is_private(s)
+            let host_lbl = fishkit_core.url_host(url)
+            let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
+            if open_priv {
+                if open_bg {
+                    let was_empty = s.tabs.selected == 0u32
+                    let new_id = s.tabs.open_background(url, lbl, true)
+                    if s.tabs.index_of(new_id) is .Some(ix) {
+                        s.tabs.tabs[ix].private_tab = true
+                    }
+                    if s.host != 0u64 && new_id != 0u32 {
+                        Pages.mark_private(s.host, new_id)
+                    }
+                    if was_empty {
+                        open_url_in_host(s.host, new_id, url)
+                        layout(s)
+                    }
+                    sync(mut s)
+                } else {
+                    s.settings_open = false
+                    s.palette = false
+                    let now = ui.WindowHost.now_ns()
+                    s.tabs.mark_active(s.tabs.selected, now)
+                    let new_id = s.tabs.open(url, lbl, false, true)
+                    s.tabs.mark_active(new_id, now)
+                    if s.host != 0u64 && new_id != 0u32 {
+                        Pages.mark_private(s.host, new_id)
+                    }
+                    open_url_in_host(s.host, new_id, url)
+                    layout(s)
+                    sync(mut s)
+                }
+            } else if open_bg {
                 let _ = s.tabs.open_background(url, lbl, true)
                 s.history.record(url, fishkit_core.url_host(url))
+                s.history_dirty = true
+                save_session_state(s)
                 sync(mut s)
             } else {
                 s.settings_open = false
                 s.palette = false
-                let host_lbl = fishkit_core.url_host(url)
-                let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
                 let now = ui.WindowHost.now_ns()
                 s.tabs.mark_active(s.tabs.selected, now)
                 let _ = s.tabs.open(url, lbl, false, false)
@@ -1436,6 +1661,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 open_url_in_host(s.host, s.tabs.selected, url)
                 layout(s)
                 s.history.record(url, fishkit_core.url_host(url))
+                s.history_dirty = true
+                save_session_state(s)
                 sync(mut s)
             }
         }
@@ -1448,6 +1675,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 s.settings_open = false
                 s.palette = false
                 wake_selected_tab(mut s)
+                save_session_state(s)
                 sync(mut s)
                 layout(s)
             }
@@ -1471,6 +1699,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             layout(s)
             s.history.record(url, fishkit_core.url_host(url))
             let _ = fishkit_core.save_history(s.support_dir, s.history)
+            save_session_state(s)
             sync(mut s)
         }
     } else if cmd == fishkit_ui.CMD_RELOAD_TAB {
@@ -1531,6 +1760,44 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             let _ = s.tabs.abort_sleep_audio(arg.to_u32(), ui.WindowHost.now_ns())
             layout(s)
         }
+    } else if cmd == fishkit_ui.CMD_NEWTAB_PIN_ADD {
+        let payload = read_pending_newtab_pin(s.host)
+        if !payload.is_empty() {
+            let nl = payload.find("\n") catch { std.NotFound {} => payload.len() }
+            let url = payload[0u64..nl].clone()
+            let name = if nl + 1u64 < payload.len() {
+                payload[(nl + 1u64)..payload.len()].clone()
+            } else {
+                ""
+            }
+            if s.newtab_pins.add(url, name) {
+                if !s.support_dir.is_empty() {
+                    let _ = fishkit_core.save_newtab_pins(s.support_dir, s.newtab_pins)
+                }
+                sync_newtab_pins(s)
+            }
+        }
+    } else if cmd == fishkit_ui.CMD_NEWTAB_PIN_REMOVE {
+        let url = read_pending_newtab_pin(s.host)
+        if !url.is_empty() && s.newtab_pins.remove(url) {
+            if !s.support_dir.is_empty() {
+                let _ = fishkit_core.save_newtab_pins(s.support_dir, s.newtab_pins)
+            }
+            sync_newtab_pins(s)
+        }
+    } else if cmd == fishkit_ui.CMD_PIN_TAB_TO_NEWTAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if s.tabs.index_of(tid) is .Some(ix) {
+            let t = s.tabs.tabs[ix]
+            if !t.private_tab && !t.url.is_empty() {
+                if s.newtab_pins.add(t.url.clone(), t.title.clone()) {
+                    if !s.support_dir.is_empty() {
+                        let _ = fishkit_core.save_newtab_pins(s.support_dir, s.newtab_pins)
+                    }
+                    sync_newtab_pins(s)
+                }
+            }
+        }
     }
 }
 
@@ -1549,9 +1816,10 @@ fn tab_symbol(tab: fishkit_core.Tab) -> str {
 
 fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
+    let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
     let host = fishkit_core.url_host(tab.url)
     if tab.sleeping || tab.private_tab {
-        let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
+        let color = if tab.sleeping { p.subtle } else if tab.private_tab { priv_accent } else if active { p.accent } else { p.muted }
         v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
     } else if tab.favicon_tex != 0u32 && tab.favicon_url == tab.url {
         v.image("ic", ui.Size { w: 18.0, h: 18.0 }, ui.ImageId { raw: tab.favicon_tex })
@@ -1569,9 +1837,15 @@ fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme
 // `drag_state`: 0 = normal, 1 = Cmd-armed pinned tile, 2 = actively dragged.
 fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_state: u8, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
+    let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
+    let priv_active_bg = ui.Color.from_rgb(0x966effu32, 0.34)
+    let priv_border = ui.Color.from_rgb(0xa884ffu32, 0.65)
     let is_audio = tab.audio && drag_state == 0u8
+    let is_priv = tab.private_tab && drag_state == 0u8
     let bg = if drag_state == 2u8 {
         p.accent_bg
+    } else if is_priv {
+        if active { priv_active_bg } else { priv_bg }
     } else if active {
         p.selected_bg
     } else if is_audio {
@@ -1581,19 +1855,27 @@ fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_stat
     }
     let border_w: f32 = if drag_state == 2u8 || is_audio {
         1.5
-    } else if drag_state == 1u8 {
+    } else if drag_state == 1u8 || is_priv {
         1.0
     } else {
         0.0
     }
     let border: Option<ui.Color> = if drag_state == 2u8 || is_audio {
         .Some(p.accent)
+    } else if is_priv {
+        .Some(priv_border)
     } else if drag_state == 1u8 {
         .Some(p.hairline)
     } else {
         .None
     }
-    let desc = if is_audio { "Playing audio · ${tab.title}" } else { tab.title.clone() }
+    let desc = if is_priv {
+        if is_audio { "Private · Playing audio · ${tab.title}" } else { "Private · ${tab.title}" }
+    } else if is_audio {
+        "Playing audio · ${tab.title}"
+    } else {
+        tab.title.clone()
+    }
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.hover_bg)
@@ -2248,7 +2530,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.hairline(mut v, "bhr1", theme)
 
                     fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
-                    fishkit_ui.body_label(mut v, "k1", "⌘T  New Tab    ·    ⌥⌘N  Private Tab    ·    ⌘W  Close Tab    ·    ⇧⌘T  Reopen Closed", theme)
+                    fishkit_ui.body_label(mut v, "k1", "⌘T  New Tab    ·    ⇧⌘N  Private Tab    ·    ⌘W  Close Tab    ·    ⇧⌘T  Reopen Closed", theme)
                     fishkit_ui.body_label(mut v, "k2", "⌘L  Focus Address    ·    ⌘K  Command Palette    ·    ⌘F  Find in Page    ·    ⌘,  Settings", theme)
                     fishkit_ui.body_label(mut v, "k3", "⌘\\  Toggle Sidebar    ·    ⌘D  Toggle Shelf    ·    ⇧⌘P  Pin Tab    ·    ⌘1–9  Jump to Tab", theme)
                     fishkit_ui.body_label(mut v, "k4", "⌘+ / ⌘− / ⌘0  Zoom    ·    ⌘[ / ⌘]  Back / Forward    ·    ⌘R  Reload    ·    ⌘I  Page Details", theme)
@@ -2353,31 +2635,48 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             }
 
             // Vertical tab list (filtered to active Space, pinned excluded)
+            let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
+            let priv_hover_bg = ui.Color.from_rgb(0x966effu32, 0.14)
+            let priv_border = ui.Color.from_rgb(0xa884ffu32, 0.65)
+            let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
                     if tab.pinned || tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
+                    let is_priv = tab.private_tab
                     let row_key = "row$i"
                     let row_id = v.scope_id().child(row_key)
                     let hovered = v.hover_within(row_id)
+                    let row_bg = if is_priv {
+                        if active { priv_bg } else { priv_hover_bg }
+                    } else if active {
+                        p.selected_bg
+                    } else {
+                        ui.Color.clear()
+                    }
                     let row_st = v.style(ui.Style {
-                        bg: .Some(if active { p.selected_bg } else { ui.Color.clear() })
-                        hover_bg: .Some(p.hover_bg)
+                        bg: .Some(row_bg)
+                        hover_bg: .Some(if is_priv { priv_bg } else { p.hover_bg })
                         pressed_bg: .Some(p.press_bg)
+                        border_w: if is_priv && active { 1.0 } else { 0.0 }
+                        border: if is_priv && active { .Some(priv_border) } else { .None }
                         radius: 9.0
                         corners: .Rounded
                         pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
                     })
                     v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center }) { mut v =>
                         v.on_click(.Select { index: i.to_u32() })
-                        v.describe(0u8, tab.title)
+                        v.describe(0u8, if is_priv { "Private · ${tab.title}" } else { tab.title })
                         draw_tab_icon(tab, active, mut v, theme)
                         let ts = v.style(ui.Style {
                             font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                            color: .Some(if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
+                            color: .Some(if is_priv { priv_accent } else if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
                         })
                         v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
+                        if is_priv && !active && !hovered {
+                            v.system_symbol("priv_ic", "eyeglasses", 12.0, 11.0, 1u8, .Color { color: priv_accent })
+                        }
                         if tab.audio {
                             v.system_symbol("aud_ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
                         }
@@ -2467,6 +2766,9 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
                     fishkit_ui.symbol_button(mut v, "open", "plus", "New Tab", .Muted, false, theme, .Open)
                 }
+                v.row("c_priv_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                    fishkit_ui.symbol_button(mut v, "open_priv", "eyeglasses", "New Private Tab", .Muted, false, theme, .OpenPrivate)
+                }
             }
             v.row("c_footer", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
                 fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Expand Sidebar", .Muted, false, theme, .ToggleRail)
@@ -2500,7 +2802,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         fishkit_ui.body_label(mut v, "nt_sub", "Search or enter an address above.", theme)
                         fishkit_ui.hairline(mut v, "nt_sep", theme)
                         fishkit_ui.list_row(mut v, "nt_open", "plus", "New Tab", "⌘T", false, true, false, theme, .Open)
-                        fishkit_ui.list_row(mut v, "nt_priv", "eyeglasses", "Private Tab", "⌥⌘N", false, false, false, theme, .OpenPrivate)
+                        fishkit_ui.list_row(mut v, "nt_priv", "eyeglasses", "Private Tab", "⇧⌘N", false, false, false, theme, .OpenPrivate)
                         fishkit_ui.list_row(mut v, "nt_ddg", "magnifyingglass", "DuckDuckGo", "", false, false, false, theme, .OpenQuick { preset: 1u32 })
                         fishkit_ui.list_row(mut v, "nt_gh", "chevron.left.forwardslash.chevron.right", "Blood on GitHub", "", false, false, false, theme, .OpenQuick { preset: 2u32 })
                         fishkit_ui.list_row(mut v, "nt_gl", "eye", "Peek Hacker News in Glance", "⇧Click", false, false, false, theme, .OpenGlancePreset { preset: 3u32 })
@@ -2619,15 +2921,16 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, Pages, std.sys.Host } {
         let support = fishkit_core.default_support_dir()
         let nsh = fishkit_core.default_nsh_dir()
+        // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
+        // History, library, SSH config, adblock lists, and extensions defer
+        // until immediately after the first Metal frame is on screen.
         let loaded_settings = if support.is_empty() {
             fishkit_core.FishSettings.defaults()
         } else {
             fishkit_core.load_or_import_settings(support, nsh)
         }
-        let loaded_lib = fishkit_core.load_library(support)
-        let loaded_hist = fishkit_core.load_history(support)
-        let ssh_hosts = fishkit_core.load_ssh_hosts_from_home()
         let initial_proxy = fishkit_core.load_proxy_config(support)
+        let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
         let init_host_field = ui.TextField {}
         init_host_field.set(initial_proxy.target.clone())
         let init_port_field = ui.TextField {}
@@ -2650,47 +2953,74 @@ pub fn main() -> u8 {
             rail_anim_w: init_left
             shelf_anim_w: init_right
             settings: move loaded_settings
-            history: move loaded_hist
-            library: move loaded_lib
+            newtab_pins: move loaded_newtab_pins
             proxy: move initial_proxy
             proxy_host_field: move init_host_field
             proxy_port_field: move init_port_field
-            ssh_hosts: move ssh_hosts
         }
+        sync_newtab_pins(s)
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
             s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
-
         Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
-        sync(mut s)
-        restore(mut s)
-        sync(mut s)
-        layout(s)
-        // Start the shared SOCKS5 broker immediately so local apps pointed at 127.0.0.1:<port>
-        // stay online via direct passthrough even before an SSH tunnel connects.
-        apply_proxy_policy(s)
-        if s.proxy.auto_connect && !s.proxy.target.is_empty() {
-            let t_bytes = std.bytes.of_str(s.proxy.target)
-            let _ = Pages.ssh_start(host, t_bytes.view_of(), s.proxy.port)
-            sync_proxy(mut s)
+
+        // Arm fail-closed Kill Switch before the active tab loads any URL.
+        let proxy_armed_early = s.proxy.kill_switch || (s.proxy.auto_connect && !s.proxy.target.is_empty())
+        if proxy_armed_early {
             apply_proxy_policy(s)
         }
-        compile_cached_adblock_lists(mut s)
-        let bramble_stage_dir = prepare_and_register_bramble_stage(host)
-        let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+        restore(mut s)
+        layout(s)
 
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         let text = ui.OutlineText {}
         let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
         let evs: [ui.engine.HostEvent; 32] = [empty_ev; 32]
 
+        // Present the first Metal frame immediately before deferred startup work.
         let first_kind = scene.step_host_with(s, mut sh, draw)
         let _ = sh.present(mut scene, first_kind, scene.wants_frame())
+        let fp_mark = std.bytes.of_str("first-present")
+        Pages.perf_mark(host, fp_mark.view_of())
+
+        let bramble_stage_dir = ""
+        let still_anim = false
 
         loop {
             if scene.quit || !sh.is_open() { break }
-            let wait_ms: u64 = 16u64
+            let live_proxy_visible = ((s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy))
+                && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
+            let hover_pending = !s.settings.rail_pinned && s.rail_expanded && s.pin_drag_id == 0u32 && s.hover_leave_ns != 0u64
+            let wait_ms = compute_poll_wait_ms(
+                still_anim,
+                scene.wants_frame(),
+                hover_pending,
+                !s.startup_deferred_done,
+                live_proxy_visible,
+                has_sleepable_background_tab(s),
+            )
             let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
             let need_redraw = false
+            if !s.startup_deferred_done {
+                s.startup_deferred_done = true
+                if !s.support_dir.is_empty() {
+                    s.library = fishkit_core.load_library(s.support_dir)
+                    s.history = fishkit_core.load_history(s.support_dir)
+                }
+                if !proxy_armed_early {
+                    apply_proxy_policy(s)
+                }
+                if s.proxy.auto_connect && !s.proxy.target.is_empty() {
+                    let t_bytes = std.bytes.of_str(s.proxy.target)
+                    let _ = Pages.ssh_start(host, t_bytes.view_of(), s.proxy.port)
+                    sync_proxy(mut s)
+                    apply_proxy_policy(s)
+                }
+                compile_cached_adblock_lists(mut s)
+                bramble_stage_dir = prepare_and_register_bramble_stage(host, s.support_dir)
+                let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+                sync(mut s)
+                need_redraw = true
+            }
             for i in 0u64..n {
                 let ev = evs[i]
                 if ev.kind == fishkit_ui.FISH_EV_WAKE {
@@ -2778,6 +3108,7 @@ pub fn main() -> u8 {
                             sync(mut s)
                             layout(s)
                         } else {
+                            save_session_state(s)
                             layout(s)
                         }
                         need_redraw = true
@@ -2826,7 +3157,7 @@ pub fn main() -> u8 {
             let t_right_now = target_right_w(s)
             let next_left = fishkit_ui.step_width_anim_dt(s.rail_anim_w, t_left_now, dt_s, 18.0)
             let next_right = fishkit_ui.step_width_anim_dt(s.shelf_anim_w, t_right_now, dt_s, 18.0)
-            let still_anim = next_left != t_left_now || next_right != t_right_now
+            still_anim = next_left != t_left_now || next_right != t_right_now
             if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
                 s.rail_anim_w = next_left
                 s.shelf_anim_w = next_right
@@ -2841,15 +3172,16 @@ pub fn main() -> u8 {
                 need_redraw = true
             }
             s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
-            if (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
+            let proxy_panel_open = (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy)
+            if proxy_panel_open
+                && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
                 && (s.last_stats_ns == 0u64 || (now_ns >= s.last_stats_ns && now_ns - s.last_stats_ns >= 1_000_000_000u64)) {
                 sync_proxy(mut s)
                 s.last_stats_ns = now_ns
-                if (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy) {
-                    need_redraw = true
-                }
+                need_redraw = true
             }
-            if s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64) {
+            if has_sleepable_background_tab(s)
+                && (s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64)) {
                 let first_sweep = s.last_sleep_sweep_ns == 0u64
                 s.last_sleep_sweep_ns = now_ns
                 if s.tabs.selected != 0u32 { s.tabs.mark_active(s.tabs.selected, now_ns) }
@@ -2863,13 +3195,19 @@ pub fn main() -> u8 {
                     }
                 }
             }
-            if need_redraw { scene.invalidate() }
-            let kind = scene.step_host_with(s, mut sh, draw)
-            let active = scene.wants_frame() || still_anim
-            if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
-                let _ = sh.present(mut scene, kind, active)
+            flush_history_if_dirty(mut s, now_ns, false)
+            if n > 0u64 || need_redraw || scene.wants_frame() || still_anim {
+                if need_redraw { scene.invalidate() }
+                let kind = scene.step_host_with(s, mut sh, draw)
+                let active = scene.wants_frame() || still_anim
+                if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
+                    let _ = sh.present(mut scene, kind, active)
+                }
             }
         }
+        persist_session(s)
+        save_session_state(s)
+        flush_history_if_dirty(mut s, ui.WindowHost.now_ns(), true)
         cleanup_bramble_stage(bramble_stage_dir)
         0u8
     }
@@ -3439,4 +3777,88 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert !s.proxy.direct_fallback
     assert update_with_effect(mut s, .ToggleProxyDirectFallback) == EffectTag.PersistAndApplyProxy
     assert s.proxy.direct_fallback
+}
+
+test "adaptive poll wait and sleepable background tab detection minimize idle wakeups" {
+    assert compute_poll_wait_ms(false, false, false, true, false, false) == 1u64
+    assert compute_poll_wait_ms(true, false, false, false, false, false) == 16u64
+    assert compute_poll_wait_ms(false, true, false, false, false, false) == 16u64
+    assert compute_poll_wait_ms(false, false, true, false, false, false) == 25u64
+    assert compute_poll_wait_ms(false, false, false, false, true, false) == 1_000u64
+    assert compute_poll_wait_ms(false, false, false, false, false, true) == 5_000u64
+    assert compute_poll_wait_ms(false, false, false, false, false, false) == 30_000u64
+
+    let s = State { host: 0u64 }
+    let bg = s.tabs.open("https://example.com/", "Example", false, false)
+    let _ = s.tabs.open("", "New Tab", false, false)
+    // Awake background HTTP tab with auto-sleep enabled -> sleepable
+    assert has_sleepable_background_tab(s)
+    // Once background tab sleeps -> no sleepable background tab (30s idle wait)
+    assert s.tabs.set_sleeping(bg, true)
+    assert !has_sleepable_background_tab(s)
+    // Awake pinned or audio background tab -> not sleepable
+    assert s.tabs.set_sleeping(bg, false)
+    assert s.tabs.toggle_pin(bg)
+    assert !has_sleepable_background_tab(s)
+}
+
+test "session persistence keeps pinned order and spaces while excluding private tabs" {
+    let s = State { host: 0u64 }
+    let p0 = s.tabs.open("https://a.example/", "A", true, false)
+    let _ = s.tabs.open("https://b.example/", "B", true, false)
+    assert s.tabs.move_pinned_in_space(p0, 1u64)
+    let work = s.tabs.open("https://work.example/", "Work", false, false)
+    assert s.tabs.move_to_space(work, 1u32)
+    s.tabs.switch_space(1u32)
+    let _ = s.tabs.open("https://secret.example/", "Secret", false, true)
+    assert active_tab_is_private(s)
+
+    let encoded = s.tabs.encode_session()
+    assert !encoded.contains("secret.example")
+    let restored = fishkit_core.TabStore.new()
+    assert restored.restore_session_json(encoded)
+    assert restored.count() == 3u64
+    assert restored.active_space == 1u32
+    assert restored.tabs[0u64].pinned && restored.tabs[0u64].url == "https://b.example/"
+    assert restored.tabs[1u64].pinned && restored.tabs[1u64].url == "https://a.example/"
+    assert restored.tabs[2u64].space == 1u32 && restored.tabs[2u64].url == "https://work.example/"
+}
+
+test "private view UI contract renders open_priv in both rails and excludes private tabs from closed stack and snapshot" {
+    let s = State { host: 0u64, rail_expanded: true }
+    let _ = s.tabs.open("https://normal.example/", "Normal", false, false)
+    assert update_with_effect(mut s, .OpenPrivate) == EffectTag.OpenPrivate
+    assert active_tab_is_private(s)
+    let priv_id = s.tabs.selected
+    assert s.tabs.update_meta(priv_id, "Private Page", "https://private.example/", false, false, false, false, false)
+    assert !s.tabs.encode_session().contains("private.example")
+
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+
+    // Expanded rail renders open_priv and private tab row cleanly.
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail_id.child("rail").child("new_tab_row").child("open_priv")) is .Some(_)
+    assert scene.node_count() > 20u64
+
+    // Collapsed rail renders c_priv_row/open_priv and private tile cleanly.
+    s.rail_expanded = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail_id.child("rail").child("c_priv_row").child("open_priv")) is .Some(_)
+    assert scene.node_count() > 10u64
+
+    // Closing a private tab does not leak into the closed recovery stack.
+    assert s.tabs.close(priv_id)
+    assert s.tabs.closed.is_empty()
+}
+
+test "State newtab_pins add and remove round-trip cleanly" {
+    let s = State { host: 0u64 }
+    assert s.newtab_pins.add("https://example.org", "Example Org")
+    assert s.newtab_pins.encode().contains("example.org")
+    assert s.newtab_pins.remove("https://example.org")
+    assert !s.newtab_pins.encode().contains("example.org")
 }

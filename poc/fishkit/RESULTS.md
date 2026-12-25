@@ -1091,6 +1091,61 @@ Glass`, `Auto-Sleep Tabs`, `Glance Shift+Click`, `HTTPS-Only Mode`)
   signed arm64 builds, `audit`, `budget`, `report`; Surffish: 18 system
   libraries, 102 Blood objects).
 
+## MVP polish 9 — New Tab `file://` fix, persisted pinned tabs, New Tab pinned sites & full Private View
+
+- **Eliminated `file:///.../Contents/Resources/` address-bar leak on New
+  Tab (`PageHost.m`, `PageSession.m`)**: Updated `navigate:` to fall back
+  to `[self displayURLStringForPage:self.current]` instead of raw
+  `self.current.URL.absoluteString`; updated `focus:` to sync `_address`
+  and `currentEditor.string` to `display` before `selectText:nil`; ended
+  active address-bar editing on tab switches in `syncOrder:` before
+  `refresh`; snapped `controlTextDidEndEditing:` back when unfocused
+  input is empty or `file:`; and guarded `contextMenuCopy:` against
+  internal New Tab URLs. Extended `PageSession.m` to assert
+  `fish_focus_address` on a blank New Tab never leaks `file://`.
+- **Persisted pinned tabs, pin order & Spaces across restarts
+  (`tabs.blood`, `core_tests.blood`, `main.blood`)**: Extended
+  `SessionSnapshot` (v2, backwards-compatible with v1 JSON) with
+  `active_space`, `titles`, and `spaces`, excluding `private_tab`s and
+  scrubbing `file:`/`about:`/`javascript:`/`data:`/`blob:` URLs. Added
+  `session_filename`, `load_session`, and `save_session`
+  (`session-persistent.json` / `session-ephemeral.json`). Wired
+  `restore(mut s)` in `main.blood` to restore the Blood session first
+  (queuing HTTP(S) URLs via `open_url_in_host` before `layout(s)` and
+  falling back to `NSUserDefaults` only for first-run migration) and
+  saved session state on tab mutations, Cmd+drag pin reorders, metadata
+  commits, profile switches, and clean shutdown.
+- **Persisted New Tab pinned sites (`library.blood`, `chrome.blood`,
+  `package.blood`, `PageHost.m`, `newtab.html`, `main.blood`,
+  `core_tests.blood`)**: Added `NewTabPin` and `NewTabPinsStore`
+  (`newtab-pins.json`, max 12 pins, bare-host normalization, maps URL
+  preservation, explicit empty-list preservation) in `library.blood` with
+  unit tests. Added `surffishNewTab` `WKScriptMessageHandler` (origin-
+  gated to internal New Tab pages) plus `fish_set_newtab_pins` /
+  `fish_pending_newtab_pin`, `CMD_NEWTAB_PIN_ADD` (36),
+  `CMD_NEWTAB_PIN_REMOVE` (37), `CMD_PIN_TAB_TO_NEWTAB` (38), and a
+  `"Pin to New Tab"` tab context-menu item. Upgraded `newtab.html` to
+  render persisted pinned sites dynamically with monogram + lazy favicon
+  overlays, hover/right-click removal, inline `+ Add site` form, and
+  persisted wallpaper/dim preferences.
+- **Full Private View (`tabs.blood`, `PageHost.m`, `newtab.html`,
+  `main.blood`, `PageSession.m`)**: Disabled `webExtensionController`
+  for private tabs (keeping proxy + Ad Shield active), wiped
+  `_privateStore` immediately when the last private tab closes, excluded
+  private tabs from `recordHistory:`, `sessionRecord`, `SessionSnapshot`,
+  `TabStore.sleep_idle`, and `closed` recovery, and inherited private
+  mode when opening new tabs from a private tab (`arg` bit 1 on
+  `CMD_OPEN_URL_TAB`). Added purple `_privateBadge` pill + violet
+  address-box tint in `PageHost.m`, desaturated violet backdrop + Liquid
+  Glass `#privateHero` card (read-only pinned sites) in `newtab.html`,
+  violet private tab styling and a collapsed-rail `New Private Tab`
+  button (`c_priv_row`) in `main.blood`, and `Cmd+Shift+N` menu shortcut.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 85/85 Blood tests, 0 refused, 13/13 headless probes, 4/4
+  signed arm64 builds, `audit`, `budget`, `report`; Surffish: 18 system
+  libraries, 103 Blood objects). Root `bun run format:check`,
+  `bun run typecheck`, and `bun run test` (1,244/1,244) passed.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

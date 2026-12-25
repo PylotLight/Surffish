@@ -60,6 +60,9 @@ static const int64_t FISH_CMD_MOVE_TAB_SPACE = 31;
 static const int64_t FISH_CMD_CLOSE_OTHER_TABS = 32;
 static const int64_t FISH_CMD_OPEN_SETTINGS_SECTION = 33;
 static const int64_t FISH_CMD_ABORT_SLEEP_AUDIO = 35;
+static const int64_t FISH_CMD_NEWTAB_PIN_ADD = 36;
+static const int64_t FISH_CMD_NEWTAB_PIN_REMOVE = 37;
+static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -234,12 +237,17 @@ static void fishPerf(NSString *name) {
 // and rebuilds live pages, so a restored or options page survives the swap.
 @property(nonatomic, strong) NSURL *intendedURL;
 @property(nonatomic) BOOL extensionView;
+@property(nonatomic) BOOL isPrivateTab;
 @property(nonatomic) BOOL triedHTTPFallback;
 // 32x32 straight-alpha RGBA favicon raster captured inside the page on
 // navigation finish (nil until captured); faviconURL names the URL it was
 // captured for so a late completion cannot stamp a stale icon.
 @property(nonatomic, strong) NSData *faviconRGBA;
 @property(nonatomic, copy) NSString *faviconURL;
+@property(nonatomic) NSUInteger appliedShieldRevision;
+@property(nonatomic) NSUInteger appliedScriptletRevision;
+@property(nonatomic) BOOL appliedShieldProtected;
+@property(nonatomic) BOOL appliedShieldInitialized;
 @end
 @implementation FishPage
 @end
@@ -265,6 +273,10 @@ static void fishPerf(NSString *name) {
 @class FishPages;
 @class FishExtensionPopupWindow;
 @class FishExtensionPopupTab;
+
+@interface FishNewTabBridge : NSObject <WKScriptMessageHandler>
+@property(nonatomic, weak) FishPages *owner;
+@end
 
 @interface FishExtensionTab : NSObject <WKWebExtensionTab>
 @property(nonatomic, weak) FishPages *owner;
@@ -317,7 +329,13 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabURLs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *pendingInitialURLs;
 @property(nonatomic, strong) NSMutableSet<WKWebView *> *popupRedirectors;
+@property(nonatomic, strong) NSMutableSet<WKWebView *> *privatePopupRedirectors;
+@property(nonatomic, copy) NSString *newTabPinsJSON;
+@property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabPinActions;
+@property(nonatomic, strong) FishNewTabBridge *newTabBridge;
 @property(nonatomic) uint32_t contextTabID;
+- (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
+- (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
 @property(nonatomic, strong) NSTask *sshTask;
 @property(nonatomic, strong) NSPipe *sshStderrPipe;
@@ -362,6 +380,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) FishToolbarButton *fwdBtn;
 @property(nonatomic, strong) FishToolbarButton *reloadBtn;
 @property(nonatomic, strong) NSView *addressBox;
+@property(nonatomic, strong) NSView *privateBadge;
 @property(nonatomic, strong) NSView *insecureBadge;
 @property(nonatomic, strong) NSLayoutConstraint *addressWidth;
 @property(nonatomic, strong) NSLayoutConstraint *addressTrailing;
@@ -451,6 +470,12 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, copy) NSString *extFixtureDir;
 @property(nonatomic, copy) NSString *extDiagnostic;
 @property(nonatomic) uint32_t extLoads;
+@property(nonatomic) NSInteger extPendingLoads;
+@property(nonatomic) uint32_t extRevision;
+@property(nonatomic) uint32_t downloadRevision;
+@property(nonatomic) BOOL bloodManagedSession;
+@property(nonatomic, copy) NSDictionary<NSString *, id> *lastSavedSessionPersistent;
+@property(nonatomic, copy) NSDictionary<NSString *, id> *lastSavedSessionEphemeral;
 @property(nonatomic) BOOL extOptionsLatch;
 @property(nonatomic) BOOL extPersistent;
 @property(nonatomic, strong) FishGlanceBackdrop *extPopupBackdrop;
@@ -493,6 +518,10 @@ static void fishPerf(NSString *name) {
 - (void)sleepTabWithIdentity:(uint32_t)identity;
 - (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
+- (BOOL)isPagePrivate:(FishPage *)page;
+- (void)handleNewTabScriptMessage:(WKScriptMessage *)message;
+- (void)pushNewTabStateToPage:(FishPage *)page;
+- (void)pushNewTabStateToAllNewTabs;
 - (BOOL)loadExtensionFixture;
 - (void)retireExtension;
 - (void)startContext:(WKWebExtension *)webExtension controller:(WKWebExtensionController *)controller;
@@ -539,6 +568,10 @@ static void fishPerf(NSString *name) {
     _proxyDirectFallback = YES;
     _proxyKillSwitch = NO;
     _socksActiveFDs = [NSMutableSet set];
+    _newTabPinsJSON = @"{\"schema\":1,\"pins\":[]}";
+    _pendingNewTabPinActions = [NSMutableArray array];
+    _newTabBridge = [FishNewTabBridge new];
+    _newTabBridge.owner = self;
     _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
@@ -877,11 +910,16 @@ static void fishPerf(NSString *name) {
 - (void)contextMenuCopy:(id)sender {
     (void)sender;
     FishPage *page = _pages[@(_contextTabID)];
+    if (!page || fishIsInternalNewTabURL(page.URL)) return;
     NSString *url = page.URL.absoluteString;
     if (url.length) {
         [NSPasteboard.generalPasteboard clearContents];
         [NSPasteboard.generalPasteboard setString:url forType:NSPasteboardTypeString];
     }
+}
+- (void)ctxPinToNewTab:(id)sender {
+    (void)sender;
+    [self postCmd:FISH_CMD_PIN_TAB_TO_NEWTAB arg:(int64_t)_contextTabID];
 }
 
 - (void)installMenu {
@@ -891,8 +929,8 @@ static void fishPerf(NSString *name) {
 
     NSMenuItem *newTab = [menu addItemWithTitle:@"New Tab" action:@selector(menuCmd:) keyEquivalent:@"t"];
     newTab.target = self; newTab.tag = FISH_CMD_NEW_TAB;
-    NSMenuItem *newPriv = [menu addItemWithTitle:@"New Private Tab" action:@selector(menuCmd:) keyEquivalent:@"n"];
-    newPriv.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    NSMenuItem *newPriv = [menu addItemWithTitle:@"New Private Tab" action:@selector(menuCmd:) keyEquivalent:@"N"];
+    newPriv.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     newPriv.target = self; newPriv.tag = FISH_CMD_NEW_PRIVATE_TAB;
     NSMenuItem *closeTab = [menu addItemWithTitle:@"Close Tab" action:@selector(menuCmd:) keyEquivalent:@"w"];
     closeTab.target = self; closeTab.tag = FISH_CMD_CLOSE_TAB;
@@ -991,16 +1029,35 @@ static void fishPerf(NSString *name) {
 }
 
 - (void)applyShield {
+    NSUInteger ruleRev = _rules.revision;
+    NSUInteger scriptRev = _rules.scriptletRevision;
     for (FishPage *page in _pages.allValues) {
-        [_rules applyToController:page.configuration.userContentController protected:[self protectedHost:page.URL.host]];
+        BOOL wantProtected = [self protectedHost:page.URL.host];
+        if (page.appliedShieldInitialized &&
+            page.appliedShieldRevision == ruleRev &&
+            page.appliedScriptletRevision == scriptRev &&
+            page.appliedShieldProtected == wantProtected) {
+            continue;
+        }
+        [_rules applyToController:page.configuration.userContentController protected:wantProtected];
+        page.appliedShieldInitialized = YES;
+        page.appliedShieldRevision = ruleRev;
+        page.appliedScriptletRevision = scriptRev;
+        page.appliedShieldProtected = wantProtected;
     }
 }
 
 - (void)focus:(id)sender {
     (void)sender;
+    NSString *display = [self displayURLStringForPage:self.current];
+    _address.stringValue = display;
     if (_address.window) {
         [_address.window makeKeyAndOrderFront:nil];
         [_address.window makeFirstResponder:_address];
+    }
+    _address.stringValue = display;
+    if (_address.currentEditor) {
+        _address.currentEditor.string = display;
     }
     [_address selectText:nil];
     [self updateAddressFocusRing:YES];
@@ -1291,6 +1348,9 @@ static void fishPerf(NSString *name) {
     NSURL *shown = page.retryURL ?: page.URL;
     BOOL insecure = shown && [shown.scheme.lowercaseString isEqualToString:@"http"] && shown.host.length > 0;
     _insecureBadge.hidden = !insecure;
+    BOOL isPriv = [self isPagePrivate:page] || [_privateTabIDs containsObject:@(_selected)];
+    _privateBadge.hidden = !isPriv;
+    [self updateAddressFocusRing:(_address.currentEditor != nil)];
 }
 
 - (void)refresh {
@@ -1311,6 +1371,19 @@ static void fishPerf(NSString *name) {
 
 - (void)updateAddressFocusRing:(BOOL)focused {
     if (!_addressBox.layer) return;
+    BOOL isPriv = [self isPagePrivate:self.current] || [_privateTabIDs containsObject:@(_selected)];
+    if (isPriv) {
+        if (focused) {
+            _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:0.59 green:0.43 blue:1.0 alpha:0.16].CGColor;
+            _addressBox.layer.borderWidth = 1.0;
+            _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.66 green:0.52 blue:1.0 alpha:0.80].CGColor;
+        } else {
+            _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:0.59 green:0.43 blue:1.0 alpha:0.10].CGColor;
+            _addressBox.layer.borderWidth = 0.5;
+            _addressBox.layer.borderColor = [NSColor colorWithSRGBRed:0.66 green:0.52 blue:1.0 alpha:0.42].CGColor;
+        }
+        return;
+    }
     if (focused) {
         _addressBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.16].CGColor;
         _addressBox.layer.borderWidth = 1.0;
@@ -1335,6 +1408,38 @@ static void fishPerf(NSString *name) {
     _addressBox.layer.cornerRadius = 10.0;
     _addressBox.layer.cornerCurve = kCACornerCurveContinuous;
     [self updateAddressFocusRing:NO];
+
+    _privateBadge = [NSView new];
+    _privateBadge.wantsLayer = YES;
+    _privateBadge.layer.cornerRadius = 6.5;
+    _privateBadge.layer.cornerCurve = kCACornerCurveContinuous;
+    _privateBadge.layer.backgroundColor = [NSColor colorWithSRGBRed:150.0/255.0 green:110.0/255.0 blue:255.0/255.0 alpha:0.24].CGColor;
+    _privateBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    _privateBadge.hidden = YES;
+
+    NSImageView *privIcon = [NSImageView new];
+    privIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    NSImage *privImg = [NSImage imageWithSystemSymbolName:@"eyeglasses" accessibilityDescription:@"Private"];
+    if (privImg) {
+        privIcon.image = privImg;
+        privIcon.contentTintColor = [NSColor colorWithSRGBRed:0.90 green:0.86 blue:1.0 alpha:0.98];
+    }
+    NSTextField *privLabel = [NSTextField labelWithString:@"Private"];
+    privLabel.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    privLabel.textColor = [NSColor colorWithSRGBRed:0.90 green:0.86 blue:1.0 alpha:0.98];
+    privLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_privateBadge addSubview:privIcon];
+    [_privateBadge addSubview:privLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_privateBadge.heightAnchor constraintEqualToConstant:20],
+        [privIcon.leadingAnchor constraintEqualToAnchor:_privateBadge.leadingAnchor constant:6],
+        [privIcon.centerYAnchor constraintEqualToAnchor:_privateBadge.centerYAnchor],
+        [privIcon.widthAnchor constraintEqualToConstant:11],
+        [privIcon.heightAnchor constraintEqualToConstant:11],
+        [privLabel.leadingAnchor constraintEqualToAnchor:privIcon.trailingAnchor constant:4],
+        [privLabel.trailingAnchor constraintEqualToAnchor:_privateBadge.trailingAnchor constant:-7],
+        [privLabel.centerYAnchor constraintEqualToAnchor:_privateBadge.centerYAnchor],
+    ]];
 
     _insecureBadge = [NSView new];
     _insecureBadge.wantsLayer = YES;
@@ -1394,7 +1499,7 @@ static void fishPerf(NSString *name) {
     _address.translatesAutoresizingMaskIntoConstraints = NO;
     [_address setAccessibilityLabel:@"Address"];
 
-    NSStackView *addrRow = [NSStackView stackViewWithViews:@[_insecureBadge, searchIcon, _address]];
+    NSStackView *addrRow = [NSStackView stackViewWithViews:@[_privateBadge, _insecureBadge, searchIcon, _address]];
     addrRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     addrRow.alignment = NSLayoutAttributeCenterY;
     addrRow.spacing = 6;
@@ -1569,6 +1674,13 @@ static void fishPerf(NSString *name) {
     _pendingNewTabURLs = [NSMutableArray array];
     _pendingInitialURLs = [NSMutableDictionary dictionary];
     _popupRedirectors = [NSMutableSet set];
+    _privatePopupRedirectors = [NSMutableSet set];
+    if (!_newTabPinsJSON.length) _newTabPinsJSON = @"{\"schema\":1,\"pins\":[]}";
+    if (!_pendingNewTabPinActions) _pendingNewTabPinActions = [NSMutableArray array];
+    if (!_newTabBridge) {
+        _newTabBridge = [FishNewTabBridge new];
+        _newTabBridge.owner = self;
+    }
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
     _rules = [FishRuleManager new];
     _shield = _settings.enabled;
@@ -1603,6 +1715,7 @@ static void fishPerf(NSString *name) {
     _playbackTimer = [NSTimer timerWithTimeInterval:2 target:self
                                            selector:@selector(pollPlayback)
                                            userInfo:nil repeats:YES];
+    _playbackTimer.tolerance = 0.5;
     [[NSRunLoop mainRunLoop] addTimer:_playbackTimer forMode:NSRunLoopCommonModes];
     // F19: the shared key store; the extension delegate routes the
     // touchid channel to it.
@@ -1631,7 +1744,12 @@ static void fishPerf(NSString *name) {
     [page removeObserver:self forKeyPath:@"canGoBack"];
     [page removeObserver:self forKeyPath:@"canGoForward"];
     [_audioPlaying removeObject:key];
+    BOOL wasPriv = [_privateTabIDs containsObject:key];
     [_privateTabIDs removeObject:key];
+    if (wasPriv && _privateTabIDs.count == 0) {
+        _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
+        [self applyProxyToStore:_privateStore];
+    }
     if (![_sleepingTabIDs containsObject:key]) {
         [_savedInteractionStates removeObjectForKey:key];
         [_savedSleepURLs removeObjectForKey:key];
@@ -1711,8 +1829,17 @@ static const void *fishMetaContext = &fishMetaContext;
 }
 
 - (void)pollPlayback {
+    if (!_pages.count) return;
     _playbackTick += 1;
+    BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
+    BOOL fullSweep = !inAppBundle || (_playbackTick % 3 == 0);
     for (NSNumber *key in _pages.allKeys) {
+        FishPage *page = _pages[key];
+        if (!page) continue;
+        if (inAppBundle && fishIsInternalNewTabURL(page.URL)) continue;
+        if (!fullSweep && key.unsignedIntValue != _selected && !page.isLoading && ![_audioPlaying containsObject:key]) {
+            continue;
+        }
         [self pollPlaybackForKey:key];
     }
 }
@@ -1828,6 +1955,104 @@ static NSString *fishSessionKey(BOOL persistent) {
 // Extension URLs need the context's own configuration — WebKit cancels a
 // base-URL navigation in any other view — so extension pages are built
 // over it and regular pages over the store + shield + controller config.
+- (BOOL)isPagePrivate:(FishPage *)page {
+    if (!page) return NO;
+    if (page.isPrivateTab) return YES;
+    for (NSNumber *key in _pages) {
+        if (_pages[key] == page) {
+            return [_privateTabIDs containsObject:key];
+        }
+    }
+    return NO;
+}
+
+static NSString *fishStripNewlines(id val) {
+    if (![val isKindOfClass:NSString.class]) return @"";
+    NSString *s = (NSString *)val;
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@""];
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
+- (void)handleNewTabScriptMessage:(WKScriptMessage *)message {
+    if (_detached || !message || ![message.webView isKindOfClass:FishPage.class]) return;
+    if (!message.frameInfo.isMainFrame) return;
+    FishPage *page = (FishPage *)message.webView;
+    if (page.extensionView || !fishIsInternalNewTabURL(message.frameInfo.request.URL) || !fishIsInternalNewTabURL(page.URL)) return;
+    if (![message.body isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *body = (NSDictionary *)message.body;
+    id rawAction = body[@"action"];
+    if (![rawAction isKindOfClass:NSString.class]) return;
+    NSString *action = (NSString *)rawAction;
+    if ([action isEqualToString:@"ready"]) {
+        [self pushNewTabStateToPage:page];
+    } else if ([action isEqualToString:@"add"]) {
+        if ([self isPagePrivate:page]) return;
+        NSString *url = fishStripNewlines(body[@"url"]);
+        NSString *title = fishStripNewlines(body[@"title"]);
+        if (!url.length) return;
+        [_pendingNewTabPinActions addObject:[NSString stringWithFormat:@"%@\n%@", url, title]];
+        [self postCmd:FISH_CMD_NEWTAB_PIN_ADD arg:0];
+    } else if ([action isEqualToString:@"remove"]) {
+        if ([self isPagePrivate:page]) return;
+        NSString *url = fishStripNewlines(body[@"url"]);
+        if (!url.length) return;
+        [_pendingNewTabPinActions addObject:url];
+        [self postCmd:FISH_CMD_NEWTAB_PIN_REMOVE arg:0];
+    } else if ([action isEqualToString:@"prefs"]) {
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        id photoVal = body[@"photoIdx"];
+        id dimVal = body[@"dimMode"];
+        if ([photoVal isKindOfClass:NSNumber.class]) {
+            NSInteger p = [(NSNumber *)photoVal integerValue];
+            [ud setInteger:(p < 0 ? 0 : p) forKey:@"fishkit.newtab.photoIdx"];
+        }
+        if ([dimVal isKindOfClass:NSNumber.class]) {
+            NSInteger d = [(NSNumber *)dimVal integerValue];
+            [ud setInteger:(d < 0 ? 0 : d % 3) forKey:@"fishkit.newtab.dimMode"];
+        }
+        [self pushNewTabStateToAllNewTabs];
+    }
+}
+
+- (void)pushNewTabStateToPage:(FishPage *)page {
+    if (_detached || !page || page.extensionView || !fishIsInternalNewTabURL(page.URL)) return;
+    BOOL isPriv = [self isPagePrivate:page];
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSInteger photoIdx = [ud integerForKey:@"fishkit.newtab.photoIdx"];
+    NSInteger dimMode = [ud integerForKey:@"fishkit.newtab.dimMode"];
+    NSArray *pins = @[];
+    if (_newTabPinsJSON.length) {
+        NSData *data = [_newTabPinsJSON dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([parsed isKindOfClass:NSDictionary.class] && [parsed[@"pins"] isKindOfClass:NSArray.class]) {
+            pins = parsed[@"pins"];
+        } else if ([parsed isKindOfClass:NSArray.class]) {
+            pins = parsed;
+        }
+    }
+    NSDictionary *payload = @{
+        @"pins": pins,
+        @"isPrivate": @(isPriv),
+        @"photoIdx": @(photoIdx < 0 ? 0 : photoIdx),
+        @"dimMode": @(dimMode < 0 ? 0 : dimMode % 3),
+    };
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!jsonData) return;
+    NSString *jsonStr = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+    if (!jsonStr.length) return;
+    NSString *js = [NSString stringWithFormat:@"window.__surffishNewTabUpdate && window.__surffishNewTabUpdate(%@);", jsonStr];
+    [page evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)pushNewTabStateToAllNewTabs {
+    for (FishPage *page in _pages.allValues) {
+        if (!page.extensionView && fishIsInternalNewTabURL(page.URL)) {
+            [self pushNewTabStateToPage:page];
+        }
+    }
+}
+
 - (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension privateTab:(BOOL)privateTab {
     if (extension) {
         WKWebViewConfiguration *configuration = _extContext.webViewConfiguration;
@@ -1835,9 +2060,12 @@ static NSString *fishSessionKey(BOOL persistent) {
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = privateTab ? (_privateStore ?: WKWebsiteDataStore.nonPersistentDataStore) : _store;
-    config.webExtensionController = _extController;
+    config.webExtensionController = privateTab ? nil : _extController;
     if (!extension) {
         config.applicationNameForUserAgent = fishSafariApplicationNameForUserAgent();
+        if (_newTabBridge) {
+            [config.userContentController addScriptMessageHandler:_newTabBridge name:@"surffishNewTab"];
+        }
     }
     [_rules applyToController:config.userContentController protected:_shield];
     return config;
@@ -1862,7 +2090,14 @@ static NSString *fishSessionKey(BOOL persistent) {
     BOOL isPrivate = [_privateTabIDs containsObject:@(identity)];
     FishPage *page = [[FishPage alloc] initWithFrame:_clip.bounds configuration:[self configurationForExtension:extension privateTab:isPrivate]];
     fishApplyDarkWebViewDefaults(page);
+    if (!extension) {
+        page.appliedShieldInitialized = YES;
+        page.appliedShieldRevision = _rules.revision;
+        page.appliedScriptletRevision = _rules.scriptletRevision;
+        page.appliedShieldProtected = _shield;
+    }
     page.extensionView = extension;
+    page.isPrivateTab = isPrivate;
     page.allowsBackForwardNavigationGestures = YES;
     page.allowsMagnification = YES;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -1957,14 +2192,18 @@ static NSString *fishSessionKey(BOOL persistent) {
             return;
         }
     }
-    NSURL *newtab = [NSBundle.mainBundle URLForResource:@"newtab" withExtension:@"html"];
-    if (newtab) {
-        NSString *ntSource = [NSString stringWithContentsOfURL:newtab encoding:NSUTF8StringEncoding error:nil];
-        if (ntSource.length) {
-            page.fixture = ntSource;
-            [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
-            return;
+    static NSString *cachedNewTabHTML = nil;
+    static dispatch_once_t newTabOnce;
+    dispatch_once(&newTabOnce, ^{
+        NSURL *newtab = [NSBundle.mainBundle URLForResource:@"newtab" withExtension:@"html"];
+        if (newtab) {
+            cachedNewTabHTML = [NSString stringWithContentsOfURL:newtab encoding:NSUTF8StringEncoding error:nil];
         }
+    });
+    if (cachedNewTabHTML.length) {
+        page.fixture = cachedNewTabHTML;
+        [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
+        return;
     }
     NSURL *file = [NSBundle.mainBundle URLForResource:@"page" withExtension:@"html"];
     NSString *source = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] : nil;
@@ -1994,7 +2233,12 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (changed) {
         [_details close];
         [self closeSuggestions];
-        [_clip.window makeFirstResponder:nil];
+        if (_address.currentEditor) {
+            [_clip.window makeFirstResponder:nil];
+            [_address abortEditing];
+        } else {
+            [_clip.window makeFirstResponder:nil];
+        }
         NSImage *snap = _sleepSnapshots[@(selected)];
         if (snap && !_pages[@(selected)]) {
             _wakeOverlay.image = snap;
@@ -2092,7 +2336,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         [self loadURL:url];
         [_clip.window makeFirstResponder:self.current];
     } else {
-        sender.stringValue = self.current.URL.absoluteString ?: @"";
+        sender.stringValue = [self displayURLStringForPage:self.current];
     }
 }
 
@@ -2128,22 +2372,36 @@ static NSString *fishSessionKey(BOOL persistent) {
 // falls back to the bundled fixture for those.
 - (NSDictionary<NSString *, id> *)sessionRecord {
     NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:_orderList.count];
-    for (NSNumber *key in _orderList) {
-        FishPage *page = _pages[key];
-        [urls addObject:page.URL && allowsHTTP(page.URL) ? page.URL.absoluteString : @""];
-    }
     uint32_t selected = 0;
-    for (NSUInteger i = 0; i < _orderList.count; i++) {
-        if (_orderList[i].unsignedIntValue == _selected) {
-            selected = (uint32_t)i;
-            break;
+    for (NSNumber *key in _orderList) {
+        if ([_privateTabIDs containsObject:key]) continue;
+        FishPage *page = _pages[key];
+        if (key.unsignedIntValue == _selected) {
+            selected = (uint32_t)urls.count;
         }
+        [urls addObject:page.URL && allowsHTTP(page.URL) ? page.URL.absoluteString : @""];
     }
     return @{ @"urls": urls, @"selected": @(selected) };
 }
 
 - (void)saveSession:(BOOL)persistent {
-    [[NSUserDefaults standardUserDefaults] setObject:[self sessionRecord] forKey:fishSessionKey(persistent)];
+    if (_bloodManagedSession) return;
+    NSDictionary<NSString *, id> *rec = [self sessionRecord];
+    NSDictionary<NSString *, id> *prev = persistent ? _lastSavedSessionPersistent : _lastSavedSessionEphemeral;
+    if (prev && [prev isEqualToDictionary:rec]) return;
+    if (persistent) _lastSavedSessionPersistent = rec;
+    else _lastSavedSessionEphemeral = rec;
+    [[NSUserDefaults standardUserDefaults] setObject:rec forKey:fishSessionKey(persistent)];
+}
+
+- (void)saveSessionURLs:(NSArray<NSString *> *)urls selected:(uint32_t)selected persistent:(BOOL)persistent {
+    _bloodManagedSession = YES;
+    NSDictionary<NSString *, id> *rec = @{ @"urls": urls ?: @[], @"selected": @(selected) };
+    NSDictionary<NSString *, id> *prev = persistent ? _lastSavedSessionPersistent : _lastSavedSessionEphemeral;
+    if (prev && [prev isEqualToDictionary:rec]) return;
+    if (persistent) _lastSavedSessionPersistent = rec;
+    else _lastSavedSessionEphemeral = rec;
+    [[NSUserDefaults standardUserDefaults] setObject:rec forKey:fishSessionKey(persistent)];
 }
 
 - (NSArray<NSString *> *)sessionURLs:(BOOL)persistent {
@@ -2230,6 +2488,11 @@ static NSString *fishSessionKey(BOOL persistent) {
     if (note.object == _address) {
         [self updateAddressFocusRing:NO];
         [self closeSuggestions];
+        NSString *trimmed = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL isFile = [trimmed.lowercaseString hasPrefix:@"file:"];
+        if (!_pendingInput && (!trimmed.length || isFile)) {
+            _address.stringValue = [self displayURLStringForPage:self.current];
+        }
     }
 }
 
@@ -2294,11 +2557,13 @@ static NSString *fishSessionKey(BOOL persistent) {
     NSURL *url = action.request.URL;
     if ([_popupRedirectors containsObject:page]) {
         if (url && allowsHTTP(url)) {
+            BOOL srcPriv = [_privatePopupRedirectors containsObject:page];
             [_popupRedirectors removeObject:page];
+            [_privatePopupRedirectors removeObject:page];
             [self silenceAndStopWebView:page];
             [page removeFromSuperview];
             [_pendingNewTabURLs addObject:url.absoluteString];
-            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(srcPriv ? 2 : 0)];
             reply(WKNavigationActionPolicyCancel);
             return;
         }
@@ -2307,6 +2572,7 @@ static NSString *fishSessionKey(BOOL persistent) {
             return;
         }
         [_popupRedirectors removeObject:page];
+        [_privatePopupRedirectors removeObject:page];
         [self silenceAndStopWebView:page];
         [page removeFromSuperview];
         reply(WKNavigationActionPolicyCancel);
@@ -2333,8 +2599,9 @@ static NSString *fishSessionKey(BOOL persistent) {
         BOOL middleClick = (action.buttonNumber == 2);
         if (cmdHeld || middleClick) {
             BOOL openInBg = !shiftHeld;
+            BOOL srcPriv = [page isKindOfClass:FishPage.class] && [self isPagePrivate:(FishPage *)page];
             [_pendingNewTabURLs addObject:url.absoluteString];
-            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(openInBg ? 1 : 0)];
+            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:((openInBg ? 1 : 0) | (srcPriv ? 2 : 0))];
             reply(WKNavigationActionPolicyCancel);
             return;
         }
@@ -2362,8 +2629,8 @@ static NSString *fishSessionKey(BOOL persistent) {
  createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
             forNavigationAction:(WKNavigationAction *)navigationAction
                  windowFeatures:(WKWindowFeatures *)windowFeatures {
-    (void)webView;
     (void)windowFeatures;
+    BOOL srcPriv = [webView isKindOfClass:FishPage.class] && [self isPagePrivate:(FishPage *)webView];
     NSURL *url = navigationAction.request.URL;
     if (url && allowsHTTP(url)) {
         BOOL cmdHeld = (navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0;
@@ -2371,7 +2638,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         BOOL middleClick = (navigationAction.buttonNumber == 2);
         BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
         [_pendingNewTabURLs addObject:url.absoluteString];
-        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(openInBg ? 1 : 0)];
+        [self postCmd:FISH_CMD_OPEN_URL_TAB arg:((openInBg ? 1 : 0) | (srcPriv ? 2 : 0))];
         return nil;
     }
     // Gmail and similar SPAs call window.open("", "_blank") and assign w.location asynchronously.
@@ -2383,6 +2650,7 @@ static NSString *fishSessionKey(BOOL persistent) {
         redir.navigationDelegate = self;
         redir.UIDelegate = self;
         [_popupRedirectors addObject:redir];
+        if (srcPriv) [_privatePopupRedirectors addObject:redir];
         [_clip addSubview:redir];
         __weak FishPages *weakSelf = self;
         __weak WKWebView *weakRedir = redir;
@@ -2391,6 +2659,7 @@ static NSString *fishSessionKey(BOOL persistent) {
             WKWebView *r = weakRedir;
             if (!owner || !r || ![owner.popupRedirectors containsObject:r]) return;
             [owner.popupRedirectors removeObject:r];
+            [owner.privatePopupRedirectors removeObject:r];
             [owner silenceAndStopWebView:r];
             [r removeFromSuperview];
         });
@@ -2626,9 +2895,14 @@ static NSString *fishFaviconScript(void) {
     }
     if (![page isKindOfClass:FishPage.class]) return;
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
-    [self recordHistory:page.URL];
-    [self captureFaviconForPage:(FishPage *)page];
-    [self notifyExtensionTabChanged:(FishPage *)page];
+    FishPage *fishPage = (FishPage *)page;
+    if (fishIsInternalNewTabURL(fishPage.URL)) {
+        [self pushNewTabStateToPage:fishPage];
+    } else if (![self isPagePrivate:fishPage]) {
+        [self recordHistory:fishPage.URL];
+    }
+    [self captureFaviconForPage:fishPage];
+    [self notifyExtensionTabChanged:fishPage];
     for (NSNumber *k in _pages.allKeys) {
         if (_pages[k] == page) {
             [self pollPlaybackForKey:k];
@@ -2712,6 +2986,7 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
                     fishIsExtPackageMIMEOrName(response.MIMEType, response.URL.path);
     record.isExtensionPackage = isExtPkg;
     [self.downloads addObject:record];
+    self.downloadRevision += 1;
     BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
     NSString *overrideDir = NSProcessInfo.processInfo.environment[@"FISHKIT_DOWNLOADS_DIR"];
     NSString *folder = nil;
@@ -2747,6 +3022,7 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         if (record.download == download) {
             record.state = 1;
             matched = record;
+            self.downloadRevision += 1;
         }
     }
     if (matched.isExtensionPackage && matched.destinationURL.path.length) {
@@ -2778,7 +3054,10 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     (void)error;
     (void)resumeData;
     for (FishDownloadRecord *record in self.downloads) {
-        if (record.download == download) record.state = 2;
+        if (record.download == download) {
+            record.state = 2;
+            self.downloadRevision += 1;
+        }
     }
     [self refresh];
 }
@@ -3713,7 +3992,10 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     if (isBrambleTouchID) _brambleTouchIDContext = context;
     if (!_extContext) _extContext = context;
     _extDiagnostic = nil;
-    [self rebuildExtensionPages];
+    _extRevision += 1;
+    if (_extPendingLoads <= 0) {
+        [self rebuildExtensionPages];
+    }
     [self updateNavButtons];
     [self wakeBlood];
 }
@@ -3842,6 +4124,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     NSString *resolvedBrambleSrc = _brambleSourcePath.length ? [_brambleSourcePath stringByResolvingSymlinksInPath] : nil;
     BOOL canUseStagedBramble = _brambleStagedPath.length > 0 &&
         [fm fileExistsAtPath:[_brambleStagedPath stringByAppendingPathComponent:@"manifest.json"]];
+    _extPendingLoads = (NSInteger)targets.count;
     for (NSDictionary<NSString *, id> *item in targets) {
         NSURL *dirURL = item[@"url"];
         NSString *ident = item[@"id"];
@@ -3858,8 +4141,12 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
             dispatch_async(dispatch_get_main_queue(), ^{
                 FishPages *owner = weakSelf;
                 if (!owner || owner.detached || owner.extController != controller) return;
+                if (owner.extPendingLoads > 0) owner.extPendingLoads -= 1;
                 if (!webExtension) {
                     owner.extDiagnostic = error.localizedDescription ?: @"Manifest error";
+                    if (owner.extPendingLoads == 0 && owner.extContexts.count > 0) {
+                        [owner rebuildExtensionPages];
+                    }
                     [owner wakeBlood];
                     return;
                 }
@@ -3911,6 +4198,8 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     _extDelegate = nil;
     _extWindow = nil;
     _extIdentifier = nil;
+    _extPendingLoads = 0;
+    _extRevision += 1;
     [self updateNavButtons];
 }
 
@@ -3990,6 +4279,30 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
 // extension views over the fresh context's configuration.
 - (void)rebuildExtensionPages {
     if (!_pages.count || !_extController) return;
+    // Skip rebuilding internal new-tab pages that have no web content for
+    // content scripts; only rebuild web/extension pages (or pages created
+    // before _extController existed that actually host remote/extension URLs).
+    BOOL anyNeedsRebuild = NO;
+    for (NSNumber *key in _orderList) {
+        FishPage *page = _pages[key];
+        if (!page) continue;
+        NSURL *url = page.intendedURL;
+        if (!url && page.URL && allowsHTTP(page.URL)) url = page.URL;
+        BOOL isInternalNewTab = (!url && !page.extensionView && fishIsInternalNewTabURL(page.URL));
+        if (!isInternalNewTab) {
+            anyNeedsRebuild = YES;
+            break;
+        }
+    }
+    if (!anyNeedsRebuild) {
+        // Still ensure extension tab adapters exist for all live pages.
+        for (NSNumber *key in _orderList) {
+            FishPage *page = _pages[key];
+            if (page && !_extTabs[key]) [self attachExtensionTab:page identity:key.unsignedIntValue];
+        }
+        [self syncExtensionSelection];
+        return;
+    }
     // Untyped carriers: a missing URL is latched as NSNull so an empty
     // slot never falls through to the fixture path by accident.
     NSMutableArray *urls = [NSMutableArray arrayWithCapacity:_pages.count];
@@ -5696,6 +6009,8 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [r removeFromSuperview];
     }
     [_popupRedirectors removeAllObjects];
+    [_privatePopupRedirectors removeAllObjects];
+    _newTabBridge.owner = nil;
     [_pendingInitialURLs removeAllObjects];
     [_playbackTimer invalidate];
     [self retireExtension];
@@ -5721,6 +6036,14 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_addressBox removeFromSuperview];
     [_address removeFromSuperview];
     [_clip removeFromSuperview];
+}
+@end
+
+@implementation FishNewTabBridge
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    [self.owner handleNewTabScriptMessage:message];
 }
 @end
 
@@ -6413,7 +6736,7 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
         active.restoreQueue = nil;
         return 0;
     }
-    if (urls.count > 8) urls = [urls subarrayWithRange:NSMakeRange(0, 8)];
+    if (urls.count > 64) urls = [urls subarrayWithRange:NSMakeRange(0, 64)];
     active.restoreQueue = urls;
     return (uint32_t)urls.count;
 }
@@ -6421,6 +6744,53 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return [active sessionSelected:persistent != 0];
+}
+
+uint64_t fish_session_url(uint64_t host, uint32_t persistent, uint32_t index, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    // Blood manages URL-by-URL lazy restore once it queries fish_session_url,
+    // so clear the legacy sequential restoreQueue to avoid double-consuming.
+    active.restoreQueue = nil;
+    NSArray<NSString *> *urls = [active sessionURLs:persistent != 0];
+    if (!urls || (NSUInteger)index >= urls.count) return 0;
+    NSString *u = urls[(NSUInteger)index];
+    return [u isKindOfClass:NSString.class] ? fishCopyUTF8(u, dst, cap) : 0;
+}
+
+void fish_save_session_urls(uint64_t host, uint32_t persistent, const uint8_t *payload, uint64_t len, uint32_t selected) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        NSMutableArray<NSString *> *urls = [NSMutableArray array];
+        if (payload && len > 0) {
+            NSString *raw = [[NSString alloc] initWithBytes:payload length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+            if (raw.length) {
+                for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+                    NSURL *u = line.length ? [NSURL URLWithString:line] : nil;
+                    [urls addObject:(u && allowsHTTP(u)) ? line : @""];
+                }
+            }
+        }
+        [active saveSessionURLs:urls selected:selected persistent:(persistent != 0)];
+    }
+}
+
+uint32_t fish_ext_revision(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.extRevision;
+}
+
+uint32_t fish_download_revision(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.downloadRevision;
+}
+
+void fish_perf_mark(uint64_t host, const uint8_t *nameBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !nameBytes || !len) return;
+    if (!NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) return;
+    @autoreleasepool {
+        NSString *name = [[NSString alloc] initWithBytes:nameBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (name.length) fishPerf(name);
+    }
 }
 
 // F13: the native find bar and page zoom. The probe helpers sit outside
@@ -6519,6 +6889,26 @@ uint64_t fish_pending_new_tab_url(uint64_t host, uint8_t *dst, uint64_t cap) {
 void fish_mark_private(uint64_t host, uint32_t identity) {
     if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
     [active.privateTabIDs addObject:@(identity)];
+    FishPage *page = active.pages[@(identity)];
+    if (page) page.isPrivateTab = YES;
+}
+
+void fish_set_newtab_pins(uint64_t host, const uint8_t *jsonBytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        NSString *json = (jsonBytes && len)
+            ? [[NSString alloc] initWithBytes:jsonBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : nil;
+        active.newTabPinsJSON = json.length ? json : @"{\"schema\":1,\"pins\":[]}";
+        [active pushNewTabStateToAllNewTabs];
+    }
+}
+
+uint64_t fish_pending_newtab_pin(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingNewTabPinActions.count) return 0;
+    NSString *first = active.pendingNewTabPinActions.firstObject;
+    [active.pendingNewTabPinActions removeObjectAtIndex:0];
+    return fishCopyUTF8(first ?: @"", dst, cap);
 }
 
 const char *fish_download_suggested(uint64_t host) {
@@ -6619,7 +7009,6 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         active.railGrip.hidden = left < 140;
         [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
         [active syncOrder:ids count:(uint32_t)count selected:selected persistent:profile != 0];
-        [active applyShield];
         if (material != active.material) {
             active.material = material;
             [active refreshBackdrop:nil];
@@ -6796,11 +7185,21 @@ uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
+        BOOL hasInstalledExts = NO;
         NSString *extRoot = fishExtensionsDirPath();
         if (extRoot.length) {
             NSString *installed = [extRoot stringByAppendingPathComponent:@"bramble"];
             if ([fm fileExistsAtPath:[installed stringByAppendingPathComponent:@"manifest.json"]]) {
                 return fishCopyUTF8(installed, dst, cap);
+            }
+            NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:extRoot error:nil];
+            for (NSString *entry in entries) {
+                if ([entry hasPrefix:@"."]) continue;
+                NSString *full = [extRoot stringByAppendingPathComponent:entry];
+                if ([fm fileExistsAtPath:[full stringByAppendingPathComponent:@"manifest.json"]]) {
+                    hasInstalledExts = YES;
+                    break;
+                }
             }
         }
         NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
@@ -6810,10 +7209,15 @@ uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
                 [ov.lastPathComponent.lowercaseString containsString:@"bramble"]) {
                 return fishCopyUTF8(ov.path, dst, cap);
             }
+            return 0;
         }
-        NSURL *repo = [active resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
-        if (repo && [fm fileExistsAtPath:[repo.path stringByAppendingPathComponent:@"manifest.json"]]) {
-            return fishCopyUTF8(repo.path, dst, cap);
+        // Only fall back to the repo Bramble tree when loadExtensionFixture will
+        // actually load it (i.e. no user extensions are installed in extRoot).
+        if (!hasInstalledExts) {
+            NSURL *repo = [active resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
+            if (repo && [fm fileExistsAtPath:[repo.path stringByAppendingPathComponent:@"manifest.json"]]) {
+                return fishCopyUTF8(repo.path, dst, cap);
+            }
         }
         return 0;
     }
@@ -6873,6 +7277,10 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Bookmark Tab" action:@selector(contextMenuBookmark:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Add to Reading List" action:@selector(contextMenuReading:) keyEquivalent:@""].target = active;
+        FishPage *menuPage = active.pages[@(identity)];
+        if (menuPage && allowsHTTP(menuPage.URL)) {
+            [menu addItemWithTitle:@"Pin to New Tab" action:@selector(ctxPinToNewTab:) keyEquivalent:@""].target = active;
+        }
         [menu addItemWithTitle:pinned ? @"Unpin Tab" : @"Pin Tab" action:@selector(contextMenuPin:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Duplicate Tab" action:@selector(contextMenuDuplicate:) keyEquivalent:@""].target = active;
         [menu addItemWithTitle:@"Reload Tab" action:@selector(contextMenuReload:) keyEquivalent:@""].target = active;
@@ -7155,6 +7563,7 @@ uint32_t fish_extension_pinned(uint64_t host, uint32_t index) {
 void fish_extension_toggle_pin(uint64_t host, uint32_t index) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     [active toggleExtensionPinAtIndex:(NSUInteger)index];
+    active.extRevision += 1;
 }
 
 uint32_t fish_extension_removable(uint64_t host, uint32_t index) {
@@ -7164,7 +7573,9 @@ uint32_t fish_extension_removable(uint64_t host, uint32_t index) {
 
 uint32_t fish_extension_remove(uint64_t host, uint32_t index) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
-    return [active removeExtensionAtIndex:(NSUInteger)index] ? 1 : 0;
+    BOOL ok = [active removeExtensionAtIndex:(NSUInteger)index];
+    if (ok) active.extRevision += 1;
+    return ok ? 1 : 0;
 }
 
 uint64_t fish_extension_status(uint64_t host, uint8_t *dst, uint64_t cap) {

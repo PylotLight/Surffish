@@ -205,3 +205,321 @@ pub fn save_library(dir: str, lib: LibraryStore) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => false
     }
 }
+
+// ---------------------------------------------------------------------------
+// Persisted New Tab pinned quick links (mirrors Electron src/shared/quick-links.ts)
+// ---------------------------------------------------------------------------
+
+pub const MAX_NEWTAB_PINS: u64 = 12u64
+
+@derive(std.Json)
+pub struct NewTabPin {
+    pub title: str
+    pub url: str
+}
+
+@derive(std.Json)
+pub struct NewTabPinsStore {
+    pub schema: u32 = 1u32
+    pub pins: Vec<NewTabPin> = []
+}
+
+priv fn has_ascii_ws(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { return true }
+    }
+    false
+}
+
+priv fn is_disallowed_pin_prefix(lower: str) -> bool {
+    lower.starts_with("file:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("about:")
+        || lower.starts_with("http://file/")
+        || lower.starts_with("https://file/")
+}
+
+priv fn is_http_pin_url(url: str) -> bool {
+    let lo = ascii_lower(url.trim())
+    if !(lo.starts_with("http://") || lo.starts_with("https://")) { return false }
+    if is_disallowed_pin_prefix(lo) { return false }
+    let host = url_host(url)
+    !host.is_empty() && host != "file"
+}
+
+priv fn pin_url_path(url: str) -> str {
+    let scheme_end = url.find("://") catch { std.NotFound {} => return "" }
+    let rest_start = scheme_end + 3u64
+    if rest_start >= url.len() { return "" }
+    let rest = url[rest_start..url.len()]
+    let path_start = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            if b != 47u8 { return "" }
+            path_start = i
+            break
+        }
+    }
+    if path_start >= rest.len() { return "" }
+    let after = rest[path_start..rest.len()]
+    let end = after.len()
+    for i in 0u64..after.len() {
+        let b = after.byte(i)
+        if b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    after[0u64..end].clone()
+}
+
+priv fn pin_url_origin(url: str) -> str {
+    let scheme_end = url.find("://") catch { std.NotFound {} => return "" }
+    let rest_start = scheme_end + 3u64
+    if rest_start >= url.len() { return "" }
+    let rest = url[rest_start..url.len()]
+    let end = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let scheme = ascii_lower(url[0u64..scheme_end].clone())
+    let auth = rest[0u64..end]
+    "$scheme://$auth"
+}
+
+priv fn strip_leading_www(host: str) -> str {
+    let h = host.trim()
+    if h.len() > 4u64 {
+        let w0 = h.byte(0u64)
+        let w1 = h.byte(1u64)
+        let w2 = h.byte(2u64)
+        if (w0 == 119u8 || w0 == 87u8)
+            && (w1 == 119u8 || w1 == 87u8)
+            && (w2 == 119u8 || w2 == 87u8)
+            && h.byte(3u64) == 46u8 {
+            return h[4u64..h.len()].clone()
+        }
+    }
+    h.clone()
+}
+
+priv fn is_ascii_alpha_lower(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+priv fn is_google_tld(tail: str) -> bool {
+    if tail.len() < 2u64 { return false }
+    let dot = tail.find(".") catch { std.NotFound {} => tail.len() }
+    if dot < 2u64 { return false }
+    for i in 0u64..dot {
+        if !is_ascii_alpha_lower(tail.byte(i)) { return false }
+    }
+    if dot == tail.len() { return true }
+    let rest = tail[(dot + 1u64)..tail.len()]
+    if rest.len() < 2u64 { return false }
+    for i in 0u64..rest.len() {
+        if !is_ascii_alpha_lower(rest.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_google_host(host: str) -> bool {
+    if host.starts_with("google.") {
+        return is_google_tld(host[7u64..host.len()].clone())
+    }
+    let idx = host.find(".google.") catch { std.NotFound {} => return false }
+    let tail_start = idx + 8u64
+    if tail_start >= host.len() { return false }
+    is_google_tld(host[tail_start..host.len()].clone())
+}
+
+pub fn is_maps_quick_link_url(url: str) -> bool {
+    if !is_http_pin_url(url) { return false }
+    let host = url_host(url)
+    let path = pin_url_path(url)
+    if host.starts_with("maps.google.")
+        || host == "maps.app.goo.gl"
+        || host == "maps.apple.com"
+        || host == "openstreetmap.org"
+        || host.ends_with(".openstreetmap.org")
+        || host == "maps.bing.com" {
+        return true
+    }
+    if is_google_host(host) && (path == "/maps" || path.starts_with("/maps/")) {
+        return true
+    }
+    if host == "www.bing.com" && path.starts_with("/maps") {
+        return true
+    }
+    false
+}
+
+pub fn normalize_newtab_pin(input: str, name: str) -> Option<NewTabPin> {
+    let raw = input.trim()
+    if raw.is_empty() || has_ascii_ws(raw) { return .None }
+    let raw_lo = ascii_lower(raw)
+    if is_disallowed_pin_prefix(raw_lo) { return .None }
+
+    let has_scheme = raw.contains("://")
+    let candidate = if has_scheme {
+        raw.clone()
+    } else {
+        let host_end = raw.len()
+        for i in 0u64..raw.len() {
+            let b = raw.byte(i)
+            if b == 47u8 || b == 63u8 || b == 35u8 {
+                host_end = i
+                break
+            }
+        }
+        let host_part = raw[0u64..host_end].clone()
+        let host_lo = ascii_lower(host_part)
+        let local = host_lo.starts_with("localhost")
+            || host_lo.starts_with("127.")
+            || host_lo.starts_with("[::1]")
+        if !local && !host_part.contains(".") && !host_part.contains(":") {
+            return .None
+        }
+        if local { "http://$raw" } else { "https://$raw" }
+    }
+
+    if !is_http_pin_url(candidate) { return .None }
+    let origin = pin_url_origin(candidate)
+    if origin.is_empty() { return .None }
+    let target_url = if is_maps_quick_link_url(candidate) {
+        candidate.clone()
+    } else {
+        "$origin/"
+    }
+    let clean_host = strip_leading_www(url_host(target_url))
+    let trimmed_name = name.trim()
+    let title = if !trimmed_name.is_empty() {
+        if trimmed_name.len() > 80u64 {
+            trimmed_name[0u64..trimmed_name.floor_char_boundary(80u64)].clone()
+        } else {
+            trimmed_name.clone()
+        }
+    } else {
+        move clean_host
+    }
+    .Some(NewTabPin { title: move title, url: move target_url })
+}
+
+pub fn NewTabPinsStore.new() -> NewTabPinsStore {
+    NewTabPinsStore {}
+}
+
+pub fn NewTabPinsStore.defaults() -> NewTabPinsStore {
+    let pins: Vec<NewTabPin> = []
+    pins.push(NewTabPin { title: "Surffish", url: "https://github.com/PylotLight/Surffish" })
+    pins.push(NewTabPin { title: "Blood", url: "https://github.com/anomalyco/blood" })
+    pins.push(NewTabPin { title: "DuckDuckGo", url: "https://duckduckgo.com/" })
+    pins.push(NewTabPin { title: "Hacker News", url: "https://news.ycombinator.com/" })
+    NewTabPinsStore { schema: 1u32, pins: move pins }
+}
+
+pub fn NewTabPinsStore.add(mut store: NewTabPinsStore, input: str, name: str) -> bool {
+    if store.pins.len() >= MAX_NEWTAB_PINS { return false }
+    let .Some(pin) = normalize_newtab_pin(input, name) else { return false }
+    let target_lo = ascii_lower(pin.url)
+    for i in 0u64..store.pins.len() {
+        if store.pins[i].url == pin.url || ascii_lower(store.pins[i].url) == target_lo {
+            return false
+        }
+    }
+    store.pins.push(move pin)
+    true
+}
+
+pub fn NewTabPinsStore.remove(mut store: NewTabPinsStore, url: str) -> bool {
+    let raw_trim = url.trim()
+    let raw_lo = ascii_lower(raw_trim)
+    let next: Vec<NewTabPin> = []
+    let removed = false
+    for i in 0u64..store.pins.len() {
+        if store.pins[i].url == url || ascii_lower(store.pins[i].url) == raw_lo {
+            removed = true
+        } else {
+            next.push(NewTabPin {
+                title: store.pins[i].title.clone(),
+                url: store.pins[i].url.clone(),
+            })
+        }
+    }
+    if removed {
+        store.pins = move next
+        return true
+    }
+    let .Some(norm) = normalize_newtab_pin(raw_trim, "") else { return false }
+    let norm_lo = ascii_lower(norm.url)
+    let next2: Vec<NewTabPin> = []
+    let removed2 = false
+    for i in 0u64..store.pins.len() {
+        if ascii_lower(store.pins[i].url) == norm_lo {
+            removed2 = true
+        } else {
+            next2.push(NewTabPin {
+                title: store.pins[i].title.clone(),
+                url: store.pins[i].url.clone(),
+            })
+        }
+    }
+    if removed2 {
+        store.pins = move next2
+    }
+    removed2
+}
+
+pub fn NewTabPinsStore.encode(store: NewTabPinsStore) -> str {
+    std.json.encode(store)
+}
+
+pub fn NewTabPinsStore.decode(raw: str) -> Option<NewTabPinsStore> {
+    let decoded = std.json.decode<NewTabPinsStore>(raw) catch { std.json.Bad { .. } => return .None }
+    let clean: Vec<NewTabPin> = []
+    for i in 0u64..decoded.pins.len() {
+        if clean.len() >= MAX_NEWTAB_PINS { break }
+        let p = decoded.pins[i]
+        let u = p.url.trim()
+        if !is_http_pin_url(u) { continue }
+        let t = p.title.trim()
+        let title = if !t.is_empty() {
+            if t.len() > 80u64 { t[0u64..t.floor_char_boundary(80u64)].clone() } else { t.clone() }
+        } else {
+            strip_leading_www(url_host(u))
+        }
+        clean.push(NewTabPin { title: move title, url: u.clone() })
+    }
+    .Some(NewTabPinsStore { schema: decoded.schema, pins: move clean })
+}
+
+pub fn load_newtab_pins(dir: str) -> NewTabPinsStore needs { std.sys.Fs } {
+    if dir.is_empty() { return NewTabPinsStore.defaults() }
+    let raw = std.sys.Fs.read_text(std.path.join(dir, "newtab-pins.json")) catch {
+        std.sys.IoError { .. } => return NewTabPinsStore.defaults(),
+        std.Malformed { .. } => return NewTabPinsStore.defaults(),
+    }
+    match NewTabPinsStore.decode(raw) {
+        .Some(store) => move store
+        .None => NewTabPinsStore.defaults()
+    }
+}
+
+pub fn save_newtab_pins(dir: str, store: NewTabPinsStore) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    try {
+        std.sys.write_text(std.path.join(dir, "newtab-pins.json"), store.encode())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

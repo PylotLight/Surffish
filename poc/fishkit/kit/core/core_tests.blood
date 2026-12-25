@@ -618,3 +618,245 @@ test "ProxyConfig direct_fallback defaults true, decodes legacy JSON, and desire
         assert desired_broker_mode(ph, false, false) == BrokerMode.Off
     }
 }
+
+test "adblock_source_fingerprint is deterministic and load_or_compile_adblock_shards caches to disk" {
+    let raw = "||ads.example.com^\n||tracker.example.net^$$third-party\n"
+    let fp1 = adblock_source_fingerprint(raw)
+    let fp2 = adblock_source_fingerprint(raw)
+    let fp3 = adblock_source_fingerprint("${raw}||more.example.org^\n")
+    assert fp1 == fp2 && fp1 != fp3
+
+    provide { std.sys.Host } {
+        let tmp_dir = "/tmp/fishkit-adblock-cache-test"
+        let _ = std.sys.Fs.make_dir_all(tmp_dir) catch { _ => () }
+        let shards1 = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
+        assert shards1.len() == 1u64
+        let shards2 = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
+        assert shards2.len() == 1u64 && shards2[0u64] == shards1[0u64]
+        let _ = std.sys.Fs.remove_tree(tmp_dir) catch { _ => () }
+    }
+}
+
+test "SessionSnapshot round-trips pinned order, spaces, titles, active_space, skips private and scrubs file URLs" {
+    let ts = TabStore.new()
+    // Space 0 pinned tabs, reordered via move_pinned_in_space
+    let p0a = ts.open("https://a.example/", "Alpha", true, false)
+    let p0b = ts.open("https://b.example/", "Beta", true, false)
+    let p0c = ts.open("https://c.example/", "Gamma", true, false)
+    assert ts.move_pinned_in_space(p0c, 0u64)
+
+    // Space 0 unpinned tabs, including a private tab and a file URL tab
+    let _ = ts.open("https://home.example/docs", "Home Docs", false, false)
+    let _ = ts.open("https://secret.example/private", "Private Secret", false, true)
+    let _ = ts.open("file:///Users/test/index.html", "Local File", false, false)
+
+    // Space 1 pinned + unpinned
+    ts.switch_space(1u32)
+    let p1a = ts.open("https://work1.example/", "Work Pin", true, false)
+    let w1 = ts.open("https://work2.example/board", "Sprint Board", false, false)
+
+    // Space 2 unpinned + extension URL
+    ts.switch_space(2u32)
+    let _ = ts.open("webkit-extension://ext-id/options.html", "Ext Opts", false, false)
+
+    // Active space 1, select w1
+    ts.switch_space(1u32)
+    assert ts.select(w1)
+
+    let snap = ts.snapshot()
+    assert snap.version == 2u32
+    assert snap.active_space == 1u32
+    // Private tab excluded: 3 (p0) + 1 (home) + 1 (file scrubbed to "") + 1 (auto s1 New Tab) + 1 (p1a) + 1 (w1) + 1 (auto s2 New Tab) + 1 (ext) = 10
+    assert snap.urls.len() == 10u64
+    assert snap.titles.len() == 10u64
+    assert snap.pinned.len() == 10u64
+    assert snap.spaces.len() == 10u64
+
+    // Check file URL was scrubbed in snapshot
+    let found_file = false
+    let found_ext = false
+    let found_secret = false
+    for i in 0u64..snap.urls.len() {
+        if snap.urls[i].starts_with("file:") { found_file = true }
+        if snap.urls[i] == "webkit-extension://ext-id/options.html" { found_ext = true }
+        if snap.titles[i] == "Private Secret" { found_secret = true }
+    }
+    assert !found_file && found_ext && !found_secret
+
+    let json = ts.encode_session()
+    let restored = TabStore.new()
+    assert restored.restore_session_json(json)
+    assert restored.count() == 10u64
+    assert restored.active_space == 1u32
+
+    // Verify selected tab is w1 with saved title
+    let .Some(sel_ix) = restored.selected_index() else { assert false }
+    assert restored.tabs[sel_ix].url == "https://work2.example/board"
+    assert restored.tabs[sel_ix].title == "Sprint Board"
+    assert restored.tabs[sel_ix].space == 1u32
+
+    // Verify pinned tab order in Space 0 preserved (Gamma, Alpha, Beta)
+    let r_p0 = restored.pinned_ids_in_space(0u32)
+    assert r_p0.len() == 3u64
+    let .Some(i0) = restored.index_of(r_p0[0u64]) else { assert false }
+    let .Some(i1) = restored.index_of(r_p0[1u64]) else { assert false }
+    let .Some(i2) = restored.index_of(r_p0[2u64]) else { assert false }
+    assert restored.tabs[i0].url == "https://c.example/" && restored.tabs[i0].title == "Gamma"
+    assert restored.tabs[i1].url == "https://a.example/" && restored.tabs[i1].title == "Alpha"
+    assert restored.tabs[i2].url == "https://b.example/" && restored.tabs[i2].title == "Beta"
+
+    // Verify Space 1 pinned tab and Space 2 (auto New Tab + extension tab)
+    let r_p1 = restored.pinned_ids_in_space(1u32)
+    assert r_p1.len() == 1u64
+    assert restored.space_tab_count(2u32) == 2u64
+
+    // Verify scrubbed file URL restored as empty URL (keeping saved title)
+    let found_empty_local = false
+    for i in 0u64..restored.tabs.len() {
+        if restored.tabs[i].title == "Local File" {
+            assert restored.tabs[i].url == ""
+            found_empty_local = true
+        }
+    }
+    assert found_empty_local
+
+    // Verify unused locals silence warnings
+    let _ = p0a
+    let _ = p0b
+    let _ = p1a
+
+    // Verify legacy v1 JSON without titles/spaces/active_space decodes cleanly
+    let legacy = "{\"version\":1,\"selected\":1,\"urls\":[\"https://legacy1.example/\",\"https://legacy2.example/path\",\"file:///etc/passwd\"],\"pinned\":[true,false,false]}"
+    let leg = TabStore.new()
+    assert leg.restore_session_json(legacy)
+    assert leg.count() == 3u64
+    assert leg.active_space == 0u32
+    assert leg.tabs[0u64].pinned && leg.tabs[0u64].space == 0u32 && leg.tabs[0u64].title == "legacy1.example"
+    assert !leg.tabs[1u64].pinned && leg.tabs[1u64].title == "legacy2.example"
+    assert leg.tabs[2u64].url == "" && leg.tabs[2u64].title == "New Tab"
+    assert leg.selected == leg.tabs[1u64].id
+
+    assert session_filename(true) == "session-persistent.json"
+    assert session_filename(false) == "session-ephemeral.json"
+}
+
+test "TabStore.sleep_idle never sleeps private tabs" {
+    let ts = TabStore.new()
+    let priv_tab = ts.open("https://private.example/", "Private", false, true)
+    let pub_tab = ts.open("https://public.example/", "Public", false, false)
+    let _ = ts.open("https://active.example/", "Active", false, false)
+
+    ts.mark_active(priv_tab, 100u64)
+    ts.mark_active(pub_tab, 100u64)
+
+    let slept = ts.sleep_idle(1000u64, 300u64)
+    assert slept.len() == 1u64 && slept[0u64] == pub_tab
+    let .Some(pix) = ts.index_of(priv_tab) else { assert false }
+    assert !ts.tabs[pix].sleeping
+}
+
+test "normalize_newtab_pin handles bare hosts, www stripping, localhost, paths, maps, and rejections" {
+    // Bare host -> https://host/ with clean display host
+    assert normalize_newtab_pin("github.com", "") is .Some(p1)
+        && p1.url == "https://github.com/" && p1.title == "github.com"
+
+    // Leading www. stripped case-insensitively from default title
+    assert normalize_newtab_pin("https://WWW.Example.com/deep/page?q=1#top", "") is .Some(p2)
+        && p2.url == "https://WWW.Example.com/" && p2.title == "example.com"
+
+    // Custom name wins and is trimmed and clamped to 80 bytes
+    assert normalize_newtab_pin("github.com/PylotLight/Surffish", "  Surffish  ") is .Some(p3)
+        && p3.url == "https://github.com/" && p3.title == "Surffish"
+
+    let long_name = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZZZZZ"
+    assert normalize_newtab_pin("example.com", long_name) is .Some(p_long)
+        && p_long.title.len() == 80u64
+
+    // localhost:3000/app -> http://localhost:3000/
+    assert normalize_newtab_pin("localhost:3000/app", "") is .Some(p4)
+        && p4.url == "http://localhost:3000/" && p4.title == "localhost"
+
+    // 127.0.0.1:8080/status -> http://127.0.0.1:8080/
+    assert normalize_newtab_pin("127.0.0.1:8080/status", "Dev") is .Some(p5)
+        && p5.url == "http://127.0.0.1:8080/" && p5.title == "Dev"
+
+    // Deep path collapses to origin root for ordinary sites
+    assert normalize_newtab_pin("https://news.ycombinator.com/item?id=12345", "") is .Some(p6)
+        && p6.url == "https://news.ycombinator.com/" && p6.title == "news.ycombinator.com"
+
+    // Maps URLs preserve exact URL
+    assert is_maps_quick_link_url("https://www.google.com/maps/place/Sydney/@-33.8,151.2")
+    assert is_maps_quick_link_url("https://www.google.com.au/maps")
+    assert is_maps_quick_link_url("https://maps.google.com/?q=Paris")
+    assert is_maps_quick_link_url("https://maps.app.goo.gl/abc123")
+    assert is_maps_quick_link_url("https://maps.apple.com/?ll=37.7,-122.4")
+    assert is_maps_quick_link_url("https://www.openstreetmap.org/#map=12/51.5/-0.1")
+    assert is_maps_quick_link_url("https://openstreetmap.org/way/123")
+    assert is_maps_quick_link_url("https://maps.bing.com/")
+    assert is_maps_quick_link_url("https://www.bing.com/maps?q=NYC")
+    assert !is_maps_quick_link_url("https://www.google.com/search?q=maps")
+    assert !is_maps_quick_link_url("https://example.com/maps")
+
+    assert normalize_newtab_pin("https://www.google.com/maps/place/Sydney", "Sydney") is .Some(pm1)
+        && pm1.url == "https://www.google.com/maps/place/Sydney" && pm1.title == "Sydney"
+    assert normalize_newtab_pin("https://maps.apple.com/?q=Cafe", "") is .Some(pm2)
+        && pm2.url == "https://maps.apple.com/?q=Cafe"
+    assert normalize_newtab_pin("https://www.openstreetmap.org/#map=10/1/2", "") is .Some(pm3)
+        && pm3.url == "https://www.openstreetmap.org/#map=10/1/2"
+
+    // Rejections: file, javascript, data, blob, about, whitespace, single word, empty
+    assert normalize_newtab_pin("", "") is .None
+    assert normalize_newtab_pin("   ", "") is .None
+    assert normalize_newtab_pin("file:///etc/hosts", "") is .None
+    assert normalize_newtab_pin("http://file///etc/hosts", "") is .None
+    assert normalize_newtab_pin("https://file///etc/hosts", "") is .None
+    assert normalize_newtab_pin("javascript:alert(1)", "") is .None
+    assert normalize_newtab_pin("data:text/html,hi", "") is .None
+    assert normalize_newtab_pin("blob:https://example.com/1", "") is .None
+    assert normalize_newtab_pin("about:blank", "") is .None
+    assert normalize_newtab_pin("ftp://example.com/", "") is .None
+    assert normalize_newtab_pin("hello world", "") is .None
+    assert normalize_newtab_pin("intranet", "") is .None
+}
+
+test "NewTabPinsStore supports defaults, add, dedupe, MAX_NEWTAB_PINS cap, remove, and empty JSON round-trip" {
+    let defs = NewTabPinsStore.defaults()
+    assert defs.pins.len() == 4u64
+    assert defs.pins[0u64].title == "Surffish" && defs.pins[0u64].url == "https://github.com/PylotLight/Surffish"
+    assert defs.pins[1u64].title == "Blood" && defs.pins[1u64].url == "https://github.com/anomalyco/blood"
+    assert defs.pins[2u64].title == "DuckDuckGo" && defs.pins[2u64].url == "https://duckduckgo.com/"
+    assert defs.pins[3u64].title == "Hacker News" && defs.pins[3u64].url == "https://news.ycombinator.com/"
+
+    // Removing a single default deep-path pin keeps the other pin on the same host
+    assert defs.remove("https://github.com/PylotLight/Surffish")
+    assert defs.pins.len() == 3u64
+    assert defs.pins[0u64].title == "Blood"
+
+    // Add, dedupe (case-insensitive / normalized), remove by normalized input
+    let s = NewTabPinsStore.new()
+    assert s.add("github.com/some/repo", "GitHub")
+    assert s.pins.len() == 1u64 && s.pins[0u64].url == "https://github.com/"
+    assert !s.add("https://GITHUB.COM/other", "Dup")
+    assert !s.add("file:///etc/hosts", "Bad")
+    assert s.pins.len() == 1u64
+    assert s.remove("github.com")
+    assert s.pins.is_empty()
+
+    // Explicit empty pins: [] must survive JSON encode/decode
+    let empty_enc = s.encode()
+    assert NewTabPinsStore.decode(empty_enc) is .Some(empty_dec) && empty_dec.pins.is_empty()
+    assert NewTabPinsStore.decode("{\"schema\":1,\"pins\":[]}") is .Some(empty_lit) && empty_lit.pins.is_empty()
+    assert NewTabPinsStore.decode("not json") is .None
+
+    // Cap at MAX_NEWTAB_PINS (12)
+    let capped = NewTabPinsStore.new()
+    for i in 1u32..=12u32 {
+        assert capped.add("site$i.example", "Site $i")
+    }
+    assert capped.pins.len() == MAX_NEWTAB_PINS
+    assert !capped.add("site13.example", "Site 13")
+
+    // Decode also caps at MAX_NEWTAB_PINS and filters invalid/file URLs
+    let mixed = NewTabPinsStore.decode("{\"schema\":1,\"pins\":[{\"title\":\"Bad\",\"url\":\"file:///etc/hosts\"},{\"title\":\"OK\",\"url\":\"https://ok.example/\"}]}")
+    assert mixed is .Some(m) && m.pins.len() == 1u64 && m.pins[0u64].url == "https://ok.example/"
+}

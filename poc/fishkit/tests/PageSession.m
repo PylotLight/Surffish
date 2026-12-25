@@ -15,6 +15,8 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent);
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len);
 uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+void fish_focus_address(uint64_t host);
+void fish_mark_private(uint64_t host, uint32_t identity);
 
 static NSWindow *probeWindow;
 
@@ -90,9 +92,17 @@ int main(void) {
         const char *badFile = "file:///etc/hosts";
         fish_open_url(1, 88, (const uint8_t *)badFile, strlen(badFile));
         CHECK(fish_tab_url(1, 88, buf, sizeof(buf) - 1) == 0, 14);
+        // Focusing the address bar on a blank New Tab never leaks file://.
+        fish_focus_address(1);
+        CHECK(fish_tab_url(1, 88, buf, sizeof(buf) - 1) == 0, 15);
+
+        // Private tabs are excluded from saved session records.
+        fish_mark_private(1, 99);
+        layout(88, 99, 99, 0);
+        CHECK(fish_session_count(1, 0) == 1, 16);
 
         fish_detach(1);
-        printf("Passed PageHost session save, load, reorder index, profile split, and pending URL guard\n");
+        printf("Passed PageHost session save, load, reorder index, profile split, pending URL guard, and private exclusion\n");
         return 0;
     }
 }

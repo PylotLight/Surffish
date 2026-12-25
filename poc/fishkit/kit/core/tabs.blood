@@ -61,8 +61,22 @@ pub fn space_symbol(space: u32) -> str {
 pub struct SessionSnapshot {
     pub version: u32 = 1u32
     pub selected: u32 = 0u32
+    pub active_space: u32 = 0u32
     pub urls: Vec<str> = []
+    pub titles: Vec<str> = []
     pub pinned: Vec<bool> = []
+    pub spaces: Vec<u32> = []
+}
+
+priv fn is_persistable_tab_url(url: str) -> bool {
+    let lo = ascii_lower(url.trim())
+    if lo.is_empty() { return false }
+    if lo.starts_with("file:") || lo.starts_with("http://file/") || lo.starts_with("https://file/")
+        || lo.starts_with("about:") || lo.starts_with("javascript:") || lo.starts_with("data:")
+        || lo.starts_with("blob:") {
+        return false
+    }
+    lo.starts_with("http://") || lo.starts_with("https://") || lo.starts_with("webkit-extension://")
 }
 
 pub fn TabStore.new() -> TabStore {
@@ -169,7 +183,7 @@ pub fn TabStore.sleep_idle(mut s: TabStore, now_ns: u64, threshold_ns: u64) -> V
     for i in 0u64..s.tabs.len() {
         let id = s.tabs[i].id
         let last = s.tabs[i].last_active_ns
-        if id == s.selected || s.tabs[i].sleeping || s.tabs[i].pinned || s.tabs[i].audio || s.tabs[i].fullscreen || last == 0u64 || !s.tabs[i].url.starts_with("http") {
+        if id == s.selected || s.tabs[i].sleeping || s.tabs[i].pinned || s.tabs[i].private_tab || s.tabs[i].audio || s.tabs[i].fullscreen || last == 0u64 || !s.tabs[i].url.starts_with("http") {
             continue
         }
         if now_ns > last && (now_ns - last) >= threshold_ns {
@@ -554,17 +568,45 @@ pub fn TabStore.fullscreen_count(s: TabStore) -> u32 {
 
 pub fn TabStore.snapshot(s: TabStore) -> SessionSnapshot {
     let urls: Vec<str> = []
+    let titles: Vec<str> = []
     let pinned: Vec<bool> = []
+    let spaces: Vec<u32> = []
+    let active_sp = s.active_space % 3u32
     let sel: u32 = 0u32
+    let found_sel = false
+    let first_in_active: u32 = 0u32
+    let found_in_active = false
     let out_ix: u32 = 0u32
     for i in 0u64..s.tabs.len() {
         if s.tabs[i].private_tab { continue }
-        if s.tabs[i].id == s.selected { sel = out_ix }
-        urls.push(s.tabs[i].url.clone())
+        let sp = s.tabs[i].space % 3u32
+        if s.tabs[i].id == s.selected {
+            sel = out_ix
+            found_sel = true
+        }
+        if !found_in_active && sp == active_sp {
+            first_in_active = out_ix
+            found_in_active = true
+        }
+        let u = if is_persistable_tab_url(s.tabs[i].url) { s.tabs[i].url.clone() } else { "" }
+        urls.push(move u)
+        titles.push(s.tabs[i].title.clone())
         pinned.push(s.tabs[i].pinned)
+        spaces.push(sp)
         out_ix += 1u32
     }
-    SessionSnapshot { version: 1u32, selected: sel, urls: move urls, pinned: move pinned }
+    if !found_sel && found_in_active {
+        sel = first_in_active
+    }
+    SessionSnapshot {
+        version: 2u32,
+        selected: sel,
+        active_space: active_sp,
+        urls: move urls,
+        titles: move titles,
+        pinned: move pinned,
+        spaces: move spaces,
+    }
 }
 
 pub fn TabStore.encode_session(s: TabStore) -> str {
@@ -577,13 +619,49 @@ pub fn TabStore.restore_session_json(mut s: TabStore, raw: str) -> bool {
     s.clear_all()
     for i in 0u64..snap.urls.len() {
         let pin = if i < snap.pinned.len() { snap.pinned[i] } else { false }
-        let u = snap.urls[i].clone()
+        let sp = if i < snap.spaces.len() { snap.spaces[i] % 3u32 } else { 0u32 }
+        let raw_u = snap.urls[i].clone()
+        let u = if is_persistable_tab_url(raw_u) { move raw_u } else { "" }
+        let saved_t = if i < snap.titles.len() { snap.titles[i].trim().clone() } else { "" }
         let host = url_host(u)
-        let title = if host.is_empty() { "New Tab" } else { host }
+        let title = if !saved_t.is_empty() {
+            move saved_t
+        } else if !host.is_empty() {
+            move host
+        } else {
+            "New Tab"
+        }
+        s.active_space = sp
         let _ = s.open(u, title, pin, false)
     }
     let idx = snap.selected.to_u64()
     let clamped = if idx < s.tabs.len() { idx } else { s.tabs.len() - 1u64 }
     let _ = s.select_index(clamped)
+    if snap.active_space < 3u32 && s.space_tab_count(snap.active_space) > 0u64 && s.tabs[clamped].space == snap.active_space {
+        s.active_space = snap.active_space
+    }
     true
+}
+
+pub fn session_filename(persistent: bool) -> str {
+    if persistent { "session-persistent.json" } else { "session-ephemeral.json" }
+}
+
+pub fn load_session(dir: str, persistent: bool) -> str needs { std.sys.Fs } {
+    if dir.is_empty() { return "" }
+    std.sys.Fs.read_text(std.path.join(dir, session_filename(persistent))) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn save_session(dir: str, persistent: bool, tabs: TabStore) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    try {
+        std.sys.write_text(std.path.join(dir, session_filename(persistent)), tabs.encode_session())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
 }
