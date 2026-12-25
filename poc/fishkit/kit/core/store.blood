@@ -121,6 +121,86 @@ pub fn chrome_crx_url(id: str) -> str {
     "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D$low%26uc"
 }
 
+pub struct WebKitCompatReport {
+    pub verdict: str
+    pub supported: Vec<str>
+    pub partial: Vec<str>
+    pub unsupported: Vec<str>
+}
+
+pub fn analyze_webkit_compat(manifest_json: str) -> WebKitCompatReport {
+    let low = ascii_lower(manifest_json)
+    let unsupported: Vec<str> = []
+    let partial: Vec<str> = []
+    let supported: Vec<str> = []
+
+    if low.contains("\"debugger\"") { unsupported.push("debugger") }
+    if low.contains("\"proxy\"") { unsupported.push("proxy") }
+    if low.contains("\"vpnprovider\"") { unsupported.push("vpnProvider") }
+    if low.contains("\"platformkeys\"") { unsupported.push("platformKeys") }
+    if low.contains("enterprise.") { unsupported.push("enterprise.*") }
+    if low.contains("\"filesystemprovider\"") { unsupported.push("fileSystemProvider") }
+    if low.contains("\"documentscan\"") { unsupported.push("documentScan") }
+
+    if low.contains("\"sidepanel\"") || low.contains("\"side_panel\"") { partial.push("sidePanel") }
+    if low.contains("\"offscreen\"") { partial.push("offscreen") }
+    if low.contains("\"tabgroups\"") { partial.push("tabGroups") }
+    if low.contains("\"identity\"") { partial.push("identity") }
+    if low.contains("\"downloads\"") { partial.push("downloads") }
+    if low.contains("\"notifications\"") { partial.push("notifications") }
+    if low.contains("\"bookmarks\"") { partial.push("bookmarks") }
+    if low.contains("\"history\"") { partial.push("history") }
+    if low.contains("\"sessions\"") { partial.push("sessions") }
+    if low.contains("\"webrequestblocking\"") { partial.push("webRequestBlocking") }
+    if low.contains("\"tabcapture\"") { partial.push("tabCapture") }
+    if low.contains("\"desktopcapture\"") { partial.push("desktopCapture") }
+    if low.contains("\"privacy\"") { partial.push("privacy") }
+    if low.contains("\"management\"") { partial.push("management") }
+
+    if low.contains("\"storage\"") { supported.push("storage") }
+    if low.contains("\"tabs\"") { supported.push("tabs") }
+    if low.contains("\"activetab\"") { supported.push("activeTab") }
+    if low.contains("\"scripting\"") { supported.push("scripting") }
+    if low.contains("\"declarativenetrequest\"") { supported.push("declarativeNetRequest") }
+    if low.contains("\"webnavigation\"") { supported.push("webNavigation") }
+    if low.contains("\"contextmenus\"") { supported.push("contextMenus") }
+    if low.contains("\"alarms\"") { supported.push("alarms") }
+    if low.contains("\"cookies\"") { supported.push("cookies") }
+    if low.contains("\"commands\"") { supported.push("commands") }
+    if low.contains("\"nativemessaging\"") { supported.push("nativeMessaging") }
+    if low.contains("\"idle\"") { supported.push("idle") }
+    if low.contains("\"webrequest\"") { supported.push("webRequest") }
+
+    let verdict = if !unsupported.is_empty() {
+        "Unsupported"
+    } else if !partial.is_empty() {
+        "Partial"
+    } else {
+        "Supported"
+    }
+    WebKitCompatReport {
+        verdict,
+        supported: move supported,
+        partial: move partial,
+        unsupported: move unsupported,
+    }
+}
+
+pub fn store_page_kind(url: str) -> str {
+    let low = ascii_lower(url.trim())
+    if low.contains("chromewebstore.google.com/") || low.contains("chrome.google.com/webstore/") {
+        if parse_chrome_store_id(url) is .Some(id) {
+            return "chrome:${id}"
+        }
+    }
+    if low.contains("addons.mozilla.org/") {
+        if parse_amo_guid(url) is .Some(slug) {
+            return "amo:${slug}"
+        }
+    }
+    ""
+}
+
 // Static WebKit compatibility screen for unpacked manifest.json text.
 // Returns "Supported", "Partial: ...", or "Unsupported: ...".
 pub fn check_webkit_compat(manifest_json: str) -> str {

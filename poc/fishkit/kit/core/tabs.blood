@@ -471,7 +471,7 @@ pub fn TabStore.update_meta(
         s.tabs[ix].title = title.clone()
         changed = true
     }
-    if s.tabs[ix].url != url {
+    if !url.is_empty() && s.tabs[ix].url != url {
         s.tabs[ix].url = url.clone()
         changed = true
     }
@@ -481,6 +481,10 @@ pub fn TabStore.update_meta(
     }
     if s.tabs[ix].audio != audio {
         s.tabs[ix].audio = audio
+        changed = true
+    }
+    if audio && s.tabs[ix].sleeping {
+        s.tabs[ix].sleeping = false
         changed = true
     }
     if s.tabs[ix].fullscreen != fullscreen {
@@ -512,6 +516,24 @@ pub fn TabStore.set_favicon(mut s: TabStore, id: u32, url: str, tex: u32) -> boo
 pub fn TabStore.clear_all(mut s: TabStore) {
     s.tabs.clear()
     s.selected = 0u32
+}
+
+pub fn TabStore.abort_sleep_audio(mut s: TabStore, id: u32, now_ns: u64) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    s.tabs[ix].audio = true
+    s.tabs[ix].sleeping = false
+    s.tabs[ix].last_active_ns = now_ns
+    true
+}
+
+pub fn TabStore.audio_tab_indices(s: TabStore) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].audio {
+            out.push(i)
+        }
+    }
+    move out
 }
 
 pub fn TabStore.audio_count(s: TabStore) -> u32 {

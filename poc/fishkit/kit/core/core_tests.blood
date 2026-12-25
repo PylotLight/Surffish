@@ -434,3 +434,116 @@ test "sleep_after helpers and FishSettings.decode backward compatibility" {
     let custom = FishSettings { schema: 1u32, sleep_after_secs: 900u32 }
     assert FishSettings.decode(custom.encode()) is .Some(rt) && rt.sleep_after_secs == 900u32
 }
+
+test "analyze_webkit_compat classifies supported, partial, unsupported, and mixed manifests" {
+    // Supported only (and plain description word "proxy" must not trigger false positive)
+    let r_sup = analyze_webkit_compat("{\"description\":\"Fast proxy helper\",\"permissions\":[\"storage\",\"activeTab\",\"scripting\"]}")
+    assert r_sup.verdict == "Supported"
+    assert r_sup.supported.len() == 3u64
+    assert r_sup.partial.is_empty()
+    assert r_sup.unsupported.is_empty()
+
+    // Partial with sidePanel + side_panel deduplicated into a single "sidePanel" entry
+    let r_par = analyze_webkit_compat("{\"permissions\":[\"sidePanel\",\"downloads\"],\"side_panel\":{\"default_path\":\"p.html\"}}")
+    assert r_par.verdict == "Partial"
+    assert r_par.unsupported.is_empty()
+    assert r_par.partial.len() == 2u64
+    assert r_par.partial[0u64] == "sidePanel"
+    assert r_par.partial[1u64] == "downloads"
+
+    // Unsupported including enterprise.*
+    let r_unsup = analyze_webkit_compat("{\"permissions\":[\"debugger\",\"enterprise.deviceAttributes\",\"documentScan\"]}")
+    assert r_unsup.verdict == "Unsupported"
+    assert r_unsup.unsupported.len() == 3u64
+    assert r_unsup.unsupported[0u64] == "debugger"
+    assert r_unsup.unsupported[1u64] == "enterprise.*"
+    assert r_unsup.unsupported[2u64] == "documentScan"
+
+    // Mixed manifest collects all buckets and escalates verdict to Unsupported
+    let r_mix = analyze_webkit_compat("{\"permissions\":[\"tabs\",\"webRequest\",\"offscreen\",\"proxy\"]}")
+    assert r_mix.verdict == "Unsupported"
+    assert r_mix.supported.len() == 2u64
+    assert r_mix.partial.len() == 1u64 && r_mix.partial[0u64] == "offscreen"
+    assert r_mix.unsupported.len() == 1u64 && r_mix.unsupported[0u64] == "proxy"
+}
+
+test "store_page_kind matches Chrome Web Store and Firefox AMO listing URLs only" {
+    assert store_page_kind("https://chromewebstore.google.com/detail/modern-for-hacker-news/dabkegjlekdcmefifaolmdhnhdcplklo?hl=en") == "chrome:dabkegjlekdcmefifaolmdhnhdcplklo"
+    assert store_page_kind("https://chrome.google.com/webstore/detail/dabkegjlekdcmefifaolmdhnhdcplklo") == "chrome:dabkegjlekdcmefifaolmdhnhdcplklo"
+    assert store_page_kind("https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/") == "amo:ublock-origin"
+    assert store_page_kind("https://github.com/anomalyco/blood") == ""
+    assert store_page_kind("dabkegjlekdcmefifaolmdhnhdcplklo") == ""
+    assert store_page_kind("https://addons.mozilla.org/en-US/firefox/") == ""
+    assert store_page_kind("https://chromewebstore.google.com/category/extensions") == ""
+}
+
+test "TabStore.update_meta preserves url when empty and wakes sleeping tab on audio" {
+    let ts = TabStore.new()
+    let t1 = ts.open("https://example.com/music", "Music", false, false)
+    let _ = ts.open("https://example.com/active", "Active", false, false)
+    assert ts.set_sleeping(t1, true)
+    let .Some(ix) = ts.index_of(t1) else { assert false }
+    assert ts.tabs[ix].sleeping
+
+    // Empty url from unloaded WKWebView must not wipe stored url
+    let changed_empty = ts.update_meta(t1, "Music", "", false, false, false, false, false)
+    assert !changed_empty
+    assert ts.tabs[ix].url == "https://example.com/music"
+    assert ts.tabs[ix].sleeping
+
+    // Audio becoming true clears sleeping and reports changed
+    let changed_audio = ts.update_meta(t1, "Music", "", false, true, false, false, false)
+    assert changed_audio
+    assert ts.tabs[ix].url == "https://example.com/music"
+    assert ts.tabs[ix].audio
+    assert !ts.tabs[ix].sleeping
+}
+
+test "TabStore.abort_sleep_audio and audio_tab_indices work across spaces" {
+    let ts = TabStore.new()
+    let t0 = ts.open("https://s0.example/a", "S0 A", false, false)
+    let t1 = ts.open("https://s0.example/b", "S0 B", false, false)
+    ts.switch_space(1u32)
+    let t2 = ts.open("https://s1.example/a", "S1 A", false, false)
+    ts.switch_space(2u32)
+    let t3 = ts.open("https://s2.example/a", "S2 A", false, false)
+
+    assert ts.set_sleeping(t0, true)
+    assert !ts.abort_sleep_audio(999u32, 12345u64)
+    assert ts.abort_sleep_audio(t0, 12345u64)
+    assert ts.abort_sleep_audio(t2, 67890u64)
+
+    let .Some(ix0) = ts.index_of(t0) else { assert false }
+    let .Some(ix1) = ts.index_of(t1) else { assert false }
+    let .Some(ix2) = ts.index_of(t2) else { assert false }
+    let .Some(ix3) = ts.index_of(t3) else { assert false }
+    assert ts.tabs[ix0].audio && !ts.tabs[ix0].sleeping && ts.tabs[ix0].last_active_ns == 12345u64
+    assert ts.tabs[ix2].audio && !ts.tabs[ix2].sleeping && ts.tabs[ix2].last_active_ns == 67890u64
+    assert !ts.tabs[ix1].audio && !ts.tabs[ix3].audio
+
+    let indices = ts.audio_tab_indices()
+    assert indices.len() == 2u64
+    assert indices[0u64] == ix0
+    assert indices[1u64] == ix2
+}
+
+test "ProxyConfig auto_connect true round-trips through encode and decode" {
+    let hosts: Vec<str> = []
+    hosts.push("internal.local")
+    let cfg = ProxyConfig {
+        target: "devbox"
+        port: 1090u32
+        lan_direct: false
+        kill_switch: true
+        auto_connect: true
+        direct_hosts: move hosts
+    }
+    let encoded = cfg.encode()
+    let .Some(decoded) = ProxyConfig.decode(encoded) else { assert false }
+    assert decoded.target == "devbox"
+    assert decoded.port == 1090u32
+    assert !decoded.lan_direct
+    assert decoded.kill_switch
+    assert decoded.auto_connect
+    assert decoded.direct_hosts.len() == 1u64 && decoded.direct_hosts[0u64] == "internal.local"
+}

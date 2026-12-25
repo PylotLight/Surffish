@@ -932,6 +932,86 @@ or Firefox Add-ons…`), `.crx` local-file support, per-extension
   pre-existing top-level `return result;` in
   `poc/fishkit/resources/bramble_unlock.js`).
 
+## MVP polish 7 — context clicks, reopen closed, audio visibility & sleep guard, auto-reconnect proxy, shelf/extensions redesign & regression contracts
+
+- **Option / Control / Right-click tab context menu (`PageHost.m`,
+  `main.blood`)**: Fixed `_edgeDownMon` sidebar right-click posting
+  Blood's right-button bit (`1uLL << 16`) instead of `2u` (`MOD_SHIFT`).
+  Added `is_context_click_mods(mods)` (Option, Control, or non-Left
+  button) in `main.blood`, guarded `update_with_effect` under
+  `alt_context_click` so only `.Select`/`.TabMenu` pass through, and
+  routed all three context-click gestures through the same immediate
+  `EV_DOWN` synthetic dispatch (also excluding them from Cmd+drag pin
+  reordering).
+- **`Cmd+Shift+T` reopen closed tab (`PageHost.m`, `main.blood`)**:
+  Uppercased shifted menu key equivalents in `installMenu` (`@"T"` for
+  Reopen Closed Tab, `@"P"` for Pin/Unpin Tab, `@"L"` for Autofill
+  Login) to match AppKit/Blood shifted event matching. Synced active tab
+  metadata before `CMD_CLOSE_TAB`, cleared `settings_open`/`palette` and
+  returned `.OpenActiveUrl` only when `reopen_closed()` succeeds, and
+  marked reopened tabs active on wake.
+- **Phantom audio fix, playing-tab auto-sleep guard & cross-space audio
+  UI (`PageHost.m`, `chrome.blood`, `tabs.blood`, `main.blood`)**: Added
+  `silenceAndStopWebView:` (`pauseAllMediaPlayback`,
+  `closeAllMediaPresentations`, delegate clear, `stopLoading`, blank
+  load) in `removePage:` and `closeGlance`. Lowered playback polling to
+  2 s across all live pages plus an immediate poll of the outgoing tab
+  on switch. Guarded `sleepTabWithIdentity:` against `_audioPlaying` and
+  live `requestMediaPlaybackStateWithCompletionHandler:` (aborting via
+  `CMD_ABORT_SLEEP_AUDIO = 35` and `TabStore.abort_sleep_audio`), kept
+  sleeping tab URLs intact (`savedSleepURLs` fallback in `fish_tab_url`
+  plus non-empty guard in `TabStore.update_meta`), and cleared
+  `sleeping` when `audio` is true. Added `PLAYING AUDIO` strip in the
+  expanded sidebar (`audio_strip`), other-space audio tiles in the
+  collapsed rail (`c_audio_strip`), persistent teal speaker badges on
+  playing tab rows even with favicons, and teal rings on playing rail
+  tiles.
+- **Proxy auto-reconnect across restarts & sleep/wake (`PageHost.m`,
+  `main.blood`)**: Persisted `ProxyConfig.auto_connect` (`true` on
+  connect/save, `false` on explicit stop, toggleable via
+  `ToggleProxyAutoConnect`), auto-started the tunnel on launch when
+  enabled, narrowed `fishIsTerminalSSHError` to permanent
+  auth/hostkey/config errors, and added `NSWorkspaceDidWakeNotification`
+  handling (`handleSystemWake:`) to reset retry backoff, ensure the
+  shared broker is listening, and reconnect after 1.5 s.
+- **Right Shelf redesign (`main.blood`)**: Upgraded `.Proxy` with a
+  condensed live status banner, `Connect` / `Save & Reconnect` / `Stop`
+  - `Test` buttons, inline editable SSH host & custom SOCKS5 port
+    fields, `Auto-Reconnect`, `Kill Switch`, `LAN Direct`, per-site
+    routing, `~/.ssh/config` host picker with refresh, and `Full Settings
+& Logs…`. Cleaned `.Tools` by removing legacy extension/session probe
+    stubs and adding `Sleep Inactive Tabs`, `Manage Extensions…`, and
+    `Open Settings…`. Updated `.Settings` with Quick Settings (`Window
+Glass`, `Auto-Sleep Tabs`, `Glance Shift+Click`, `HTTPS-Only Mode`)
+    and real installed extensions instead of the hardcoded catalog.
+- **Direct store installs & transparent WebKit API check (`PageHost.m`,
+  `store.blood`, `core_tests.blood`, `main.blood`)**: Removed the baked
+  `COMPATIBLE STORE CATALOG` from Settings → Extensions (keeping
+  `pinned_default_extensions()` in `store.blood` for `cli` and
+  `stage34_tests`), added direct Chrome Web Store & Firefox Add-ons
+  links (`OpenStoreUrl`), and documented supported/partial/unsupported
+  WebKit APIs. Added `analyze_webkit_compat` and `store_page_kind` in
+  `store.blood` with unit tests. In `PageHost.m`, added a top-center
+  `_storeBanner` (`Add to Surffish`) on Chrome Web Store & Firefox AMO
+  detail pages, intercepted `.xpi`/`.crx` downloads, and routed all
+  four install paths through a unified temp staging directory and
+  `NSAlert` manifest compatibility sheet listing Supported, Partial /
+  Limited, and Unsupported APIs before committing.
+- **Regression contract tests (`core_tests.blood`, `main.blood`)**:
+  Added unit tests for `analyze_webkit_compat`, `store_page_kind`,
+  sleeping-tab URL protection, `abort_sleep_audio`,
+  `audio_tab_indices`, `ProxyConfig.auto_connect`,
+  `is_context_click_mods` / `alt_context_click`, `ReopenClosed`,
+  cross-space `audio_strip` / `c_audio_strip`, and layout contracts
+  locking down the sidebar, topbar, shelf, and Extensions settings.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 67/67 Blood tests, 13/13 headless probes, 4/4 signed arm64
+  builds, `audit`, `budget`, `report`; Surffish: 18 system libraries,
+  102 Blood objects). Root `bun run format:check`, `bun run typecheck`,
+  and `bun run test` (1,244/1,244) passed (`bun lint` flagged only the
+  pre-existing top-level `return result;` in
+  `poc/fishkit/resources/bramble_unlock.js`).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial
