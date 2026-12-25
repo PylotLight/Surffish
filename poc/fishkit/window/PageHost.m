@@ -5,6 +5,7 @@
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#include <objc/message.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -215,6 +216,293 @@ static void fishApplyDarkWebViewDefaults(WKWebView *web) {
     if ([web respondsToSelector:@selector(setUnderPageBackgroundColor:)]) {
         web.underPageBackgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0];
     }
+    if ([web respondsToSelector:@selector(setInspectable:)]) {
+        web.inspectable = YES;
+    }
+}
+
+static BOOL fishIsDevProfile(void) {
+    NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
+    NSString *mode = env[@"FISHKIT_PROFILE"].lowercaseString;
+    if ([mode isEqualToString:@"dev"]) return YES;
+    if ([mode isEqualToString:@"live"] || [mode isEqualToString:@"prod"]) return NO;
+    if (env[@"FISHKIT_SUPPORT_DIR"].length > 0) return NO;
+    NSString *bp = NSBundle.mainBundle.bundlePath ?: @"";
+    return [bp hasSuffix:@".app"] && ([bp containsString:@"/poc/fishkit/out/"] || [bp containsString:@"/out/Surffish.app"]);
+}
+
+static NSString *fishSupportDirPath(void) {
+    NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_SUPPORT_DIR"];
+    if (override.length > 0) return override.stringByExpandingTildeInPath;
+    NSString *appSup = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    if (!appSup.length) return nil;
+    return [appSup stringByAppendingPathComponent:(fishIsDevProfile() ? @"FishKit-Dev" : @"FishKit")];
+}
+
+static NSUserDefaults *fishDefaults(void) {
+    if (fishIsDevProfile()) {
+        static NSUserDefaults *devDefaults = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            devDefaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.pylotlight.surffish.dev"]
+                ?: NSUserDefaults.standardUserDefaults;
+        });
+        return devDefaults;
+    }
+    return NSUserDefaults.standardUserDefaults;
+}
+
+static NSString *fishNormalizedFaviconHost(NSString *host) {
+    if (!host.length) return @"";
+    NSString *h = host.lowercaseString;
+    while ([h hasSuffix:@"."]) h = [h substringToIndex:h.length - 1];
+    if ([h hasPrefix:@"www."] && h.length > 4) h = [h substringFromIndex:4];
+    return h;
+}
+
+static NSString *fishFaviconCacheDirPath(void) {
+    NSString *sup = fishSupportDirPath();
+    return sup.length ? [sup stringByAppendingPathComponent:@"favicons"] : nil;
+}
+
+static NSString *fishWebAuthnBridgeScript(NSString *token) {
+    return [NSString stringWithFormat:
+        @"(() => {\n"
+        "  const REQ = 'fishkit-wa-req-%@';\n"
+        "  const RES = 'fishkit-wa-res-%@';\n"
+        "  const rt = globalThis.browser?.runtime ?? globalThis.chrome?.runtime;\n"
+        "  if (!rt || typeof rt.sendMessage !== 'function') return;\n"
+        "  document.addEventListener(REQ, (ev) => {\n"
+        "    let msg;\n"
+        "    try { msg = JSON.parse(ev.detail); } catch { return; }\n"
+        "    if (!msg || !msg.id || !msg.type) return;\n"
+        "    const sendReply = (out) => {\n"
+        "      document.dispatchEvent(new CustomEvent(RES, { detail: JSON.stringify({ id: msg.id, ...out }) }));\n"
+        "    };\n"
+        "    try {\n"
+        "      const p = rt.sendMessage({ type: msg.type, payload: msg.payload });\n"
+        "      if (p && typeof p.then === 'function') {\n"
+        "        p.then((res) => sendReply({ ok: true, res }))\n"
+        "         .catch((err) => sendReply({ ok: false, error: String(err?.message || err) }));\n"
+        "      } else {\n"
+        "        sendReply({ ok: false, error: 'sendMessage returned non-promise' });\n"
+        "      }\n"
+        "    } catch (err) {\n"
+        "      sendReply({ ok: false, error: String(err?.message || err) });\n"
+        "    }\n"
+        "  });\n"
+        "})();\n",
+        token, token];
+}
+
+static NSString *fishWebAuthnPageScript(NSString *token) {
+    return [NSString stringWithFormat:
+        @"(() => {\n"
+        "  if (!/^https?:$/.test(location.protocol)) return;\n"
+        "  if (!navigator.credentials || typeof PublicKeyCredential === 'undefined') return;\n"
+        "  if (globalThis.__surffishWebAuthnHooked) return;\n"
+        "  globalThis.__surffishWebAuthnHooked = true;\n"
+        "  const REQ = 'fishkit-wa-req-%@';\n"
+        "  const RES = 'fishkit-wa-res-%@';\n"
+        "  const pending = new Map();\n"
+        "  let nextId = 1;\n"
+        "  document.addEventListener(RES, (ev) => {\n"
+        "    let msg;\n"
+        "    try { msg = JSON.parse(ev.detail); } catch { return; }\n"
+        "    const entry = msg && pending.get(msg.id);\n"
+        "    if (!entry) return;\n"
+        "    pending.delete(msg.id);\n"
+        "    clearTimeout(entry.timer);\n"
+        "    if (entry.onAbort && entry.signal) entry.signal.removeEventListener('abort', entry.onAbort);\n"
+        "    entry.resolve(msg);\n"
+        "  });\n"
+        "  const ask = (type, payload, timeoutMs, signal) => new Promise((resolve, reject) => {\n"
+        "    if (signal?.aborted) { reject(new DOMException('The operation was aborted.', 'AbortError')); return; }\n"
+        "    const id = 'wa-' + (nextId++) + '-' + Math.random().toString(36).slice(2, 8);\n"
+        "    const onAbort = () => {\n"
+        "      if (!pending.has(id)) return;\n"
+        "      pending.delete(id);\n"
+        "      clearTimeout(timer);\n"
+        "      reject(new DOMException('The operation was aborted.', 'AbortError'));\n"
+        "    };\n"
+        "    const timer = setTimeout(() => {\n"
+        "      if (!pending.has(id)) return;\n"
+        "      pending.delete(id);\n"
+        "      if (signal) signal.removeEventListener('abort', onAbort);\n"
+        "      resolve({ ok: false, timeout: true });\n"
+        "    }, timeoutMs);\n"
+        "    if (signal) signal.addEventListener('abort', onAbort, { once: true });\n"
+        "    pending.set(id, { resolve, timer, signal, onAbort });\n"
+        "    document.dispatchEvent(new CustomEvent(REQ, { detail: JSON.stringify({ id, type, payload }) }));\n"
+        "  });\n"
+        "  const toB64U = (buf) => {\n"
+        "    if (typeof buf === 'string') return buf;\n"
+        "    let bytes;\n"
+        "    if (buf instanceof ArrayBuffer) bytes = new Uint8Array(buf);\n"
+        "    else if (ArrayBuffer.isView(buf)) bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);\n"
+        "    else return '';\n"
+        "    let bin = '';\n"
+        "    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);\n"
+        "    return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\n"
+        "  };\n"
+        "  const fromB64U = (s) => {\n"
+        "    if (typeof s !== 'string' || !s.length) return new ArrayBuffer(0);\n"
+        "    const pad = s.length %% 4 === 0 ? '' : '='.repeat(4 - (s.length %% 4));\n"
+        "    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);\n"
+        "    const out = new Uint8Array(bin.length);\n"
+        "    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);\n"
+        "    return out.buffer;\n"
+        "  };\n"
+        "  const serPrfValues = (v) => {\n"
+        "    if (!v || !v.first) return undefined;\n"
+        "    const out = { first: toB64U(v.first) };\n"
+        "    if (v.second !== undefined) out.second = toB64U(v.second);\n"
+        "    return out;\n"
+        "  };\n"
+        "  const serExt = (ext) => {\n"
+        "    if (!ext || typeof ext !== 'object') return undefined;\n"
+        "    const out = {};\n"
+        "    if (ext.credProps !== undefined) out.credProps = !!ext.credProps;\n"
+        "    if (ext.prf && typeof ext.prf === 'object') {\n"
+        "      const prf = {};\n"
+        "      const ev = serPrfValues(ext.prf.eval);\n"
+        "      if (ev) prf.eval = ev;\n"
+        "      if (ext.prf.evalByCredential && typeof ext.prf.evalByCredential === 'object') {\n"
+        "        const by = {};\n"
+        "        for (const [k, v] of Object.entries(ext.prf.evalByCredential)) {\n"
+        "          const sv = serPrfValues(v);\n"
+        "          if (sv) by[k] = sv;\n"
+        "        }\n"
+        "        if (Object.keys(by).length) prf.evalByCredential = by;\n"
+        "      }\n"
+        "      out.prf = prf;\n"
+        "    }\n"
+        "    return Object.keys(out).length ? out : undefined;\n"
+        "  };\n"
+        "  const serCreds = (list) => Array.isArray(list) ? list.map((c) => ({\n"
+        "    type: c.type || 'public-key',\n"
+        "    id: toB64U(c.id),\n"
+        "    ...(Array.isArray(c.transports) ? { transports: c.transports } : {}),\n"
+        "  })) : undefined;\n"
+        "  const serCreate = (pk) => ({\n"
+        "    rp: pk.rp ? { name: pk.rp.name, ...(pk.rp.id ? { id: pk.rp.id } : {}) } : {},\n"
+        "    user: pk.user ? { id: toB64U(pk.user.id), name: pk.user.name, displayName: pk.user.displayName } : {},\n"
+        "    challenge: toB64U(pk.challenge),\n"
+        "    pubKeyCredParams: Array.isArray(pk.pubKeyCredParams) ? pk.pubKeyCredParams.map((p) => ({ type: p.type, alg: p.alg })) : [],\n"
+        "    ...(pk.timeout !== undefined ? { timeout: pk.timeout } : {}),\n"
+        "    ...(pk.excludeCredentials ? { excludeCredentials: serCreds(pk.excludeCredentials) } : {}),\n"
+        "    ...(pk.authenticatorSelection ? { authenticatorSelection: { ...pk.authenticatorSelection } } : {}),\n"
+        "    ...(pk.attestation ? { attestation: pk.attestation } : {}),\n"
+        "    ...(serExt(pk.extensions) ? { extensions: serExt(pk.extensions) } : {}),\n"
+        "  });\n"
+        "  const serGet = (pk) => ({\n"
+        "    challenge: toB64U(pk.challenge),\n"
+        "    ...(pk.rpId ? { rpId: pk.rpId } : {}),\n"
+        "    ...(pk.timeout !== undefined ? { timeout: pk.timeout } : {}),\n"
+        "    ...(pk.allowCredentials ? { allowCredentials: serCreds(pk.allowCredentials) } : {}),\n"
+        "    ...(pk.userVerification ? { userVerification: pk.userVerification } : {}),\n"
+        "    ...(serExt(pk.extensions) ? { extensions: serExt(pk.extensions) } : {}),\n"
+        "  });\n"
+        "  const buildExtResults = (raw) => {\n"
+        "    if (!raw || typeof raw !== 'object') return {};\n"
+        "    const out = { ...raw };\n"
+        "    if (raw.prf && typeof raw.prf === 'object') {\n"
+        "      const prf = { ...raw.prf };\n"
+        "      if (raw.prf.results && typeof raw.prf.results === 'object') {\n"
+        "        const res = {};\n"
+        "        if (typeof raw.prf.results.first === 'string') res.first = fromB64U(raw.prf.results.first);\n"
+        "        if (typeof raw.prf.results.second === 'string') res.second = fromB64U(raw.prf.results.second);\n"
+        "        prf.results = res;\n"
+        "      }\n"
+        "      out.prf = prf;\n"
+        "    }\n"
+        "    return out;\n"
+        "  };\n"
+        "  const buildCred = (kind, rawJson) => {\n"
+        "    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;\n"
+        "    const r = parsed.response || {};\n"
+        "    const clientDataJSON = fromB64U(r.clientDataJSON);\n"
+        "    let respObj;\n"
+        "    if (kind === 'get') {\n"
+        "      const authenticatorData = fromB64U(r.authenticatorData);\n"
+        "      const signature = fromB64U(r.signature);\n"
+        "      const userHandle = (typeof r.userHandle === 'string' && r.userHandle.length) ? fromB64U(r.userHandle) : null;\n"
+        "      respObj = Object.create(typeof AuthenticatorAssertionResponse !== 'undefined' ? AuthenticatorAssertionResponse.prototype : Object.prototype);\n"
+        "      Object.defineProperties(respObj, {\n"
+        "        clientDataJSON: { get: () => clientDataJSON, enumerable: true },\n"
+        "        authenticatorData: { get: () => authenticatorData, enumerable: true },\n"
+        "        signature: { get: () => signature, enumerable: true },\n"
+        "        userHandle: { get: () => userHandle, enumerable: true },\n"
+        "      });\n"
+        "    } else {\n"
+        "      const attestationObject = fromB64U(r.attestationObject);\n"
+        "      const authenticatorData = r.authenticatorData ? fromB64U(r.authenticatorData) : new ArrayBuffer(0);\n"
+        "      const publicKey = r.publicKey ? fromB64U(r.publicKey) : null;\n"
+        "      const publicKeyAlgorithm = typeof r.publicKeyAlgorithm === 'number' ? r.publicKeyAlgorithm : -7;\n"
+        "      const transports = Array.isArray(r.transports) ? r.transports.slice() : ['internal', 'hybrid'];\n"
+        "      respObj = Object.create(typeof AuthenticatorAttestationResponse !== 'undefined' ? AuthenticatorAttestationResponse.prototype : Object.prototype);\n"
+        "      Object.defineProperties(respObj, {\n"
+        "        clientDataJSON: { get: () => clientDataJSON, enumerable: true },\n"
+        "        attestationObject: { get: () => attestationObject, enumerable: true },\n"
+        "        getTransports: { value: () => transports.slice() },\n"
+        "        getAuthenticatorData: { value: () => authenticatorData },\n"
+        "        getPublicKey: { value: () => publicKey },\n"
+        "        getPublicKeyAlgorithm: { value: () => publicKeyAlgorithm },\n"
+        "      });\n"
+        "    }\n"
+        "    const rawId = fromB64U(parsed.rawId || parsed.id);\n"
+        "    const extResults = buildExtResults(parsed.clientExtensionResults);\n"
+        "    const cred = Object.create(PublicKeyCredential.prototype);\n"
+        "    Object.defineProperties(cred, {\n"
+        "      id: { get: () => parsed.id, enumerable: true },\n"
+        "      rawId: { get: () => rawId, enumerable: true },\n"
+        "      type: { get: () => parsed.type || 'public-key', enumerable: true },\n"
+        "      authenticatorAttachment: { get: () => parsed.authenticatorAttachment || 'platform', enumerable: true },\n"
+        "      response: { get: () => respObj, enumerable: true },\n"
+        "      getClientExtensionResults: { value: () => extResults },\n"
+        "      toJSON: { value: () => JSON.parse(JSON.stringify(parsed)) },\n"
+        "    });\n"
+        "    return cred;\n"
+        "  };\n"
+        "  const origIsUvpaa = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.bind(PublicKeyCredential);\n"
+        "  if (origIsUvpaa) {\n"
+        "    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => {\n"
+        "      const m = await ask('WEBAUTHN_IS_UVPAA', {}, 600);\n"
+        "      if (m?.ok && m.res?.ok && m.res?.data?.isUvpaa === true) return true;\n"
+        "      return origIsUvpaa();\n"
+        "    };\n"
+        "  }\n"
+        "  const origGetCaps = PublicKeyCredential.getClientCapabilities?.bind(PublicKeyCredential);\n"
+        "  if (origGetCaps) {\n"
+        "    PublicKeyCredential.getClientCapabilities = async () => {\n"
+        "      const [caps, m] = await Promise.all([origGetCaps(), ask('WEBAUTHN_IS_UVPAA', {}, 600)]);\n"
+        "      if (m?.ok && m.res?.ok && m.res?.data?.isUvpaa === true) {\n"
+        "        return { ...caps, userVerifyingPlatformAuthenticator: true, passkeyPlatformAuthenticator: true, hybridTransport: true };\n"
+        "      }\n"
+        "      return caps;\n"
+        "    };\n"
+        "  }\n"
+        "  const creds = navigator.credentials;\n"
+        "  const origGet = creds.get.bind(creds);\n"
+        "  const origCreate = creds.create.bind(creds);\n"
+        "  creds.get = async (options) => {\n"
+        "    if (!options || !options.publicKey || options.mediation === 'conditional') return origGet(options);\n"
+        "    const m = await ask('WEBAUTHN_GET', serGet(options.publicKey), 180000, options.signal);\n"
+        "    if (!m?.ok || !m.res?.ok || m.res?.data?.passthrough) return origGet(options);\n"
+        "    if (m.res.data?.error) throw new DOMException(m.res.data.error.message || 'Authentication failed', m.res.data.error.name || 'NotAllowedError');\n"
+        "    if (m.res.data?.responseJson) return buildCred('get', m.res.data.responseJson);\n"
+        "    return origGet(options);\n"
+        "  };\n"
+        "  creds.create = async (options) => {\n"
+        "    if (!options || !options.publicKey) return origCreate(options);\n"
+        "    const m = await ask('WEBAUTHN_CREATE', serCreate(options.publicKey), 180000, options.signal);\n"
+        "    if (!m?.ok || !m.res?.ok || m.res?.data?.passthrough) return origCreate(options);\n"
+        "    if (m.res.data?.error) throw new DOMException(m.res.data.error.message || 'Registration failed', m.res.data.error.name || 'NotAllowedError');\n"
+        "    if (m.res.data?.responseJson) return buildCred('create', m.res.data.responseJson);\n"
+        "    return origCreate(options);\n"
+        "  };\n"
+        "})();\n",
+        token, token];
 }
 
 static NSTimeInterval fishStart;
@@ -390,7 +678,20 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMenuItem *browserMenu;
 @property(nonatomic, strong) NSPopover *details;
 @property(nonatomic, strong) NSPopover *suggestPopover;
-@property(nonatomic, copy) NSArray<NSString *> *suggestions;
+@property(nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *suggestions;
+@property(nonatomic, strong) NSMutableArray<NSButton *> *suggestRowButtons;
+@property(nonatomic) NSInteger suggestSelectedIndex;
+@property(nonatomic) NSUInteger lastOmniboxTextLen;
+@property(nonatomic) BOOL suppressOmniboxSuggest;
+@property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskHistory;
+@property(nonatomic, strong) NSDate *cachedDiskHistoryMtime;
+@property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskBookmarks;
+@property(nonatomic, strong) NSDate *cachedDiskBookmarksMtime;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSData *> *faviconHostCache;
+@property(nonatomic, strong) NSMutableSet<NSString *> *faviconInFlightHosts;
+@property(nonatomic, strong) dispatch_queue_t faviconIOQueue;
+@property(nonatomic, copy) NSString *webAuthnBridgeToken;
+@property(nonatomic) BOOL webAuthnBridgeActive;
 @property(nonatomic, strong) NSArray<NSString *> *restoreQueue;
 // F13: the native find-in-page bar and its query state. The bar lives over
 // the page like the address field; the count label reports WKFindResult's
@@ -502,6 +803,10 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) NSRect edgeStartFrame;
 @property(nonatomic) NSInteger edgeSides; // bit0 right, bit1 bottom
 - (CGFloat)topbarRightStripWidth;
+- (BOOL)isExtensionPinnedAtIndex:(NSUInteger)index;
+- (void)toggleInspector:(id)sender;
+- (NSData *)cachedFaviconForHost:(NSString *)host;
+- (void)storeFaviconRGBA:(NSData *)rgba forHost:(NSString *)host;
 - (void)updateNavButtons;
 - (void)focusExtensionPopup;
 - (void)closeExtensionPopup;
@@ -575,16 +880,24 @@ static void fishPerf(NSString *name) {
     _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
+    _faviconHostCache = [NSMutableDictionary dictionary];
+    _faviconInFlightHosts = [NSMutableSet set];
+    _faviconIOQueue = dispatch_queue_create("com.pylotlight.surffish.favicon.io", DISPATCH_QUEUE_SERIAL);
+    _suggestRowButtons = [NSMutableArray array];
+    _suggestSelectedIndex = -1;
+    uint32_t rnd[4];
+    arc4random_buf(rnd, sizeof(rnd));
+    _webAuthnBridgeToken = [NSString stringWithFormat:@"%08x%08x%08x%08x", rnd[0], rnd[1], rnd[2], rnd[3]];
     return self;
 }
 
 - (CGFloat)topbarRightStripWidth {
     NSUInteger pinned = 0;
-    for (NSString *ident in _extIDs) {
+    for (NSUInteger i = 0; i < _extIDs.count; i++) {
         if (pinned >= 4) break;
-        if ([self isExtensionPinnedByID:ident]) pinned += 1;
+        if ([self isExtensionPinnedAtIndex:i]) pinned += 1;
     }
-    return 10.0 + (CGFloat)(6 + pinned) * 32.0 + 4.0;
+    return 10.0 + (CGFloat)(5 + pinned) * 32.0 + 4.0;
 }
 
 - (void)presentFloatingExtensionWebView:(WKWebView *)web width:(CGFloat)reqW height:(CGFloat)reqH {
@@ -985,7 +1298,30 @@ static void fishPerf(NSString *name) {
         jump.hidden = YES;
     }
     [menu addItemWithTitle:@"Page Details" action:@selector(showDetails:) keyEquivalent:@"i"].target = self;
+    NSMenuItem *insp = [menu addItemWithTitle:@"Web Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
+    insp.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    insp.target = self;
     [menu addItemWithTitle:@"Clear Test Site Data (close all tabs first)" action:@selector(clearData:) keyEquivalent:@""].target = self;
+}
+
+- (void)toggleInspector:(id)sender {
+    (void)sender;
+    FishPage *page = self.current;
+    if (!page) return;
+    SEL inspSel = NSSelectorFromString(@"_inspector");
+    if (![page respondsToSelector:inspSel]) return;
+    id inspector = ((id (*)(id, SEL))objc_msgSend)(page, inspSel);
+    if (!inspector) return;
+    SEL visSel = NSSelectorFromString(@"isVisible");
+    SEL showSel = NSSelectorFromString(@"show");
+    SEL closeSel = NSSelectorFromString(@"close");
+    BOOL visible = [inspector respondsToSelector:visSel]
+        && ((BOOL (*)(id, SEL))objc_msgSend)(inspector, visSel);
+    if (visible && [inspector respondsToSelector:closeSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(inspector, closeSel);
+    } else if ([inspector respondsToSelector:showSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(inspector, showSel);
+    }
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -1336,6 +1672,8 @@ static void fishPerf(NSString *name) {
 - (void)closeSuggestions {
     if (_suggestPopover.isShown) [_suggestPopover close];
     _suggestions = nil;
+    [_suggestRowButtons removeAllObjects];
+    _suggestSelectedIndex = -1;
 }
 
 - (NSString *)displayURLStringForPage:(FishPage *)page {
@@ -1681,7 +2019,7 @@ static void fishPerf(NSString *name) {
         _newTabBridge = [FishNewTabBridge new];
         _newTabBridge.owner = self;
     }
-    _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
+    _settings = [[FishShieldSettings alloc] initWithDefaults:fishDefaults()];
     _rules = [FishRuleManager new];
     _shield = _settings.enabled;
     _exceptions = [NSMutableSet set];
@@ -2000,7 +2338,7 @@ static NSString *fishStripNewlines(id val) {
         [_pendingNewTabPinActions addObject:url];
         [self postCmd:FISH_CMD_NEWTAB_PIN_REMOVE arg:0];
     } else if ([action isEqualToString:@"prefs"]) {
-        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        NSUserDefaults *ud = fishDefaults();
         id photoVal = body[@"photoIdx"];
         id dimVal = body[@"dimMode"];
         if ([photoVal isKindOfClass:NSNumber.class]) {
@@ -2018,7 +2356,7 @@ static NSString *fishStripNewlines(id val) {
 - (void)pushNewTabStateToPage:(FishPage *)page {
     if (_detached || !page || page.extensionView || !fishIsInternalNewTabURL(page.URL)) return;
     BOOL isPriv = [self isPagePrivate:page];
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSUserDefaults *ud = fishDefaults();
     NSInteger photoIdx = [ud integerForKey:@"fishkit.newtab.photoIdx"];
     NSInteger dimMode = [ud integerForKey:@"fishkit.newtab.dimMode"];
     NSArray *pins = @[];
@@ -2056,15 +2394,26 @@ static NSString *fishStripNewlines(id val) {
 - (WKWebViewConfiguration *)configurationForExtension:(BOOL)extension privateTab:(BOOL)privateTab {
     if (extension) {
         WKWebViewConfiguration *configuration = _extContext.webViewConfiguration;
-        if (configuration) return configuration;
+        if (configuration) {
+            @try { [configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException *e) { (void)e; }
+            return configuration;
+        }
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    @try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException *e) { (void)e; }
     config.websiteDataStore = privateTab ? (_privateStore ?: WKWebsiteDataStore.nonPersistentDataStore) : _store;
     config.webExtensionController = privateTab ? nil : _extController;
     if (!extension) {
         config.applicationNameForUserAgent = fishSafariApplicationNameForUserAgent();
         if (_newTabBridge) {
             [config.userContentController addScriptMessageHandler:_newTabBridge name:@"surffishNewTab"];
+        }
+        if (!privateTab && _webAuthnBridgeActive && _webAuthnBridgeToken.length) {
+            WKUserScript *waScript = [[WKUserScript alloc] initWithSource:fishWebAuthnPageScript(_webAuthnBridgeToken)
+                                                            injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                         forMainFrameOnly:NO
+                                                           inContentWorld:WKContentWorld.pageWorld];
+            [config.userContentController addUserScript:waScript];
         }
     }
     [_rules applyToController:config.userContentController protected:_shield];
@@ -2266,7 +2615,10 @@ static NSString *fishStripNewlines(id val) {
         if (switching || ![live containsObject:key]) [self removePage:key];
     }
     if (switching) {
-        NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"57326589-2196-4FC1-A8B3-47AF9650011B"];
+        NSString *storeUUIDStr = fishIsDevProfile()
+            ? @"8A1F4B2C-6E93-4D7A-91C4-2E5F8B3D7A62"
+            : @"57326589-2196-4FC1-A8B3-47AF9650011B";
+        NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:storeUUIDStr];
         _store = persistent ? [WKWebsiteDataStore dataStoreForIdentifier:uuid] : WKWebsiteDataStore.nonPersistentDataStore;
         [self applyProxyToStore:_store];
         [self applyProxyToStore:_privateStore];
@@ -2347,7 +2699,7 @@ static NSString *fishStripNewlines(id val) {
 - (void)loadURL:(NSURL *)url {
     FishPage *page = self.current;
     if (!page) return;
-    if (page.extensionView && allowsHTTP(url)) {
+    if ((page.extensionView || (!page.isPrivateTab && _extController && page.configuration.webExtensionController != _extController)) && allowsHTTP(url)) {
         [self swapPage:_selected toExtension:NO target:url];
         return;
     }
@@ -2358,12 +2710,12 @@ static NSString *fishStripNewlines(id val) {
 - (void)recordHistory:(NSURL *)url {
     if (!url.host.length || ![@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) return;
     NSString *key = fishHistoryKey(_store.isPersistent);
-    NSArray<NSString *> *stored = [[NSUserDefaults standardUserDefaults] arrayForKey:key];
+    NSArray<NSString *> *stored = [fishDefaults() arrayForKey:key];
     NSMutableArray<NSString *> *entries = stored ? [stored mutableCopy] : [NSMutableArray array];
     [entries removeObject:url.absoluteString];
     [entries insertObject:url.absoluteString atIndex:0];
     if (entries.count > 200) [entries removeObjectsInRange:NSMakeRange(200, entries.count - 200)];
-    [[NSUserDefaults standardUserDefaults] setObject:entries forKey:key];
+    [fishDefaults() setObject:entries forKey:key];
     [self saveSession:_store.isPersistent];
 }
 
@@ -2391,7 +2743,7 @@ static NSString *fishStripNewlines(id val) {
     if (prev && [prev isEqualToDictionary:rec]) return;
     if (persistent) _lastSavedSessionPersistent = rec;
     else _lastSavedSessionEphemeral = rec;
-    [[NSUserDefaults standardUserDefaults] setObject:rec forKey:fishSessionKey(persistent)];
+    [fishDefaults() setObject:rec forKey:fishSessionKey(persistent)];
 }
 
 - (void)saveSessionURLs:(NSArray<NSString *> *)urls selected:(uint32_t)selected persistent:(BOOL)persistent {
@@ -2401,76 +2753,314 @@ static NSString *fishStripNewlines(id val) {
     if (prev && [prev isEqualToDictionary:rec]) return;
     if (persistent) _lastSavedSessionPersistent = rec;
     else _lastSavedSessionEphemeral = rec;
-    [[NSUserDefaults standardUserDefaults] setObject:rec forKey:fishSessionKey(persistent)];
+    [fishDefaults() setObject:rec forKey:fishSessionKey(persistent)];
 }
 
 - (NSArray<NSString *> *)sessionURLs:(BOOL)persistent {
-    NSDictionary *record = [[NSUserDefaults standardUserDefaults] dictionaryForKey:fishSessionKey(persistent)];
+    NSDictionary *record = [fishDefaults() dictionaryForKey:fishSessionKey(persistent)];
     NSArray *urls = record[@"urls"];
     return [urls isKindOfClass:NSArray.class] ? urls : nil;
 }
 
 - (uint32_t)sessionSelected:(BOOL)persistent {
-    NSDictionary *record = [[NSUserDefaults standardUserDefaults] dictionaryForKey:fishSessionKey(persistent)];
+    NSDictionary *record = [fishDefaults() dictionaryForKey:fishSessionKey(persistent)];
     NSNumber *selected = record[@"selected"];
     return [selected isKindOfClass:NSNumber.class] ? selected.unsignedIntValue : 0;
 }
 
-- (NSArray<NSString *> *)suggestHistory:(NSString *)input {
-    NSString *prefix = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].lowercaseString;
-    if (!prefix.length) return @[];
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    for (NSString *entry in (NSArray<NSString *> *)[[NSUserDefaults standardUserDefaults] arrayForKey:fishHistoryKey(_store.isPersistent)]) {
-        NSURL *url = [NSURL URLWithString:entry];
-        if (url && ([url.absoluteString.lowercaseString hasPrefix:prefix] ||
-                    (url.host.length && [url.host.lowercaseString hasPrefix:prefix]))) {
-            [out addObject:entry];
-            if (out.count == 8) break;
+- (void)refreshOmniboxDiskCaches {
+    NSString *sup = fishSupportDirPath();
+    if (!sup.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *histPath = [sup stringByAppendingPathComponent:@"history.json"];
+    NSDate *histMtime = [fm attributesOfItemAtPath:histPath error:nil][NSFileModificationDate];
+    if (histMtime && (![_cachedDiskHistoryMtime isEqualToDate:histMtime] || !_cachedDiskHistory)) {
+        NSData *d = [NSData dataWithContentsOfFile:histPath];
+        id parsed = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *list = [NSMutableArray array];
+        NSArray *entries = [parsed isKindOfClass:NSDictionary.class] ? parsed[@"entries"] : nil;
+        if ([entries isKindOfClass:NSArray.class]) {
+            for (id item in entries) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                NSString *u = [item[@"url"] isKindOfClass:NSString.class] ? item[@"url"] : nil;
+                NSString *t = [item[@"title"] isKindOfClass:NSString.class] ? item[@"title"] : @"";
+                if (u.length) [list addObject:@{ @"url": u, @"title": t }];
+            }
+        }
+        _cachedDiskHistory = list;
+        _cachedDiskHistoryMtime = histMtime;
+    }
+    NSString *libPath = [sup stringByAppendingPathComponent:@"library.json"];
+    NSDate *libMtime = [fm attributesOfItemAtPath:libPath error:nil][NSFileModificationDate];
+    if (libMtime && (![_cachedDiskBookmarksMtime isEqualToDate:libMtime] || !_cachedDiskBookmarks)) {
+        NSData *d = [NSData dataWithContentsOfFile:libPath];
+        id parsed = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *list = [NSMutableArray array];
+        NSArray *bms = [parsed isKindOfClass:NSDictionary.class] ? parsed[@"bookmarks"] : nil;
+        if ([bms isKindOfClass:NSArray.class]) {
+            for (id item in bms) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                NSString *u = [item[@"url"] isKindOfClass:NSString.class] ? item[@"url"] : nil;
+                NSString *t = [item[@"title"] isKindOfClass:NSString.class] ? item[@"title"] : @"";
+                if (u.length) [list addObject:@{ @"url": u, @"title": t }];
+            }
+        }
+        _cachedDiskBookmarks = list;
+        _cachedDiskBookmarksMtime = libMtime;
+    }
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)buildOmniboxSuggestions:(NSString *)input {
+    NSString *trimmed = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *q = trimmed.lowercaseString;
+    if (!q.length) return @[];
+    [self refreshOmniboxDiskCaches];
+
+    NSMutableArray<NSDictionary<NSString *, id> *> *scored = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    void (^consider)(NSString *, NSString *, NSString *, NSNumber *, NSInteger) =
+    ^(NSString *urlStr, NSString *title, NSString *kind, NSNumber *tabID, NSInteger baseBonus) {
+        if (!urlStr.length || [seen containsObject:urlStr]) return;
+        NSURL *u = [NSURL URLWithString:urlStr];
+        if (!u || !allowsHTTP(u)) return;
+        NSString *normHost = fishNormalizedFaviconHost(u.host);
+        NSString *hostLow = u.host.lowercaseString ?: @"";
+        NSString *urlLow = urlStr.lowercaseString;
+        NSString *titleLow = (title ?: @"").lowercaseString;
+        NSInteger score = 0;
+        NSString *inlineHost = nil;
+        if (normHost.length && [normHost hasPrefix:q]) {
+            score = 120;
+            inlineHost = normHost;
+        } else if (hostLow.length && [hostLow hasPrefix:q]) {
+            score = 110;
+            inlineHost = hostLow;
+        } else if ([urlLow hasPrefix:q]) {
+            score = 95;
+        } else if (normHost.length && [normHost rangeOfString:q].location != NSNotFound) {
+            score = 75;
+        } else if (titleLow.length && [titleLow hasPrefix:q]) {
+            score = 70;
+        } else if (titleLow.length && [titleLow rangeOfString:q].location != NSNotFound) {
+            score = 55;
+        } else if ([urlLow rangeOfString:q].location != NSNotFound) {
+            score = 45;
+        } else {
+            return;
+        }
+        [seen addObject:urlStr];
+        NSString *displayTitle = title.length ? title : (normHost.length ? normHost : urlStr);
+        NSMutableDictionary<NSString *, id> *item = [@{
+            @"url": urlStr,
+            @"title": displayTitle,
+            @"subtitle": normHost.length ? normHost : urlStr,
+            @"kind": kind,
+            @"score": @(score + baseBonus),
+        } mutableCopy];
+        if (tabID) item[@"tabID"] = tabID;
+        if (inlineHost) item[@"inlineHost"] = inlineHost;
+        [scored addObject:item];
+    };
+
+    // 1. Open tabs (non-private unless current tab is private)
+    for (NSNumber *key in _orderList) {
+        if (key.unsignedIntValue == _selected) continue;
+        FishPage *p = _pages[key];
+        if (!p || !p.URL || !allowsHTTP(p.URL)) continue;
+        if ([self isPagePrivate:p]) continue;
+        consider(p.URL.absoluteString, p.title, @"Tab", key, 18);
+    }
+    // 2. Bookmarks
+    for (NSDictionary<NSString *, NSString *> *bm in _cachedDiskBookmarks) {
+        consider(bm[@"url"], bm[@"title"], @"Bookmark", nil, 14);
+    }
+    // 3. Disk history (most recent first)
+    for (NSDictionary<NSString *, NSString *> *he in _cachedDiskHistory) {
+        consider(he[@"url"], he[@"title"], @"History", nil, 0);
+    }
+    // 4. In-memory NSUserDefaults history fallback
+    for (NSString *entry in (NSArray<NSString *> *)[fishDefaults() arrayForKey:fishHistoryKey(_store.isPersistent)]) {
+        if ([entry isKindOfClass:NSString.class]) {
+            consider(entry, @"", @"History", nil, 0);
         }
     }
-    return out;
+
+    [scored sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger sa = [a[@"score"] integerValue];
+        NSInteger sb = [b[@"score"] integerValue];
+        if (sa != sb) return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    if (scored.count > 7) [scored removeObjectsInRange:NSMakeRange(7, scored.count - 7)];
+
+    if (![q hasPrefix:@"http://"] && ![q hasPrefix:@"https://"]) {
+        [scored addObject:@{
+            @"url": trimmed,
+            @"title": [NSString stringWithFormat:@"Search for \"%@\"", trimmed],
+            @"subtitle": @"Search",
+            @"kind": @"Search",
+            @"score": @(0),
+        }];
+    }
+    return scored;
+}
+
+- (void)updateSuggestionHighlight {
+    for (NSUInteger i = 0; i < _suggestRowButtons.count; i++) {
+        NSButton *btn = _suggestRowButtons[i];
+        BOOL sel = ((NSInteger)i == _suggestSelectedIndex);
+        btn.layer.backgroundColor = sel
+            ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.20].CGColor
+            : NSColor.clearColor.CGColor;
+    }
+}
+
+- (void)executeSuggestionAtIndex:(NSInteger)idx {
+    if (idx < 0 || (NSUInteger)idx >= _suggestions.count) return;
+    NSDictionary<NSString *, id> *item = _suggestions[(NSUInteger)idx];
+    NSNumber *tabID = item[@"tabID"];
+    NSString *choice = item[@"url"];
+    [self closeSuggestions];
+    if ([tabID isKindOfClass:NSNumber.class] && tabID.unsignedIntValue > 0) {
+        [self postCmd:FISH_CMD_ACTIVATE_TAB_ID arg:(int64_t)tabID.unsignedIntValue];
+        [_clip.window makeFirstResponder:self.current];
+        return;
+    }
+    if (choice.length) {
+        _address.stringValue = choice;
+        [self navigate:_address];
+    }
 }
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object != _address) return;
-    NSArray<NSString *> *matches = [self suggestHistory:_address.stringValue];
+    if (_suppressOmniboxSuggest) return;
+    NSString *typed = _address.stringValue ?: @"";
+    BOOL growing = typed.length > _lastOmniboxTextLen;
+    _lastOmniboxTextLen = typed.length;
+
+    NSArray<NSDictionary<NSString *, id> *> *matches = [self buildOmniboxSuggestions:typed];
     if (!matches.count || !_address.window) {
         [self closeSuggestions];
         return;
     }
+
+    // Inline top-host autocomplete when typing forward (e.g. "git" -> "github.com" with "hub.com" selected).
+    NSString *trimmed = [typed stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (growing && trimmed.length >= 2 &&
+        [trimmed rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound &&
+        ![trimmed containsString:@"://"] && ![trimmed containsString:@"/"]) {
+        NSDictionary *top = matches.firstObject;
+        NSString *inlineHost = [top[@"inlineHost"] isKindOfClass:NSString.class] ? top[@"inlineHost"] : nil;
+        if (inlineHost.length > trimmed.length && [inlineHost.lowercaseString hasPrefix:trimmed.lowercaseString]) {
+            NSText *editor = _address.currentEditor;
+            if (editor && editor.selectedRange.location == typed.length && editor.selectedRange.length == 0) {
+                _suppressOmniboxSuggest = YES;
+                NSString *completed = [trimmed stringByAppendingString:[inlineHost substringFromIndex:trimmed.length]];
+                editor.string = completed;
+                editor.selectedRange = NSMakeRange(trimmed.length, completed.length - trimmed.length);
+                _lastOmniboxTextLen = completed.length;
+                _suppressOmniboxSuggest = NO;
+            }
+        }
+    }
+
     _suggestions = [matches copy];
+    _suggestSelectedIndex = -1;
+    [_suggestRowButtons removeAllObjects];
+
     NSStackView *stack = [NSStackView new];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 2;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    CGFloat width = MAX(260.0, _address.bounds.size.width);
+    CGFloat width = MAX(320.0, (_addressBox ?: _address).bounds.size.width);
+    CGFloat rowH = 30.0;
     for (NSUInteger i = 0; i < matches.count; i++) {
-        NSButton *row = [NSButton buttonWithTitle:matches[i] target:self action:@selector(chooseSuggestion:)];
+        NSDictionary *m = matches[i];
+        NSString *title = m[@"title"] ?: @"";
+        NSString *sub = m[@"subtitle"] ?: @"";
+        NSString *kind = m[@"kind"] ?: @"";
+        NSString *badge = [kind isEqualToString:@"Tab"] ? @"Switch to Tab"
+            : [kind isEqualToString:@"Bookmark"] ? @"Bookmark"
+            : [kind isEqualToString:@"Search"] ? @"Search" : @"";
+
+        NSButton *row = [NSButton buttonWithTitle:@"" target:self action:@selector(chooseSuggestion:)];
         row.tag = (NSInteger)i;
         row.bordered = NO;
-        row.alignment = NSTextAlignmentLeft;
-        row.lineBreakMode = NSLineBreakByTruncatingTail;
-        row.font = [NSFont systemFontOfSize:12];
+        row.wantsLayer = YES;
+        row.layer.cornerRadius = 6.0;
+        row.layer.backgroundColor = NSColor.clearColor.CGColor;
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [row.widthAnchor constraintEqualToConstant:width - 16].active = YES;
-        [row.heightAnchor constraintEqualToConstant:22].active = YES;
+        [row.heightAnchor constraintEqualToConstant:rowH].active = YES;
+
+        NSString *sym = [kind isEqualToString:@"Tab"] ? @"rectangle.stack"
+            : [kind isEqualToString:@"Bookmark"] ? @"star.fill"
+            : [kind isEqualToString:@"Search"] ? @"magnifyingglass" : @"clock";
+        NSImageView *iv = [NSImageView new];
+        iv.translatesAutoresizingMaskIntoConstraints = NO;
+        NSImage *img = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:kind];
+        iv.image = img;
+        iv.contentTintColor = [kind isEqualToString:@"Bookmark"]
+            ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.92]
+            : [NSColor colorWithSRGBRed:0.82 green:0.88 blue:0.95 alpha:0.62];
+
+        NSTextField *tLbl = [NSTextField labelWithString:title];
+        tLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+        tLbl.textColor = [NSColor colorWithSRGBRed:0.95 green:0.97 blue:1.0 alpha:0.96];
+        tLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        tLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [tLbl setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+        NSString *rightText = badge.length ? badge : sub;
+        NSTextField *sLbl = [NSTextField labelWithString:rightText];
+        sLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+        sLbl.textColor = [kind isEqualToString:@"Tab"]
+            ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.90]
+            : [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.55];
+        sLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        sLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [sLbl setContentHuggingPriority:750 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [sLbl setContentCompressionResistancePriority:500 forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+        [row addSubview:iv];
+        [row addSubview:tLbl];
+        [row addSubview:sLbl];
+        [NSLayoutConstraint activateConstraints:@[
+            [iv.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:8],
+            [iv.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [iv.widthAnchor constraintEqualToConstant:13],
+            [iv.heightAnchor constraintEqualToConstant:13],
+            [tLbl.leadingAnchor constraintEqualToAnchor:iv.trailingAnchor constant:8],
+            [tLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [sLbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:tLbl.trailingAnchor constant:8],
+            [sLbl.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
+            [sLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        ]];
+        [_suggestRowButtons addObject:row];
         [stack addArrangedSubview:row];
     }
-    CGFloat height = 12 + matches.count * 24;
-    NSViewController *controller = [NSViewController new];
-    controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
-    [controller.view addSubview:stack];
+    CGFloat height = 12 + matches.count * (rowH + 2);
+    NSVisualEffectView *root = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    root.material = NSVisualEffectMaterialPopover;
+    root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    root.state = NSVisualEffectStateActive;
+    root.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [root addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:controller.view.topAnchor constant:6],
-        [stack.bottomAnchor constraintEqualToAnchor:controller.view.bottomAnchor constant:-6],
-        [stack.leadingAnchor constraintEqualToAnchor:controller.view.leadingAnchor constant:8],
-        [stack.trailingAnchor constraintEqualToAnchor:controller.view.trailingAnchor constant:-8]
+        [stack.topAnchor constraintEqualToAnchor:root.topAnchor constant:6],
+        [stack.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-6],
+        [stack.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8],
+        [stack.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8]
     ]];
+    NSViewController *controller = [NSViewController new];
+    controller.view = root;
     if (!_suggestPopover) {
         _suggestPopover = [NSPopover new];
         _suggestPopover.behavior = NSPopoverBehaviorApplicationDefined;
         _suggestPopover.animates = NO;
+        _suggestPopover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     }
     _suggestPopover.contentViewController = controller;
     _suggestPopover.contentSize = NSMakeSize(width, height);
@@ -2480,8 +3070,58 @@ static NSString *fishStripNewlines(id val) {
     }
 }
 
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    if (control != _address) return NO;
+    if (commandSelector == @selector(moveDown:)) {
+        if (!_suggestions.count) return NO;
+        _suggestSelectedIndex = (_suggestSelectedIndex + 1) % (NSInteger)_suggestions.count;
+        [self updateSuggestionHighlight];
+        return YES;
+    }
+    if (commandSelector == @selector(moveUp:)) {
+        if (!_suggestions.count) return NO;
+        _suggestSelectedIndex = _suggestSelectedIndex <= 0
+            ? (NSInteger)_suggestions.count - 1
+            : _suggestSelectedIndex - 1;
+        [self updateSuggestionHighlight];
+        return YES;
+    }
+    if (commandSelector == @selector(insertTab:)) {
+        if (!_suggestions.count) return NO;
+        NSInteger target = _suggestSelectedIndex >= 0 ? _suggestSelectedIndex : 0;
+        NSDictionary *item = _suggestions[(NSUInteger)target];
+        NSString *u = item[@"url"];
+        if (u.length) {
+            _suppressOmniboxSuggest = YES;
+            textView.string = u;
+            textView.selectedRange = NSMakeRange(u.length, 0);
+            _lastOmniboxTextLen = u.length;
+            _suppressOmniboxSuggest = NO;
+        }
+        return YES;
+    }
+    if (commandSelector == @selector(insertNewline:)) {
+        if (_suggestPopover.isShown && _suggestSelectedIndex >= 0 && (NSUInteger)_suggestSelectedIndex < _suggestions.count) {
+            [self executeSuggestionAtIndex:_suggestSelectedIndex];
+            return YES;
+        }
+        return NO;
+    }
+    if (commandSelector == @selector(cancelOperation:)) {
+        if (_suggestPopover.isShown) {
+            [self closeSuggestions];
+            return YES;
+        }
+        return NO;
+    }
+    return NO;
+}
+
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
-    if (note.object == _address) [self updateAddressFocusRing:YES];
+    if (note.object == _address) {
+        _lastOmniboxTextLen = _address.stringValue.length;
+        [self updateAddressFocusRing:YES];
+    }
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)note {
@@ -2497,12 +3137,7 @@ static NSString *fishStripNewlines(id val) {
 }
 
 - (void)chooseSuggestion:(NSButton *)sender {
-    NSInteger idx = sender.tag;
-    if (idx < 0 || (NSUInteger)idx >= _suggestions.count) return;
-    NSString *choice = _suggestions[(NSUInteger)idx];
-    [self closeSuggestions];
-    _address.stringValue = choice;
-    [self navigate:_address];
+    [self executeSuggestionAtIndex:sender.tag];
 }
 
 // F13: find-in-page over the current page. WKFindResult reports a hit flag,
@@ -2811,6 +3446,22 @@ static NSString *fishStripNewlines(id val) {
 }
 - (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
+    if ([page isKindOfClass:FishPage.class]) {
+        FishPage *fishPage = (FishPage *)page;
+        NSString *committedURL = fishPage.URL.absoluteString;
+        if (committedURL.length) {
+            __weak FishPages *weakSelf = self;
+            __weak FishPage *weakPage = fishPage;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                FishPage *fp = weakPage;
+                if (!owner || owner.detached || !fp) return;
+                if ([fp.URL.absoluteString isEqualToString:committedURL]) {
+                    [owner captureFaviconForPage:fp];
+                }
+            });
+        }
+    }
     if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
         uint32_t targetID = _wakeOverlayTabID;
         __weak FishPages *weakSelf = self;
@@ -2822,24 +3473,117 @@ static NSString *fishStripNewlines(id val) {
         });
     }
 }
-// Favicon capture runs inside the page (its CSP, data store and proxy
-// apply): WebKit decodes the icon candidates and rasterizes the winner to
-// a 32x32 PNG data URL, and only those bytes cross back to chrome. Mirrors
-// the NSH surffish-nsh-native readFavicon body.
+
+static NSData *fishRasterizeImageTo32RGBA(NSImage *img) {
+    if (!img) return nil;
+    CGFloat srcW = img.size.width;
+    CGFloat srcH = img.size.height;
+    if (srcW <= 0 || srcH <= 0) {
+        for (NSImageRep *r in img.representations) {
+            if (r.pixelsWide > 0 && r.pixelsHigh > 0) {
+                srcW = (CGFloat)r.pixelsWide;
+                srcH = (CGFloat)r.pixelsHigh;
+                break;
+            }
+        }
+    }
+    if (srcW <= 0 || srcH <= 0) return nil;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:0 bytesPerRow:128 bitsPerPixel:32];
+    if (!rep || !rep.bitmapData) return nil;
+    memset(rep.bitmapData, 0, 32 * 32 * 4);
+    CGFloat scale = 32.0 / MAX(srcW, srcH);
+    CGFloat drawW = srcW * scale;
+    CGFloat drawH = srcH * scale;
+    NSRect dstRect = NSMakeRect((32.0 - drawW) * 0.5, (32.0 - drawH) * 0.5, drawW, drawH);
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    if (!ctx) return nil;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    ctx.imageInterpolation = NSImageInterpolationHigh;
+    [img drawInRect:dstRect fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    uint8_t *px = rep.bitmapData;
+    BOOL hasOpaquePixel = NO;
+    for (NSUInteger i = 0; i < 32 * 32; i++) {
+        uint8_t a = px[i * 4 + 3];
+        if (a > 0) {
+            hasOpaquePixel = YES;
+            if (a < 255) {
+                uint32_t r = ((uint32_t)px[i * 4 + 0] * 255u + (a / 2u)) / a;
+                uint32_t g = ((uint32_t)px[i * 4 + 1] * 255u + (a / 2u)) / a;
+                uint32_t b = ((uint32_t)px[i * 4 + 2] * 255u + (a / 2u)) / a;
+                px[i * 4 + 0] = (uint8_t)(r > 255u ? 255u : r);
+                px[i * 4 + 1] = (uint8_t)(g > 255u ? 255u : g);
+                px[i * 4 + 2] = (uint8_t)(b > 255u ? 255u : b);
+            }
+        }
+    }
+    if (!hasOpaquePixel) return nil;
+    return [NSData dataWithBytes:px length:32 * 32 * 4];
+}
+
+static NSImage *fishDecodeDataURLToImage(NSString *dataURL) {
+    if (![dataURL isKindOfClass:NSString.class] || dataURL.length < 16) return nil;
+    NSString *lower = dataURL.lowercaseString;
+    if (![lower hasPrefix:@"data:image/"]) return nil;
+    NSRange b64Range = [lower rangeOfString:@";base64,"];
+    if (b64Range.location == NSNotFound) return nil;
+    NSString *b64 = [dataURL substringFromIndex:NSMaxRange(b64Range)];
+    NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    if (!raw.length) return nil;
+    return [[NSImage alloc] initWithData:raw];
+}
+
+static BOOL fishIsSVGFaviconCandidate(NSString *urlStr) {
+    if (!urlStr.length) return NO;
+    NSString *low = urlStr.lowercaseString;
+    if ([low hasPrefix:@"data:image/svg+xml"]) return YES;
+    NSRange q = [low rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+    NSString *pathPart = q.location != NSNotFound ? [low substringToIndex:q.location] : low;
+    return [pathPart hasSuffix:@".svg"];
+}
+
+// Fast favicon candidate collector: returns up to 6 URLs prioritized by
+// non-SVG icon links, apple-touch-icon, SVG/other icons, then /favicon.ico.
+// Native NSURLSession performs the CORS-free fetch.
 static NSString *fishFaviconScript(void) {
-    return @"async function readFavicon(){"
-        "if(!/^https?:$/.test(location.protocol))return '';"
-        "var urls=new Set();"
+    return @"if(!/^https?:$/.test(location.protocol))return [];"
+        "var raster=[],apple=[],other=[],seen=new Set();"
+        "function add(arr,u){if(!u||seen.has(u))return;"
+        "var ok=/^https?:\\/\\//i.test(u)||(u.length<131072&&/^data:image\\//i.test(u));"
+        "if(!ok)return;seen.add(u);arr.push(u);}"
         "document.querySelectorAll('link[href][rel]').forEach(function(l){"
-        "if(!/(?:^|\\s)(?:icon|apple-touch-icon)(?:\\s|$)/i.test(l.rel))return;"
-        "if(/^https?:\\/\\//i.test(l.href)||(l.href.length<131072&&/^data:image\\//i.test(l.href)))urls.add(l.href);"
-        "if(urls.size===4)return;});"
-        "urls.add(new URL('/favicon.ico',location.origin).href);"
-        "for(var url of urls){"
-        "var img=new Image();img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';"
+        "var rel=(l.rel||'').toLowerCase();"
+        "var isIcon=/(?:^|\\s)(?:icon|apple-touch-icon|shortcut\\s+icon)(?:\\s|$)/.test(rel);"
+        "if(!isIcon)return;"
+        "var href=l.href||'';"
+        "var meta=((l.type||'')+' '+href).toLowerCase();"
+        "var isSvg=meta.indexOf('svg+xml')!==-1||/\\.svg(?:[?#]|$)/.test(meta);"
+        "if(isSvg){add(other,href);}"
+        "else if(rel.indexOf('apple-touch-icon')!==-1){add(apple,href);}"
+        "else{add(raster,href);}"
+        "});"
+        "var out=raster.concat(apple,other);"
+        "var ico=new URL('/favicon.ico',location.origin).href;"
+        "if(!seen.has(ico))out.push(ico);"
+        "return out.slice(0,6);";
+}
+
+// Canvas fallback for same-origin or data:image/svg+xml icons when no raster
+// candidate decoded natively. Avoids crossOrigin so same-origin SVGs work.
+static NSString *fishFaviconSVGRasterizeScript(void) {
+    return @"async function rasterizeSvgs(cands){"
+        "for(var i=0;i<cands.length;i++){"
+        "var u=cands[i];if(!u)continue;"
+        "var isData=/^data:image\\//i.test(u);"
+        "if(!isData){try{if(new URL(u,location.href).origin!==location.origin)continue;}catch(e){continue;}}"
+        "var img=new Image();"
         "var ok=await new Promise(function(res){var t=setTimeout(function(){res(false)},1800);"
         "img.onload=function(){clearTimeout(t);res(true)};"
-        "img.onerror=function(){clearTimeout(t);res(false)};img.src=url;});"
+        "img.onerror=function(){clearTimeout(t);res(false)};img.src=u;});"
         "if(!ok||!img.naturalWidth||!img.naturalHeight)continue;"
         "try{var c=document.createElement('canvas');c.width=32;c.height=32;"
         "var sc=32/Math.max(img.naturalWidth,img.naturalHeight);"
@@ -2847,7 +3591,65 @@ static NSString *fishFaviconScript(void) {
         "c.getContext('2d').drawImage(img,(32-w)/2,(32-h)/2,w,h);"
         "return c.toDataURL('image/png');}catch(e){continue;}}"
         "return '';}"
-        "return await readFavicon();";
+        "return await rasterizeSvgs(candidates||[]);";
+}
+
+static NSURLSession *fishFaviconURLSession(void) {
+    static NSURLSession *session = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 4.0;
+        cfg.timeoutIntervalForResource = 5.0;
+        NSString *ua = [NSString stringWithFormat:
+            @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) %@",
+            fishSafariApplicationNameForUserAgent()];
+        cfg.HTTPAdditionalHeaders = @{ @"User-Agent": ua };
+        session = [NSURLSession sessionWithConfiguration:cfg];
+    });
+    return session;
+}
+
+- (NSData *)cachedFaviconForHost:(NSString *)host {
+    NSString *norm = fishNormalizedFaviconHost(host);
+    if (!norm.length) return nil;
+    NSData *mem = _faviconHostCache[norm];
+    if (mem.length == 32 * 32 * 4) return mem;
+    NSString *dir = fishFaviconCacheDirPath();
+    if (!dir.length) return nil;
+    NSString *path = [dir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"%016llx.rgba", (unsigned long long)FishHostID(norm)]];
+    NSData *disk = [NSData dataWithContentsOfFile:path];
+    if (disk.length == 32 * 32 * 4) {
+        _faviconHostCache[norm] = disk;
+        return disk;
+    }
+    return nil;
+}
+
+- (void)storeFaviconRGBA:(NSData *)rgba forHost:(NSString *)host {
+    if (rgba.length != 32 * 32 * 4) return;
+    NSString *norm = fishNormalizedFaviconHost(host);
+    if (!norm.length) return;
+    if ([NSThread isMainThread]) {
+        _faviconHostCache[norm] = rgba;
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.faviconHostCache[norm] = rgba;
+        });
+    }
+    NSString *dir = fishFaviconCacheDirPath();
+    if (!dir.length || !_faviconIOQueue) return;
+    NSString *path = [dir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"%016llx.rgba", (unsigned long long)FishHostID(norm)]];
+    NSData *copy = [rgba copy];
+    dispatch_async(_faviconIOQueue, ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        if (![fm fileExistsAtPath:dir]) {
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        [copy writeToFile:path atomically:YES];
+    });
 }
 
 - (void)captureFaviconForPage:(FishPage *)page {
@@ -2856,34 +3658,132 @@ static NSString *fishFaviconScript(void) {
     if (!url.host.length || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) return;
     NSString *urlStr = url.absoluteString;
     if (page.faviconRGBA && [page.faviconURL isEqualToString:urlStr]) return;
+    NSString *host = url.host;
+    if (page.faviconRGBA == nil) {
+        NSData *cached = [self cachedFaviconForHost:host];
+        if (cached.length == 32 * 32 * 4) {
+            page.faviconRGBA = cached;
+            page.faviconURL = urlStr;
+            [self wakeBlood];
+        }
+    }
+    NSString *normHost = fishNormalizedFaviconHost(host);
+    if (normHost.length && [_faviconInFlightHosts containsObject:normHost]) return;
+    if (normHost.length) [_faviconInFlightHosts addObject:normHost];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
     [page callAsyncJavaScript:fishFaviconScript() arguments:@{} inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
         completionHandler:^(id result, NSError *error) {
             FishPages *owner = weakSelf;
             FishPage *favPage = weakPage;
-            if (!owner || !favPage || error || ![result isKindOfClass:NSString.class]) return;
-            NSString *dataURL = (NSString *)result;
-            NSString *prefix = @"data:image/png;base64,";
-            if (![dataURL hasPrefix:prefix]) return;
-            NSData *png = [[NSData alloc] initWithBase64EncodedString:[dataURL substringFromIndex:prefix.length] options:0];
-            NSImage *img = png.length ? [[NSImage alloc] initWithData:png] : nil;
-            if (!img) return;
-            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
-                pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-                colorSpaceName:NSDeviceRGBColorSpace bitmapFormat:0 bytesPerRow:128 bitsPerPixel:32];
-            if (!rep || !rep.bitmapData) return;
-            [NSGraphicsContext saveGraphicsState];
-            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-            [img drawInRect:NSMakeRect(0, 0, 32, 32)
-                   fromRect:NSMakeRect(0, 0, img.size.width, img.size.height)
-                  operation:NSCompositingOperationCopy fraction:1.0];
-            [NSGraphicsContext restoreGraphicsState];
-            NSData *rgba = [NSData dataWithBytes:rep.bitmapData length:32 * 32 * 4];
-            if (![favPage.URL.absoluteString isEqualToString:urlStr]) return;
-            favPage.faviconRGBA = rgba;
-            favPage.faviconURL = urlStr;
-            [owner wakeBlood];
+            if (!owner || owner.detached || !favPage || error || ![result isKindOfClass:NSArray.class]) {
+                if (owner && normHost.length) [owner.faviconInFlightHosts removeObject:normHost];
+                return;
+            }
+            NSMutableArray<NSString *> *rasterCandidates = [NSMutableArray array];
+            NSMutableArray<NSString *> *svgCandidates = [NSMutableArray array];
+            for (id item in (NSArray *)result) {
+                if (![item isKindOfClass:NSString.class]) continue;
+                NSString *cand = (NSString *)item;
+                if (!cand.length) continue;
+                if (fishIsSVGFaviconCandidate(cand)) {
+                    [svgCandidates addObject:cand];
+                } else {
+                    [rasterCandidates addObject:cand];
+                }
+            }
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                NSData *winner = nil;
+                NSURLSession *session = fishFaviconURLSession();
+                for (NSString *cand in rasterCandidates) {
+                    if ([cand.lowercaseString hasPrefix:@"data:image/"]) {
+                        NSImage *img = fishDecodeDataURLToImage(cand);
+                        winner = fishRasterizeImageTo32RGBA(img);
+                        if (winner.length == 32 * 32 * 4) break;
+                        continue;
+                    }
+                    NSURL *candURL = [NSURL URLWithString:cand];
+                    if (!candURL || !allowsHTTP(candURL)) continue;
+                    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:candURL
+                                                                       cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                                   timeoutInterval:4.0];
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    __block NSData *respData = nil;
+                    __block NSString *mime = nil;
+                    NSURLSessionDataTask *task = [session dataTaskWithRequest:req
+                        completionHandler:^(NSData *data, NSURLResponse *response, NSError *fetchErr) {
+                            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class]
+                                ? ((NSHTTPURLResponse *)response).statusCode : 200;
+                            if (!fetchErr && status >= 200 && status < 300 && data.length > 0) {
+                                respData = data;
+                                mime = response.MIMEType.lowercaseString;
+                            }
+                            dispatch_semaphore_signal(sem);
+                        }];
+                    [task resume];
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)));
+                    if (!respData.length) continue;
+                    if ([mime containsString:@"svg"]) {
+                        [svgCandidates addObject:cand];
+                        continue;
+                    }
+                    NSImage *img = [[NSImage alloc] initWithData:respData];
+                    winner = fishRasterizeImageTo32RGBA(img);
+                    if (winner.length == 32 * 32 * 4) break;
+                }
+
+                if (winner.length == 32 * 32 * 4) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        FishPages *o = weakSelf;
+                        FishPage *fp = weakPage;
+                        if (o && normHost.length) [o.faviconInFlightHosts removeObject:normHost];
+                        if (!o || o.detached) return;
+                        [o storeFaviconRGBA:winner forHost:host];
+                        if (fp && [fp.URL.absoluteString isEqualToString:urlStr]) {
+                            fp.faviconRGBA = winner;
+                            fp.faviconURL = urlStr;
+                            [o wakeBlood];
+                        }
+                    });
+                    return;
+                }
+
+                if (!svgCandidates.count) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        FishPages *o = weakSelf;
+                        if (o && normHost.length) [o.faviconInFlightHosts removeObject:normHost];
+                    });
+                    return;
+                }
+
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    FishPages *o = weakSelf;
+                    FishPage *fp = weakPage;
+                    if (!o || o.detached || !fp || ![fp.URL.absoluteString isEqualToString:urlStr]) {
+                        if (o && normHost.length) [o.faviconInFlightHosts removeObject:normHost];
+                        return;
+                    }
+                    [fp callAsyncJavaScript:fishFaviconSVGRasterizeScript()
+                                  arguments:@{ @"candidates": svgCandidates }
+                                    inFrame:nil
+                             inContentWorld:WKContentWorld.defaultClientWorld
+                          completionHandler:^(id svgRes, NSError *svgErr) {
+                              FishPages *o2 = weakSelf;
+                              FishPage *fp2 = weakPage;
+                              if (o2 && normHost.length) [o2.faviconInFlightHosts removeObject:normHost];
+                              if (!o2 || o2.detached || !fp2 || svgErr || ![svgRes isKindOfClass:NSString.class]) return;
+                              NSImage *img = fishDecodeDataURLToImage((NSString *)svgRes);
+                              NSData *rgba = fishRasterizeImageTo32RGBA(img);
+                              if (rgba.length != 32 * 32 * 4) return;
+                              [o2 storeFaviconRGBA:rgba forHost:host];
+                              if ([fp2.URL.absoluteString isEqualToString:urlStr]) {
+                                  fp2.faviconRGBA = rgba;
+                                  fp2.faviconURL = urlStr;
+                                  [o2 wakeBlood];
+                              }
+                          }];
+                });
+            });
         }];
 }
 
@@ -3142,11 +4042,6 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         }
     }
     return [NSURL fileURLWithPath:expanded isDirectory:YES];
-}
-
-static NSString *fishSupportDirPath(void) {
-    NSString *appSup = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-    return appSup.length ? [appSup stringByAppendingPathComponent:@"FishKit"] : nil;
 }
 
 static NSString *fishExtensionsDirPath(void) {
@@ -3692,22 +4587,28 @@ static BOOL fishIsChromeExtID(NSString *s) {
     }];
 }
 
-- (BOOL)isExtensionPinnedByID:(NSString *)ident {
+- (BOOL)isExtensionPinnedAtIndex:(NSUInteger)index {
+    if (index >= _extIDs.count) return NO;
+    NSString *ident = _extIDs[index];
     if (!ident.length) return NO;
-    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"fishkit.extensions.pinned"];
+    NSDictionary *saved = [fishDefaults() dictionaryForKey:@"fishkit.extensions.pinned"];
     id val = saved[ident];
     if ([val isKindOfClass:NSNumber.class]) return [val boolValue];
-    return [ident.lowercaseString containsString:@"bramble"];
+    NSString *displayName = index < _extNames.count ? _extNames[index] : @"";
+    return [ident.lowercaseString containsString:@"bramble"] ||
+           [displayName.lowercaseString containsString:@"bramble"];
 }
 
 - (void)toggleExtensionPinAtIndex:(NSUInteger)index {
     if (index >= _extIDs.count) return;
     NSString *ident = _extIDs[index];
-    NSMutableDictionary *saved = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"fishkit.extensions.pinned"] mutableCopy]
+    NSUserDefaults *defaults = fishDefaults();
+    NSMutableDictionary *saved = [[defaults dictionaryForKey:@"fishkit.extensions.pinned"] mutableCopy]
         ?: [NSMutableDictionary dictionary];
-    BOOL nowPinned = ![self isExtensionPinnedByID:ident];
+    BOOL nowPinned = ![self isExtensionPinnedAtIndex:index];
     saved[ident] = @(nowPinned);
-    [NSUserDefaults.standardUserDefaults setObject:saved forKey:@"fishkit.extensions.pinned"];
+    [defaults setObject:saved forKey:@"fishkit.extensions.pinned"];
+    _extRevision += 1;
     [self updateNavButtons];
     [self wakeBlood];
 }
@@ -4000,6 +4901,96 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     [self wakeBlood];
 }
 
+- (NSURL *)stageWebAuthnBridgeIfNeededForDir:(NSURL *)sourceURL ident:(NSString *)ident {
+    if (!sourceURL.path.length || !ident.length) return sourceURL;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *manifestPath = [sourceURL.path stringByAppendingPathComponent:@"manifest.json"];
+    NSData *manifestData = [NSData dataWithContentsOfFile:manifestPath];
+    id parsed = manifestData.length ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:nil] : nil;
+    if (![parsed isKindOfClass:NSDictionary.class]) return sourceURL;
+    NSDictionary *manifest = (NSDictionary *)parsed;
+
+    NSArray *perms = [manifest[@"permissions"] isKindOfClass:NSArray.class] ? manifest[@"permissions"] : @[];
+    if (![perms containsObject:@"webAuthenticationProxy"]) return sourceURL;
+
+    NSString *swRel = nil;
+    if ([manifest[@"background"] isKindOfClass:NSDictionary.class]) {
+        id sw = manifest[@"background"][@"service_worker"];
+        if ([sw isKindOfClass:NSString.class] && [(NSString *)sw length] > 0) swRel = (NSString *)sw;
+    }
+    NSString *bgContent = nil;
+    if (swRel.length) {
+        bgContent = [NSString stringWithContentsOfFile:[sourceURL.path stringByAppendingPathComponent:swRel]
+                                              encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (!bgContent.length && ![swRel isEqualToString:@"background.js"]) {
+        bgContent = [NSString stringWithContentsOfFile:[sourceURL.path stringByAppendingPathComponent:@"background.js"]
+                                              encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (!bgContent.length ||
+        ![bgContent containsString:@"WEBAUTHN_GET"] ||
+        ![bgContent containsString:@"WEBAUTHN_CREATE"]) {
+        return sourceURL;
+    }
+
+    NSArray *origCS = [manifest[@"content_scripts"] isKindOfClass:NSArray.class] ? manifest[@"content_scripts"] : @[];
+    for (id entry in origCS) {
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
+        NSArray *jsList = [entry[@"js"] isKindOfClass:NSArray.class] ? entry[@"js"] : @[];
+        if ([jsList containsObject:@"fishkit-webauthn-bridge.js"]) {
+            return sourceURL;
+        }
+    }
+
+    NSString *sup = fishSupportDirPath();
+    if (!sup.length) return sourceURL;
+    NSString *stageRoot = [sup stringByAppendingPathComponent:@"ext-webauthn-bridge"];
+    NSString *stageDir = [stageRoot stringByAppendingPathComponent:fishSanitizeExtID(ident)];
+    NSString *stampPath = [stageDir stringByAppendingPathComponent:@".fishkit-wa-stamp"];
+
+    NSDictionary *attrs = [fm attributesOfItemAtPath:manifestPath error:nil];
+    unsigned long long mSize = [attrs[NSFileSize] unsignedLongLongValue];
+    long long mTime = (long long)llround([attrs[NSFileModificationDate] timeIntervalSince1970]);
+    NSString *expectedStamp = [NSString stringWithFormat:@"%@:%llu:%lld", sourceURL.path, mSize, mTime];
+    NSString *existingStamp = [NSString stringWithContentsOfFile:stampPath encoding:NSUTF8StringEncoding error:nil];
+
+    if (![existingStamp isEqualToString:expectedStamp] ||
+        ![fm fileExistsAtPath:[stageDir stringByAppendingPathComponent:@"manifest.json"]]) {
+        [fm createDirectoryAtPath:stageRoot withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm removeItemAtPath:stageDir error:nil];
+        NSError *copyErr = nil;
+        if (![fm copyItemAtPath:sourceURL.path toPath:stageDir error:&copyErr]) {
+            return sourceURL;
+        }
+        NSMutableDictionary *patched = [manifest mutableCopy];
+        NSMutableArray *cs = [origCS mutableCopy];
+        [cs insertObject:@{
+            @"matches": @[@"<all_urls>"],
+            @"js": @[@"fishkit-webauthn-bridge.js"],
+            @"all_frames": @YES,
+            @"run_at": @"document_start",
+        } atIndex:0];
+        patched[@"content_scripts"] = cs;
+        NSData *patchedData = [NSJSONSerialization dataWithJSONObject:patched
+                                                              options:NSJSONWritingPrettyPrinted
+                                                                error:nil];
+        if (!patchedData.length ||
+            ![patchedData writeToFile:[stageDir stringByAppendingPathComponent:@"manifest.json"] atomically:YES]) {
+            [fm removeItemAtPath:stageDir error:nil];
+            return sourceURL;
+        }
+        [expectedStamp writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+
+    NSString *bridgePath = [stageDir stringByAppendingPathComponent:@"fishkit-webauthn-bridge.js"];
+    NSString *bridgeJS = fishWebAuthnBridgeScript(_webAuthnBridgeToken ?: @"");
+    if (![bridgeJS writeToFile:bridgePath atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        return sourceURL;
+    }
+    _webAuthnBridgeActive = YES;
+    return [NSURL fileURLWithPath:stageDir isDirectory:YES];
+}
+
 - (BOOL)loadExtensionFixture {
     BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
@@ -4099,12 +5090,20 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     _extLoads += 1;
     WKWebExtensionController *controller = nil;
     if (_extPersistent) {
-        NSUUID *extUUID = [[NSUUID alloc] initWithUUIDString:@"A4B8E1C2-9D7F-4E3A-B205-6C1F8D2E4A91"];
+        NSString *uuidStr = fishIsDevProfile()
+            ? @"C9E3A7F1-4B28-46D5-8E12-7A4C9F1B3E80"
+            : @"A4B8E1C2-9D7F-4E3A-B205-6C1F8D2E4A91";
+        NSUUID *extUUID = [[NSUUID alloc] initWithUUIDString:uuidStr];
         WKWebExtensionControllerConfiguration *cfg =
             [WKWebExtensionControllerConfiguration configurationWithIdentifier:extUUID];
         controller = [[WKWebExtensionController alloc] initWithConfiguration:cfg];
     } else {
         controller = [WKWebExtensionController new];
+    }
+    @try {
+        [controller.configuration.webViewConfiguration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+    } @catch (NSException *e) {
+        (void)e;
     }
     WKUserContentController *extScripts = controller.configuration.webViewConfiguration.userContentController;
     WKUserScript *relaxScript = [[WKUserScript alloc] initWithSource:EXTENSION_WEBAUTHN_RELAX_JS
@@ -4135,6 +5134,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
         NSURL *loadURL = isBrambleTouchID
             ? [NSURL fileURLWithPath:_brambleStagedPath isDirectory:YES]
             : dirURL;
+        loadURL = [self stageWebAuthnBridgeIfNeededForDir:loadURL ident:ident];
         __weak FishPages *weakSelf = self;
         [WKWebExtension extensionWithResourceBaseURL:loadURL
                                   completionHandler:^(WKWebExtension *webExtension, NSError *error) {
@@ -4153,7 +5153,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
                 [owner startContext:webExtension
                          controller:controller
                          identifier:ident
-                          sourceDir:loadURL.path
+                          sourceDir:dirURL.path
                    isBrambleTouchID:isBrambleTouchID];
                 if (NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) {
                     NSLog(@"FISHKIT_PERF ext-loaded=1");
@@ -4175,6 +5175,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     [_nativePorts removeAllObjects];
     [self closeExtensionPopup];
     _brambleTouchIDContext = nil;
+    _webAuthnBridgeActive = NO;
     [_extListPopover close];
     _extListPopover = nil;
     if (_extController) {
@@ -4443,8 +5444,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
         for (NSUInteger i = 0; i < count; i++) {
             NSString *name = i < _extNames.count ? _extNames[i] : @"Extension";
             NSString *kind = i < _extKinds.count ? _extKinds[i] : @"Extension";
-            NSString *ident = i < _extIDs.count ? _extIDs[i] : name;
-            BOOL pinned = [self isExtensionPinnedByID:ident];
+            BOOL pinned = [self isExtensionPinnedAtIndex:i];
 
             NSView *row = [NSView new];
             row.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7066,7 +8066,7 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
             }
             return;
         }
-        if (page.extensionView && allowsHTTP(url)) {
+        if ((page.extensionView || (!page.isPrivateTab && active.extController && page.configuration.webExtensionController != active.extController)) && allowsHTTP(url)) {
             [active swapPage:tid toExtension:NO target:url];
             return;
         }
@@ -7566,14 +8566,12 @@ uint64_t fish_extension_kind(uint64_t host, uint32_t index, uint8_t *dst, uint64
 
 uint32_t fish_extension_pinned(uint64_t host, uint32_t index) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
-    if ((NSUInteger)index >= active.extIDs.count) return 0;
-    return [active isExtensionPinnedByID:active.extIDs[(NSUInteger)index]] ? 1 : 0;
+    return [active isExtensionPinnedAtIndex:(NSUInteger)index] ? 1 : 0;
 }
 
 void fish_extension_toggle_pin(uint64_t host, uint32_t index) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     [active toggleExtensionPinAtIndex:(NSUInteger)index];
-    active.extRevision += 1;
 }
 
 uint32_t fish_extension_removable(uint64_t host, uint32_t index) {
@@ -7667,6 +8665,37 @@ uint32_t fish_adblock_fetch_lists(uint64_t host) {
 uint64_t fish_adblock_feed_status(uint64_t host, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return fishCopyUTF8(active.adblockFeedStatus ?: @"Curated v1", dst, cap);
+}
+
+uint64_t fish_host_favicon(uint64_t host, const uint8_t *hostBytes, uint64_t len, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !hostBytes || !len || !dst || !cap) return 0;
+    @autoreleasepool {
+        NSString *h = [[NSString alloc] initWithBytes:hostBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!h.length) return 0;
+        NSData *fav = [active cachedFaviconForHost:h];
+        if (!fav.length) return 0;
+        uint64_t n = (uint64_t)fav.length < cap ? (uint64_t)fav.length : cap;
+        memcpy(dst, fav.bytes, (size_t)n);
+        return n;
+    }
+}
+
+void fish_toggle_inspector(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active toggleInspector:nil];
+}
+
+uint64_t fish_support_dir(uint8_t *dst, uint64_t cap) {
+    if (!dst || !cap) return 0;
+    @autoreleasepool {
+        return fishCopyUTF8(fishSupportDirPath() ?: @"", dst, cap);
+    }
+}
+
+uint32_t fish_is_dev_profile(void) {
+    @autoreleasepool {
+        return fishIsDevProfile() ? 1u : 0u;
+    }
 }
 
 // --- probe helpers (not part of the Blood extern service) ---------------

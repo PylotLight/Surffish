@@ -864,3 +864,17 @@ test "NewTabPinsStore supports defaults, add, dedupe, MAX_NEWTAB_PINS cap, remov
     let mixed = NewTabPinsStore.decode("{\"schema\":1,\"pins\":[{\"title\":\"Bad\",\"url\":\"file:///etc/hosts\"},{\"title\":\"OK\",\"url\":\"https://ok.example/\"}]}")
     assert mixed is .Some(m) && m.pins.len() == 1u64 && m.pins[0u64].url == "https://ok.example/"
 }
+
+test "resolve_support_dir honors live default, dev profile, override precedence, and empty home" {
+    let home = "/Users/tester"
+    assert resolve_support_dir(home, "", "") == "/Users/tester/Library/Application Support/FishKit"
+    assert resolve_support_dir(home, "", "dev") == "/Users/tester/Library/Application Support/FishKit-Dev"
+    assert resolve_support_dir(home, "", "DEV") == "/Users/tester/Library/Application Support/FishKit-Dev"
+    assert resolve_support_dir(home, "", "  dev  ") == "/Users/tester/Library/Application Support/FishKit-Dev"
+    assert resolve_support_dir(home, "", "live") == "/Users/tester/Library/Application Support/FishKit"
+    assert resolve_support_dir(home, "/tmp/custom-fishkit", "dev") == "/tmp/custom-fishkit"
+    assert resolve_support_dir(home, "  /tmp/custom-fishkit  ", "dev") == "/tmp/custom-fishkit"
+    assert resolve_support_dir("", "", "") == ""
+    assert resolve_support_dir("", "", "dev") == ""
+    assert resolve_support_dir("", "/tmp/override-only", "dev") == "/tmp/override-only"
+}

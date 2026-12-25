@@ -11,6 +11,10 @@ extern service Pages {
     fn tab_url(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_url"
     fn tab_flags(host: u64, id: u32) -> u32 = "fish_tab_flags"
     fn tab_favicon(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_favicon"
+    fn host_favicon(host: u64, site_host: [u8], mut dst: [u8]) -> u64 = "fish_host_favicon"
+    fn toggle_inspector(host: u64) = "fish_toggle_inspector"
+    fn support_dir(mut dst: [u8]) -> u64 = "fish_support_dir"
+    fn is_dev_profile() -> u32 = "fish_is_dev_profile"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
     fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
     fn set_newtab_pins(host: u64, json: [u8]) = "fish_set_newtab_pins"
@@ -175,6 +179,7 @@ pub enum Msg {
     CloseOtherTabs { id: u32 }
     UpdateAdblockLists
     FindToggle
+    ToggleInspector
     ZoomIn
     ZoomOut
     ZoomReset
@@ -232,6 +237,7 @@ enum EffectTag {
     InstallExtensionFolder
     UpdateAdblockLists
     FindToggle
+    ToggleInspector
     ZoomIn
     ZoomOut
     ZoomReset
@@ -249,6 +255,7 @@ pub struct DownloadViewItem {
 pub struct State {
     host: u64
     support_dir: str = ""
+    dev_profile: bool = false
     app_version: str = "dev"
     settings: fishkit_core.FishSettings = fishkit_core.FishSettings.defaults()
     tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
@@ -404,6 +411,11 @@ fn read_tab_url(host: u64, id: u32) -> str needs { Pages } {
     let scratch: [u8; 1024] = [0u8; 1024]
     let n = Pages.tab_url(host, id, mut scratch)
     read_utf8_buf(n, scratch)
+}
+
+fn read_host_favicon(host: u64, site_host: str, mut dst: [u8]) -> u64 needs { Pages } {
+    let bytes = std.bytes.of_str(site_host)
+    Pages.host_favicon(host, bytes.view_of(), mut dst)
 }
 
 fn read_bramble_status(host: u64) -> str needs { Pages } {
@@ -1013,6 +1025,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .UpdateAdblockLists => .UpdateAdblockLists
         .ImportBookmarksHtml => .ImportBookmarksHtml
         .FindToggle => .FindToggle
+        .ToggleInspector => .ToggleInspector
         .ZoomIn => .ZoomIn
         .ZoomOut => .ZoomOut
         .ZoomReset => .ZoomReset
@@ -1134,41 +1147,59 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     let url_changed = false
     let any_tab_changed = false
     for i in 0u64..s.tabs.count() {
-        if s.tabs.tabs[i].sleeping { continue }
         let id = s.tabs.tabs[i].id
-        let flags = Pages.tab_flags(s.host, id)
-        let title = read_tab_title(s.host, id)
-        let url = read_tab_url(s.host, id)
-        let prev_url = s.tabs.tabs[i].url.clone()
-        let prev_title = s.tabs.tabs[i].title.clone()
-        let changed = s.tabs.update_meta(
-            id,
-            title,
-            url,
-            (flags & 1u32) != 0u32,
-            (flags & 2u32) != 0u32,
-            (flags & 4u32) != 0u32,
-            (flags & 8u32) != 0u32,
-            (flags & 16u32) != 0u32,
-        )
-        if s.tabs.tabs[i].url != prev_url { url_changed = true }
-        if changed && !s.tabs.tabs[i].private_tab && (s.tabs.tabs[i].url != prev_url || s.tabs.tabs[i].title != prev_title) {
-            any_tab_changed = true
+        let is_sleeping = s.tabs.tabs[i].sleeping
+        let url = s.tabs.tabs[i].url.clone()
+        if !is_sleeping {
+            let flags = Pages.tab_flags(s.host, id)
+            let title = read_tab_title(s.host, id)
+            let live_url = read_tab_url(s.host, id)
+            let prev_url = s.tabs.tabs[i].url.clone()
+            let prev_title = s.tabs.tabs[i].title.clone()
+            let changed = s.tabs.update_meta(
+                id,
+                title,
+                live_url,
+                (flags & 1u32) != 0u32,
+                (flags & 2u32) != 0u32,
+                (flags & 4u32) != 0u32,
+                (flags & 8u32) != 0u32,
+                (flags & 16u32) != 0u32,
+            )
+            if s.tabs.tabs[i].url != prev_url { url_changed = true }
+            if changed && !s.tabs.tabs[i].private_tab && (s.tabs.tabs[i].url != prev_url || s.tabs.tabs[i].title != prev_title) {
+                any_tab_changed = true
+            }
+            if changed && !live_url.is_empty() && !s.tabs.tabs[i].private_tab {
+                s.history.record(live_url, title)
+                s.history_dirty = true
+            }
+            url = s.tabs.tabs[i].url.clone()
         }
-        if changed && !url.is_empty() && !s.tabs.tabs[i].private_tab {
-            s.history.record(url, title)
-            s.history_dirty = true
-        }
-        // Favicon: upload the host-captured 32x32 RGBA raster once per URL.
-        // Capture is async inside the page, so a miss (n == 0) leaves the
-        // record untouched and a later sync round retries; only a captured
-        // raster (uploaded, or upload unsupported -> tex 0) is recorded.
+        // Favicon: upload the host-captured 32x32 RGBA raster once per URL,
+        // falling back to the persistent host-level cache for sleeping,
+        // restored, and same-host navigating tabs.
         if !s.tabs.tabs[i].private_tab && !url.is_empty() && s.tabs.tabs[i].favicon_url != url {
+            let thost = fishkit_core.url_host(url)
             let scratch: [u8; 4096] = [0u8; 4096]
-            let n = Pages.tab_favicon(s.host, id, mut scratch)
+            let n: u64 = if !is_sleeping { Pages.tab_favicon(s.host, id, mut scratch) } else { 0u64 }
+            let from_host_cache = false
+            if n != 4096u64 && !thost.is_empty() {
+                let cur_fav_host = fishkit_core.url_host(s.tabs.tabs[i].favicon_url)
+                if s.tabs.tabs[i].favicon_tex == 0u32 || cur_fav_host != thost {
+                    n = read_host_favicon(s.host, thost, mut scratch)
+                    if n == 4096u64 {
+                        from_host_cache = true
+                    }
+                }
+            }
             if n == 4096u64 {
                 let tex = ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
-                let _ = s.tabs.set_favicon(id, url.clone(), tex)
+                // Record host-cache hits under "https://<host>/" so an awake tab
+                // can still upgrade once tab_favicon captures a page-specific
+                // icon, while draw_tab_icon matches by same host immediately.
+                let rec_url = if from_host_cache { "https://${thost}/" } else { url.clone() }
+                let _ = s.tabs.set_favicon(id, rec_url, tex)
             }
         }
     }
@@ -1298,7 +1329,7 @@ fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
 
 fn effect_skips_session_save(eff: EffectTag) -> bool {
     match eff {
-        .NoSync | .TestProxyEndpoint | .CopyProxyLogs | .RevealProxyLog | .RefreshSshHosts | .TabMenu { .. } | .ExtensionMenu => true
+        .NoSync | .ToggleInspector | .TestProxyEndpoint | .CopyProxyLogs | .RevealProxyLog | .RefreshSshHosts | .TabMenu { .. } | .ExtensionMenu => true
         _ => false
     }
 }
@@ -1506,6 +1537,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             let _ = Pages.adblock_fetch_lists(s.host)
         }
         .FindToggle => { let _ = Pages.find_toggle(s.host) }
+        .ToggleInspector => { Pages.toggle_inspector(s.host) }
         .ZoomIn => { let _ = Pages.zoom(s.host, 1u32) }
         .ZoomOut => { let _ = Pages.zoom(s.host, 0u32) }
         .ZoomReset => { Pages.zoom_reset(s.host) }
@@ -1553,6 +1585,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .Shelf)
     } else if cmd == fishkit_ui.CMD_TOGGLE_FIND {
         dispatch(mut s, .FindToggle)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_INSPECTOR {
+        dispatch(mut s, .ToggleInspector)
     } else if cmd == fishkit_ui.CMD_ZOOM_IN {
         dispatch(mut s, .ZoomIn)
     } else if cmd == fishkit_ui.CMD_ZOOM_OUT {
@@ -1820,16 +1854,68 @@ fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme
     let p = fishkit_ui.palette(theme)
     let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
     let host = fishkit_core.url_host(tab.url)
-    if tab.sleeping || tab.private_tab {
-        let color = if tab.sleeping { p.subtle } else if tab.private_tab { priv_accent } else if active { p.accent } else { p.muted }
-        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
-    } else if tab.favicon_tex != 0u32 && tab.favicon_url == tab.url {
+    let has_fav = tab.favicon_tex != 0u32 && (tab.favicon_url == tab.url || (!host.is_empty() && fishkit_core.url_host(tab.favicon_url) == host))
+    if tab.private_tab {
+        v.system_symbol("ic", "eyeglasses", 15.0, 13.5, 1u8, .Color { color: priv_accent })
+    } else if has_fav {
         v.image("ic", ui.Size { w: 18.0, h: 18.0 }, ui.ImageId { raw: tab.favicon_tex })
     } else if !host.is_empty() {
         fishkit_ui.site_badge(mut v, "ic", host, false)
     } else {
-        let color = if active { p.accent } else { p.muted }
+        let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
         v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
+    }
+}
+
+fn draw_mini_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
+    let host = fishkit_core.url_host(tab.url)
+    let has_fav = tab.favicon_tex != 0u32 && (tab.favicon_url == tab.url || (!host.is_empty() && fishkit_core.url_host(tab.favicon_url) == host))
+    if tab.private_tab {
+        v.system_symbol("ic", "eyeglasses", 12.0, 10.0, 1u8, .Color { color: priv_accent })
+    } else if has_fav {
+        v.image("ic", ui.Size { w: 14.0, h: 14.0 }, ui.ImageId { raw: tab.favicon_tex })
+    } else if !host.is_empty() {
+        let bg = fishkit_ui.site_badge_color(host)
+        let fg = ui.Color.from_rgb(0xffffffu32, 0.98)
+        fishkit_ui.monogram_badge(mut v, "ic", fishkit_ui.site_monogram(host), bg, fg, 14.0)
+    } else {
+        let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
+        v.system_symbol("ic", tab_symbol(tab), 12.0, 10.0, 1u8, .Color { color })
+    }
+}
+
+fn draw_mini_pin_cell(tab: fishkit_core.Tab, ix: u64, active: bool, drag_state: u8, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let bg = if drag_state == 2u8 {
+        p.accent_bg
+    } else if active {
+        p.selected_bg
+    } else {
+        ui.Color.clear()
+    }
+    let border_w: f32 = if drag_state == 2u8 || drag_state == 1u8 { 1.0 } else { 0.0 }
+    let border: Option<ui.Color> = if drag_state == 2u8 {
+        .Some(p.accent)
+    } else if drag_state == 1u8 {
+        .Some(p.hairline)
+    } else {
+        .None
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        border_w
+        border
+        radius: 4.0
+        corners: .Rounded
+    })
+    v.row("pin$ix", ui.Box { style: st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Select { index: ix.to_u32() })
+        v.describe(0u8, tab.title.clone())
+        draw_mini_tab_icon(tab, active, mut v, theme)
     }
 }
 
@@ -1926,6 +2012,7 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             fishkit_ui.mini_symbol_button(mut v, "zoom-in", "plus.magnifyingglass", "Zoom In", .Muted, theme, .ZoomIn)
                         }
                         fishkit_ui.compact_row(mut v, "find", "magnifyingglass", "Find in Page", "⌘F", false, false, false, theme, .FindToggle)
+                        fishkit_ui.compact_row(mut v, "inspector", "wrench.and.screwdriver", "Web Inspector", "⌥⌘I", false, false, false, theme, .ToggleInspector)
                         let cur_url = active_tab_url(s)
                         let is_bm = s.library.is_bookmarked(cur_url)
                         fishkit_ui.compact_row(mut v, "bm_toggle", if is_bm { "star.fill" } else { "star" }, if is_bm { "Bookmarked" } else { "Bookmark Page" }, "", false, is_bm, false, theme, .ToggleBookmark)
@@ -2498,7 +2585,12 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             font: ui.Font.sized(11.0, ui.FACE_REGULAR)
                             color: .Some(p.subtle)
                         })
-                        v.text_box("px_log_path", "~/Library/Application Support/FishKit/ssh-proxy.log", .Fill, .Hug, lp_st)
+                        let log_path = if s.support_dir.is_empty() {
+                            "~/Library/Application Support/FishKit/ssh-proxy.log"
+                        } else {
+                            "${s.support_dir}/ssh-proxy.log"
+                        }
+                        v.text_box("px_log_path", log_path, .Fill, .Hug, lp_st)
                     }
                     let log_box_st = v.style(ui.Style {
                         bg: .Some(p.hover_bg)
@@ -2528,7 +2620,8 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 .About => {
                     fishkit_ui.title_label(mut v, "st_abt", "About Surffish", theme)
                     fishkit_ui.body_label(mut v, "sd_abt", "A calm, private macOS browser built on Blood UI, Metal and native WebKit.", theme)
-                    fishkit_ui.body_label(mut v, "sd_ver", "Version ${s.app_version} · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
+                    let profile_suffix = if s.dev_profile { " · Dev Profile" } else { "" }
+                    fishkit_ui.body_label(mut v, "sd_ver", "Version ${s.app_version}${profile_suffix} · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
                     fishkit_ui.hairline(mut v, "bhr1", theme)
 
                     fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
@@ -2536,6 +2629,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "k2", "⌘L  Focus Address    ·    ⌘K  Command Palette    ·    ⌘F  Find in Page    ·    ⌘,  Settings", theme)
                     fishkit_ui.body_label(mut v, "k3", "⌘\\  Toggle Sidebar    ·    ⌘D  Toggle Shelf    ·    ⇧⌘P  Pin Tab    ·    ⌘1–9  Jump to Tab", theme)
                     fishkit_ui.body_label(mut v, "k4", "⌘+ / ⌘− / ⌘0  Zoom    ·    ⌘[ / ⌘]  Back / Forward    ·    ⌘R  Reload    ·    ⌘I  Page Details", theme)
+                    fishkit_ui.body_label(mut v, "k5", "⌥⌘I  Web Inspector", theme)
                 }
             }
     })
@@ -2544,9 +2638,6 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let is_bm = s.library.is_bookmarked(active_tab_url(s))
     let shield_tone = if s.settings.shield_enabled { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Danger }
-    let proxy_tone = if s.proxy_phase == .Connected { fishkit_ui.IconTone.Accent }
-        else if s.proxy.kill_switch { fishkit_ui.IconTone.Danger }
-        else { fishkit_ui.IconTone.Muted }
     let ext_tone = if s.ext_loaded { fishkit_ui.IconTone.Accent } else { fishkit_ui.IconTone.Muted }
 
     // Traditional full-width 44 pt Liquid Glass top chrome bar (Zephium + Surffish hero layout):
@@ -2560,7 +2651,6 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         // Quiet right-aligned utility strip
         fishkit_ui.symbol_button(mut v, "tb_bm", if is_bm { "star.fill" } else { "star" }, if is_bm { "Remove Bookmark" } else { "Bookmark Page" }, if is_bm { .Accent } else { .Muted }, false, theme, .ToggleBookmark)
         fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, theme, .Shield)
-        fishkit_ui.symbol_button(mut v, "tb_proxy", "network", "SSH Proxy", proxy_tone, s.shelf && s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
         // Pinned extension buttons (real extension icon when available,
         // e.g. Bramble's own mark), then the puzzle Extensions popover button.
         let p = fishkit_ui.palette(theme)
@@ -2679,6 +2769,9 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         if is_priv && !active && !hovered {
                             v.system_symbol("priv_ic", "eyeglasses", 12.0, 11.0, 1u8, .Color { color: priv_accent })
                         }
+                        if tab.sleeping && !active && !hovered {
+                            v.system_symbol("slp_ic", "moon.zzz", 11.0, 10.5, 1u8, .Color { color: p.subtle })
+                        }
                         if tab.audio {
                             v.system_symbol("aud_ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
                         }
@@ -2754,15 +2847,99 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     } else {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
-            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
-                let c_pins: u64 = s.tabs.pinned_ids_in_space(s.tabs.active_space).len()
+            let c_pins: u64 = 0u64
+            let any_pin_active = false
+            let pi0: u64 = 0u64
+            let pi1: u64 = 0u64
+            let pi2: u64 = 0u64
+            let pi3: u64 = 0u64
+            for i in 0u64..s.tabs.count() {
+                let tab = s.tabs.tabs[i]
+                if !tab.pinned || tab.space != s.tabs.active_space { continue }
+                if c_pins == 0u64 { pi0 = i }
+                else if c_pins == 1u64 { pi1 = i }
+                else if c_pins == 2u64 { pi2 = i }
+                else if c_pins == 3u64 { pi3 = i }
+                if !s.settings_open && s.tabs.selected == tab.id { any_pin_active = true }
+                c_pins += 1u64
+            }
+            if c_pins > 0u64 {
+                v.row("pin_deck_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if c_pins == 1u64 {
+                        let tab0 = s.tabs.tabs[pi0]
+                        let active0 = !s.settings_open && s.tabs.selected == tab0.id
+                        let ds0: u8 = if s.pin_drag_id == tab0.id { 2u8 } else { 0u8 }
+                        v.row("pin$pi0", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            draw_rail_tab_tile(tab0, active0, pi0.to_u32(), ds0, mut v, theme)
+                        }
+                    } else {
+                        let deck_st = v.style(ui.Style {
+                            bg: .Some(if any_pin_active { p.selected_bg } else { p.hover_bg })
+                            border_w: 1.0
+                            border: if any_pin_active { .Some(p.accent) } else { .Some(p.hairline) }
+                            radius: 10.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(3.0, 3.0)
+                        })
+                        v.col("pin_deck", ui.Box { style: deck_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+                            v.row("pd_r0", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+                                let t0 = s.tabs.tabs[pi0]
+                                let a0 = !s.settings_open && s.tabs.selected == t0.id
+                                let d0: u8 = if s.pin_drag_id == t0.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
+                                draw_mini_pin_cell(t0, pi0, a0, d0, mut v, theme)
+
+                                let t1 = s.tabs.tabs[pi1]
+                                let a1 = !s.settings_open && s.tabs.selected == t1.id
+                                let d1: u8 = if s.pin_drag_id == t1.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
+                                draw_mini_pin_cell(t1, pi1, a1, d1, mut v, theme)
+                            }
+                            if c_pins >= 3u64 {
+                                v.row("pd_r1", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+                                    let t2 = s.tabs.tabs[pi2]
+                                    let a2 = !s.settings_open && s.tabs.selected == t2.id
+                                    let d2: u8 = if s.pin_drag_id == t2.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
+                                    draw_mini_pin_cell(t2, pi2, a2, d2, mut v, theme)
+
+                                    if c_pins == 4u64 {
+                                        let t3 = s.tabs.tabs[pi3]
+                                        let a3 = !s.settings_open && s.tabs.selected == t3.id
+                                        let d3: u8 = if s.pin_drag_id == t3.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
+                                        draw_mini_pin_cell(t3, pi3, a3, d3, mut v, theme)
+                                    } else if c_pins > 4u64 {
+                                        let extra = c_pins - 3u64
+                                        let mb_st = v.style(ui.Style {
+                                            bg: .Some(p.hover_bg)
+                                            hover_bg: .Some(p.selected_bg)
+                                            pressed_bg: .Some(p.press_bg)
+                                            radius: 4.0
+                                            corners: .Rounded
+                                        })
+                                        v.row("pin_more", ui.Box { style: mb_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                                            v.on_click(.ToggleRail)
+                                            v.describe(0u8, "Expand sidebar to see ${extra} more pinned tabs")
+                                            let ms = v.style(ui.Style {
+                                                font: ui.Font.aligned(8.5, ui.FACE_SEMIBOLD, .Center)
+                                                color: .Some(p.muted)
+                                            })
+                                            v.text("m", "+$extra", ms)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                v.col("pin_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 2.0, left: 12.0, right: 12.0, bottom: 4.0 })) { mut v =>
+                    fishkit_ui.hairline(mut v, "pin_sep", theme)
+                }
+            }
+            v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
-                    if tab.space != s.tabs.active_space { continue }
+                    if tab.pinned || tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
-                    let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held && tab.pinned && c_pins >= 2u64 { 1u8 } else { 0u8 }
                     v.row("cr$i", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                        draw_rail_tab_tile(tab, active, i.to_u32(), ds, mut v, theme)
+                        draw_rail_tab_tile(tab, active, i.to_u32(), 0u8, mut v, theme)
                     }
                 }
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
@@ -2824,18 +3001,28 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+fn pinned_tile_rect_in_scene(scene: ui.Scene<Msg>, wide: bool, pin_count: u64, tab_index: u64) -> Option<ui.Rect> {
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    if wide {
+        return scene.rect_of(rail_id.child("pin_strip").child("pin$tab_index"))
+    }
+    let wrap_id = rail_id.child("pin_deck_wrap")
+    if pin_count == 1u64 {
+        return scene.rect_of(wrap_id.child("pin$tab_index"))
+    }
+    let deck_id = wrap_id.child("pin_deck")
+    let r0 = scene.rect_of(deck_id.child("pd_r0").child("pin$tab_index"))
+    if r0 is .Some(_) { return r0 }
+    scene.rect_of(deck_id.child("pd_r1").child("pin$tab_index"))
+}
+
 fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u32> {
     let wide = s.rail_expanded || left_w(s) > 72.0
-    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
     for i in 0u64..s.tabs.count() {
         let tab = s.tabs.tabs[i]
         if !tab.pinned || tab.space != s.tabs.active_space { continue }
-        let tid = if wide {
-            rail_id.child("pin_strip").child("pin$i")
-        } else {
-            rail_id.child("rail").child("cr$i").child("tile")
-        }
-        if scene.rect_of(tid) is .Some(r) {
+        if pinned_tile_rect_in_scene(scene, wide, pins.len(), i) is .Some(r) {
             if x_pt >= r.x && x_pt <= r.x + r.w && y_pt >= r.y && y_pt <= r.y + r.h {
                 return .Some(tab.id)
             }
@@ -2846,7 +3033,6 @@ fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32)
 
 fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u64> {
     let wide = s.rail_expanded || left_w(s) > 72.0
-    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
     let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
     if pins.len() < 2u64 { return .None }
     let slot: u64 = 0u64
@@ -2855,15 +3041,16 @@ fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32
     for i in 0u64..s.tabs.count() {
         let tab = s.tabs.tabs[i]
         if !tab.pinned || tab.space != s.tabs.active_space { continue }
-        let tid = if wide {
-            rail_id.child("pin_strip").child("pin$i")
-        } else {
-            rail_id.child("rail").child("cr$i").child("tile")
-        }
-        if scene.rect_of(tid) is .Some(r) {
-            let center = if wide { r.x + r.w * 0.5 } else { r.y + r.h * 0.5 }
-            let ptr = if wide { x_pt } else { y_pt }
-            let d = if ptr >= center { ptr - center } else { center - ptr }
+        if pinned_tile_rect_in_scene(scene, wide, pins.len(), i) is .Some(r) {
+            let cx = r.x + r.w * 0.5
+            let cy = r.y + r.h * 0.5
+            let d: f32 = if wide {
+                if x_pt >= cx { x_pt - cx } else { cx - x_pt }
+            } else {
+                let dx = x_pt - cx
+                let dy = y_pt - cy
+                dx * dx + dy * dy
+            }
             if d < best_dist {
                 best_dist = d
                 best_slot = .Some(slot)
@@ -2921,7 +3108,12 @@ fn handle_pin_drag_up(mut s: State, _ev: ui.engine.HostEvent) -> (bool, u32, boo
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, Pages, std.sys.Host } {
-        let support = fishkit_core.default_support_dir()
+        let sup_buf: [u8; 1024] = [0u8; 1024]
+        let sup_n = Pages.support_dir(mut sup_buf)
+        let native_support = read_utf8_buf(sup_n, sup_buf)
+        let support = if !native_support.is_empty() { move native_support } else { fishkit_core.default_support_dir() }
+        let is_dev = Pages.is_dev_profile() != 0u32
+        let win_title = if is_dev { "Surffish (Dev)" } else { "Surffish" }
         let nsh = fishkit_core.default_nsh_dir()
         // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
         // History, library, SSH config, adblock lists, and extensions defer
@@ -2938,7 +3130,7 @@ pub fn main() -> u8 {
         let init_port_field = ui.TextField {}
         init_port_field.set("${initial_proxy.port}")
 
-        let sh = ui.Window.open(1100.0, 760.0, "Surffish", ui.tokens.Theme.Dark, .Standard { tabbed: true })
+        let sh = ui.Window.open(1100.0, 760.0, win_title, ui.tokens.Theme.Dark, .Standard { tabbed: true })
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         let host = sh.host_handle()
@@ -2956,6 +3148,7 @@ pub fn main() -> u8 {
         let s = State {
             host
             support_dir: move support
+            dev_profile: is_dev
             app_version: move app_ver
             rail_expanded: loaded_settings.rail_pinned
             rail_anim_w: init_left
@@ -3640,19 +3833,21 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     let order1 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
     assert order1.len() == 3u64 && order1[0u64] == p1 && order1[1u64] == p2 && order1[2u64] == p0
 
-    // Collapsed drag p1 (cr0/tile) -> p0 (cr2/tile) gives [p2, p0, p1]
+    // Collapsed drag p1 (pd_r0/pin0) -> p0 (pd_r1/pin2) gives [p2, p0, p1]
     s.rail_expanded = false
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let .Some(cr0) = scene.rect_of(rail_id.child("rail").child("cr0").child("tile")) else { assert false }
-    let .Some(cr2) = scene.rect_of(rail_id.child("rail").child("cr2").child("tile")) else { assert false }
-    let y0 = ((cr0.y + cr0.h * 0.5) * 16.0).to_i32()
+    let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
+    let .Some(cr0) = scene.rect_of(deck_id.child("pd_r0").child("pin0")) else { assert false }
+    let .Some(cr2) = scene.rect_of(deck_id.child("pd_r1").child("pin2")) else { assert false }
     let x0 = ((cr0.x + cr0.w * 0.5) * 16.0).to_i32()
+    let y0 = ((cr0.y + cr0.h * 0.5) * 16.0).to_i32()
+    let x2 = ((cr2.x + cr2.w * 0.5) * 16.0).to_i32()
     let y2 = ((cr2.y + cr2.h * 0.5) * 16.0).to_i32()
     assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y0, t_ns: 40u64 })
     assert s.pin_drag_id == p1
-    assert handle_pin_drag_move(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 1u32, a: x0, b: y2, t_ns: 50u64 })
-    let (h2, d2, m2) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x0, b: y2, t_ns: 60u64 })
+    assert handle_pin_drag_move(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 1u32, a: x2, b: y2, t_ns: 50u64 })
+    let (h2, d2, m2) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x2, b: y2, t_ns: 60u64 })
     assert h2 && d2 == p1 && m2
     assert s.cmd_held
     let order2 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
@@ -3661,10 +3856,11 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     // Cmd-tap without move returns moved == false so caller selects the tab.
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let .Some(cr1) = scene.rect_of(rail_id.child("rail").child("cr1").child("tile")) else { assert false }
+    let .Some(cr1) = scene.rect_of(deck_id.child("pd_r0").child("pin1")) else { assert false }
+    let x1 = ((cr1.x + cr1.w * 0.5) * 16.0).to_i32()
     let y1 = ((cr1.y + cr1.h * 0.5) * 16.0).to_i32()
-    assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y1, t_ns: 70u64 })
-    let (h3, d3, m3) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x0, b: y1, t_ns: 80u64 })
+    assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x1, b: y1, t_ns: 70u64 })
+    let (h3, d3, m3) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x1, b: y1, t_ns: 80u64 })
     assert h3 && d3 == p0 && !m3
 }
 
@@ -3702,6 +3898,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert scene.rect_of(topbar.child("tb_back")) is .None
     assert scene.rect_of(topbar.child("tb_fwd")) is .None
     assert scene.rect_of(topbar.child("tb_reload")) is .None
+    assert scene.rect_of(topbar.child("tb_proxy")) is .None
     assert scene.rect_of(topbar.child("toggle")) is .None
 
     // Collapsed sidebar: no c_prefs_row / c_prefs / c_audio_strip; toggle aligns within 1pt in x & y
@@ -3869,4 +4066,34 @@ test "State newtab_pins add and remove round-trip cleanly" {
     assert s.newtab_pins.encode().contains("example.org")
     assert s.newtab_pins.remove("https://example.org")
     assert !s.newtab_pins.encode().contains("example.org")
+}
+
+test "collapsed pin deck keeps regular tabs at exact same Y as expanded sidebar" {
+    let s = State { host: 0u64, rail_expanded: true }
+    let _ = s.tabs.open("https://a.example/", "A", true, false)
+    let _ = s.tabs.open("https://b.example/", "B", true, false)
+    let _ = s.tabs.open("https://c.example/", "C", true, false)
+    let _ = s.tabs.open("https://d.example/", "D", true, false)
+    let _ = s.tabs.open("https://r1.example/", "Regular 1", false, false)
+    let _ = s.tabs.open("https://r2.example/", "Regular 2", false, false)
+
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(er4) = scene.rect_of(rail_id.child("rail").child("row4")) else { assert false }
+    let .Some(er5) = scene.rect_of(rail_id.child("rail").child("row5")) else { assert false }
+
+    s.rail_expanded = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail_id.child("pin_deck_wrap").child("pin_deck")) is .Some(_)
+    let .Some(cr4) = scene.rect_of(rail_id.child("rail").child("cr4")) else { assert false }
+    let .Some(cr5) = scene.rect_of(rail_id.child("rail").child("cr5")) else { assert false }
+
+    let dy4 = if er4.y > cr4.y { er4.y - cr4.y } else { cr4.y - er4.y }
+    let dy5 = if er5.y > cr5.y { er5.y - cr5.y } else { cr5.y - er5.y }
+    assert dy4 <= 0.5 && dy5 <= 0.5
 }
