@@ -19,7 +19,7 @@ export default {
   // The .app inside the zip (opened with `open`).
   appBundle: "Surffish.app",
   // Approximate download size, only for the "first run" line before the server reports a size.
-  approxSizeMB: 120,
+  approxSizeMB: 5,
   // `${process.platform}-${process.arch}` keys that have a release build.
   supported: ["darwin-arm64"],
   // Friendly messages for everything else. `default` covers any key not listed.
@@ -39,8 +39,8 @@ export default {
   },
   // Printed after launching from a fresh download.
   firstRunNote:
-    "Surffish is unsigned and not notarized. If macOS says it is damaged, see\n" +
-    "https://github.com/PylotLight/Surffish#faq",
+    "Surffish is signed with a local identity and not notarized (requires macOS 15.4+ on Apple silicon).\n" +
+    "If macOS says it is damaged, see https://github.com/PylotLight/Surffish#faq",
   // --uninstall: what the app itself writes outside the launcher cache. Listed (and with --all
   // deleted) only when it exists. Paths come from src/main (userData = Application Support/<name>,
   // compile cache in boot.ts, logs, safeStorage) plus what macOS keeps per bundle id.
@@ -75,7 +75,7 @@ export default {
     notes: [
       "If Surffish is your default browser, pick another one first (System Settings → Desktop & Dock →",
       "Default web browser); macOS forgets the registration once the app is gone.",
-      'Dev builds use their own profiles (~/Library/Application Support/Surffish Dev, "Surffish <name>"); those are not touched.',
+      "Blood beta profiles, settings, extensions and proxy logs also live under ~/Library/Application Support/FishKit.",
       "Installed with Homebrew too? brew uninstall --cask surffish",
     ],
   },

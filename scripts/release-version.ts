@@ -153,16 +153,19 @@ export function draftReleaseNotes(version: string, subjects: string[]): string {
         !/^chore(\(.*\))?: (release|update surffish cask)/i.test(subject),
     )
     .map((subject) => `- ${subject}`);
-  return `# Surffish v${version}\n\n## Changes\n${lines.length ? lines.join("\n") : "- "}\n\n## Packaging\n- Still unsigned and not notarized. If macOS says it's damaged, run \`xattr -cr /Applications/Surffish.app\` on a copy you got from the official release\n`;
+  return `# Surffish v${version}\n\n## Changes\n${lines.length ? lines.join("\n") : "- "}\n\n## Packaging\n- Apple silicon macOS 15.4+ zip, signed with a stable local identity and not notarized. If macOS reports the app is damaged, run \`xattr -cr /Applications/Surffish.app\` on a copy downloaded from the official release.\n`;
 }
 
-/** `--from-tag` takes the version to rebuild explicitly (X.Y.Z or vX.Y.Z); it must already be tagged. */
+/** `--from-tag` takes the version to rebuild explicitly (X.Y.Z[-prerelease] or v...); it must already be tagged. */
 export function resolveFromTagVersion(spec: string, tags: string[]): string {
   const version = spec.trim().replace(/^v/, "");
-  if (!/^\d+\.\d+\.\d+$/.test(version))
+  try {
+    parseRelease(version);
+  } catch {
     throw new Error(
-      `--from-tag needs the tag's version as X.Y.Z, got '${spec}'`,
+      `--from-tag needs the tag's version as X.Y.Z (or X.Y.Z-prerelease), got '${spec}'`,
     );
+  }
   if (!tags.map((tag) => tag.trim()).includes(`v${version}`))
     throw new Error(`--from-tag: there's no v${version} tag`);
   return version;

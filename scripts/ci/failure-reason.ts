@@ -130,9 +130,21 @@ const RULES: Rule[] = [
       `app zip broken or missing after the build: ${cleanLine(m[0])}`,
   },
   {
-    test: /building app zip failed|⨯ [^\n]+/,
+    test: /FishKit audit failed: ([^\n]+)/,
+    reason: (m) => `FishKit audit failed: ${cleanLine(m[1])}`,
+  },
+  {
+    test: /signing identity "[^"]+" not found[^\n]*/,
+    reason: (m) => `code signing: ${cleanLine(m[0])}`,
+  },
+  {
+    test: /Failed to download Blood [^\n]+/,
+    reason: (m) => `Blood bootstrap failed: ${cleanLine(m[0])}`,
+  },
+  {
+    test: /building app zip failed|\[dist:mac\] error: [^\n]+|⨯ [^\n]+/,
     reason: (m) =>
-      `electron-builder failed: ${cleanLine(m[0]).replace(/^⨯\s*/, "")}`,
+      `macOS build failed: ${cleanLine(m[0]).replace(/^⨯\s*|^\[dist:mac\] error:\s*/, "")}`,
   },
   {
     test: /\(fail\) ([^\n]+)/,

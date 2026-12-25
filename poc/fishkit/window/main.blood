@@ -25,6 +25,7 @@ extern service Pages {
     fn rule_count(host: u64) -> u32 = "fish_rule_count"
     fn bramble_status(host: u64, mut dst: [u8]) -> u64 = "fish_bramble_status"
     fn bramble_source_dir(host: u64, mut dst: [u8]) -> u64 = "fish_bramble_source_dir"
+    fn app_version(mut dst: [u8]) -> u64 = "fish_app_version"
     fn resource_path(name: [u8], mut dst: [u8]) -> u64 = "fish_resource_path"
     fn set_bramble_stage(host: u64, src: [u8], staged: [u8]) = "fish_set_bramble_stage"
     fn session_count(host: u64, persistent: u32) -> u32 = "fish_session_count"
@@ -248,6 +249,7 @@ pub struct DownloadViewItem {
 pub struct State {
     host: u64
     support_dir: str = ""
+    app_version: str = "dev"
     settings: fishkit_core.FishSettings = fishkit_core.FishSettings.defaults()
     tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
     history: fishkit_core.HistoryStore = fishkit_core.HistoryStore.new()
@@ -2526,7 +2528,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 .About => {
                     fishkit_ui.title_label(mut v, "st_abt", "About Surffish", theme)
                     fishkit_ui.body_label(mut v, "sd_abt", "A calm, private macOS browser built on Blood UI, Metal and native WebKit.", theme)
-                    fishkit_ui.body_label(mut v, "sd_ver", "Version 0.1 · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
+                    fishkit_ui.body_label(mut v, "sd_ver", "Version ${s.app_version} · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
                     fishkit_ui.hairline(mut v, "bhr1", theme)
 
                     fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
@@ -2946,9 +2948,15 @@ pub fn main() -> u8 {
 
         let init_left = fishkit_ui.rail_width(loaded_settings.rail_pinned, loaded_settings.rail_width)
         let init_right = fishkit_ui.shelf_width(false)
+        let ver_buf: [u8; 64] = [0u8; 64]
+        let ver_n = Pages.app_version(mut ver_buf)
+        let loaded_version = read_utf8_buf(ver_n, ver_buf)
+        let app_ver = if loaded_version.is_empty() { "dev" } else { move loaded_version }
+
         let s = State {
             host
             support_dir: move support
+            app_version: move app_ver
             rail_expanded: loaded_settings.rail_pinned
             rail_anim_w: init_left
             shelf_anim_w: init_right

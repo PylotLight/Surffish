@@ -332,7 +332,10 @@ async function main(): Promise<void> {
       console.error(`missing build: ${exe}; run bash lab.sh verify first`);
       process.exit(1);
     }
-    const domain = `com.pylotlight.fishkit.${name}`;
+    const domain =
+      name === "Surffish"
+        ? "com.pylotlight.surffish"
+        : `com.pylotlight.fishkit.${name}`;
     const prior = exportDomain(domain);
     for (const tabs of TAB_COUNTS) {
       seed(domain, name, tabs);

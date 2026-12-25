@@ -95,9 +95,10 @@ test("draft notes list commits and drop release chores", () => {
 });
 
 test("--from-tag takes an explicit, already-tagged version", () => {
-  const tags = ["v0.1.0", "v0.1.1", "v0.1.2"];
+  const tags = ["v0.1.0", "v0.1.1", "v0.1.2", "v0.3.0-beta.1"];
   assert.equal(resolveFromTagVersion("0.1.2", tags), "0.1.2");
   assert.equal(resolveFromTagVersion("v0.1.2", tags), "0.1.2");
+  assert.equal(resolveFromTagVersion("0.3.0-beta.1", tags), "0.3.0-beta.1");
   assert.throws(() => resolveFromTagVersion("patch", tags), /X\.Y\.Z/);
   assert.throws(() => resolveFromTagVersion("0.1.3", tags), /no v0\.1\.3 tag/);
 });

@@ -156,14 +156,27 @@ finish_bundle() {
     fi
     local extra_plist=""
     local bundle_id="com.pylotlight.fishkit.$target"
+    local app_version="0.1"
+    local bundle_version="1"
     if [[ "$target" == Surffish ]]; then
-        # Stable identifier from the FishWindow era keeps cookies, logins and
-        # defaults across the rename.
-        bundle_id="com.pylotlight.fishkit.FishWindow"
+        bundle_id="com.pylotlight.surffish"
+        if [[ -n "${FISHKIT_APP_VERSION:-}" ]]; then
+            app_version="$FISHKIT_APP_VERSION"
+        elif [[ -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
+            app_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version || "0.1")' "$project/../../package.json" 2>/dev/null || echo "0.1")"
+        fi
+        if [[ -n "${FISHKIT_BUNDLE_VERSION:-}" ]]; then
+            bundle_version="$FISHKIT_BUNDLE_VERSION"
+        else
+            bundle_version="${app_version%%-*}"
+            [[ -n "$bundle_version" ]] || bundle_version="1"
+        fi
         extra_plist='<key>CFBundleDisplayName</key><string>Surffish</string>
 <key>CFBundleIconFile</key><string>Surffish</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>'
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
+<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>HTML document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array></dict><dict><key>CFBundleTypeName</key><string>PDF document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array></dict></array>'
     fi
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -172,27 +185,52 @@ finish_bundle() {
 <key>CFBundleName</key><string>$target</string>
 <key>CFBundleExecutable</key><string>$target</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$app_version</string>
+<key>CFBundleVersion</key><string>$bundle_version</string>
 <key>LSMinimumSystemVersion</key><string>15.4</string>
 <key>NSHighResolutionCapable</key><true/>
 $extra_plist
 </dict></plist>
 EOF
     plutil -lint "$dir/Info.plist"
-    codesign --force --sign - "$out/$target.app"
+    local sign_identity="-"
+    if [[ "$target" == Surffish && -n "${FISHKIT_SIGN_IDENTITY:-}" ]]; then
+        sign_identity="$FISHKIT_SIGN_IDENTITY"
+    fi
+    if [[ "$target" == Surffish && -n "${FISHKIT_SIGN_KEYCHAIN:-}" ]]; then
+        codesign --force --sign "$sign_identity" --keychain "$FISHKIT_SIGN_KEYCHAIN" "$out/$target.app"
+    else
+        codesign --force --sign "$sign_identity" "$out/$target.app"
+    fi
     codesign --verify --strict "$out/$target.app"
     echo "$out/$target.app"
 }
 
 case "${1:-}" in
     bootstrap)
+        if [[ "${2:-}" != "--force" && -x "$blood" && "$("$blood" -V 2>/dev/null)" == "blood $version ("* ]]; then
+            "$blood" -V
+            exit 0
+        fi
         tmp=$(mktemp -d "$out/toolchain.XXXXXX")
         trap 'rm -rf "$tmp"' EXIT
-        curl -fLsS --max-time 180 \
-            "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
-            -o "$tmp/blood.tgz"
+        downloaded=0
+        for i in 1 2 3 4 5; do
+            if curl -fLsS --max-time 180 \
+                "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
+                -o "$tmp/blood.tgz"; then
+                downloaded=1
+                break
+            fi
+            echo "Blood download failed (try $i), retrying" >&2
+            sleep $((i * 5))
+        done
+        if [[ "$downloaded" -ne 1 ]]; then
+            echo "Failed to download Blood $version after 5 attempts." >&2
+            exit 1
+        fi
         echo "$digest  $tmp/blood.tgz" | shasum -a 256 -c -
+        rm -rf "$out/blood"
         mkdir -p "$out/blood"
         tar -xzf "$tmp/blood.tgz" -C "$out/blood"
         need_blood

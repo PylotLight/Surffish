@@ -29,6 +29,7 @@ test("renders the version and ARM64 SHA-256 value into an Apple-silicon-only Cas
   assert.match(result.stdout, /version "1\.2\.3-beta\.1"/);
   assert.match(result.stdout, new RegExp(`sha256 "${shaArm64}"`));
   assert.match(result.stdout, /depends_on arch: :arm64/);
+  assert.match(result.stdout, /depends_on macos: :sequoia/);
   assert.match(result.stdout, /Surffish-#\{version\}-mac-arm64\.zip/);
   assert.doesNotMatch(result.stdout, /\.dmg/);
   assert.doesNotMatch(result.stdout, /intel|x64/i);

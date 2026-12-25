@@ -16,7 +16,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import {
-  dependencyDifferences,
   draftReleaseNotes,
   isPrereleaseVersion,
   latestVersionTag,
@@ -54,13 +53,13 @@ if (flag("--help") || flag("-h")) {
 
   --dry-run        bump + build + verify locally, publish nothing, then undo the bump commit
   --yes            don't ask before publishing
-  --skip-checks    skip typecheck + tests
+  --skip-checks    skip release/CLI tests and FishKit verify
   --resume         finish a release whose bump + tag already reached origin but whose GitHub
                    release didn't (e.g. the gh upload failed): rebuilds package.json's version,
                    then creates the release and updates the Cask
-  --from-tag       with --resume (implied) and an explicit X.Y.Z: build the code at the existing
-                   vX.Y.Z tag (detached checkout, reusing main's node_modules, no second install),
-                   publish its release with main's docs/releases/vX.Y.Z.md, then update the Cask on main
+  --from-tag       with --resume (implied) and an explicit X.Y.Z[-prerelease]: build the code at
+                   the existing vX.Y.Z tag (detached checkout), publish its release with main's
+                   docs/releases/vX.Y.Z.md, then update the Cask on main
 
 release notes come from docs/releases/vX.Y.Z.md; if it's missing a draft is written from
 commits since the last tag and the script stops so you can edit it.
@@ -253,28 +252,11 @@ const step = (label: string, cmd: string, cmdArgs: string[]): void => {
   }
 };
 
-step("bun install", "bun", ["install"]);
-
-// --from-tag: build the tag's own code. node_modules (ignored) stays from main's install above, so the
-// tag's dependencies must match main's; switching back to main happens on any exit.
+// --from-tag: build the tag's own code (Blood builds need no node_modules);
+// switching back to main happens on any exit.
 let builtCommit = git("rev-parse", "HEAD");
 if (fromTag) {
   const tagCommit = git("rev-parse", `${tag}^{commit}`);
-  const lockChanged =
-    spawnSync(
-      "git",
-      ["diff", "--quiet", tag, "HEAD", "--", "bun.lock", ".bun-version"],
-      { cwd: root },
-    ).status !== 0;
-  const depFields = dependencyDifferences(
-    git("show", `${tag}:package.json`),
-    packageJson,
-  );
-  if (lockChanged || depFields.length) {
-    fail(
-      `${tag}'s dependencies differ from main's (${[lockChanged ? "bun.lock/.bun-version" : "", ...depFields].filter(Boolean).join(", ")}); can't reuse main's node_modules`,
-    );
-  }
   process.on("exit", () => {
     spawnSync("git", ["checkout", "--quiet", "--force", "main"], {
       cwd: root,
@@ -291,11 +273,13 @@ if (fromTag) {
     fail(
       `${tag}'s package.json says ${tagPackageVersion}, expected ${version}`,
     );
-  log(`building ${tag} from ${builtCommit} (detached, main's node_modules)`);
+  log(`building ${tag} from ${builtCommit} (detached)`);
 }
 if (!skipChecks) {
-  step("typecheck", "bun", ["run", "typecheck"]);
-  step("tests", "bun", ["run", "test"]);
+  step("release & cask tests", "bun", ["run", "test:release"]);
+  step("cli tests", "bun", ["run", "test:cli"]);
+  step("bootstrap Blood", "bash", ["poc/fishkit/lab.sh", "bootstrap"]);
+  step("FishKit verify", "bash", ["poc/fishkit/lab.sh", "verify"]);
 }
 step("building app zip", "bun", ["run", "dist:mac"]);
 

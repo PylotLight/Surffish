@@ -1,34 +1,26 @@
 name: ci
 
-# Prefer the self-hosted k3s and ARM64 Mac runners; fall back to GitHub-hosted runners when they are offline.
+# Blood + WebKit native macOS CI for Surffish.
+# Prefers the self-hosted k3s and ARM64 Mac runners; falls back to GitHub-hosted runners when offline.
 # Uses no marketplace actions (repo only allows PylotLight actions).
 # The repo is public: fork PRs never run here (they'd execute untrusted code on our boxes).
+# The archived Electron app and its Linux/macOS Electron CI live on the `electron-archive` branch.
 on:
   push:
     branches: [main]
     paths-ignore:
       - "**.md"
       - "docs/**"
-      - "Casks/**"
       - "LICENSE"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
-      - "Casks/**"
       - "LICENSE"
   workflow_dispatch:
     inputs:
-      pr:
-        description: PR number for the perf comments
-        type: string
-        default: ""
-      perf_mac:
-        description: Also run perf (macos)
-        type: boolean
-        default: true
       cli_real_download:
-        description: Also download the real v0.1.22 zip with the npx launcher on the Mac (packages/cli)
+        description: Also download the latest published zip with the npx launcher on the Mac (packages/cli)
         type: boolean
         default: false
 
@@ -47,7 +39,6 @@ jobs:
     outputs:
       linux: ${{ steps.select.outputs.linux }}
       macos: ${{ steps.select.outputs.macos }}
-      linux_fallback: ${{ steps.select.outputs.linux_fallback }}
     steps:
       - name: Prefer online self-hosted runners; otherwise use GitHub-hosted runners
         id: select
@@ -67,11 +58,9 @@ jobs:
           }
           if [ "$(has_online_runner k3s-runners-surffish)" = true ]; then
             echo 'linux=["k3s-runners-surffish"]' >> "$GITHUB_OUTPUT"
-            echo 'linux_fallback=false' >> "$GITHUB_OUTPUT"
             echo "Linux CI: online k3s runner found"
           else
             echo 'linux=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-            echo 'linux_fallback=true' >> "$GITHUB_OUTPUT"
             echo "::notice::Linux CI: using GitHub-hosted ubuntu-latest (no online k3s runner)"
           fi
           if [ "$(has_online_arm64_mac)" = true ]; then
@@ -82,194 +71,9 @@ jobs:
             echo "::notice::macOS CI: using GitHub-hosted macos-26 ARM64 (no online self-hosted ARM64 runner)"
           fi
 
-  lint:
-    name: "Surffish · CI · lint · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.linux) }}
-    timeout-minutes: 10
-    steps:
-      - name: Checkout (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-        run: |
-          git init -q .
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --no-tags --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules
-      - name: Bun canary (built-in linter)
-        run: |
-          export BUN_INSTALL="$RUNNER_TEMP/bun-canary"
-          mkdir -p "$BUN_INSTALL"
-          want="$(tr -d ' \nv' < .bun-version)"
-          curl -fsSL https://bun.sh/install | bash -s "bun-v$want"
-          export PATH="$BUN_INSTALL/bin:$PATH"
-          bun upgrade --canary
-          echo "$BUN_INSTALL/bin" >> "$GITHUB_PATH"
-          bun --version
-      - name: Built-in lint
-        run: bun lint
-
-  # One Linux job per lane (was quick + overlay + 6 electron lanes = 8 pods). Each lane pays for
-  # checkout + bun + install + build once, then runs its smoke suites two at a time on separate
-  # Xvfb displays (every smoke uses its own temp profile and port 0, so they don't collide).
-  linux:
-    name: "Surffish · CI · linux ${{ matrix.lane }} · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.linux) }}
-    timeout-minutes: 30
-    env:
-      # Software rendering under xvfb is slower than a real GPU; smoke scripts honor this.
-      SMOKE_WAIT_MS: 90000
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Longest suite first in each lane so it overlaps the short ones. Balanced from measured times
-          # (Oct 2026: spinner-popover and the perf probe ~19 s each, the rest 1-10 s), ~55 suite-seconds
-          # per lane, so each lane's smokes finish in ~30 s at two at a time.
-          - lane: A
-            unit: false
-            tests: "test:electron-translation test:electron-settings test:electron-glance test:electron-mini-window test:electron-mini-window-dock test:electron-mini-window-grouping test:electron-mini-window-tab-drag test:electron-downloads test:electron-safety test:electron-security test:electron-updates test:electron-table-stakes test:electron-command-palette test:electron-bookmarks test:electron-certificates"
-          - lane: B
-            unit: false
-            tests: "test:electron-spaces test:electron-multi-window test:electron-screenshot test:electron-split-view test:electron-sidebar-overlay test:electron-reader-watchers test:electron-read-aloud test:electron-network-tools test:electron-media-session test:electron-sqlite-store test:electron-sqlite-session test:electron-tab-history-restore test:electron-feeds test:electron-user-agent test:electron-cast test:electron-native-fullscreen"
-          - lane: C
-            unit: true
-            tests: "test:electron-perf test:electron-local-ai test:electron-pdf-editor test:electron-pdf-forms test:electron-tab-groups test:electron-extensions test:electron-nav-errors test:electron-host-bridge test:electron-adblock test:electron-extension-dnr test:electron-extension-sw-preload test:electron-extension-sw-preload-page test:electron-reading-list test:electron-blob-links test:electron-page-popups test:electron-bramble-qr-join"
-    steps:
-      - name: Checkout (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-        run: |
-          git init -q .
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --no-tags --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules
-      - name: Install browser smoke-test dependencies on GitHub-hosted Linux
-        if: needs.runner_select.outputs.linux_fallback == 'true'
-        # Retries apt on the hosted runners' flaky DNS, skips packages the image already has.
-        # ffmpeg: the sidebar-overlay smoke grabs composited window pixels with x11grab.
-        run: |
-          bash scripts/ci/apt-install.sh \
-            xvfb xdotool dbus-x11 ffmpeg libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 \
-            libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
-            libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 libgtk-3-0t64 \
-            libxss1 libxtst6 libatspi2.0-0t64
-      # Set SURFFISH_CI_CACHE on the runner (or mount a writable /cache) to keep bun, its package
-      # cache and the Electron zip across ephemeral pods. Without it nothing changes.
-      - name: Persistent caches (bun, bun install cache, Electron), only if the runner mounts one
-        run: |
-          dir="${SURFFISH_CI_CACHE:-}"
-          if [ -z "$dir" ] && [ -d /cache ] && [ -w /cache ]; then dir=/cache/surffish; fi
-          if [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ]; then
-            echo "using persistent cache at $dir"
-            {
-              echo "BUN_INSTALL=$dir/bun"
-              echo "BUN_INSTALL_CACHE_DIR=$dir/bun-install-cache"
-              echo "ELECTRON_CACHE=$dir/electron"
-            } >> "$GITHUB_ENV"
-          else
-            echo "no persistent cache mounted, everything downloads fresh"
-            echo "BUN_INSTALL=$HOME/.bun" >> "$GITHUB_ENV"
-          fi
-      - name: Bun (pinned to .bun-version, installed into $BUN_INSTALL if missing)
-        run: |
-          want="$(tr -d ' \nv' < .bun-version)"
-          export PATH="$BUN_INSTALL/bin:$PATH"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
-          echo "$BUN_INSTALL/bin" >> "$GITHUB_PATH"
-          "$BUN_INSTALL/bin/bun" --version
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      - name: bun install (fails if any Node.js process runs)
-        run: bash scripts/ci/watch-node.sh bun install
-      - name: Electron SUID sandbox helper (needs passwordless sudo, else run unsandboxed)
-        run: |
-          helper="$(bun -p 'require("node:path").join(require("node:path").dirname(require("electron")), "chrome-sandbox")')"
-          if sudo -n true 2>/dev/null; then
-            sudo chown root:root "$helper" && sudo chmod 4755 "$helper"
-          else
-            echo "::warning::no passwordless sudo on this runner, Electron tests run with ELECTRON_DISABLE_SANDBOX=1"
-            echo "ELECTRON_DISABLE_SANDBOX=1" >> "$GITHUB_ENV"
-          fi
-      - name: Check xvfb + system deps (baked into the runner image)
-        run: |
-          missing=""
-          for tool in xvfb-run xdotool dbus-daemon flock; do command -v "$tool" >/dev/null || missing="$missing $tool"; done
-          for soname in libnspr4.so libnss3.so libatk-1.0.so.0 libatk-bridge-2.0.so.0 libcups.so.2 libdrm.so.2 libxkbcommon.so.0 libXcomposite.so.1 libXdamage.so.1 libXfixes.so.3 libXrandr.so.2 libgbm.so.1 libpango-1.0.so.0 libcairo.so.2 libasound.so.2 libgtk-3.so.0 libXss.so.1 libXtst.so.6 libatspi.so.0; do ldconfig -p | grep -q "$soname" || missing="$missing $soname"; done
-          [ -z "$missing" ] || { echo "::error::runner image is missing:$missing (rebuild arc-runner)"; exit 1; }
-      - name: Format check
-        if: matrix.unit
-        run: bun run format:check
-      - name: Typecheck
-        if: matrix.unit
-        run: bun run typecheck
-      - name: Unit tests
-        if: matrix.unit
-        run: bun run test
-      - name: Dead code check (knip; unused files, exports, deps; config in knip.json)
-        if: matrix.unit
-        run: bun run check:dead
-      - name: Start D-Bus (silences Chromium bus spam in containers)
-        run: |
-          sudo mkdir -p /run/dbus
-          sudo dbus-daemon --system --fork 2>/dev/null || true
-          addr="$(dbus-daemon --session --fork --print-address=1 | head -1)"
-          echo "DBUS_SESSION_BUS_ADDRESS=$addr" >> "$GITHUB_ENV"
-      - run: bun run build
-      - name: Run lane ${{ matrix.lane }} suites (up to 2 at a time, never more than the pod's CPUs)
-        env:
-          TESTS: ${{ matrix.tests }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/smoke-logs"
-          # The pod runs Chromium's user-namespace sandbox (the setuid helper can't work in it), and from
-          # inside that sandbox the browser may not lower a renderer's oom_score_adj, so Chromium logs
-          # "Failed to adjust OOM score of renderer" for every renderer (~260 lines a run). It is
-          # harmless here (it only affects which process the kernel kills first under memory pressure),
-          # and running the smokes unsandboxed to silence it would stop testing the real sandbox, so the
-          # lines are dropped from the printed logs and counted instead. Nothing else is filtered.
-          OOM_NOISE='zygote_host_impl_linux.cc:[0-9]*\] Failed to adjust OOM score of renderer'
-          export OOM_NOISE
-          run_one() {
-            display="$1" t="$2" log="$RUNNER_TEMP/smoke-logs/$2.log"
-            start=$(date +%s)
-            if xvfb-run -n "$display" bun run "$t" >"$log" 2>&1; then status=ok; else status=FAILED; fi
-            secs=$(( $(date +%s) - start ))
-            oom=$(grep -c "$OOM_NOISE" "$log" || true)
-            # one suite's log at a time, so parallel output never interleaves
-            flock "$RUNNER_TEMP/smoke-logs/.print" sh -c "echo '::group::$status $t (${secs}s)'; grep -v \"\$OOM_NOISE\" '$log'; [ '$oom' = 0 ] || echo '($oom sandbox OOM-score lines hidden, see ci.yml)'; echo '::endgroup::'"
-            echo "$oom" >"$log.oom"
-            [ "$status" = ok ] || { echo "::error::$t failed"; return 1; }
-          }
-          export -f run_one
-          # At most one Electron smoke per CPU the pod may use (its cgroup quota, else nproc), capped at
-          # 2: each smoke is a main + GPU + 3-4 renderer processes under software rendering, and running
-          # more than the quota allows only stretches every wait toward SMOKE_WAIT_MS.
-          cpus="$(nproc)"
-          if [ -r /sys/fs/cgroup/cpu.max ] && read -r quota period < /sys/fs/cgroup/cpu.max && [ "$quota" != max ]; then
-            cpus=$(( (quota + period - 1) / period ))
-          fi
-          jobs=$(( cpus < 2 ? cpus : 2 )); [ "$jobs" -ge 1 ] || jobs=1
-          echo "pod CPUs: nproc $(nproc), cgroup cpu.max $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo n/a), load $(cut -d' ' -f1-3 /proc/loadavg) -> $jobs smoke(s) at a time"
-          i=0
-          set +e
-          for t in $TESTS; do echo "$((100 + i)) $t"; i=$((i + 1)); done \
-            | xargs -P "$jobs" -L 1 bash -c 'run_one "$0" "$1"'
-          status=$?
-          echo "hidden sandbox OOM-score lines this lane: $(cat "$RUNNER_TEMP"/smoke-logs/*.oom 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')"
-          exit $status
-
-  # npx/bunx launcher (packages/cli, published as @pylotlight/surffish). Its own tiny job: no bun
-  # install, no Electron, just bun test on the package (~1 s) and a smoke of the bin under Bun (and
-  # real Node when the runner has it), so it never waits on the lanes.
-  cli:
-    name: "Surffish · CI · cli npx · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
+  # Fast Linux checks: release/cask/tap unit tests and the npx/bunx CLI launcher (zero bun install).
+  checks:
+    name: "Surffish · CI · release & cli · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: runner_select
     runs-on: ${{ fromJSON(needs.runner_select.outputs.linux) }}
@@ -292,14 +96,20 @@ jobs:
           if [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ]; then BUN_INSTALL="$dir/bun"; else BUN_INSTALL="$HOME/.bun"; fi
           export BUN_INSTALL PATH="$BUN_INSTALL/bin:$PATH"
           want="$(tr -d ' \nv' < .bun-version)"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
+          for i in 1 2 3 4 5; do
+            [ "$(bun --version 2>/dev/null)" = "$want" ] && break
+            curl -fsSL https://bun.sh/install | bash -s "bun-v$want" || { echo "bun download failed (try $i), retrying"; sleep $((i * 5)); }
+          done
           echo "$BUN_INSTALL/bin" >> "$GITHUB_PATH"
           bun --version
-      - name: Unit tests (version resolution, checksums, cache path, plain output, local download e2e)
+      - name: Release, Cask and Tap unit tests
+        run: bun run test:release
+      - name: CLI launcher unit tests (packages/cli)
         run: bun run test:cli
-      - name: The bin runs under Bun, and under real Node when the runner has it
+      - name: CLI bin smoke under Bun (and Node when present)
         run: |
           bun packages/cli/bin/surffish.mjs --version
+          bun packages/cli/bin/surffish.mjs --help >/dev/null
           if command -v node >/dev/null && ! node -e 'process.exit(process.versions.bun ? 0 : 1)'; then
             node --version
             node packages/cli/bin/surffish.mjs --version
@@ -310,10 +120,60 @@ jobs:
           # unsupported-platform path: friendly message, exit 1, no network
           if bun packages/cli/bin/surffish.mjs; then echo "::error::expected exit 1 on linux"; exit 1; fi
 
-  # Manual only (Run workflow -> cli_real_download): the launcher downloads, verifies and unpacks the
-  # real v0.1.22 release into a temp cache on the Mac, without opening it.
+  # Blood + WebKit macOS build, Blood unit tests, 13 headless probes, audit, Swift budget,
+  # ad-hoc release zip packaging verification, and macOS CLI ditto unpack test.
+  # Preserves poc/fishkit/out/blood and poc/fishkit/.blood across runs on the self-hosted Mac.
+  fishkit-macos:
+    name: "Surffish · CI · blood macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: runner_select
+    runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (plain git, no third-party actions needed)
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          # self-hosted Mac: git through SURFFISH_GH_PROXY when the runner .env sets it (see release.yml)
+          if [ -n "${SURFFISH_GH_PROXY:-}" ]; then git config http.https://github.com/.proxy "$SURFFISH_GH_PROXY"; else git config --unset-all http.https://github.com/.proxy || true; fi
+          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
+          git fetch -q --depth 1 origin "$SHA"
+          git checkout -q --force FETCH_HEAD
+          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
+      - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
+        run: |
+          want="$(tr -d ' \nv' < .bun-version)"
+          export PATH="$HOME/.bun/bin:$PATH"
+          for i in 1 2 3 4 5; do
+            [ "$(bun --version 2>/dev/null)" = "$want" ] && break
+            curl -fsSL https://bun.sh/install | bash -s "bun-v$want" || { echo "bun download failed (try $i), retrying"; sleep $((i * 5)); }
+          done
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          "$HOME/.bun/bin/bun" --version
+      - name: Bootstrap Blood toolchain (cached on self-hosted Mac)
+        run: bash scripts/ci/explain.sh "Bootstrap Blood" bash poc/fishkit/lab.sh bootstrap
+      - name: FishKit verify (Blood tests, 13 headless probes, builds, audit, Swift budget)
+        run: bash scripts/ci/explain.sh "FishKit verify" bash poc/fishkit/lab.sh verify
+      - name: Package Surffish.app zip (ad-hoc signed packaging check)
+        env:
+          SURFFISH_ADHOC_SIGN: "1"
+        run: |
+          bash scripts/ci/explain.sh "dist:mac packaging" bun run dist:mac
+          ver="$(bun -p 'require("./package.json").version')"
+          zip="release/Surffish-${ver}-mac-arm64.zip"
+          test -f "$zip" || { echo "::error::missing $zip"; exit 1; }
+          ls -lh "$zip"
+          unzip -p "$zip" "Surffish.app/Contents/Info.plist" | grep -F "<string>com.pylotlight.surffish</string>" >/dev/null
+          unzip -p "$zip" "Surffish.app/Contents/Info.plist" | grep -F "<string>${ver}</string>" >/dev/null
+      - name: Release & CLI tests on macOS (includes ditto unpack)
+        run: bun run test:release && bun run test:cli
+
+  # Manual only (Run workflow -> cli_real_download): the launcher downloads, verifies and unpacks
+  # the latest published GitHub release into a temp cache on the Mac, without opening it.
   cli-macos-real:
-    name: "Surffish · CI · cli real dl macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
+    name: "Surffish · CI · cli real dl macos · ${{ github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name) || github.ref_name }}"
     if: github.event_name == 'workflow_dispatch' && inputs.cli_real_download
     needs: runner_select
     runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
@@ -325,13 +185,12 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           git init -q .
-          # self-hosted Mac: git through SURFFISH_GH_PROXY when the runner .env sets it (see release.yml)
           if [ -n "${SURFFISH_GH_PROXY:-}" ]; then git config http.https://github.com/.proxy "$SURFFISH_GH_PROXY"; else git config --unset-all http.https://github.com/.proxy || true; fi
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules -e out/native
-      - name: Download v0.1.22 with the launcher (SOCKS proxy unset; Bun can't use one)
+          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
+      - name: Download latest release with the launcher (SOCKS proxy unset; Bun can't use one)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -340,391 +199,9 @@ jobs:
           export SURFFISH_CLI_CACHE_DIR="$RUNNER_TEMP/surffish-cli-cache"
           rm -rf "$SURFFISH_CLI_CACHE_DIR"
           js() { if command -v node >/dev/null && ! node -e 'process.exit(process.versions.bun ? 0 : 1)'; then node "$@"; else bun "$@"; fi; }
-          sed -i '' 's/"version": "0.0.0-dev"/"version": "0.1.22"/' packages/cli/package.json
-          js packages/cli/bin/surffish.mjs --no-launch
-          app="$(js packages/cli/bin/surffish.mjs --path)"
+          js packages/cli/bin/surffish.mjs --latest --no-launch
+          app="$(js packages/cli/bin/surffish.mjs --latest --path)"
           test -x "$app/Contents/MacOS/Surffish" || { echo "::error::$app/Contents/MacOS/Surffish is missing"; exit 1; }
           echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
-          find "$app" -type l | head -3
           xattr -l "$app" | grep quarantine || echo "no quarantine xattr"
           js packages/cli/bin/surffish.mjs --clear-cache
-          git checkout packages/cli/package.json
-
-  # Per-PR perf regression check (docs/perf.md). Builds the PR (merge commit) and its base on the
-  # same pod, runs scripts/perf/bench.cjs on each, interleaved, and compares medians. Its own job,
-  # so it runs in parallel with the lanes. On push to main it compares against the previous main.
-  perf:
-    name: "Surffish · CI · perf linux · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.linux) }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      pull-requests: write
-    env:
-      PERF_RUNS: 3
-    steps:
-      - name: Checkout PR and its base (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'main' }}
-        run: |
-          git init -q .
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --no-tags --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules
-          base="$RUNNER_TEMP/perf-base"
-          git worktree prune; rm -rf "$base"
-          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != 0000000000000000000000000000000000000000 ] && git fetch -q --no-tags --depth 1 origin "$BASE_SHA"; then
-            git worktree add -q --detach "$base" FETCH_HEAD
-            echo "PERF_BASE=$base" >> "$GITHUB_ENV"
-            echo "comparing $SHA against base $BASE_SHA"
-          else
-            echo "::warning::no base commit to compare against, perf runs on this commit only"
-          fi
-      - name: Install browser benchmark dependencies on GitHub-hosted Linux
-        if: needs.runner_select.outputs.linux_fallback == 'true'
-        # Retries apt on the hosted runners' flaky DNS, skips packages the image already has.
-        run: |
-          bash scripts/ci/apt-install.sh \
-            xvfb xdotool dbus-x11 libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 \
-            libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
-            libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 libgtk-3-0t64 \
-            libxss1 libxtst6 libatspi2.0-0t64
-      - name: Persistent caches (bun, bun install cache, Electron), only if the runner mounts one
-        run: |
-          dir="${SURFFISH_CI_CACHE:-}"
-          if [ -z "$dir" ] && [ -d /cache ] && [ -w /cache ]; then dir=/cache/surffish; fi
-          if [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ]; then
-            { echo "BUN_INSTALL=$dir/bun"; echo "BUN_INSTALL_CACHE_DIR=$dir/bun-install-cache"; echo "ELECTRON_CACHE=$dir/electron"; } >> "$GITHUB_ENV"
-          else
-            echo "BUN_INSTALL=$HOME/.bun" >> "$GITHUB_ENV"
-          fi
-      - name: Bun (pinned to .bun-version, installed into $BUN_INSTALL if missing)
-        run: |
-          want="$(tr -d ' \nv' < .bun-version)"
-          export PATH="$BUN_INSTALL/bin:$PATH"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
-          echo "$BUN_INSTALL/bin" >> "$GITHUB_PATH"
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      # Docs, CI config, smokes and unit tests can't move the numbers (both sides would bench identical
-      # code), so those changes skip the ~2 min bench. Anything else, or a manual run, benches.
-      - name: Skip the bench when nothing that reaches the app or the bench changed
-        if: env.PERF_BASE && github.event_name != 'workflow_dispatch'
-        env:
-          SHA: ${{ github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if ! bun scripts/perf/app-changed.ts "$BASE_SHA" "$SHA"; then
-            echo "PERF_SKIP=1" >> "$GITHUB_ENV"
-            { echo "### Perf check (linux): skipped"; echo; echo "No change here reaches the built app, its dependencies or the bench (scripts/perf/app-changed.ts), so main and this commit would run identical code."; } > "$RUNNER_TEMP/perf.md"
-            cat "$RUNNER_TEMP/perf.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Sticky PR comment for a skipped bench
-        if: env.PERF_SKIP == '1' && github.event.pull_request.number
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-        run: bun scripts/perf/post-comment.ts linux "$RUNNER_TEMP/perf.md"
-      - name: bun install (fails if any Node.js process runs)
-        if: env.PERF_SKIP != '1'
-        run: bash scripts/ci/watch-node.sh bun install
-      - name: Install base deps (reuses the PR's node_modules when the dependencies match)
-        if: env.PERF_BASE && env.PERF_SKIP != '1'
-        run: |
-          if bun scripts/perf/same-deps.ts . "$PERF_BASE"; then
-            ln -s "$PWD/node_modules" "$PERF_BASE/node_modules"
-          else
-            (cd "$PERF_BASE" && bash "$GITHUB_WORKSPACE/scripts/ci/watch-node.sh" bun install)
-          fi
-      - name: Electron SUID sandbox helpers (PR and optional base)
-        if: env.PERF_SKIP != '1'
-        run: |
-          if ! sudo -n true 2>/dev/null; then
-            echo "ELECTRON_DISABLE_SANDBOX=1" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          for app in "$GITHUB_WORKSPACE" "${PERF_BASE:-}"; do
-            [ -n "$app" ] || continue
-            helper="$(cd "$app" && bun -p 'require("node:path").join(require("node:path").dirname(require("electron")), "chrome-sandbox")')"
-            sudo chown root:root "$helper"
-            sudo chmod 4755 "$helper"
-          done
-      - name: Start D-Bus (silences Chromium bus spam in containers)
-        if: env.PERF_SKIP != '1'
-        run: |
-          sudo mkdir -p /run/dbus
-          sudo dbus-daemon --system --fork 2>/dev/null || true
-          addr="$(dbus-daemon --session --fork --print-address=1 | head -1)"
-          echo "DBUS_SESSION_BUS_ADDRESS=$addr" >> "$GITHUB_ENV"
-      - name: Perf unit tests
-        if: env.PERF_SKIP != '1'
-        run: bun run test:perf
-      - name: Build PR and base
-        if: env.PERF_SKIP != '1'
-        run: |
-          bun run build >"$RUNNER_TEMP/build-pr.log" 2>&1 & pr=$!
-          if [ -n "${PERF_BASE:-}" ]; then (cd "$PERF_BASE" && bun run build) >"$RUNNER_TEMP/build-base.log" 2>&1 & base=$!; fi
-          ok=0
-          wait $pr || { echo "::error::PR build failed"; cat "$RUNNER_TEMP/build-pr.log"; ok=1; }
-          if [ -n "${base:-}" ]; then wait $base || { echo "::error::base build failed"; cat "$RUNNER_TEMP/build-base.log"; ok=1; }; fi
-          exit $ok
-      - name: Bench (PR vs base, interleaved)
-        if: env.PERF_SKIP != '1'
-        run: |
-          apps="--app pr=."
-          [ -n "${PERF_BASE:-}" ] && apps="--app main=$PERF_BASE $apps"
-          xvfb-run -a -s "-screen 0 1600x1000x24" bun run perf $apps --out "$RUNNER_TEMP/perf.json"
-      - name: Compare, step summary and sticky PR comment
-        if: env.PERF_BASE && env.PERF_SKIP != '1'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-        run: |
-          set +e
-          bun run perf:compare "$RUNNER_TEMP/perf.json" --base main --head pr --title "Perf check (linux)" --markdown "$RUNNER_TEMP/perf.md" >/dev/null
-          status=$?
-          # 3 = only timing/memory metrics failed. Those swing 2-3x on a busy node (other pods share it),
-          # so bench both builds again, interleaved, and judge the pooled runs: a real slowdown shows up
-          # in both passes, a noisy stretch doesn't. Deterministic failures never get a second pass.
-          if [ "$status" = 3 ]; then
-            echo "::notice::only timing/memory metrics failed the first pass; running a confirmation pass"
-            cat "$RUNNER_TEMP/perf.md"
-            if xvfb-run -a -s "-screen 0 1600x1000x24" bun run perf --app "main=$PERF_BASE" --app pr=. --warmup 0 --out "$RUNNER_TEMP/perf-confirm.json" \
-              && bun scripts/perf/merge.ts "$RUNNER_TEMP/perf.json" "$RUNNER_TEMP/perf-confirm.json" --out "$RUNNER_TEMP/perf-merged.json"; then
-              bun run perf:compare "$RUNNER_TEMP/perf-merged.json" --base main --head pr --title "Perf check (linux)" --markdown "$RUNNER_TEMP/perf.md" >/dev/null
-              status=$?
-            else
-              echo "::warning::the confirmation pass did not run; keeping the first pass's result"
-            fi
-            [ "$status" = 0 ] || status=1
-          fi
-          cat "$RUNNER_TEMP/perf.md" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/perf.md"
-          if [ -n "$PR_NUMBER" ]; then bun scripts/perf/post-comment.ts linux "$RUNNER_TEMP/perf.md"; fi
-          [ "$status" = 0 ] || echo "::error::perf regression beyond the thresholds in scripts/perf/perf.config.json (see the table above)"
-          exit $status
-
-  # The Mac jobs keep out/native between runs (git clean -e out/native): the trackpad addon and the
-  # Google sign-in helper are fingerprinted (source, flags, toolchain; scripts/native-build-cache.ts),
-  # so an unchanged one is reused (~20 s of clang/swiftc per Mac job) and a changed one is rebuilt.
-  native-macos:
-    name: "Surffish · CI · native-macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
-    timeout-minutes: 45
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    steps:
-      - name: Checkout (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-        run: |
-          git init -q .
-          # self-hosted Mac: git through SURFFISH_GH_PROXY when the runner .env sets it (see release.yml)
-          if [ -n "${SURFFISH_GH_PROXY:-}" ]; then git config http.https://github.com/.proxy "$SURFFISH_GH_PROXY"; else git config --unset-all http.https://github.com/.proxy || true; fi
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules -e out/native
-      - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
-        run: |
-          want="$(tr -d ' \nv' < .bun-version)"
-          export PATH="$HOME/.bun/bin:$PATH"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-          "$HOME/.bun/bin/bun" --version
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      - name: bun install (fails if any Node.js process runs)
-        run: bash scripts/ci/bun-install-mac.sh
-      - run: swift --version
-      - name: Typecheck and unit tests on macOS (+ the npx launcher's, incl. its ditto unpack)
-        run: bun run typecheck && bun run test && bun run test:cli
-      - name: Build Electron, the native AppKit trackpad bridge and the Google sign-in helper
-        run: bun run build
-      - name: Load the compiled native addon
-        run: bun -e "const addon = require('./out/native/mac-trackpad-swipe.node'); if (typeof addon.start !== 'function' || typeof addon.stop !== 'function' || typeof addon.preventActivation !== 'function' || typeof addon.showOnActiveSpace !== 'function' || typeof addon.activeSpaceChanges !== 'function' || typeof addon.panelState !== 'function' || typeof addon.makeKeyQuietly !== 'function') throw new Error('Native trackpad addon exports are missing'); if (addon.preventActivation(Buffer.alloc(8)) !== false) throw new Error('preventActivation must refuse a null handle'); if (addon.showOnActiveSpace(Buffer.alloc(8)) !== null) throw new Error('showOnActiveSpace must refuse a null handle'); if (addon.panelState(Buffer.alloc(8)) !== null) throw new Error('panelState must refuse a null handle'); if (addon.makeKeyQuietly(Buffer.alloc(8)) !== false) throw new Error('makeKeyQuietly must refuse a null handle'); const spaces = addon.activeSpaceChanges(); if (spaces.spaceChanges !== 0 || spaces.msSinceSpaceChange !== -1) throw new Error('activeSpaceChanges must start at none')"
-      - name: Check the compiled Google sign-in helper
-        run: |
-          helper=out/native/google-sign-in
-          test -x "$helper" || { echo "::error::$helper is missing or not executable"; exit 1; }
-          file "$helper" | grep -q 'Mach-O 64-bit executable arm64' || { file "$helper"; echo "::error::$helper is not an arm64 Mach-O executable"; exit 1; }
-          codesign --verify "$helper" 2>/dev/null || echo "note: helper is unsigned here; electron-builder signs it when packaging"
-
-  # Core Electron smokes on real macOS (no xvfb). The sidebar-overlay smoke drives the cursor with
-  # xdotool, so it stays Linux-only. Same install path as native-macos. Set the repo variable
-  # SURFFISH_MAC_CI=label to run it on PRs only when they carry the `mac` label (main always runs).
-  macos-smoke:
-    name: "Surffish · CI · macos smoke · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || vars.SURFFISH_MAC_CI != 'label' || contains(github.event.pull_request.labels.*.name, 'mac'))
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
-    timeout-minutes: 20
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      # Hidden smoke mode v2 (scripts/smoke-hidden.cjs): the runner is someone's laptop in use, so no
-      # Dock icon and windows are never put on screen or focused (they keep rendering). "1" is the
-      # older near-invisible mode (windows on screen at 1% opacity), kept as a fallback.
-      SURFFISH_SMOKE_HIDDEN: "2"
-    steps:
-      - name: Checkout (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-        run: |
-          git init -q .
-          # self-hosted Mac: git through SURFFISH_GH_PROXY when the runner .env sets it (see release.yml)
-          if [ -n "${SURFFISH_GH_PROXY:-}" ]; then git config http.https://github.com/.proxy "$SURFFISH_GH_PROXY"; else git config --unset-all http.https://github.com/.proxy || true; fi
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules -e out/native
-      - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
-        run: |
-          want="$(tr -d ' \nv' < .bun-version)"
-          export PATH="$HOME/.bun/bin:$PATH"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      - name: bun install (fails if any Node.js process runs)
-        run: bash scripts/ci/bun-install-mac.sh
-      - run: bun run build
-      - name: Screen watcher (scripts/ci/window-watch.swift; the smokes run without it if it doesn't build)
-        run: swiftc -O -o "$RUNNER_TEMP/window-watch" scripts/ci/window-watch.swift || echo "::warning::window-watch did not build; no external on-screen check"
-      - name: Core Electron smokes (2 at a time)
-        env:
-          TESTS: "test:electron-security test:electron-table-stakes test:electron-multi-window test:electron-tab-groups test:electron-split-view test:electron-adblock test:electron-nav-errors test:electron-certificates test:electron-sidebar-macos-snapshot"
-          # Smokes that need real windows (SURFFISH_SMOKE_HIDDEN=0). None at the moment.
-          VISIBLE_TESTS: ""
-        run: |
-          export logs="$RUNNER_TEMP/smoke-logs"; mkdir -p "$logs"
-          # Samples the screen while the smokes run: any on-screen window of an "Electron" process, or
-          # one becoming the frontmost app, is a warning (a dev Electron app of the user's counts too).
-          watch="$RUNNER_TEMP/window-watch"; wpid=""
-          if [ -x "$watch" ]; then "$watch" Electron 200 >"$logs/window-watch.log" 2>&1 & wpid=$!; fi
-          printf '%s\n' $TESTS | xargs -P 2 -I{} sh -c 'case " $VISIBLE_TESTS " in *" $1 "*) export SURFFISH_SMOKE_HIDDEN=0;; esac; s=$(date +%s); bun run "$1" >"$logs/$1.log" 2>&1; echo "$? $(( $(date +%s) - s ))" >"$logs/$1.status"' _ {}
-          if [ -n "$wpid" ]; then
-            kill -TERM "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null || true
-            echo "::group::screen watcher"; cat "$logs/window-watch.log"; echo "::endgroup::"
-            if grep -q 'ON SCREEN\|TOOK FOCUS' "$logs/window-watch.log"; then echo "::warning::an Electron window was on screen or took focus during the smokes (see the screen watcher group)"; fi
-          fi
-          failed=0
-          for t in $TESTS; do
-            read -r code secs < "$logs/$t.status"
-            [ "$code" = 0 ] && st=ok || { st=FAILED; failed=1; echo "::error::$t failed on macOS"; }
-            echo "::group::$st $t (${secs}s)"; cat "$logs/$t.log"; echo "::endgroup::"
-          done
-          exit $failed
-
-  # Perf check on the Mac runner (real GPU, macOS memory accounting), opt-in. The machine is in use, so
-  # timing/memory only warn here (perf.config.json platforms.darwin); deterministic metrics can fail.
-  # Results go to the step summary; with SURFFISH_GH_PROXY set in the runner's .env they are also
-  # posted to the PR as a sticky comment through that proxy (only those curl calls use it).
-  perf-macos:
-    name: "Surffish · CI · perf macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (inputs.pr && format('PR #{0} · manual', inputs.pr)) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
-    # Opt-in only: a PR with the `perf-mac` label, or a manual workflow_dispatch run.
-    if: (github.event_name == 'workflow_dispatch' && inputs.perf_mac) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'perf-mac'))
-    needs: runner_select
-    runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      pull-requests: write
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      PERF_RUNS: 3
-      # Never-shown windows (v2), but only views that would be on screen are kept rendering, so
-      # background tabs are throttled like in a visible window and the idle/background CPU numbers hold.
-      SURFFISH_SMOKE_HIDDEN: "2"
-      SURFFISH_SMOKE_HIDDEN_THROTTLE: visible
-    steps:
-      - name: Checkout PR and its base (plain git, no third-party actions needed)
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
-          SHA: ${{ github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'main' }}
-        run: |
-          git init -q .
-          # self-hosted Mac: git through SURFFISH_GH_PROXY when the runner .env sets it (see release.yml)
-          if [ -n "${SURFFISH_GH_PROXY:-}" ]; then git config http.https://github.com/.proxy "$SURFFISH_GH_PROXY"; else git config --unset-all http.https://github.com/.proxy || true; fi
-          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
-          git fetch -q --no-tags --depth 1 origin "$SHA"
-          git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e node_modules -e out/native
-          base="$RUNNER_TEMP/perf-base"
-          git worktree prune; rm -rf "$base"
-          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != 0000000000000000000000000000000000000000 ] && git fetch -q --no-tags --depth 1 origin "$BASE_SHA"; then
-            git worktree add -q --detach "$base" FETCH_HEAD
-            echo "PERF_BASE=$base" >> "$GITHUB_ENV"
-          else
-            echo "::warning::no base commit to compare against, perf runs on this commit only"
-          fi
-      - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
-        run: |
-          want="$(tr -d ' \nv' < .bun-version)"
-          export PATH="$HOME/.bun/bin:$PATH"
-          if [ "$(bun --version 2>/dev/null)" != "$want" ]; then curl -fsSL https://bun.sh/install | bash -s "bun-v$want"; fi
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      - name: bun install (fails if any Node.js process runs)
-        run: bash scripts/ci/bun-install-mac.sh
-      # Never a second bun install / install-electron on the Mac (corporate endpoint protection
-      # flags it). The base shares the PR's node_modules or isn't compared at all.
-      - name: Base deps (share the PR's node_modules, else skip the comparison)
-        if: env.PERF_BASE
-        run: |
-          if bun scripts/perf/same-deps.ts . "$PERF_BASE"; then
-            ln -s "$PWD/node_modules" "$PERF_BASE/node_modules"
-          else
-            echo "::warning::dependencies differ from the base, so perf (macos) only runs this PR's build (no comparison)"
-            echo "### Perf check (macOS): no comparison" >> "$GITHUB_STEP_SUMMARY"
-            echo "This PR changes dependencies (bun.lock or package.json), and the Mac runner never runs a second install, so the base wasn't benched. See the Linux perf check." >> "$GITHUB_STEP_SUMMARY"
-            echo "PERF_BASE=" >> "$GITHUB_ENV"
-          fi
-      - name: GitHub API proxy check (presence and HTTP status only)
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if [ -z "${SURFFISH_GH_PROXY:-}" ]; then echo "SURFFISH_GH_PROXY present: no (results go to the step summary only)"; exit 0; fi
-          echo "SURFFISH_GH_PROXY present: yes"
-          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --proxy "$SURFFISH_GH_PROXY" -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY" || true)"
-          echo "GET /repos/$GITHUB_REPOSITORY through the proxy: HTTP $code"
-      - name: Build PR and base (base reuses the PR's native addons, which this check doesn't measure)
-        run: |
-          bun run build
-          if [ -n "${PERF_BASE:-}" ]; then
-            (cd "$PERF_BASE" && bunx electron-vite build)
-            [ -d out/native ] && mkdir -p "$PERF_BASE/out" && cp -R out/native "$PERF_BASE/out/"
-          fi
-      - name: Bench (PR vs base, interleaved)
-        run: |
-          apps="--app pr=."
-          [ -n "${PERF_BASE:-}" ] && apps="--app main=$PERF_BASE $apps"
-          bun run perf $apps --out "$RUNNER_TEMP/perf.json"
-      - name: Compare, step summary and (via SURFFISH_GH_PROXY) sticky PR comment
-        if: env.PERF_BASE
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-        run: |
-          set +e
-          bun run perf:compare "$RUNNER_TEMP/perf.json" --base main --head pr --title "Perf check (macOS)" --markdown "$RUNNER_TEMP/perf.md" >/dev/null
-          status=$?
-          cat "$RUNNER_TEMP/perf.md" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/perf.md"
-          if [ -n "$PR_NUMBER" ] && [ -n "${SURFFISH_GH_PROXY:-}" ]; then
-            GH_PROXY="$SURFFISH_GH_PROXY" bun scripts/perf/post-comment.ts macos "$RUNNER_TEMP/perf.md"
-          else
-            echo "no PR comment from the Mac runner (no SURFFISH_GH_PROXY or not a PR)"
-          fi
-          [ "$status" = 0 ] || echo "::error::perf regression beyond the thresholds in scripts/perf/perf.config.json (see the table above)"
-          exit $status

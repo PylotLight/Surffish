@@ -1,9 +1,9 @@
 # Agent notes for Surffish
 
-Bun + Electron + React desktop browser. Setup, scripts and architecture: [docs/development.md](docs/development.md).
+Native macOS desktop browser built on Blood UI, Metal, and WebKit (`poc/fishkit/`). The archived Electron v0.2.7 app lives on the `electron-archive` branch (kept in-tree under `src/` temporarily as reference).
 
-- Before opening a PR: `bun lint` (requires Bun canary), `bun run format:check`, `bun run typecheck`, and `bun run test` must pass.
-- Pure logic goes in `src/shared` with a unit test added to the `test` script in `package.json`.
+- Before opening a PR: `bun run fishkit:verify` (`bash poc/fishkit/lab.sh verify`), `bun run test:release`, `bun run test:cli`, and `SURFFISH_ADHOC_SIGN=1 bun run dist:mac` must pass on Apple silicon macOS.
+- Pure Blood logic goes in `poc/fishkit/kit/core` or `poc/fishkit/core` with `blood test` coverage; release/tooling helpers stay dependency-free under Bun.
 - Never cut a release (`bun run release`) without the maintainer's approval.
 - Always push to the remote after committing (unless the user says otherwise). For this PylotLight repo, push with plain `git` — the `~/.local/bin/git` wrapper tunnels the remote through the SOCKS5 forwarder; don't prefix env vars.
 

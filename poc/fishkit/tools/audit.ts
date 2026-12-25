@@ -395,9 +395,12 @@ function bundle(target: string): BundleAudit {
       path.join(contents, "Info.plist"),
     ),
   ) as Record<string, unknown>;
+  const expectedBundleId =
+    target === "Surffish"
+      ? "com.pylotlight.surffish"
+      : `com.pylotlight.fishkit.${target}`;
   check(
-    info["CFBundleIdentifier"] ===
-      `com.pylotlight.fishkit.${target === "Surffish" ? "FishWindow" : target}` &&
+    info["CFBundleIdentifier"] === expectedBundleId &&
       info["CFBundleExecutable"] === target,
     `${target}: wrong identity`,
   );

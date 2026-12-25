@@ -2,12 +2,15 @@ name: release
 
 # Manual only: Actions -> release -> Run workflow. Wraps `bun run release` on the self-hosted Mac,
 # or on GitHub-hosted macos-26 (ARM64) when no self-hosted ARM64 Mac is online (same check as ci.yml).
+# Builds the Blood + WebKit native macOS Surffish.app, signs it with "Fish Apps Release Signing",
+# publishes Surffish-<version>-mac-arm64.zip to GitHub Releases, updates PylotLight/homebrew-tap,
+# and publishes @pylotlight/surffish on npm (tagged `next` for prereleases like 0.3.0-beta.1).
 # Needs docs/releases/vX.Y.Z.md committed first (the script stops and drafts one if missing).
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "patch | minor | major | current | X.Y.Z"
+        description: "patch | minor | major | current | X.Y.Z | X.Y.Z-beta.1"
         required: true
         default: patch
       dry_run:
@@ -19,7 +22,7 @@ on:
         type: boolean
         default: false
       from_tag:
-        description: "build + publish the existing tag vVERSION (version = X.Y.Z) instead of main; implies resume"
+        description: "build + publish the existing tag vVERSION (version = X.Y.Z[-prerelease]) instead of main; implies resume"
         type: boolean
         default: false
 
@@ -63,7 +66,7 @@ jobs:
     name: "Surffish · Release · mac build · ${{ inputs.from_tag && format('v{0} from tag', inputs.version) || (inputs.version && (startsWith(inputs.version, '0') || startsWith(inputs.version, '1') || startsWith(inputs.version, '2')) && format('v{0}', inputs.version)) || inputs.version || 'patch' }}${{ inputs.resume && ' · resume' || '' }}${{ inputs.dry_run && ' · dry run' || '' }}"
     needs: runner_select
     runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       HOSTED_RUNNER: ${{ needs.runner_select.outputs.hosted }}
     outputs:
@@ -74,9 +77,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         # git goes through SURFFISH_GH_PROXY (runner .env, e.g. socks5h://127.0.0.1:1080) when it's set:
-        # the Mac's direct route 403s token writes, and HTTP(S)_PROXY isn't always in the runner's env
-        # (a restart without it broke v0.1.29's push). The repo-local setting also covers release.ts's
-        # pushes. Unset: git uses HTTPS_PROXY from the env if there, else direct.
+        # the Mac's direct route 403s token writes, and HTTP(S)_PROXY isn't always in the runner's env.
+        # Preserves poc/fishkit/out/blood and poc/fishkit/.blood across runs on the self-hosted Mac.
         run: |
           trap 'echo "::error title=Checkout main::git fetch from GitHub failed (route: $([ -n "${SURFFISH_GH_PROXY:-}" ] && echo SURFFISH_GH_PROXY || { [ -n "${HTTPS_PROXY:-}" ] && echo HTTPS_PROXY || echo direct; })), see the log above"' ERR
           url="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
@@ -95,12 +97,11 @@ jobs:
           # the work dir persists between runs; an old shallow checkout breaks --resume's ancestry check
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then git fetch -q --unshallow --tags origin main; fi
           git checkout -q --force -B main origin/main
-          git clean -qffdx -e node_modules
+          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
       - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
         run: |
           want="$(tr -d ' \nv' < .bun-version)"
           export PATH="$HOME/.bun/bin:$PATH"
-          # the GitHub release download 504s now and then (fresh hosted runners always download): retry
           for i in 1 2 3 4 5; do
             [ "$(bun --version 2>/dev/null)" = "$want" ] && break
             curl -fsSL https://bun.sh/install | bash -s "bun-v$want" || { echo "bun download failed (try $i), retrying"; sleep $((i * 5)); }
@@ -109,19 +110,11 @@ jobs:
           "$HOME/.bun/bin/bun" --version
       - name: Preflight - can this runner push to GitHub? (git push --dry-run, before the build)
         run: bash scripts/ci/explain.sh "Preflight - GitHub push access" bash scripts/ci/github-preflight.sh
-      - name: Bun only, no Node.js (node -> bun shim, runner externals/node* off PATH)
-        run: bash scripts/ci/bun-as-node.sh
-      - name: bun install (fails if any Node.js process runs)
-        run: bash scripts/ci/explain.sh "bun install" bash scripts/ci/bun-install-mac.sh
       - name: Git identity for the release commit + tag
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Check the GitHub API route (SURFFISH_GH_PROXY, else fish ghp)
-        # The Mac's network blocks non-enterprise GitHub API tokens on the direct route. With
-        # SURFFISH_GH_PROXY in the runner's .env (e.g. socks5h://127.0.0.1:1080) release.ts makes its
-        # REST calls with curl --proxy and the workflow token; otherwise it falls back to fish `ghp`.
-        # GitHub-hosted: no proxy needed, release.ts uses plain gh with the workflow token (SURFFISH_GH=gh).
         run: |
           if [ "$HOSTED_RUNNER" = "true" ]; then gh --version | head -1; echo "GitHub-hosted runner: release.ts uses plain gh (SURFFISH_GH=gh)"; exit 0; fi
           if [ -n "${SURFFISH_GH_PROXY:-}" ]; then echo "SURFFISH_GH_PROXY present: yes (release.ts checks the API through it)"; exit 0; fi
@@ -129,26 +122,38 @@ jobs:
           command -v gh || { echo "::error::set SURFFISH_GH_PROXY in the runner .env, or install gh + fish ghp"; exit 1; }
           command -v fish || { echo "::error::set SURFFISH_GH_PROXY in the runner .env, or install fish + ghp"; exit 1; }
           fish -c 'functions -q ghp' || { echo "::error::set SURFFISH_GH_PROXY in the runner .env, or add a ghp fish function for the runner user"; exit 1; }
-      # Hosted runners only: the self-signed identity is untrusted by default and
-      # electron-builder skips untrusted identities, so trust it for codeSign on
-      # this ephemeral runner before release.ts builds (user domain first,
-      # watch-dogged since headless it can block on an authorization prompt that
-      # never comes, then sudo admin-domain fallback). The self-hosted Mac
-      # trusts the same cert persistently in its user domain.
-      - name: trust the signing identity for code signing (hosted runners)
+      # Hosted runners only: import the stable self-signed identity ("Fish Apps Release Signing",
+      # not notarized) from CSC_* secrets into an ephemeral keychain, trust it for codeSign, and
+      # keep the keychain available via FISHKIT_SIGN_KEYCHAIN for dist-mac-blood.ts / codesign.
+      # The self-hosted Mac already holds and trusts the same identity in its login keychain.
+      - name: Import and trust signing identity (hosted runners)
         if: needs.runner_select.outputs.hosted == 'true'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          # security(1) only, no openssl: modern OpenSSL cannot read the legacy
-          # p12 algorithms, and the runner's openssl version varies.
+          set -euo pipefail
+          if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
+            echo "::error::CSC_LINK and CSC_KEY_PASSWORD secrets are required for hosted release builds"
+            exit 1
+          fi
+          # security(1) only, no openssl: modern OpenSSL cannot read legacy p12 algorithms.
           printf %s "$CSC_LINK" | base64 -D > "$RUNNER_TEMP/signing.p12"
           KC="$RUNNER_TEMP/signing-ci.keychain-db"
+          security delete-keychain "$KC" 2>/dev/null || true
           security create-keychain -p ci-signing "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p ci-signing "$KC"
+          existing_keychains=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%\"}"
+            line="${line#\"}"
+            [ -n "$line" ] && existing_keychains+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KC" "${existing_keychains[@]}"
           security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci-signing "$KC"
           security find-certificate -a -p -c "Fish Apps Release Signing" "$KC" > "$RUNNER_TEMP/signing.pem"
           security add-trusted-cert -p codeSign "$RUNNER_TEMP/signing.pem" &
           cert_pid=$!
@@ -162,29 +167,21 @@ jobs:
             sudo security add-trusted-cert -d -p codeSign "$RUNNER_TEMP/signing.pem"
           fi
           security find-identity -v -p codesigning "$KC" | grep -F "Fish Apps Release Signing" >/dev/null || { echo "::error::signing identity is not valid after the trust step"; exit 1; }
-          security delete-keychain "$KC"
           rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/signing.pem"
+          echo "FISHKIT_SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
       - name: bun run release
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           RESUME: ${{ inputs.resume }}
           FROM_TAG: ${{ inputs.from_tag }}
-          # only release.ts's own curl calls use it (named so electron-builder can't pick it up to publish)
           SURFFISH_GH_TOKEN: ${{ github.token }}
           # pushes the rendered cask to PylotLight/homebrew-tap (scripts/update-tap.ts);
           # scoped to that repo, since the workflow token can't write to another repo
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           WORKFLOW_TOKEN: ${{ github.token }}
-          # Hosted runners sign with the stable self-signed identity ("Fish Apps Release
-          # Signing", not notarized) from CSC_* secrets so keychain items survive
-          # updates; the self-hosted Mac auto-discovers the same identity in its
-          # login keychain, so CSC_* stays empty there (builder treats empty as unset).
-          CSC_LINK: ${{ needs.runner_select.outputs.hosted == 'true' && secrets.CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ needs.runner_select.outputs.hosted == 'true' && secrets.CSC_KEY_PASSWORD || '' }}
         run: |
           unset GH_TOKEN GITHUB_TOKEN
-          # hosted: GitHub calls go through plain gh (dist:mac is --publish never, so the token can't leak into a publish)
           if [ "$HOSTED_RUNNER" = "true" ]; then export SURFFISH_GH=gh GH_TOKEN="$WORKFLOW_TOKEN"; fi
           flags="--yes"
           [ "$DRY_RUN" = "true" ] && flags="$flags --dry-run"
@@ -192,6 +189,13 @@ jobs:
           [ "$FROM_TAG" = "true" ] && flags="$flags --resume --from-tag"
           # failures end with a one-line ::error annotation + step summary line (scripts/ci/failure-reason.ts)
           bash scripts/ci/explain.sh "bun run release" bun scripts/release.ts "$VERSION" $flags
+      - name: Clean up ephemeral signing keychain (hosted runners)
+        if: always() && needs.runner_select.outputs.hosted == 'true'
+        run: |
+          if [ -n "${FISHKIT_SIGN_KEYCHAIN:-}" ]; then
+            security delete-keychain "$FISHKIT_SIGN_KEYCHAIN" 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/signing.pem"
       - name: Released version (for the npm job)
         id: released
         # After a real release package.json is the released version; a dry run undoes its bump, so
@@ -199,7 +203,7 @@ jobs:
         run: echo "version=$(bun -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
       - name: Where the zip is
         if: always()
-        run: ls -la release/*.zip 2>/dev/null || true
+        run: ls -lh release/*.zip 2>/dev/null || true
 
   # npx/bunx launcher (packages/cli -> @pylotlight/surffish on npm), published only after the GitHub
   # release + Cask bump above succeeded. GitHub-hosted on purpose: npm trusted publishing (OIDC, no

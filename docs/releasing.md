@@ -1,23 +1,24 @@
 # macOS builds and releases
 
-Surffish's macOS release runs `bun run release` on an Apple-silicon Mac, either locally or through the manual `release` workflow (Actions → release → Run workflow), which runs the same script on the self-hosted Mac runner and defaults to a dry run. When no self-hosted ARM64 Mac is online, the workflow falls back to GitHub-hosted `macos-26` (ARM64), where git and GitHub API calls go direct and `release.ts` uses plain `gh` (`SURFFISH_GH=gh`). Release notes for each version go in `docs/releases/vX.Y.Z.md`. Releases ship a zip, not a DMG. The DMGs for v0.1.0 and v0.1.1 opened with "not supported on this Mac", and at about 320 MB each they were more than twice the size of the zip, which is about 117 MB (max deflate, English-only Chromium locales).
+Surffish's macOS release runs `bun run release` on an Apple-silicon Mac (macOS 15.4+ with Swift 6 / Xcode Command Line Tools), either locally or through the manual `release` workflow (Actions → release → Run workflow), which runs the same script on the self-hosted Mac runner and defaults to a dry run. When no self-hosted ARM64 Mac is online, the workflow falls back to GitHub-hosted `macos-26` (ARM64), where git and GitHub API calls go direct and `release.ts` uses plain `gh` (`SURFFISH_GH=gh`). Release notes for each version go in `docs/releases/vX.Y.Z.md`. Releases ship a native Blood + WebKit arm64 zip (`Surffish-<version>-mac-arm64.zip`, ~5 MB), not a DMG. The archived Electron v0.2.7 release flow lives on the `electron-archive` branch.
 
 ## TL;DR: `bun run release`
 
 On an Apple-silicon Mac, on an up-to-date clean `main`:
 
 ```bash
-bun run release            # patch bump, e.g. 0.1.1 -> 0.1.2
-bun run release minor      # or major, or an exact 0.3.0
-bun run release current    # package.json already bumped by hand, just ship it
-bun run release --dry-run  # build + verify only, publishes nothing (still checks the GitHub API read-only)
+bun run release              # patch bump, e.g. 0.3.0 -> 0.3.1
+bun run release 0.3.0-beta.1 # explicit prerelease (marked prerelease on GitHub, `next` tag on npm)
+bun run release minor        # or major, or an exact 0.3.0
+bun run release current      # package.json already bumped by hand, just ship it
+bun run release --dry-run    # build + verify only, publishes nothing (still checks the GitHub API read-only)
 ```
 
 It works out the next version from the latest `vX.Y.Z` tag and `package.json` (whichever is newer), then:
 
 1. Needs `docs/releases/vX.Y.Z.md`. If that file is missing, it drafts one from the commits since the last tag and stops so you can rewrite it to the [release notes rules](#release-notes) and push it.
 2. Bumps `package.json` and commits `chore: release vX.Y.Z` locally.
-3. Runs `bun install`, typecheck and tests (`--skip-checks` skips those two), then `dist:mac`, then `unzip -tq`, then the SHA-256.
+3. Runs `test:release`, `test:cli`, `poc/fishkit/lab.sh bootstrap`, and `poc/fishkit/lab.sh verify` (`--skip-checks` skips those), then `dist:mac` (`scripts/dist-mac-blood.ts`), then `unzip -tq`, then `Info.plist` version verification and SHA-256.
 4. Asks before publishing (`--yes` skips the prompt). If you say no or anything fails, it undoes the bump commit.
 5. Pushes main, pushes an annotated `vX.Y.Z` tag, creates the GitHub release with only the zip (REST calls via `curl --proxy "$SURFFISH_GH_PROXY"` with `SURFFISH_GH_TOKEN`/`GITHUB_TOKEN` when `SURFFISH_GH_PROXY` is set, which the release workflow uses on the Mac runner; otherwise through your fish `ghp` function, or plain gh with `SURFFISH_GH=gh`), and updates the Cask in the shared tap (`PylotLight/homebrew-tap`) via `scripts/update-tap.ts` using `HOMEBREW_TAP_TOKEN`. Its git fetch/ls-remote/pushes also go through `SURFFISH_GH_PROXY` when it's set (`git -c http.https://github.com/.proxy=…`, socks5h works).
 
@@ -78,20 +79,19 @@ set -x SURFFISH_GH_PROXY socks5h://127.0.0.1:1080   # optional: API calls throug
 
 ## Builds: ARM64 zip only
 
-Build on an Apple-silicon Mac with Xcode Command Line Tools installed. Surffish's Electron 44 runtime requires macOS Ventura (13) or later. Set `package.json` to the approved version before building. The build also compiles the AppKit trackpad addon and needs Apple's `xcrun`/Clang toolchain.
+Build on an Apple-silicon Mac with Xcode Command Line Tools installed (macOS 15.4+ Sequoia). Blood (`poc/fishkit/lab.sh bootstrap`) is fetched locally and SHA-256 verified into `poc/fishkit/out/blood/`.
 
-To test a packaging change without cutting a release, run `bun run dist:mac` on the branch. It builds locally with `--publish never` and does not need or create a Git tag. The packaged app is at `release/mac-arm64/Surffish.app`; `bun run dev` does not run `afterPack` hooks and cannot verify packaged Mach-O changes.
+To test a packaging change without cutting a release, run `bun run dist:mac` on the branch (or `SURFFISH_ADHOC_SIGN=1 bun run dist:mac` without the local signing cert). It builds `poc/fishkit/out/Surffish.app`, signs it with `"Fish Apps Release Signing"`, stages the unpacked app at `release/mac-arm64/Surffish.app`, and writes `release/Surffish-<version>-mac-arm64.zip`.
 
 ```bash
-bun install
-bun run typecheck
-bun run test
+bun run fishkit:bootstrap
+bun run fishkit:verify
+bun run test:release
+bun run test:cli
 bun run dist:mac
 ```
 
-`build.mac.target` contains only the ARM64 `zip` target, so `dist:mac` builds `release/Surffish-<version>-mac-arm64.zip`, with the unpacked app at `release/mac-arm64/Surffish.app`. Ignore any `.blockmap` it writes. No updater uses it. The native `.node` addon remains unpacked from the app archive so Electron can load it.
-
-Before publishing, inspect and test the app on an Apple-silicon Mac: verify it starts, the sidebar/native trackpad integration works, and `Surffish.app` contains the expected app identifier `com.pylotlight.surffish`. Check the zip with `unzip -tq` and get its checksum with `shasum -a 256`.
+Before publishing, inspect and test `release/mac-arm64/Surffish.app` on an Apple-silicon Mac: verify it starts, Liquid Glass chrome and WebKit tabs work, and `Surffish.app` contains `CFBundleIdentifier = com.pylotlight.surffish` and the target `CFBundleShortVersionString`. Check the zip with `unzip -tq` and get its checksum with `shasum -a 256`.
 
 ## Ad hoc Windows build
 

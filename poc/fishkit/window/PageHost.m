@@ -7223,6 +7223,16 @@ uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
     }
 }
 
+uint64_t fish_app_version(uint8_t *dst, uint64_t cap) {
+    if (!dst || !cap) return 0;
+    @autoreleasepool {
+        id raw = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+        NSString *ver = ([raw isKindOfClass:NSString.class] && [(NSString *)raw length] > 0)
+            ? (NSString *)raw : @"dev";
+        return fishCopyUTF8(ver, dst, cap);
+    }
+}
+
 uint64_t fish_resource_path(const uint8_t *name, uint64_t nlen, uint8_t *dst, uint64_t cap) {
     if (!name || !nlen || !dst || !cap) return 0;
     @autoreleasepool {
