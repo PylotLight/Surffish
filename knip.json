@@ -2,34 +2,13 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "bun": false,
   "entry": [
-    "electron.vite.config.ts",
-    "src/main/boot.ts",
-    "src/main/index.ts",
-    "src/main/adblock-engine.ts",
-    "src/main/local-ai-handler.ts",
-    "src/main/adblock-compiler.ts",
-    "src/preload/index.ts",
-    "src/preload/*.cjs",
-    "src/renderer/src/main.tsx",
-    "src/renderer/src/pdf-editor/main.ts",
-    "src/renderer/src/reader/main.ts",
-    "src/renderer/src/read-aloud/engine.ts",
-    "scripts/**/*.{ts,cjs,mjs,js}",
-    "src/**/*.test.{ts,cjs}"
+    "scripts/dist-mac-blood.ts",
+    "scripts/release.ts",
+    "scripts/**/*.test.{ts,cjs,mjs}",
+    "packages/cli/bin/*"
   ],
-  "project": ["src/**/*.{ts,tsx,cjs,mjs,js}", "scripts/**/*.{ts,cjs,mjs,js}"],
+  "project": ["scripts/**/*.{ts,cjs,mjs}", "packages/cli/**/*.{mjs,js}"],
   "ignoreExportsUsedInFile": true,
-  "ignoreDependencies": ["node-api-headers", "lightningcss", "jsqr"],
-  "ignoreBinaries": ["check", "fmt", "lint"],
-  "ignoreIssues": {
-    "src/main/certificate-inspect.ts": ["exports"],
-    "src/main/extension-runtime-support.ts": ["exports"],
-    "src/main/feeds.ts": ["exports"],
-    "src/main/glance.ts": ["exports"],
-    "src/main/mini-window.ts": ["exports"],
-    "src/main/page-watchers.ts": ["exports"],
-    "src/main/reading-list.ts": ["exports"],
-    "src/main/read-aloud.ts": ["exports"],
-    "src/main/read-aloud-settings.ts": ["exports"]
-  }
+  "ignoreDependencies": ["jsqr"],
+  "ignoreBinaries": ["check", "fmt", "lint"]
 }

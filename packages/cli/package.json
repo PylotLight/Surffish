@@ -1,7 +1,7 @@
 {
   "name": "@pylotlight/surffish",
   "version": "0.0.0-dev",
-  "description": "Run Surffish (a compact Electron browser for macOS) with npx or bunx: downloads the release, verifies it, caches it, opens it",
+  "description": "Run Surffish (a compact native macOS browser built on Blood and WebKit) with npx or bunx: downloads the release, verifies it, caches it, opens it",
   "license": "MIT",
   "author": "PylotLight",
   "homepage": "https://github.com/PylotLight/Surffish#run-with-bunx--npx",
@@ -14,7 +14,7 @@
   "keywords": [
     "surffish",
     "browser",
-    "electron",
+    "webkit",
     "socks5",
     "adblock",
     "macos"

@@ -42,12 +42,12 @@ export default {
     "Surffish is signed with a local identity and not notarized (requires macOS 15.4+ on Apple silicon).\n" +
     "If macOS says it is damaged, see https://github.com/PylotLight/Surffish#faq",
   // --uninstall: what the app itself writes outside the launcher cache. Listed (and with --all
-  // deleted) only when it exists. Paths come from src/main (userData = Application Support/<name>,
-  // compile cache in boot.ts, logs, safeStorage) plus what macOS keeps per bundle id.
+  // deleted) only when it exists. Paths come from the app (userData = Application Support/<name>,
+  // compile cache, logs, safeStorage) plus what macOS keeps per bundle id.
   uninstall: {
     // `pgrep -x` name of the main process; --uninstall refuses while it's running.
     processName: "Surffish",
-    // package.json build.appId
+    // The app's CFBundleIdentifier (dist:mac asserts it in Info.plist)
     bundleId: "com.pylotlight.surffish",
     userData: [
       {
@@ -70,7 +70,7 @@ export default {
       },
       { path: "~/Library/Logs/Surffish", what: "logs" },
     ],
-    // Electron safeStorage key (encrypts saved cookies, quick unlock and PDF signatures).
+    // App safeStorage key (encrypts saved secrets such as Bramble quick-unlock).
     keychain: [{ service: "Surffish Safe Storage", what: "safeStorage key" }],
     notes: [
       "If Surffish is your default browser, pick another one first (System Settings → Desktop & Dock →",

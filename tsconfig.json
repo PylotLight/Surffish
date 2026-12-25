@@ -5,9 +5,8 @@
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",
-    "jsx": "react-jsx",
     "allowJs": true,
-    "types": ["bun", "node", "vite/client", "electron-vite/node"],
+    "types": ["bun", "node"],
 
     // Bundler mode
     "moduleResolution": "bundler",
@@ -29,6 +28,6 @@
     "noUnusedParameters": true,
     "noPropertyAccessFromIndexSignature": false
   },
-  "include": ["electron.vite.config.ts", "src/**/*", "scripts/**/*"],
-  "exclude": ["src/native", "scripts/fixtures"]
+  "include": ["scripts/**/*", "packages/cli/**/*"],
+  "exclude": ["scripts/fixtures"]
 }

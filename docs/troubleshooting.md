@@ -26,7 +26,7 @@ Press Enter after typing. Domain-like hosts are opened as URLs; ordinary text is
 
 ## Ads still appear or a page request fails
 
-Filtering blocks matching requests and applies uBO cosmetic and scriptlet rules; the per-site switch turns it off for one site. Surffish allows `googlevideo.com` delivery hosts so YouTube playback is not interrupted; ads delivered through those shared hosts may remain. Use the **Network** inspector to review requests and Electron's native Web inspector for Chromium page/runtime investigation. The filtering engine refreshes its lists at startup when the cache is stale, then every 8 hours.
+Filtering blocks matching requests and applies uBO cosmetic and scriptlet rules; the per-site switch turns it off for one site. Surffish allows `googlevideo.com` delivery hosts so YouTube playback is not interrupted; ads delivered through those shared hosts may remain. The filtering engine refreshes its lists at startup when the cache is stale, then every 8 hours.
 
 ## A download is interrupted, canceled, or missing
 
@@ -34,21 +34,10 @@ Open **Downloads** from the toolbar. A resumable interrupted item offers **Resum
 
 ## A pinned-site icon is blank
 
-Surffish first uses the site's declared favicon as reported by Chromium, then tries the site's own `/favicon.ico` without a referrer. Some sites use a different icon URL or provide no loadable icon; in that case the icon falls back to the site's initial. Pinning and navigation still work.
+Surffish first uses the site's declared favicon as reported by WebKit, then tries the site's own `/favicon.ico` without a referrer. Some sites use a different icon URL or provide no loadable icon; in that case the icon falls back to the site's initial. Pinning and navigation still work.
 
-## Garbage characters after exiting development (`^[[?62;22c`, `^[[9;1R`, etc.)
+## Further reading
 
-Electron probes terminal capabilities at startup. `bun run dev` runs through `scripts/dev.ts`, which drains leftover terminal reply bytes on shutdown. If the app is killed from another terminal, run `reset` in the affected terminal. `bun run dev:bare` skips the cleanup wrapper.
-
-## `bun run dev` fails with `Error: spawn ENOEXEC`
-
-The `electron` npm package ships without its binary, and Bun does not run install scripts automatically. Recover with:
-
-```bash
-rm -rf node_modules/electron/dist
-bun install
-```
-
-## Preload changes do not take effect
-
-Restart development after changing `src/preload/index.ts`. The preload bridge is part of the Electron build, and its methods must match the IPC handlers in `src/main/ipc.ts`.
+- [Development](development.md): the Blood build, verify loops and architecture
+- [Profile storage](storage.md): what lives in `~/Library/Application Support/Surffish`
+- [Releasing](releasing.md) and the [release notes](releases/)

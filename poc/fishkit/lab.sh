@@ -207,8 +207,8 @@ finish_bundle() {
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
         cp "$project/resources/bramble_touch_id.js" "$dir/Resources/bramble_touch_id.js"
         cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"
-        if [[ "$target" == Surffish && -f "$project/../../src/resources/icons/Surffish.icns" ]]; then
-            cp "$project/../../src/resources/icons/Surffish.icns" "$dir/Resources/Surffish.icns"
+        if [[ "$target" == Surffish && -f "$project/resources/icons/Surffish.icns" ]]; then
+            cp "$project/resources/icons/Surffish.icns" "$dir/Resources/Surffish.icns"
         fi
     fi
     if [[ "$target" != FishKitControl && "$target" != FishStatus ]]; then

@@ -2,7 +2,7 @@
 
 Not published to npm (only `README.md` ships, plus `bin/`, `lib/`, `app.config.mjs` and `release.json`). The user-facing docs are in [README.md](README.md).
 
-The launcher is plain ES modules with no dependencies and no build step. It isn't part of the Electron app or the root `bun install`.
+The launcher is plain ES modules with no dependencies and no build step. It isn't part of the app or the root `bun install`.
 
 ## Reusing it for another app
 

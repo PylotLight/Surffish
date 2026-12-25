@@ -207,7 +207,7 @@ pub fn save_library(dir: str, lib: LibraryStore) -> bool needs { std.sys.Fs } {
 }
 
 // ---------------------------------------------------------------------------
-// Persisted New Tab pinned quick links (mirrors Electron src/shared/quick-links.ts)
+// Persisted New Tab pinned quick links (mirrors the archived Electron app's quick-links.ts)
 // ---------------------------------------------------------------------------
 
 pub const MAX_NEWTAB_PINS: u64 = 12u64

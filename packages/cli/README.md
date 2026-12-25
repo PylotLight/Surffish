@@ -1,6 +1,6 @@
 # @pylotlight/surffish
 
-Run [Surffish](https://github.com/PylotLight/Surffish), the compact Electron browser with a glass tab sidebar, built-in ad blocking and a SOCKS5 switch, without installing it:
+Run [Surffish](https://github.com/PylotLight/Surffish), the compact native macOS browser with a glass tab sidebar, built-in ad blocking and a SOCKS5 switch, without installing it:
 
 ```bash
 npx @pylotlight/surffish

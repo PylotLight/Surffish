@@ -2,8 +2,9 @@
 
 Surffish-only. Bramble is never patched: when Bramble's popup shows its master-password unlock form,
 Surffish draws its PIN pad over it, and a correct PIN (or Touch ID) decrypts the master password in
-Surffish's main process and types it into Bramble's own form. Code: `src/main/bramble-quick-unlock*.ts`,
-`src/shared/bramble-quick-unlock.ts`, Settings → Integrations → Quick unlock for Bramble.
+Surffish's own process and types it into Bramble's own form. Code: `poc/fishkit/kit/core/bramble.blood`
+(vault, PIN and Touch ID policy) and the window wiring in `poc/fishkit/window/main.blood`, Settings →
+Integrations → Quick unlock for Bramble.
 
 ## One screen at a time
 
@@ -48,10 +49,9 @@ setup or with the Settings switch) sets `restartModeChosen` and is never migrate
 
 ## Checks
 
-- Unit: `src/main/bramble-quick-unlock-vault.test.ts`, `src/shared/bramble-quick-unlock.test.ts`.
-- Real Bramble (not in CI, needs an unpacked Bramble Firefox build):
-  `bun run build && xvfb-run -a electron --no-sandbox scripts/check-bramble-quick-unlock-app.cjs <dir>`
-  runs three Surffish processes on one profile: setup and PIN pad; restart with an old memory-only
-  enrolment (no overlay, re-arm from Bramble's form, migration); restart again (armed straight away,
-  Settings switch both ways). Phase 3 needs working `safeStorage`; on headless Linux wrap it with
-  `dbus-run-session -- scripts/with-linux-keyring.sh … --password-store=gnome-libsecret`.
+- Unit: the bramble quick-unlock cases in `poc/fishkit/kit/core/core_tests.blood`.
+- Real Bramble (not in CI, needs an unpacked Bramble Firefox build): the `test-bramble` probe under
+  `bun run fishkit:verify` runs Surffish against a staged upstream build on one profile: setup and PIN
+  pad; restart with an old memory-only enrolment (no overlay, re-arm from Bramble's form, migration);
+  restart again (armed straight away, Settings switch both ways). Phase 3 needs working keychain
+  storage; on headless Linux the probe runs under `scripts/with-linux-keyring.sh`.
