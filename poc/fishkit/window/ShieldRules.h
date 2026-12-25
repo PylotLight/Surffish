@@ -31,6 +31,7 @@ NS_SWIFT_UI_ACTOR
 /// first successful compile.
 @property(nonatomic, readonly) NSUInteger ruleCount;
 @property(nonatomic, readonly) NSUInteger revision;
+@property(nonatomic, readonly) NSUInteger scriptletRevision;
 - (instancetype)init;
 - (instancetype)initWithIdentifierPrefix:(NSString *)prefix
                                 compiler:(nullable FishRuleCompiler)compiler NS_DESIGNATED_INITIALIZER;

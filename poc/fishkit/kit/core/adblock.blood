@@ -348,3 +348,44 @@ pub fn compile_filter_list_sharded(text: str, max_per_slot: u32, max_slots: u32)
     }
     ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
 }
+
+// Fast 64-bit FNV-1a fingerprint over raw bytes for on-disk shard cache validation.
+@overflow(wrap)
+pub fn adblock_source_fingerprint(raw: str) -> str {
+    let hash: u64 = 1469598103934665603u64
+    for i in 0u64..raw.len() {
+        hash = (hash ^ raw.byte(i).to_u64()) * 1099511628211u64
+    }
+    "v1:${raw.len()}:${hash}"
+}
+
+// Loads pre-compiled adblock shards from `support_dir/adblock-shards.cache` if
+// the cache header matches `raw`'s fingerprint; otherwise compiles in Blood and
+// writes the cache so subsequent launches skip re-parsing 100k+ filter lines.
+pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: u32, max_slots: u32) -> Vec<str> needs { std.sys.Fs } {
+    if raw.is_empty() { return [] }
+    let fp = adblock_source_fingerprint(raw)
+    let cache_path = if support_dir.is_empty() { "" } else { "$support_dir/adblock-shards.cache" }
+    if !cache_path.is_empty() {
+        let cached = std.sys.Fs.read_text(cache_path) catch { _ => "" }
+        if !cached.is_empty() {
+            let nl = cached.find("\n") catch { std.NotFound {} => std.u64.MAX }
+            if nl != std.u64.MAX && cached[0u64..nl] == fp {
+                let body = cached[(nl + 1u64)..cached.len()]
+                let lines = body.lines()
+                let out: Vec<str> = []
+                for i in 0u64..lines.len() {
+                    let t = lines[i].trim()
+                    if t.len() > 2u64 { out.push(t.clone()) }
+                }
+                if !out.is_empty() { return move out }
+            }
+        }
+    }
+    let sharded = compile_filter_list_sharded(raw, max_per_slot, max_slots)
+    if !cache_path.is_empty() && !sharded.shards.is_empty() {
+        let joined = std.text.join(sharded.shards, "\n")
+        let _ = std.sys.write_text(cache_path, "$fp\n$joined") catch { _ => () }
+    }
+    move sharded.shards
+}

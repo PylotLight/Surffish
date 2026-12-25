@@ -101,6 +101,16 @@ pub fn GlassShellState.step_anim(mut s: GlassShellState, now_ns: u64) -> (bool, 
     (changed, still_anim)
 }
 
+// Adaptive poll timeout for `Window.poll_window`: 16 ms during active animations
+// or Blood frame requests, 25 ms while hover-leave grace is pending, and a long
+// sleep (default 30 s) when completely idle. Native events and `post_event` wake
+// `poll_window` immediately (0 ms latency).
+pub fn GlassShellState.poll_wait_ms(s: GlassShellState, scene_wants_frame: bool, still_anim: bool, idle_ms: u64 = 30_000u64) -> u64 {
+    if still_anim || scene_wants_frame { return 16u64 }
+    if !s.rail_pinned && s.rail_expanded && s.hover_leave_ns != 0u64 { return 25u64 }
+    if idle_ms < 16u64 { 16u64 } else { idle_ms }
+}
+
 pub fn glass_window_apply(mut sh: ui.Window, material: GlassMaterial, theme: ui.tokens.Theme) -> bool needs { ui.WindowHost } {
     sh.set_glass(glass_knobs(material, theme))
 }

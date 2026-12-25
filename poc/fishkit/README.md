@@ -12,6 +12,8 @@ Extract reusable packages after a second small Mac app actually consumes them.
 2. [Implementation queue](BUILD.md) — assign **one ticket at a time**. Review F2 before F3.
 3. [Acceptance and evidence](TESTS.md) — independent claims, negative controls, manual checks and migration criteria.
 4. [Migration inventory](MIGRATION.md) — NSH checklist mapping, gate decisions and the next bounded port.
+5. [Fish Apps Guide (Surffish reference)](FISH_APPS_GUIDE.md) — architecture, startup/CPU perf patterns, and migration checklist for updating other Fish apps.
+6. [`fishkit_ui` Component Reference](kit/ui/README.md) — complete standalone Liquid Glass UI kit API, tokens, scaffolds, and minimal app template.
 
 ## Scope
 

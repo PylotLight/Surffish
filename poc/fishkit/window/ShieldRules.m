@@ -84,9 +84,24 @@ uint64_t FishHostID(NSString *host) {
     return hash ?: 1;
 }
 
+static NSUInteger fishCountRulesInJSON(NSString *json) {
+    if (!json.length) return 0;
+    const char *p = json.UTF8String;
+    if (!p) return 0;
+    static const char needle[] = "\"trigger\"";
+    const size_t nlen = sizeof(needle) - 1;
+    NSUInteger count = 0;
+    while ((p = strstr(p, needle)) != NULL) {
+        count += 1;
+        p += nlen;
+    }
+    return count;
+}
+
 @interface FishRuleManager ()
 @property(nonatomic, copy) NSString *prefix;
 @property(nonatomic, copy) FishRuleCompiler compiler;
+@property(nonatomic) BOOL usesDefaultStore;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic, copy, nullable) NSString *identifier;
 @property(nonatomic, copy, nullable) NSString *diagnostic;
@@ -94,6 +109,7 @@ uint64_t FishHostID(NSString *host) {
 @property(nonatomic, copy) NSArray<WKContentRuleList *> *ruleLists;
 @property(nonatomic, readwrite) NSUInteger ruleCount;
 @property(nonatomic) NSUInteger revision;
+@property(nonatomic, readwrite) NSUInteger scriptletRevision;
 @property(nonatomic, copy, nullable) void (^pendingCompletion)(BOOL installed);
 @end
 
@@ -110,15 +126,32 @@ uint64_t FishHostID(NSString *host) {
     _ruleLists = @[];
     if (compiler) {
         _compiler = [compiler copy];
+        _usesDefaultStore = NO;
     } else {
+        _usesDefaultStore = YES;
         __weak FishRuleManager *weakSelf = self;
         _compiler = [^(NSString *identifier, NSString *json, void (^done)(WKContentRuleList *, NSError *)) {
             (void)weakSelf;
-            [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:identifier
-                encodedContentRuleList:json completionHandler:done];
+            WKContentRuleListStore *store = [WKContentRuleListStore defaultStore];
+            [store lookUpContentRuleListForIdentifier:identifier
+                                    completionHandler:^(WKContentRuleList *cached, NSError *lookupErr) {
+                if (cached && !lookupErr) {
+                    done(cached, nil);
+                    return;
+                }
+                [store compileContentRuleListForIdentifier:identifier
+                                    encodedContentRuleList:json
+                                         completionHandler:done];
+            }];
         } copy];
     }
     return self;
+}
+
+- (void)setScriptletJS:(nullable NSString *)scriptletJS {
+    if (_scriptletJS == scriptletJS || [_scriptletJS isEqualToString:scriptletJS]) return;
+    _scriptletJS = [scriptletJS copy];
+    self.scriptletRevision += 1;
 }
 
 - (void)compileRulesJSON:(NSString *)json {
@@ -148,10 +181,7 @@ uint64_t FishHostID(NSString *host) {
         owner.ruleLists = @[list];
         owner.identifier = candidate;
         owner.revision += 1;
-        NSArray *rules = [NSJSONSerialization
-            JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
-                       options:0 error:nil];
-        owner.ruleCount = [rules isKindOfClass:NSArray.class] ? rules.count : 0;
+        owner.ruleCount = fishCountRulesInJSON(json ?: @"");
         owner.diagnostic = nil;
         if (pending) pending(YES);
     });
@@ -178,8 +208,7 @@ uint64_t FishHostID(NSString *host) {
     for (NSUInteger i = 0; i < total; i++) {
         NSString *json = jsonShards[i];
         NSString *candidate = [NSString stringWithFormat:@"%@-s%lu-%@", self.prefix, (unsigned long)i, fishContentHash(json ?: @"")];
-        NSArray *parsed = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        NSUInteger shardCount = [parsed isKindOfClass:NSArray.class] ? parsed.count : 0;
+        NSUInteger shardCount = fishCountRulesInJSON(json ?: @"");
         self.compiler(candidate, json ?: @"", ^(WKContentRuleList *list, NSError *error) {
             FishRuleManager *owner = weakSelf;
             if (!owner || generation != owner.generation) return;

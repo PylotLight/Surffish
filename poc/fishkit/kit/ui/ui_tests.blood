@@ -205,3 +205,15 @@ test "extracted components and shell frames render cleanly in FakeShell" {
     let _ = scene.step_with(st, mut sh, ui.OutlineText {}, sample_shell_draw)
     assert scene.node_count() > 24u64
 }
+
+test "GlassShellState.poll_wait_ms paces animations at 16ms and sleeps when idle" {
+    let s = GlassShellState.new(false, 220.0, 0u32)
+    assert s.poll_wait_ms(false, true) == 16u64
+    assert s.poll_wait_ms(true, false) == 16u64
+    assert s.poll_wait_ms(false, false) == 30_000u64
+    assert s.poll_wait_ms(false, false, 5_000u64) == 5_000u64
+    // Hover-leave countdown active -> 25 ms
+    let _ = s.on_hover_move(10i32, 1_000_000_000u64)
+    let _ = s.on_hover_move(500i32, 1_100_000_000u64)
+    assert s.poll_wait_ms(false, false) == 25u64
+}

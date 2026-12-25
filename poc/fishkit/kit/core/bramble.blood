@@ -521,3 +521,41 @@ pub fn prepare_bramble_touch_id_stage(
     }
     true
 }
+
+// Persistent 0700 stage cache keyed by (tree_digest, sha256(adapter_js)).
+// Reuses an already-prepared stage directory across launches instead of
+// copying and fsyncing ~200 files on every startup.
+pub fn prepare_bramble_touch_id_stage_cached(
+    source_dir: str,
+    cache_root: str,
+    adapter_js: str
+) -> Option<str> needs { std.sys.Fs } {
+    if source_dir.is_empty() || cache_root.is_empty() || adapter_js.is_empty() {
+        return .None
+    }
+    let .Some(digest) = compute_bramble_tree_digest(source_dir) else {
+        return .None
+    }
+    let .Some(pin) = find_bramble_pin(digest) else {
+        return .None
+    }
+    let adapter_bytes = std.bytes.of_str(adapter_js)
+    let adapter_hash = std.enc.hex_32(std.crypto.sha256(adapter_bytes.view_of()))
+    let key = "${digest[0u64..16u64]}-${adapter_hash[0u64..16u64]}"
+    let stage_dir = std.path.join(cache_root, "bramble-stage-$key")
+    let stamp_path = std.path.join(stage_dir, ".fishkit-stage-ready")
+    let expected_stamp = "$digest:$adapter_hash"
+    let existing = std.sys.Fs.read_text(stamp_path) catch { _ => "" }
+    if existing == expected_stamp {
+        let mod_ok = std.sys.Fs.read_text(std.path.join(stage_dir, pin.module_rel)) catch { _ => "" }
+        let man_ok = std.sys.Fs.read_text(std.path.join(stage_dir, "manifest.json")) catch { _ => "" }
+        if !mod_ok.is_empty() && !man_ok.is_empty() {
+            return .Some(move stage_dir)
+        }
+    }
+    if !prepare_bramble_touch_id_stage(source_dir, stage_dir, adapter_js) {
+        return .None
+    }
+    let _ = std.sys.write_text(stamp_path, expected_stamp) catch { _ => () }
+    .Some(move stage_dir)
+}
