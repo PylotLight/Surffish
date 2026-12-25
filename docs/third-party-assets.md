@@ -2,9 +2,10 @@
 
 ## Bramble toolbar icon
 
-The Bramble toolbar icon ships as an embedded base64 constant (`poc/nsh/assets/bramble-icon.ts`, the
-light and dark surfaces of Bramble's `icon-32.png`), an unchanged copy of Bramble's official
-dark-toolbar icon, selected from the upstream extension repository:
+Bramble's toolbar icon ships inside the staged Bramble extension itself
+(`poc/fishkit/extensions/bramble`, fetched by `tools/get-bramble.ts`); the app reads it through
+the native extension-icon hook, so the icon stays upstream's own file. It is an unchanged copy of
+Bramble's official dark-toolbar icon, selected from the upstream extension repository:
 
 - Upstream revision: `e334625e7fef95c1e1dfbe9b9e46097023bd21e6`
 - Source path: `packages/platform-extension/public/icons/icon-32-dark.png`
@@ -14,7 +15,7 @@ The upstream license text is included at [`licenses/GPL-3.0-Bramble-icon.txt`](l
 
 ## New Tab fallback photos
 
-`poc/nsh/assets/forest-lake.webp` and `tranquil-mountain-lake.webp` are WebP copies of CC0 1.0 files from Wikimedia Commons ([Landscape-nature-forest-lake](<https://commons.wikimedia.org/wiki/File:Landscape-nature-forest-lake_(24300004076).jpg>), Pixel.la Free Stock Photos; [Tranquil mountain lake](<https://commons.wikimedia.org/wiki/File:Tranquil_mountain_lake_(Unsplash).jpg>), Andrew Spencer). `lab.sh` copies them into the app bundle as New Tab fallback photos. CC0 needs no attribution; the New Tab shows credits anyway. Photos fetched at runtime are limited to CC0 or attribution-only CC BY files and credited on screen.
+`poc/fishkit/resources/forest-lake.webp` and `tranquil-mountain-lake.webp` are WebP copies of CC0 1.0 files from Wikimedia Commons ([Landscape-nature-forest-lake](<https://commons.wikimedia.org/wiki/File:Landscape-nature-forest-lake_(24300004076).jpg>), Pixel.la Free Stock Photos; [Tranquil mountain lake](<https://commons.wikimedia.org/wiki/File:Tranquil_mountain_lake_(Unsplash).jpg>), Andrew Spencer). `lab.sh` copies them into the app bundle as New Tab fallback photos. CC0 needs no attribution; the New Tab shows credits anyway. Photos fetched at runtime are limited to CC0 or attribution-only CC BY files and credited on screen.
 
 ## App icon
 

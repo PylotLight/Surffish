@@ -126,9 +126,7 @@ Logical back-to-front composition:
    Keep controls out of window drag areas. Forward secondary/middle clicks
    for chrome only where the Blood host lacks them.
 
-**Reference geometry:** [NSH theme](../nsh/src/theme.ts), [frame](../nsh/App.tsx),
-[visual fixture](../nsh/fixtures/Visual.test.tsx) and [checklist §§1–3](../nsh/CHECKLIST.md).
-Start dark, 1100×760 pt. One 37 pt toolbar, native traffic-light safe area
+**Reference geometry:** start dark, 1100×760 pt. One 37 pt toolbar, native traffic-light safe area
 (reference navigation starts near x=82; measure actual buttons), 27 pt
 mounted address field, ~380 pt resting width constrained by available space,
 expand on focus. Back/forward, shield, extension action, shelf and overflow.

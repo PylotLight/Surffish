@@ -184,8 +184,8 @@ recorded in [RESULTS.md](RESULTS.md).
 
 **Needs:** results or explicit blockers for prior tickets. Publish a short
 decision per gate in `RESULTS.md`, linking evidence, caveats and remaining
-human checks. Map [NSH checklist](../nsh/CHECKLIST.md) rows to Lab IDs or
-future work. Estimate missing adapters from measured changes. Propose the
+human checks. Map [manual checklist](../../docs/fishkit-manual-checklist.md) rows
+to Lab IDs or future work. Estimate missing adapters from measured changes. Propose the
 next bounded port; no production cutover as part of this ticket.
 
 ## F10 — Ordered tabs at the app level

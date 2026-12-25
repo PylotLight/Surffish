@@ -61,10 +61,10 @@ No live ads, external DNS dependency or production subscriptions.
 
 ## WebExtensions and Bramble
 
-Use [local probe](../nsh/fixtures/test-ext/manifest.json) only for loading:
-its worker is empty. Treat [options](../nsh/fixtures/ExtensionOptions.test.tsx),
-[action](../nsh/fixtures/ExtensionAction.test.tsx) and [uBlock store](../nsh/fixtures/StoreUblock.test.tsx)
-as behavior references, not runnable FishKit tests or proof of functionality.
+Use [local probe](fixtures/test-ext/manifest.json) only for loading:
+its worker is empty. Treat the archived NSH PoC's options, action and
+uBlock-store fixtures (git history) as behavior references, not runnable FishKit
+tests or proof of functionality.
 
 | ID  | Check                                                                                              | Evidence required                                                                                                                                                                                                          |
 | --- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,8 +119,8 @@ behavior, reproduction steps, artifacts, reviewer and remaining uncertainty.
 
 ## Coverage after the feasibility decision
 
-Use [FEATURES](../nsh/FEATURES.md) and [the checklist](../nsh/CHECKLIST.md)
-as the later product backlog. Record gaps rather than silently treating this
+Use [the manual checklist](../../docs/fishkit-manual-checklist.md) and this
+file as the later product backlog. Record gaps rather than silently treating this
 Lab as parity. In order:
 
 1. Settings migration, session recovery, private windows, downloads, search,

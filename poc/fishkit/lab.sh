@@ -202,8 +202,8 @@ finish_bundle() {
             cp -R "$project/fixtures/test-ext" "$dir/Resources/test-ext"
         fi
         cp "$project/resources/newtab.html" "$dir/Resources/newtab.html"
-        cp "$project/../nsh/assets/tranquil-mountain-lake.webp" "$dir/Resources/tranquil-mountain-lake.webp"
-        cp "$project/../nsh/assets/forest-lake.webp" "$dir/Resources/forest-lake.webp"
+        cp "$project/resources/tranquil-mountain-lake.webp" "$dir/Resources/tranquil-mountain-lake.webp"
+        cp "$project/resources/forest-lake.webp" "$dir/Resources/forest-lake.webp"
         cp "$project/resources/bramble_unlock.js" "$dir/Resources/bramble_unlock.js"
         cp "$project/resources/bramble_touch_id.js" "$dir/Resources/bramble_touch_id.js"
         cp "$project/resources/adblock-v1.json" "$dir/Resources/adblock-v1.json"

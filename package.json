@@ -17,7 +17,6 @@
     "test": "bun test --parallel=4 scripts/ensure-dependencies.test.ts scripts/render-cask.test.ts scripts/update-tap.test.ts scripts/release-version.test.ts",
     "test:release": "bun test scripts/release-version.test.ts scripts/render-cask.test.ts scripts/update-tap.test.ts",
     "test:cli": "bun test ./packages/cli/test",
-    "poc:app": "./poc/nsh/run-app.sh",
     "clean": "rm -rf out poc/fishkit/out",
     "check:dead": "bun x knip@5.88.1 --no-progress",
     "typecheck": "bun check"

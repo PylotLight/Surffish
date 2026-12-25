@@ -100,11 +100,11 @@ async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
   const inventory: Record<string, Record<string, unknown>> = {};
 
-  const bramble = path.join(ROOT, "..", "nsh", "extensions", "bramble");
+  const bramble = path.join(ROOT, "extensions", "bramble");
   const brambleManifest = path.join(bramble, "manifest.json");
   if (!isFile(brambleManifest)) {
-    execFileSync("bun", ["get-bramble.ts"], {
-      cwd: path.join(ROOT, "..", "nsh"),
+    execFileSync("bun", [path.join(ROOT, "tools", "get-bramble.ts")], {
+      cwd: ROOT,
       stdio: "inherit",
     });
   }

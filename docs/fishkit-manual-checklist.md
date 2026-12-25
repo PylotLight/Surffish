@@ -155,7 +155,7 @@ manual pending — none has been run in a real window yet.**
 - [ ] **X11** — Real-window Bramble unlock (X07): launch FishKitLab (or
       FishWindow) with `FISHKIT_EXTENSION_DIR` pointing at the staged
       Bramble (re-stage with `bash lab.sh stage-extensions`; the directory
-      is `poc/nsh/extensions/bramble`), then click the extension action.
+      is `poc/fishkit/extensions/bramble`), then click the extension action.
       The verdict starts `off`: with no stored session secret the body
       waits for the vault form's trusted submit and reports `enrolled`
       once the master password is sealed; the next action reports

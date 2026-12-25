@@ -481,8 +481,8 @@ priv fn collect_bramble_files(root: str, rel_dir: str, mut files: Vec<str>) -> b
 }
 
 // Computes SHA-256 over sorted relative POSIX paths (`path || 0x00 || sha256(bytes)`),
-// skipping `.DS_Store` and rejecting symlinks or special files. Matches
-// `poc/nsh/ext/surffish-nsh-native/src/macos/bramble_local.rs` byte-for-byte.
+// skipping `.DS_Store` and rejecting symlinks or special files. Matches the
+// archived NSH PoC's `bramble_local.rs` byte-for-byte.
 pub fn compute_bramble_tree_digest(root: str) -> Option<str> needs { std.sys.Fs } {
     if root.is_empty() {
         return .None

@@ -4641,7 +4641,7 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     if ([fm fileExistsAtPath:expanded]) return [NSURL fileURLWithPath:expanded isDirectory:YES];
     if (![expanded hasPrefix:@"/"]) {
         // When launched via `open Surffish.app`, cwd is `/`; walk up from the
-        // app bundle path so repo-relative overrides like `poc/nsh/extensions/bramble` work.
+        // app bundle path so repo-relative overrides like `poc/fishkit/extensions/bramble` work.
         NSString *probe = NSBundle.mainBundle.bundlePath;
         for (int i = 0; i < 6 && probe.length > 1; i++) {
             probe = probe.stringByDeletingLastPathComponent;
