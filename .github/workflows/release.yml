@@ -180,6 +180,7 @@ jobs:
           # scoped to that repo, since the workflow token can't write to another repo
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           WORKFLOW_TOKEN: ${{ github.token }}
+          FISHKIT_HEADLESS_VM: ${{ needs.runner_select.outputs.hosted == 'true' && '1' || '0' }}
         run: |
           unset GH_TOKEN GITHUB_TOKEN
           if [ "$HOSTED_RUNNER" = "true" ]; then export SURFFISH_GH=gh GH_TOKEN="$WORKFLOW_TOKEN"; fi

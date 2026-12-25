@@ -39,6 +39,7 @@ jobs:
     outputs:
       linux: ${{ steps.select.outputs.linux }}
       macos: ${{ steps.select.outputs.macos }}
+      hosted: ${{ steps.select.outputs.hosted }}
     steps:
       - name: Prefer online self-hosted runners; otherwise use GitHub-hosted runners
         id: select
@@ -65,9 +66,11 @@ jobs:
           fi
           if [ "$(has_online_arm64_mac)" = true ]; then
             echo 'macos=["self-hosted","macOS","ARM64"]' >> "$GITHUB_OUTPUT"
+            echo 'hosted=false' >> "$GITHUB_OUTPUT"
             echo "macOS CI: online self-hosted ARM64 runner found"
           else
             echo 'macos=["macos-26"]' >> "$GITHUB_OUTPUT"
+            echo 'hosted=true' >> "$GITHUB_OUTPUT"
             echo "::notice::macOS CI: using GitHub-hosted macos-26 ARM64 (no online self-hosted ARM64 runner)"
           fi
 
@@ -154,7 +157,9 @@ jobs:
           "$HOME/.bun/bin/bun" --version
       - name: Bootstrap Blood toolchain (cached on self-hosted Mac)
         run: bash scripts/ci/explain.sh "Bootstrap Blood" bash poc/fishkit/lab.sh bootstrap
-      - name: FishKit verify (Blood tests, 13 headless probes, builds, audit, Swift budget)
+      - name: FishKit verify (Blood tests, headless probes, builds, audit, Swift budget)
+        env:
+          FISHKIT_HEADLESS_VM: ${{ needs.runner_select.outputs.hosted == 'true' && '1' || '0' }}
         run: bash scripts/ci/explain.sh "FishKit verify" bash poc/fishkit/lab.sh verify
       - name: Package Surffish.app zip (ad-hoc signed packaging check)
         env:
