@@ -73,7 +73,7 @@ export interface MorphPlan {
 
 /** The card's open/close curve (shared/sidebar-motion.ts): marks travel with it. */
 export const MORPH_EASING = sidebarMotionEasingCss();
-/** Pin clusters glide at a balanced pace instead of inheriting the card's front-loaded departure. */
+/** Pin clusters glide on a milder ease-in-out of their own rather than the card's fuller S-curve. */
 export const MORPH_PIN_EASING = "cubic-bezier(0.3, 0, 0.7, 1)";
 /** Slow out of the shape and settling late, so a mark stays behind the card's moving edge. */
 export const MORPH_TRAILING_EASING = "cubic-bezier(0.55, 0, 0.25, 1)";

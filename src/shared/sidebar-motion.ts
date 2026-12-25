@@ -13,12 +13,14 @@
 /** Open and close take the same time and curve (CSS and the overlay view use these). */
 export const SIDEBAR_MOTION_MS = 400;
 /**
- * cubic-bezier control points: a quick departure that settles long and softly — the reference
- * browser's "emphasized" curve. The column grows (or slides) as one surface with the page, so the
- * landing reads as a single soft motion rather than a snap.
+ * cubic-bezier control points: a smooth S-curve (ease-in-out-cubic). A soft departure, the bulk of
+ * the travel through the middle, and a soft landing — one acceleration and one settle, so the
+ * column grows (or slides) as one surface with the page. The front-loaded curve this replaces
+ * covered most of the distance in the first few frames and then crept the last pixels at a steady
+ * rate for the rest of the duration, which read as a linear crawl; this moves with the eye.
  */
 export const SIDEBAR_MOTION_EASING: readonly [number, number, number, number] =
-  [0.16, 1, 0.3, 1];
+  [0.65, 0, 0.35, 1];
 /** Frame pacing for the main-process stepper (ms). ~120 Hz so ProMotion displays don't see steps. */
 export const SIDEBAR_MOTION_FRAME_MS = 8;
 

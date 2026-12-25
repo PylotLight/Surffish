@@ -1095,17 +1095,17 @@
   /* Open and close share one duration + curve (shared/sidebar-motion.ts, also driving the overlay view). */
   transition:
     width var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1)),
     transform var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1)),
     visibility 0s linear var(--sidebar-motion-duration, 400ms);
 }
 .browser-layout.is-sidebar-visible .browser-sidebar {
   transition:
     width var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1)),
     transform var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1)),
     visibility 0s;
 }
 .sidebar-heading {
@@ -5972,7 +5972,7 @@
   border-radius: 10px;
   transform: translateX(var(--new-tab-card-push, 0px));
   transition: transform var(--sidebar-motion-duration, 400ms)
-    var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1));
+    var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1));
 }
 .app-shell[data-surface="content"]:not([data-fullscreen="true"])
   .browser-layout:has(.browser-viewport > .new-tab-page)
@@ -6023,9 +6023,9 @@
   margin-left: var(--local-page-left);
   transition:
     margin-left var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1)),
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1)),
     width var(--sidebar-motion-duration, 400ms)
-      var(--sidebar-motion-easing, cubic-bezier(0.16, 1, 0.3, 1));
+      var(--sidebar-motion-easing, cubic-bezier(0.65, 0, 0.35, 1));
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell[data-surface="content"] .browser-viewport > .new-tab-page {

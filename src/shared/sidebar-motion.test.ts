@@ -50,7 +50,8 @@ describe("sidebar motion timeline", () => {
     expect(sidebarMotionAt(motion, 1000)).toEqual({ progress: 0, done: false });
     const mid = sidebarMotionAt(motion, 1000 + SIDEBAR_MOTION_MS / 2);
     expect(mid.done).toBe(false);
-    expect(mid.progress).toBeGreaterThan(0.5);
+    // The S-curve is symmetric: halfway through the duration is halfway to the target.
+    expect(mid.progress).toBeCloseTo(0.5, 2);
     expect(sidebarMotionAt(motion, 1000 + SIDEBAR_MOTION_MS)).toEqual({
       progress: 1,
       done: true,
@@ -116,10 +117,14 @@ describe("frames", () => {
     });
   });
 
-  test("the chosen curve is front-loaded, monotonic, and never overshoots", () => {
+  test("the chosen curve is an S: slow at both ends, fastest in the middle", () => {
     const ease = cubicBezier(...SIDEBAR_MOTION_EASING);
-    // Most of the way there by the first quarter of the time, then a long soft settle.
-    expect(ease(0.25)).toBeGreaterThan(0.75);
+    // A quarter of the time covers a small share of the distance, the midpoint lands halfway,
+    // and the curve is symmetric around it (ease(t) + ease(1 - t) = 1).
+    expect(ease(0.25)).toBeLessThan(0.25);
+    expect(ease(0.5)).toBeCloseTo(0.5, 2);
+    for (const t of [0.1, 0.25, 0.4])
+      expect(ease(t) + ease(1 - t)).toBeCloseTo(1, 6);
     expect(ease(1)).toBe(1);
     let previous = 0;
     for (let i = 1; i <= 100; i++) {
