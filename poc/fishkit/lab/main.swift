@@ -122,11 +122,6 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // F17: the one-time NSH import runs before any settings read, so
-        // the first launch already honours NSH's rail and shield layout.
-        FishSettings.importNSH(into: .standard,
-                               read: FishNSHStore.read,
-                               hostID: FishHostID)
         window.title = "FishKit Lab"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
