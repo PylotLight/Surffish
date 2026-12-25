@@ -3480,14 +3480,13 @@ pub fn main() -> u8 {
                 let _ = fishkit_core.migrate_legacy_support_dir(legacy, support)
             }
         }
-        let nsh = fishkit_core.default_nsh_dir()
         // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
         // History, library, SSH config, adblock lists, and extensions defer
         // until immediately after the first Metal frame is on screen.
         let loaded_settings = if support.is_empty() {
             fishkit_core.FishSettings.defaults()
         } else {
-            fishkit_core.load_or_import_settings(support, nsh)
+            fishkit_core.load_settings(support)
         }
         let initial_proxy = fishkit_core.load_proxy_config(support)
         let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)

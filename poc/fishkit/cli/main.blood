@@ -1,8 +1,8 @@
 namespace fishkit_cli
 
 // Pure-Blood FishKit CLI tool — replaces bash/TS scripting for FishKit
-// settings inspection, NSH import, omnibox resolution, and EasyList->WebKit
-// adblock compilation. Zero Bun/Python/Rust/Swift required at runtime.
+// settings inspection, omnibox resolution, and EasyList->WebKit adblock
+// compilation. Zero Bun/Python/Rust/Swift required at runtime.
 
 fn println_out(s: str) needs { std.sys.Stdio } {
     let line = "$s\n"
@@ -18,14 +18,12 @@ pub fn main() -> u8 {
             println_out("  fishkit status              Inspect FishKit settings, SSH hosts, library, and extensions")
             println_out("  fishkit omnibox <input>     Resolve URL/bang/HTTPS-only and clean tracking params")
             println_out("  fishkit adblock <file>      Compile EasyList/uBlock filter file to WebKit JSON")
-            println_out("  fishkit nsh-import          Run/verify one-time NSH settings import")
             return 0u8
         }
         let cmd = args[0u64]
         if cmd == "status" {
             let dir = fishkit_core.default_support_dir()
-            let nsh = fishkit_core.default_nsh_dir()
-            let s = fishkit_core.load_or_import_settings(dir, nsh)
+            let s = fishkit_core.load_settings(dir)
             let lib = fishkit_core.load_library(dir)
             let hosts = fishkit_core.load_ssh_hosts_from_home()
             let inv = fishkit_core.pinned_default_extensions()
@@ -70,13 +68,6 @@ pub fn main() -> u8 {
             let out = fishkit_core.compile_filter_list(raw, 50000u32)
             println_out("compiled: ${out.stats.compiled_rules} rules (network=${out.stats.network_rules}, cosmetic=${out.stats.cosmetic_rules}, allow=${out.stats.allow_rules}, skipped=${out.stats.skipped_lines})")
             println_out(out.json)
-            return 0u8
-        }
-        if cmd == "nsh-import" {
-            let dir = fishkit_core.default_support_dir()
-            let nsh = fishkit_core.default_nsh_dir()
-            let s = fishkit_core.load_or_import_settings(dir, nsh)
-            println_out(s.encode())
             return 0u8
         }
         println_out("Unknown command: $cmd")

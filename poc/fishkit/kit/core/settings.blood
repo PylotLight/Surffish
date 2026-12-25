@@ -1,9 +1,8 @@
 namespace fishkit_core
 
-// Versioned Surffish settings store + one-time NSH import (storage.json +
-// storage.log journal replay) + legacy FishKit migration. Pure Blood with
-// zero Swift/ObjC/UI deps so Surffish and every future Fish app share the
-// exact same settings layer.
+// Versioned Surffish settings store + legacy FishKit migration. Pure Blood
+// with zero Swift/ObjC/UI deps so Surffish and every future Fish app share
+// the exact same settings layer.
 
 pub const SETTINGS_SCHEMA: u32 = 1u32
 pub const RAIL_WIDTH_MIN: f32 = 164.0
@@ -38,17 +37,13 @@ pub struct FishSettings {
 }
 
 pub fn FishSettings.defaults() -> FishSettings {
-    FishSettings {}
+    FishSettings { schema: SETTINGS_SCHEMA }
 }
 
 pub fn clamp_rail_width(w: f32) -> f32 {
     if w < RAIL_WIDTH_MIN { RAIL_WIDTH_MIN }
     else if w > RAIL_WIDTH_MAX { RAIL_WIDTH_MAX }
     else { w }
-}
-
-pub fn valid_rail_width(w: f32) -> bool {
-    w >= RAIL_WIDTH_MIN && w <= RAIL_WIDTH_MAX
 }
 
 pub fn clamp_zoom(z: u32) -> u32 {
@@ -90,119 +85,9 @@ pub fn FishSettings.decode(raw: str) -> Option<FishSettings> {
     .Some(move s)
 }
 
-// Coerces NSH legacy boolean shapes ("true", "false", true, false, 1, 0).
-pub fn coerce_nsh_bool(raw: str) -> Option<bool> {
-    let s = ascii_lower(raw.trim())
-    if s == "true" || s == "\"true\"" || s == "1" { return .Some(true) }
-    if s == "false" || s == "\"false\"" || s == "0" { return .Some(false) }
-    .None
-}
-
-// Coerces NSH legacy number shapes ("249.78", 249.78).
-pub fn coerce_nsh_f64(raw: str) -> Option<f64> {
-    let s = raw.trim()
-    let inner = if s.len() >= 2u64 && s.byte(0u64) == 34u8 && s.byte(s.len() - 1u64) == 34u8 {
-        s[1u64..(s.len() - 1u64)].clone()
-    } else {
-        s.clone()
-    }
-    let val = std.num.parse_f64(inner) catch { std.Malformed { .. } => return .None }
-    .Some(val)
-}
-
-// Parses a flat JSON object of string->string pairs (NSH storage.json) and
-// replays NSH storage.log journal lines (`["set",k,v]`, `["remove",k]`, `["clear"]`).
-pub fn replay_nsh_storage(snapshot_json: str, journal_log: str) -> Map<str, str> {
-    let kv: Map<str, str> = Map.new()
-    if !snapshot_json.trim().is_empty() {
-        let snap = std.json.decode<Map<str, str>>(snapshot_json) catch { std.json.Bad { .. } => Map.new() }
-        let keys = snap.keys_view()
-        for i in 0u64..keys.len() {
-            let k = keys[i]
-            let v = snap.get(k) catch { std.NotFound {} => continue }
-            kv.insert(k.clone(), move v)
-        }
-    }
-    if !journal_log.trim().is_empty() {
-        let lines = journal_log.lines()
-        for i in 0u64..lines.len() {
-            let line = lines[i].trim()
-            if line.is_empty() { continue }
-            let row = std.json.decode<Vec<str>>(line) catch { std.json.Bad { .. } => continue }
-            if row.is_empty() { continue }
-            let op = row[0u64]
-            if op == "set" && row.len() >= 3u64 {
-                kv.insert(row[1u64].clone(), row[2u64].clone())
-            } else if op == "remove" && row.len() >= 2u64 {
-                let _ = kv.remove(row[1u64])
-            } else if op == "clear" {
-                let keys = kv.keys_view()
-                let copy_keys: Vec<str> = []
-                for j in 0u64..keys.len() { copy_keys.push(keys[j].clone()) }
-                for j in 0u64..copy_keys.len() { let _ = kv.remove(copy_keys[j]) }
-            }
-        }
-    }
-    move kv
-}
-
-// One-time migration from NSH storage text into FishSettings. Already-migrated
-// settings (schema >= SETTINGS_SCHEMA) are returned untouched; otherwise
-// schema stamps to SETTINGS_SCHEMA even when NSH had no matching keys.
-pub fn import_nsh_text(move s: FishSettings, snapshot_json: str, journal_log: str) -> FishSettings {
-    if s.schema >= SETTINGS_SCHEMA { return move s }
-    let kv = replay_nsh_storage(snapshot_json, journal_log)
-
-    if kv.lookup("surffish.rail") is .Some(raw) {
-        if coerce_nsh_bool(raw) is .Some(pinned) {
-            s.rail_pinned = pinned
-        }
-    }
-    if kv.lookup("surffish.railwidth") is .Some(raw) {
-        if coerce_nsh_f64(raw) is .Some(w) {
-            let wf = w.to_f32()
-            if valid_rail_width(wf) { s.rail_width = wf }
-        }
-    }
-    if kv.lookup("surffish.blocking") is .Some(raw) {
-        if coerce_nsh_bool(raw) is .Some(enabled) {
-            s.shield_enabled = enabled
-        }
-    }
-    if kv.lookup("surffish.adexceptions") is .Some(raw) {
-        // Double-encoded JSON object: origin -> bool ("true" means excepted)
-        let exc_map = std.json.decode<Map<str, bool>>(raw) catch { std.json.Bad { .. } => Map.new() }
-        let origins: Vec<str> = []
-        let keys = exc_map.keys_view()
-        for i in 0u64..keys.len() {
-            let k = keys[i]
-            let flag = exc_map.get(k) catch { std.NotFound {} => false }
-            if flag { origins.push(k.clone()) }
-        }
-        origins.sort()
-        let hashes: Vec<u64> = []
-        for i in 0u64..origins.len() {
-            let host = url_host(origins[i])
-            let target = if host.is_empty() { origins[i].clone() } else { move host }
-            let h = fnv1a_host_id(target)
-            if h != 0u64 && !hashes.contains(h) {
-                hashes.push(h)
-                if hashes.len() >= 4u64 { break }
-            }
-        }
-        if hashes.len() > 0u64 { s.e0 = hashes[0u64] }
-        if hashes.len() > 1u64 { s.e1 = hashes[1u64] }
-        if hashes.len() > 2u64 { s.e2 = hashes[2u64] }
-        if hashes.len() > 3u64 { s.e3 = hashes[3u64] }
-    }
-
-    s.schema = SETTINGS_SCHEMA
-    move s
-}
-
-// Loads settings from `dir/settings.json`, running the one-time NSH import
-// from `nsh_dir/{storage.json,storage.log}` on first run, and persists back.
-pub fn load_or_import_settings(dir: str, nsh_dir: str) -> FishSettings needs { std.sys.Fs } {
+// Loads settings from `dir/settings.json`, stamping the current schema and
+// persisting when the file is missing or older than the running build.
+pub fn load_settings(dir: str) -> FishSettings needs { std.sys.Fs } {
     let settings_path = std.path.join(dir, "settings.json")
     let raw = std.sys.Fs.read_text(settings_path) catch {
         std.sys.IoError { .. } => "",
@@ -213,23 +98,11 @@ pub fn load_or_import_settings(dir: str, nsh_dir: str) -> FishSettings needs { s
     } else {
         FishSettings.decode(raw) ?? FishSettings.defaults()
     }
-    if s.schema >= SETTINGS_SCHEMA { return move s }
-
-    let snap = if nsh_dir.is_empty() { "" } else {
-        std.sys.Fs.read_text(std.path.join(nsh_dir, "storage.json")) catch {
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
-        }
+    if s.schema < SETTINGS_SCHEMA {
+        s.schema = SETTINGS_SCHEMA
+        let _ = save_settings(dir, s)
     }
-    let log = if nsh_dir.is_empty() { "" } else {
-        std.sys.Fs.read_text(std.path.join(nsh_dir, "storage.log")) catch {
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
-        }
-    }
-    let migrated = import_nsh_text(move s, snap, log)
-    let _ = save_settings(dir, migrated)
-    move migrated
+    move s
 }
 
 pub fn save_settings(dir: str, s: FishSettings) -> bool needs { std.sys.Fs } {
@@ -361,8 +234,3 @@ pub fn migrate_legacy_support_dir(legacy_dir: str, target_dir: str) -> u32 needs
     copied
 }
 
-pub fn default_nsh_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() { return "" }
-    std.path.join(home, "Library/Application Support/com.pylotlight.surffish-nsh-frame")
-}

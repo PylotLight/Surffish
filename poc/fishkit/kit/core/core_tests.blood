@@ -172,22 +172,6 @@ test "settings round-trip the custom downloads folder and default it when absent
     assert legacy is .Some(old) && old.download_dir == ""
 }
 
-test "settings import replays NSH storage.json + storage.log once-only" {
-    let snap = "{\"surffish.rail\":\"true\",\"surffish.railwidth\":\"210\",\"surffish.adexceptions\":\"{\\\"https://duckduckgo.com\\\":true}\"}"
-    let log = "[\"set\",\"surffish.rail\",\"false\"]\n[\"set\",\"surffish.railwidth\",\"249.78\"]\n[\"set\",\"surffish.blocking\",\"false\"]"
-
-    let migrated = import_nsh_text(FishSettings.defaults(), snap, log)
-    assert migrated.schema == SETTINGS_SCHEMA
-    assert !migrated.rail_pinned
-    assert migrated.rail_width > 249.0 && migrated.rail_width < 250.5
-    assert !migrated.shield_enabled
-    assert migrated.e0 == fnv1a_host_id("duckduckgo.com") && migrated.e1 == 0u64
-
-    // Once-only: running import again with different NSH data changes nothing
-    let again = import_nsh_text(move migrated, "{\"surffish.rail\":\"true\",\"surffish.blocking\":\"true\"}", "")
-    assert !again.rail_pinned && !again.shield_enabled
-}
-
 test "external URL scheme allowlist permits safe native apps and blocks dangerous schemes" {
     assert is_safe_external_scheme("mailto")
     assert is_safe_external_scheme("MAILTO")

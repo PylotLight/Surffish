@@ -6,17 +6,6 @@ import path from "node:path";
 const ROOT = new URL("..", import.meta.url).pathname;
 const OUT = path.join(ROOT, "out");
 const TARGETS = ["Surffish", "FishKitLab", "FishKitControl"];
-const NSH = path.join(
-  ROOT,
-  "..",
-  "nsh",
-  ".nsh",
-  "out",
-  "Surffish NSH Frame.app",
-  "Contents",
-  "MacOS",
-  "SurffishNSHFrame",
-);
 const SAMPLES = 5;
 const TIMEOUT = 10;
 const PATTERN = /^FISHKIT_PERF ([a-z-]+)=([0-9.]+)$/;
@@ -178,15 +167,6 @@ async function main(): Promise<void> {
       samples.push(await run(target, env));
     }
     rows.push(collect(name, samples));
-  }
-  if (isFile(NSH)) {
-    const samples: Array<Record<string, number[]>> = [];
-    for (let index = 0; index < SAMPLES; index += 1) {
-      samples.push(await run(NSH, env));
-    }
-    rows.push(collect("SurffishNSHFrame", samples));
-  } else {
-    console.log(`NSH reference absent; skipped: ${NSH}`);
   }
   writeFileSync(path.join(OUT, "perf.json"), `${dumpRows(rows)}\n`);
   for (const row of rows) {
