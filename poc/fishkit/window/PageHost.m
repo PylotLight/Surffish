@@ -501,7 +501,7 @@ static NSString *fishWebAuthnPageScript(NSString *token) {
         "    if (!options || !options.publicKey || options.mediation === 'conditional') return origGet(options);\n"
         "    const m = await ask('WEBAUTHN_GET', serGet(options.publicKey), 180000, options.signal);\n"
         "    if (!m?.ok || !m.res?.ok || m.res?.data?.passthrough) {\n"
-        "      if (m?.timeout || !m?.ok || !m.res?.ok) console.warn('[surffish-webauthn] get fallback:', m?.timeout ? 'timeout' : (m?.error || m?.res?.error || 'bridge error'));\n"
+        "      console.warn('[surffish-webauthn] get fallback:', m?.timeout ? 'timeout' : (m?.res?.data?.passthrough ? 'passthrough' : (m?.error || m?.res?.error || 'bridge error')));\n"
         "      return origGet(options);\n"
         "    }\n"
         "    if (m.res.data?.error) {\n"
@@ -519,7 +519,7 @@ static NSString *fishWebAuthnPageScript(NSString *token) {
         "    if (options.publicKey.authenticatorSelection?.authenticatorAttachment === 'cross-platform') return origCreate(options);\n"
         "    const m = await ask('WEBAUTHN_CREATE', serCreate(options.publicKey), 180000, options.signal);\n"
         "    if (!m?.ok || !m.res?.ok || m.res?.data?.passthrough) {\n"
-        "      if (m?.timeout || !m?.ok || !m.res?.ok) console.warn('[surffish-webauthn] create fallback:', m?.timeout ? 'timeout' : (m?.error || m?.res?.error || 'bridge error'));\n"
+        "      console.warn('[surffish-webauthn] create fallback:', m?.timeout ? 'timeout' : (m?.res?.data?.passthrough ? 'passthrough' : (m?.error || m?.res?.error || 'bridge error')));\n"
         "      return origCreate(options);\n"
         "    }\n"
         "    if (m.res.data?.error) {\n"
@@ -1395,6 +1395,23 @@ static void fishPerf(NSString *name) {
     }
 }
 
+- (void)applyShieldToController:(WKUserContentController *)controller
+                      protected:(BOOL)protected
+                      extension:(BOOL)extension
+                     privateTab:(BOOL)privateTab {
+    [_rules applyToController:controller protected:protected];
+    // ShieldRules clears all user scripts on the controller; re-attach the
+    // per-launch WebAuthn passkey bridge script immediately afterward so it
+    // survives both initial page creation and per-navigation shield refreshes.
+    if (!extension && !privateTab && _webAuthnBridgeActive && _webAuthnBridgeToken.length) {
+        WKUserScript *waScript = [[WKUserScript alloc] initWithSource:fishWebAuthnPageScript(_webAuthnBridgeToken)
+                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                     forMainFrameOnly:NO
+                                                       inContentWorld:WKContentWorld.pageWorld];
+        [controller addUserScript:waScript];
+    }
+}
+
 - (void)applyShield {
     NSUInteger ruleRev = _rules.revision;
     NSUInteger scriptRev = _rules.scriptletRevision;
@@ -1406,7 +1423,10 @@ static void fishPerf(NSString *name) {
             page.appliedShieldProtected == wantProtected) {
             continue;
         }
-        [_rules applyToController:page.configuration.userContentController protected:wantProtected];
+        [self applyShieldToController:page.configuration.userContentController
+                            protected:wantProtected
+                            extension:page.extensionView
+                           privateTab:page.isPrivateTab];
         page.appliedShieldInitialized = YES;
         page.appliedShieldRevision = ruleRev;
         page.appliedScriptletRevision = scriptRev;
@@ -2439,15 +2459,11 @@ static NSString *fishStripNewlines(id val) {
         if (_newTabBridge) {
             [config.userContentController addScriptMessageHandler:_newTabBridge name:@"surffishNewTab"];
         }
-        if (!privateTab && _webAuthnBridgeActive && _webAuthnBridgeToken.length) {
-            WKUserScript *waScript = [[WKUserScript alloc] initWithSource:fishWebAuthnPageScript(_webAuthnBridgeToken)
-                                                            injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                         forMainFrameOnly:NO
-                                                           inContentWorld:WKContentWorld.pageWorld];
-            [config.userContentController addUserScript:waScript];
-        }
     }
-    [_rules applyToController:config.userContentController protected:_shield];
+    [self applyShieldToController:config.userContentController
+                        protected:_shield
+                        extension:extension
+                       privateTab:privateTab];
     return config;
 }
 
@@ -3280,8 +3296,11 @@ static NSString *fishStripNewlines(id val) {
         return;
     }
     if (allowed && [page isKindOfClass:FishPage.class]) {
-        [_rules applyToController:((FishPage *)page).configuration.userContentController
-                        protected:[self protectedHost:url.host.length ? url.host : nil]];
+        FishPage *fp = (FishPage *)page;
+        [self applyShieldToController:fp.configuration.userContentController
+                            protected:[self protectedHost:url.host.length ? url.host : nil]
+                            extension:fp.extensionView
+                           privateTab:fp.isPrivateTab];
     }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
