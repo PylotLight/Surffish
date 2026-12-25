@@ -13,11 +13,13 @@ FOUNDATION_EXPORT NSString *FishBrambleChannel(void);
 // channel too. The credential contract matches bramble_touch_id.js: a local
 // key is a base64 36-byte id whose first four bytes are "SFT1" plus a
 // base64 32-byte salt, and the released value is a base64 32-byte secret.
-// NSH prefers LARightStore and falls back to LAContext + the login keychain
-// when the build lacks the Data Protection entitlement; the FishKit builds
-// are ad-hoc signed, so the fallback is the path this file ports as
-// primary. The authorizer and the secret store are injected so headless
-// probes exercise enroll, open, cancel and validation without biometrics.
+// NSH prefers LARightStore and falls back to LAContext + an app-owned 0600
+// secret store under ~/Library/Application Support/Surffish/ when the build
+// lacks the Data Protection entitlement (with automatic read-fallback and
+// migration from legacy login Keychain items so updates never trigger
+// per-build login Keychain partition prompts). The authorizer and the secret
+// store are injected so headless probes exercise enroll, open, cancel and
+// validation without biometrics.
 
 /// One key slot from a touchid channel message: the base64 id (empty when
 /// enrolling) and the base64 salt.
@@ -33,9 +35,24 @@ FOUNDATION_EXPORT NSString *FishBrambleChannel(void);
 - (BOOL)containsId:(NSString *)identifier;
 @end
 
-/// The login keychain, matching NSH's keychainQuery (service
-/// com.pylotlight.surffish.bramble.v1, account per credential id).
+/// The legacy login keychain store (service com.pylotlight.surffish.bramble.v1,
+/// account per credential id). Kept for read-fallback and one-time migration
+/// into FishBrambleFileStore.
 @interface FishBrambleKeychainStore : NSObject <FishBrambleSecretStore>
+@end
+
+/// App-owned 0600 secret file store under ~/Library/Application Support/Surffish/
+/// (or Surffish-Dev/ for dev builds). Reads check the local file first and
+/// optionally fall back to a legacy store (defaulting to FishBrambleKeychainStore),
+/// migrating any matched secret into the 0600 file on first successful read.
+@interface FishBrambleFileStore : NSObject <FishBrambleSecretStore>
+@property(nonatomic, readonly, copy) NSString *filePath;
+@property(nonatomic, readonly, strong, nullable) id<FishBrambleSecretStore> legacyStore;
+- (instancetype)initWithFilePath:(NSString *)filePath
+                     legacyStore:(nullable id<FishBrambleSecretStore>)legacyStore
+    NS_DESIGNATED_INITIALIZER;
+- (instancetype)init;
+- (BOOL)containsLocalId:(NSString *)identifier;
 @end
 
 /// The ported `SurffishBrambleTouchID` handler: validates the message, then
@@ -50,7 +67,8 @@ FOUNDATION_EXPORT NSString *FishBrambleChannel(void);
 @property(nonatomic, copy, nullable)
     void (^authorize)(NSString *reason, void (^done)(BOOL allowed));
 
-/// The secret store; defaults to the login keychain.
+/// The secret store; defaults to FishBrambleFileStore (with legacy login
+/// Keychain migration fallback).
 @property(nonatomic, strong) id<FishBrambleSecretStore> store;
 
 /// Handles one `com.pylotlight.surffish.touchid` message dict and answers

@@ -37,8 +37,16 @@ func hostUntil(_ what: String, timeout: TimeInterval = 30,
 /// A dictionary-backed secret store: enroll persists, open reads.
 final class ScriptStore: NSObject, FishBrambleSecretStore {
     var saved: [String: Data] = [:]
-    func saveId(_ identifier: String, secret: Data) throws { saved[identifier] = secret }
-    func loadId(_ identifier: String) -> Data? { saved[identifier] }
+    var loadCount = 0
+    var saveCount = 0
+    func saveId(_ identifier: String, secret: Data) throws {
+        saveCount += 1
+        saved[identifier] = secret
+    }
+    func loadId(_ identifier: String) -> Data? {
+        loadCount += 1
+        return saved[identifier]
+    }
     func containsId(_ identifier: String) -> Bool { saved[identifier] != nil }
 }
 
@@ -156,6 +164,86 @@ func run(fixtures: URL) async throws {
                                                        .base64EncodedString()]]])
     try expect((missing["error"] as? String)?.hasPrefix("No matching local key") == true,
                "an unstored slot must answer the no-match error")
+
+    // --- app-owned 0600 file store: enroll, permissions, open, and one-time
+    // migration from legacy login Keychain store.
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("surffish-bramble-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let secretFile = tempDir.appendingPathComponent("bramble-keys.json").path
+    let legacyStore = ScriptStore()
+    let fileStore = FishBrambleFileStore(filePath: secretFile, legacyStore: legacyStore)
+    let fileKeys = FishBrambleKeys()
+    fileKeys.store = fileStore
+    fileKeys.authorize = { _, done in done(true) }
+
+    // Enroll writes to the 0600 file and never writes to legacy Keychain.
+    let enrolledFile = await handle(fileKeys, ["operation": "enroll",
+                                               "entries": [["id": "", "salt": salt]]])
+    guard let fileId = enrolledFile["id"] as? String,
+          let fileValue = enrolledFile["value"] as? String else {
+        throw BrambleProbeFailure.unexpected("file-store enroll must reply id and value")
+    }
+    try expect(legacyStore.saveCount == 0, "file-store enroll must not write to legacy store")
+    let attrs = try FileManager.default.attributesOfItem(atPath: secretFile)
+    let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    try expect(perms == 0o600, "secret store file must have 0600 permissions, got \(String(perms, radix: 8))")
+    let openedFile = await handle(fileKeys, ["operation": "open",
+                                             "entries": [["id": fileId, "salt": salt]]])
+    try expect((openedFile["id"] as? String) == fileId &&
+               (openedFile["value"] as? String) == fileValue,
+               "file-store open must reply the persisted secret")
+    try expect(legacyStore.loadCount == 0, "file-store open must not read legacy store when present locally")
+
+    // Seed a legacy-only key: cancelled Touch ID must not read legacy store or migrate.
+    var legacyIdBytes = Data("SFT1".utf8)
+    legacyIdBytes.append(Data(repeating: 0x42, count: 32))
+    let legacyId = legacyIdBytes.base64EncodedString()
+    let legacySalt = Data(repeating: 0x33, count: 32).base64EncodedString()
+    let legacySecret = Data(repeating: 0x7a, count: 32)
+    let legacyAccount = "com.pylotlight.surffish.bramble.v1.\(legacyId).\(legacySalt)"
+    try legacyStore.saveId(legacyAccount, secret: legacySecret)
+
+    fileKeys.authorize = { _, done in done(false) }
+    let cancelledLegacy = await handle(fileKeys, ["operation": "open",
+                                                  "entries": [["id": legacyId, "salt": legacySalt]]])
+    try expect(cancelledLegacy["error"] != nil, "cancelled Touch ID on legacy key must fail")
+    try expect(legacyStore.loadCount == 0, "cancelled Touch ID must not read legacy store")
+    try expect(!fileStore.containsLocalId(legacyAccount),
+               "cancelled Touch ID must not migrate legacy key")
+
+    // Successful Touch ID reads legacy store once and migrates into the 0600 file.
+    fileKeys.authorize = { _, done in done(true) }
+    let migrated = await handle(fileKeys, ["operation": "open",
+                                           "entries": [["id": legacyId, "salt": legacySalt]]])
+    try expect((migrated["id"] as? String) == legacyId &&
+               (migrated["value"] as? String) == legacySecret.base64EncodedString(),
+               "legacy open must return the migrated secret")
+    try expect(legacyStore.loadCount == 1, "legacy store must be read once during migration")
+    try expect(fileStore.containsLocalId(legacyAccount),
+               "migrated key must be persisted in the local file store")
+
+    // Subsequent open reads purely from the local 0600 file without touching legacy store.
+    let reopenedAfterMigration = await handle(fileKeys,
+                                              ["operation": "open",
+                                               "entries": [["id": legacyId, "salt": legacySalt]]])
+    try expect((reopenedAfterMigration["value"] as? String) == legacySecret.base64EncodedString(),
+               "reopen after migration must return the secret")
+    try expect(legacyStore.loadCount == 1, "reopen after migration must not touch legacy store")
+
+    // When both a legacy-only entry and a local entry are supplied, prefer the local one.
+    var legacyOnlyIdBytes = Data("SFT1".utf8)
+    legacyOnlyIdBytes.append(Data(repeating: 0x99, count: 32))
+    let legacyOnlyId = legacyOnlyIdBytes.base64EncodedString()
+    let legacyOnlySalt = Data(repeating: 0x88, count: 32).base64EncodedString()
+    let legacyOnlyAccount = "com.pylotlight.surffish.bramble.v1.\(legacyOnlyId).\(legacyOnlySalt)"
+    try legacyStore.saveId(legacyOnlyAccount, secret: Data(repeating: 0x11, count: 32))
+    let preferred = await handle(fileKeys, ["operation": "open",
+                                            "entries": [["id": legacyOnlyId, "salt": legacyOnlySalt],
+                                                        ["id": fileId, "salt": salt]]])
+    try expect((preferred["id"] as? String) == fileId,
+               "local file entry must be preferred over unmigrated legacy entry")
+    try expect(legacyStore.loadCount == 1, "preferring local entry must not read legacy store")
 
     // --- the touchid channel routes through the registry; every other app
     // message keeps the fixture's app-reply round trip.
