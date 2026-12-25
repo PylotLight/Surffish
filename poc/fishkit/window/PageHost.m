@@ -1045,6 +1045,28 @@ static int fishDbgSeq(void) {
 - (uint32_t)configureBrokerOnPort:(uint32_t)port directFallback:(BOOL)directFallback killSwitch:(BOOL)killSwitch;
 @end
 
+// NSTextView has no placeholderString, so the empty notes buffer draws a
+// muted hint of its own; it vanishes as soon as the first character lands.
+@interface FishNotesTextView : NSTextView
+@end
+
+@implementation FishNotesTextView
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    if (self.string.length > 0u) return;
+    NSDictionary *attrs = @{
+        NSFontAttributeName: self.font ?: [NSFont systemFontOfSize:12.5],
+        NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
+    };
+    NSAttributedString *hint = [[NSAttributedString alloc] initWithString:@"Jot anything — it saves as you type." attributes:attrs];
+    NSRect box = NSMakeRect(self.textContainerInset.width, self.textContainerInset.height - 1.0,
+                            NSWidth(self.bounds) - self.textContainerInset.width * 2.0, 20.0);
+    [hint drawInRect:box];
+}
+
+@end
+
 @implementation FishPages {
     os_unfair_lock _socksStatsLock;
     uint64_t _socksActiveConns;
@@ -7580,7 +7602,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     scroll.hasVerticalScroller = YES;
     scroll.scrollerStyle = NSScrollerStyleOverlay;
     scroll.hidden = YES;
-    NSTextView *tv = [[NSTextView alloc] initWithFrame:NSZeroRect];
+    NSTextView *tv = [[FishNotesTextView alloc] initWithFrame:NSZeroRect];
     tv.autoresizingMask = NSViewWidthSizable;
     tv.drawsBackground = NO;
     tv.font = [NSFont systemFontOfSize:12.5];

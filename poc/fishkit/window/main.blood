@@ -2520,9 +2520,11 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.compact_row(mut v, "lib_dl", "arrow.down.circle", "Downloads", "${s.dl_total}", false, s.dl_running > 0u32, false, theme, .OpenDownloads)
                 }
                 ShelfTab.Notes => {
-                    // One general notes space: the native multiline text view
+                    // Signpost the panel like its sibling shelves, then host
+                    // one general notes space: the native multiline text view
                     // (PageHost) fills the shelf through surface slot 2; Blood
                     // mirrors and persists whatever it contains.
+                    fishkit_ui.compact_section_label(mut v, "nt_hdr", "NOTES", theme)
                     v.col("notes_body", ui.Box { w: .Fill, h: .Fill }.with_pad(ui.Insets { top: 0.0, left: 2.0, right: 6.0, bottom: 4.0 })) { mut v =>
                         v.surface("notes_editor", 2u32, .Fill, .Fill)
                     }
@@ -4566,6 +4568,13 @@ test "notes shelf panel hosts the multiline notes surface slot inside the shelf"
         let shelf_x = 1100.0 - fishkit_ui.SHELF_OPEN_W
         assert sl.rect.x >= shelf_x - 0.5 && sl.rect.x + sl.rect.w <= 1100.0 + 0.5
         assert sl.rect.y >= fishkit_ui.TOOLBAR_HEIGHT - 0.5 && sl.rect.y + sl.rect.h <= 760.0 + 0.5
+        // The panel signposts itself with a NOTES header above the surface.
+        let notes_id = ui.Id.root().child("window_root").child("workspace").child("shelf_outer").child("diagnostics")
+        let hdr_at = scene.rect_of(notes_id.child("nt_hdr"))
+        assert hdr_at is .Some(_)
+        if hdr_at is .Some(r) {
+            assert r.y + r.h <= sl.rect.y + 0.5
+        }
     }
     // Switching shelf tabs removes the slot.
     s.shelf_tab = .Tools
