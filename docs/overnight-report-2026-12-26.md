@@ -1,0 +1,105 @@
+# Overnight queue report — 2026-12-26 (partial)
+
+Partial report for the Surffish overnight queue (scheduled every 10 minutes, one worker at a
+time). Written 10:45 AEDT because the orchestrator turn lost its T3 bridge mid-run — see
+[Orchestrator note](#orchestrator-note). Stages 1–3 landed; stages 4–5 are still pending and
+the queue task stays enabled. Repository state at writing time: `main` clean and level with
+`origin/main`, HEAD `df2edfb2`.
+
+## Stage results
+
+### 1. Sidebar animation — done
+
+The smooth S-curve work completed before the queue reached it (stage 1 is wait-only):
+
+- `c62c1dde` — open/close on a smooth S-curve instead of a front-loaded ease-out.
+- `5e9997e2` — cover, don't reflow, the tab rows while the card's width moves.
+
+Thread `17fb381d` finished on its 9th run; no further orchestration needed.
+
+### 2. Settings cleanup — done (settle pending)
+
+The cleanup instruction went out on an earlier wake and its run completed with a summary:
+
+- (a) The uncommitted 5-file diff was already on `main` and `origin/main` when the
+  instruction landed, so the gates were re-run instead: `lab.sh test` exit 0 (99 Blood
+  tests, Swift reducer checks) and `bun run typecheck` clean.
+- (b) NSH stripped from the Swift lab island in `d8b0f833` (−229/+10 across
+  `lab/Settings.swift` — `importNSH` and the whole `FishNSHStore` journal reader deleted —
+  `lab/main.swift`, `tests/SettingsProbe.swift`). Related Blood-side removal: `382d36a8`.
+- (c) The orphaned NSH frame dir was handled; `com.example.nshspike` was flagged as a
+  separate old spike and deliberately left untouched.
+- (d) Re-verified green, committed and pushed (`382d36a8..d8b0f833`).
+
+Pending: `t3_thread_organize` settle on thread `1aac9423` (blocked on the bridge loss).
+
+### 3. Adblock implementation — landed (verify/settle pending)
+
+`df2edfb2` — **feat(fishkit): F21 ad-blocking parity pass** (04:14), closing the gaps
+WebKit allows without Chromium's network stack:
+
+- Shield scriptlet v2: YouTube bundle stamps `isInlinePlaybackNoAd` onto outbound player
+  bodies via a JSON.stringify hook and an Object.assign proxy (locker-proof against
+  YouTube's bc-def freeze), cosmetic sweep scoped inside `<ytd-app>`,
+  youtube-nocookie.com embeds gated.
+- Curated list gains two ignore-previous-rules unblocks (doubleclick DCLKSTAT probe,
+  googleads biscotti XHR); 23 rules pinned by the combined-compile probe.
+- Bounded filter subsets compile alongside WKContentRuleList: `##+js(...)` scriptlets into
+  a page-JS bundle, `$removeparam=` into native FishNavRuleEngine navigation cleanup,
+  `#$#` into native hide rules or an injected `<style>`.
+- Variable-length per-site exceptions (cap 64) with a settings ledger, legacy e0..e3
+  migration, per-layer compile stats in the UI.
+- Userscripts: `.user.js` with @match/@include/@exclude/@run-at/@noframes and a GM_*
+  localStorage shim; per-host re-attachment and a reload action.
+- Filter lists auto-fetch when missing or older than 8 hours, on an 8-hour run-loop timer.
+
+Tests: blood 103/103, test-blocking F21 pins, verify and dist:mac gates green. Committed
+and pushed. Pending: read thread `98d9a2f4`'s final summary and settle it.
+
+### 4. Blood dep update — pending
+
+Thread `f051787e`'s last run failed (Dec 25, 21:18 AEDT) mid-debug. What it had proven:
+the check-6 flake is a callback-ordering race — `didFailProvisionalNavigation` (err 102,
+"Frame load interrupted") arrives before `didBecomeDownload`, so `finish:` records a real
+failure; fix sketched as a per-page flag set at response-policy time. The downloads
+probe/ledger work then continued in the repo outside the thread:
+
+- `d5335ef3` — drop the downloads probe debug traces.
+- `efd7aca3` — keep the downloads probe off Finder.
+- `81623234` — move the lab download ledger onto Blood.
+
+Next: read the thread's newest messages, resend once with "continue where you left off"
+(the queue's single retry), and confirm probes green → relevant `lab.sh` checks → commit →
+push.
+
+### 5. Missing-features loop — in progress
+
+Thread `19df00bf`'s latest phase completed: `docs/rewrite-comparison.md` restored (743
+lines, linked from the README and stack-map) plus the probe-harness fixes (uncapped
+first-contentful-paint waits bounded), pushed as `b1ec7ef..b35259e`. No "FEATURE LOOP
+DONE" reply yet, and the thread is snoozed until 09:00 AEDT (elapsed). Next wake: unsnooze
+as needed, send the next-phase instruction (highest-value unimplemented feature →
+implement + test + commit + push), and keep looping until the FEATURE LOOP DONE summary.
+
+## Overnight commits (01:43–04:14 AEDT)
+
+Sidebar S-curve fixes → Electron-archive retirement (`de1f2dda`, `0b30378f`) → ISO8601
+format fix (`5d1e171e`) → NSH PoC retirement (`c07e991c`) → downloads probe/ledger
+(`d5335ef3`, `efd7aca3`, `81623234`) → NSH settings cleanup (`382d36a8`, `d8b0f833`) →
+Bramble Touch ID fallback keys in a 0600 app file with Keychain migration (`a2da0cd6`) →
+F21 ad-blocking parity (`df2edfb2`). All pushed; tree clean.
+
+## Backlog
+
+- **Inkfish**, **Blobfish**, **Rowfish** rewrites into Blood (`~/repos/Personal/Inkfish`,
+  `~/repos/Personal/Blobfish`, `~/repos/Personal/Rowfish`).
+
+## Orchestrator note
+
+The 03:39 AEDT wake connected its per-turn T3 MCP bridge (`t3-code-55c758ee784fa020`) at
+turn start, then lost it within minutes; the namespace never returned for the rest of the
+~7-hour turn because the T3 app only reconnects a session's bridge at turn start. The
+workers were unaffected — the adblock pass landed at 04:14 and the Bramble commit at 03:40
+anyway. The next wake gets a fresh bridge and finishes the queue: settle threads 2–3,
+resend the dep instruction, drive stage 5, then write the full report and disable the
+"Surffish overnight queue" task once all five stages are done.
