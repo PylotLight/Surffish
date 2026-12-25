@@ -674,6 +674,34 @@ pub fn discover_bramble_pin(source_dir: str, digest: str) -> Option<BramblePin> 
     })
 }
 
+// Compat shim injected into Bramble's extension HTML pages (`popup.html` and
+// `options.html`). WebKit (`WKWebExtension`) rejects `"privacy"` as an invalid
+// permission and blocks WKUserScripts on `webkit-extension://` pages, so
+// Bramble's "Make Bramble your default password manager" banner and Settings
+// toggle both fail. Surffish has no built-in password manager, so `"privacy"`
+// defaults to granted (persisted in `localStorage`) and can be toggled off/on
+// cleanly without calling WebKit's rejecting validator.
+pub fn bramble_privacy_compat_js() -> str {
+    "(() => {\n  if (location.protocol !== \"webkit-extension:\") return;\n  const rt = globalThis.browser?.runtime ?? globalThis.chrome?.runtime;\n  const manifest = rt?.getManifest?.();\n  const isBramble = manifest?.name === \"Bramble\" || manifest?.browser_specific_settings?.gecko?.id === \"firefox@bramble.app\";\n  if (!isBramble) return;\n  const api = globalThis.browser ?? globalThis.chrome;\n  if (api?.privacy?.services?.passwordSavingEnabled) return;\n  const KEY = \"surffish.bramble.defaultPasswordManager\";\n  const isOn = () => { try { return localStorage.getItem(KEY) !== \"0\"; } catch { return true; } };\n  const setOn = (v) => { try { localStorage.setItem(KEY, v ? \"1\" : \"0\"); } catch {} };\n  const seen = new WeakSet();\n  const split = (obj) => {\n    const list = Array.isArray(obj?.permissions) ? obj.permissions : [];\n    if (!list.includes(\"privacy\")) return { has: false };\n    const rest = { ...obj, permissions: list.filter((p) => p !== \"privacy\") };\n    const empty = rest.permissions.length === 0 && !(Array.isArray(rest.origins) && rest.origins.length > 0);\n    return { has: true, rest, empty };\n  };\n  const finish = (promise, cb) => {\n    if (typeof cb === \"function\") { promise.then(cb, () => cb(false)); return; }\n    return promise;\n  };\n  const wrap = (perms) => {\n    if (!perms || seen.has(perms)) return;\n    seen.add(perms);\n    const origContains = typeof perms.contains === \"function\" ? perms.contains.bind(perms) : null;\n    const origRequest = typeof perms.request === \"function\" ? perms.request.bind(perms) : null;\n    const origRemove = typeof perms.remove === \"function\" ? perms.remove.bind(perms) : null;\n    if (origContains) perms.contains = (obj, cb) => {\n      const s = split(obj);\n      if (!s.has) return origContains(obj, cb);\n      return finish(s.empty ? Promise.resolve(isOn()) : Promise.resolve(origContains(s.rest)).then((ok) => Boolean(ok) && isOn()), cb);\n    };\n    if (origRequest) perms.request = (obj, cb) => {\n      const s = split(obj);\n      if (!s.has) return origRequest(obj, cb);\n      if (s.empty) { setOn(true); return finish(Promise.resolve(true), cb); }\n      return finish(Promise.resolve(origRequest(s.rest)).then((ok) => { if (ok) setOn(true); return Boolean(ok); }), cb);\n    };\n    if (origRemove) perms.remove = (obj, cb) => {\n      const s = split(obj);\n      if (!s.has) return origRemove(obj, cb);\n      setOn(false);\n      if (s.empty) return finish(Promise.resolve(true), cb);\n      return finish(Promise.resolve(origRemove(s.rest)), cb);\n    };\n  };\n  if (globalThis.browser?.permissions) wrap(globalThis.browser.permissions);\n  if (globalThis.chrome?.permissions) wrap(globalThis.chrome.permissions);\n})();\n"
+}
+
+// Inserts `<script src="/surffish-bramble-compat.js"></script>` immediately
+// before the first `<script` tag in an extension HTML page. Idempotent.
+pub fn patch_bramble_html_compat(html: str) -> Option<str> {
+    let tag = "<script src=\"/surffish-bramble-compat.js\"></script>"
+    if html.contains("surffish-bramble-compat.js") {
+        return .Some(html.clone())
+    }
+    let pos = html.find("<script") catch { std.NotFound {} => return .None }
+    let out = std.bytes.Bytes.with_capacity(html.len() + tag.len() + 8u64)
+    out.push_str_range(html, 0u64, pos)
+    out.push_str(tag)
+    out.push_str("\n    ")
+    out.push_str_range(html, pos, html.len() - pos)
+    let text = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
 priv fn cleanup_bramble_stage(stage_dir: str) needs { std.sys.Fs } {
     let _ = std.sys.Fs.remove_tree(stage_dir) catch { std.sys.IoError { .. } => () }
 }
@@ -786,10 +814,31 @@ pub fn prepare_bramble_touch_id_stage(
         cleanup_bramble_stage(stage_dir)
         return false
     }
+    let compat_path = std.path.join(stage_dir, "surffish-bramble-compat.js")
+    std.sys.write_text(compat_path, bramble_privacy_compat_js()) catch {
+        std.sys.IoError { .. } => {
+            cleanup_bramble_stage(stage_dir)
+            return false
+        }
+    }
+    for html_name in ["popup.html", "options.html"] {
+        let html_path = std.path.join(stage_dir, html_name)
+        let html_src = std.sys.Fs.read_text(html_path) catch { _ => "" }
+        if !html_src.is_empty() {
+            if patch_bramble_html_compat(html_src) is .Some(patched_html) {
+                std.sys.write_text(html_path, patched_html) catch {
+                    std.sys.IoError { .. } => {
+                        cleanup_bramble_stage(stage_dir)
+                        return false
+                    }
+                }
+            }
+        }
+    }
     true
 }
 
-// Persistent 0700 stage cache keyed by (tree_digest, sha256(adapter_js)).
+// Persistent 0700 stage cache keyed by (tree_digest, sha256(adapter_js + compat_js)).
 // Reuses an already-prepared stage directory across launches instead of
 // copying and fsyncing ~200 files on every startup.
 pub fn prepare_bramble_touch_id_stage_cached(
@@ -806,7 +855,8 @@ pub fn prepare_bramble_touch_id_stage_cached(
     let .Some(pin) = discover_bramble_pin(source_dir, digest) else {
         return .None
     }
-    let adapter_bytes = std.bytes.of_str(adapter_js)
+    let combined = "$adapter_js\n/*compat*/\n${bramble_privacy_compat_js()}"
+    let adapter_bytes = std.bytes.of_str(combined)
     let adapter_hash = std.enc.hex_32(std.crypto.sha256(adapter_bytes.view_of()))
     let key = "${digest[0u64..16u64]}-${adapter_hash[0u64..16u64]}"
     let stage_dir = std.path.join(cache_root, "bramble-stage-$key")
@@ -816,7 +866,8 @@ pub fn prepare_bramble_touch_id_stage_cached(
     if existing == expected_stamp {
         let mod_ok = std.sys.Fs.read_text(std.path.join(stage_dir, pin.module_rel)) catch { _ => "" }
         let man_ok = std.sys.Fs.read_text(std.path.join(stage_dir, "manifest.json")) catch { _ => "" }
-        if !mod_ok.is_empty() && !man_ok.is_empty() {
+        let compat_ok = std.sys.Fs.read_text(std.path.join(stage_dir, "surffish-bramble-compat.js")) catch { _ => "" }
+        if !mod_ok.is_empty() && !man_ok.is_empty() && !compat_ok.is_empty() {
             return .Some(move stage_dir)
         }
     }

@@ -270,15 +270,23 @@ test "bramble cached staging discovers and patches unpinned future Bramble relea
         let adapter = "function(s,send){return s}"
         let _ = std.sys.write_text("$src_dir/manifest.json", manifest) catch { _ => () }
         let _ = std.sys.write_text("$src_dir/chunks/future-unlock-ABCD.js", chunk) catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/popup.html", "<html><head><script type=\"module\" src=\"/popup.js\"></script></head></html>") catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/options.html", "<html><head><script type=\"module\" src=\"/options.js\"></script></head></html>") catch { _ => () }
 
         let staged = prepare_bramble_touch_id_stage_cached(src_dir, cache_dir, adapter)
         match staged {
             .Some(sp) => {
                 let patched_mod = std.sys.Fs.read_text("$sp/chunks/future-unlock-ABCD.js") catch { _ => "" }
                 let patched_man = std.sys.Fs.read_text("$sp/manifest.json") catch { _ => "" }
+                let compat_js = std.sys.Fs.read_text("$sp/surffish-bramble-compat.js") catch { _ => "" }
+                let patched_popup = std.sys.Fs.read_text("$sp/popup.html") catch { _ => "" }
+                let patched_opts = std.sys.Fs.read_text("$sp/options.html") catch { _ => "" }
                 assert patched_mod.contains("Zq = (function(s,send){return s})(Zq, runtime.sendNativeMessage.bind(runtime));")
                 assert patched_man.contains("\"permissions\":[\"storage\",\"webAuthenticationProxy\",\"nativeMessaging\"]")
                 assert patched_man.contains("\"optional_permissions\":[\"privacy\"]")
+                assert compat_js.contains("surffish.bramble.defaultPasswordManager")
+                assert patched_popup.contains("<script src=\"/surffish-bramble-compat.js\"></script>")
+                assert patched_opts.contains("<script src=\"/surffish-bramble-compat.js\"></script>")
             }
             .None => assert false
         }
@@ -291,4 +299,22 @@ test "bramble cached staging discovers and patches unpinned future Bramble relea
 
         let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
     }
+}
+
+test "bramble html compat patcher inserts script before first module script and is idempotent" {
+    let html = "<html><head><title>Vault</title><script type=\"module\" src=\"/popup.js\"></script></head></html>"
+    match patch_bramble_html_compat(html) {
+        .Some(patched) => {
+            let tag = "<script src=\"/surffish-bramble-compat.js\"></script>"
+            let first = patched.find(tag) catch { std.NotFound {} => 99999u64 }
+            let mod_pos = patched.find("<script type=\"module\"") catch { std.NotFound {} => 0u64 }
+            assert first < mod_pos
+            match patch_bramble_html_compat(patched) {
+                .Some(again) => assert again == patched
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    assert patch_bramble_html_compat("<html><head></head></html>") is .None
 }
