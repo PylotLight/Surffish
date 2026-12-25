@@ -773,11 +773,7 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
 
-// DBG: sequence number for the downloads probe traces.
-static int fishDbgSeq(void) {
-    static int n = 0;
-    return ++n;
-}
+
 
 @interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate, NSTextViewDelegate>
 @property(nonatomic) uint64_t host;
@@ -2409,9 +2405,6 @@ static int fishDbgSeq(void) {
     if (NSEqualRects(next, frame)) return;
     _clampingWindow = YES;
     _clampsApplied += 1;
-    NSLog(@"DBG clamp applied %@ -> %@ (scheduled=%ld applied=%ld)",
-          NSStringFromRect(frame), NSStringFromRect(next),
-          (long)_clampSchedules, (long)_clampsApplied);
     [window setFrame:next display:NO];
     _clampingWindow = NO;
 }
@@ -4395,9 +4388,6 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         // matter which callback arrives first.
         ((FishPage *)page).downloadTransition = YES;
     }
-    NSLog(@"DBG policy %@ for %@ (canShow=%d mime=%@ disp=%@)",
-          isDownload ? @"download" : @"allow", received.URL.absoluteString ?: @"-",
-          response.canShowMIMEType, received.MIMEType ?: @"-", disposition ?: @"-");
     reply(isDownload ? WKNavigationResponsePolicyDownload : WKNavigationResponsePolicyAllow);
 }
 
@@ -4409,25 +4399,12 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         // the transition there too so finish: recognises it either way.
         ((FishPage *)page).downloadTransition = YES;
     }
-    if ([page isKindOfClass:FishPage.class]) {
-        FishPage *fp = (FishPage *)page;
-        printf("DBG#%d became page state URL=%s held=%s before=%s provisional=%s intended=%s\n",
-               fishDbgSeq(), fp.URL.absoluteString.UTF8String ?: "-",
-               fp.heldDownloadURL.absoluteString.UTF8String ?: "-",
-               fp.urlBeforeDownload.absoluteString.UTF8String ?: "-",
-               fp.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
-               fp.intendedURL.absoluteString.UTF8String ?: "-");
-        fflush(stdout);
-    }
     // The originating page keeps its committed content: drop the pending
     // navigation so the cancelled provisional navigation is never recorded
     // as a page failure ("Page unavailable").
     if ([page isKindOfClass:FishPage.class]) {
         FishPage *fp = (FishPage *)page;
         BOOL wasCurrent = (fp == self.current);
-        printf("DBG#%d current=%p sel=%u page=%p match=%d\n", fishDbgSeq(),
-               (__bridge void *)self.current, _selected, (__bridge void *)fp, (int)wasCurrent);
-        fflush(stdout);
         fp.pending = nil;
         if (wasCurrent) [self refresh];
     }
@@ -4481,13 +4458,6 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
             fp.urlBeforeDownload = before;
         }
         fp.heldDownloadURL = response.URL;
-        printf("DBG#%d dest held=%s before=%s provisional=%s intended=%s live=%s\n", fishDbgSeq(),
-               fp.heldDownloadURL.absoluteString.UTF8String ?: "-",
-               fp.urlBeforeDownload.absoluteString.UTF8String ?: "-",
-               fp.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
-               fp.intendedURL.absoluteString.UTF8String ?: "-",
-               fp.URL.absoluteString.UTF8String ?: "-");
-        fflush(stdout);
     }
     BOOL isExtPkg = fishIsExtPackageMIMEOrName(response.MIMEType, record.suggestedFilename) ||
                     fishIsExtPackageMIMEOrName(response.MIMEType, response.URL.path);
@@ -9015,13 +8985,6 @@ uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t
 uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     FishPage *page = active.pages[@(identity)];
-    NSLog(@"DBG fish_tab_url id=%u held=%s before=%s provisional=%s intended=%s live=%s",
-          identity,
-          page.heldDownloadURL.absoluteString.UTF8String ?: "-",
-          page.urlBeforeDownload.absoluteString.UTF8String ?: "-",
-          page.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
-          page.intendedURL.absoluteString.UTF8String ?: "-",
-          page.URL.absoluteString.UTF8String ?: "-");
     if (!page) {
         NSURL *saved = active.savedSleepURLs[@(identity)] ?: active.pendingInitialURLs[@(identity)];
         if (!saved || fishIsInternalNewTabURL(saved)) return 0;
