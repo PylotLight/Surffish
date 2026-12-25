@@ -163,7 +163,9 @@ function sample(
         PERF_TRACE: trace,
       },
       encoding: "utf8",
-      timeout: 150_000,
+      // A full bench launch is ~20–30 s on the Linux pods but can exceed 150 s
+      // on a busy local Mac; PERF_TIMEOUT_MS raises the per-launch cap there.
+      timeout: Number(process.env.PERF_TIMEOUT_MS ?? 150_000),
       maxBuffer: 64 * 1024 * 1024,
     });
     const secs = ((Date.now() - started) / 1000).toFixed(1);

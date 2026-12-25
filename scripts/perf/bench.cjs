@@ -425,14 +425,30 @@ async function waitFor(pred, what, timeout = 20000) {
   }
   throw new Error(`timeout: ${what} ${last || ""}`);
 }
+// Same occlusion guard as twoFrames below: a renderer that never paints
+// (occluded window) records no first-contentful-paint entry, so cap the
+// poll and report the cap as the paint time.
+const FCP_CAP_MS = 8000;
 const fcpOf = (wc) =>
-  wc.executeJavaScript(
-    `new Promise((r) => { const f = () => { const e = performance.getEntriesByName('first-contentful-paint')[0]; if (e) r(performance.timeOrigin + e.startTime); else setTimeout(f, 5) }; f() })`,
-  );
+  Promise.race([
+    wc.executeJavaScript(
+      `new Promise((r) => { const f = () => { const e = performance.getEntriesByName('first-contentful-paint')[0]; if (e) r(performance.timeOrigin + e.startTime); else setTimeout(f, 5) }; f() })`,
+    ),
+    delay(FCP_CAP_MS).then(() => performance.timeOrigin + FCP_CAP_MS),
+  ]);
+// Cap the frame wait: on a local Mac (or a locked CI display) the bench
+// window can be occluded, and Chromium stops firing requestAnimationFrame
+// for occluded windows, so the promise would never resolve and the suite
+// would hang after the idle step. The cap only bites when frames truly
+// stall — the pods and an awake CI Mac paint two frames in ~32 ms.
+const TWO_FRAME_CAP_MS = 3000;
 const twoFrames = (wc) =>
-  wc.executeJavaScript(
-    "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))",
-  );
+  Promise.race([
+    wc.executeJavaScript(
+      "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))",
+    ),
+    delay(TWO_FRAME_CAP_MS),
+  ]);
 
 // Fixture filters shaped like uBO's: generic hiding, site CSS, and scriptlets on video.localhost that
 // share helpers (uBO's YouTube rules inject ~30 scriptlets that all inline safeSelf & co.).
