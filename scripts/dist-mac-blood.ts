@@ -7,6 +7,9 @@
  * Outputs:
  *   release/mac-arm64/Surffish.app
  *   release/Surffish-<version>-mac-arm64.zip
+ *   release/mac-arm64/Surffish-<uuid>.map + release/builds.jsonl
+ *   (build ledger mapping each shipped binary's UUID to its linker map, so
+ *   Apple crash reports for that build symbolicate exactly)
  *
  * Signing:
  *   Defaults to "Fish Apps Release Signing" (matching release.yml so macOS
@@ -15,7 +18,15 @@
  *   SURFFISH_ADHOC_SIGN=1 for unsigned/ad-hoc CI packaging checks.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -150,6 +161,32 @@ rmSync(zipPath, { force: true });
 run("ditto", [builtApp, stagedApp]);
 run("ditto", ["-c", "-k", "--norsrc", "--keepParent", stagedApp, zipPath]);
 run("unzip", ["-tq", zipPath]);
+
+// Build ledger: keep this binary's linker map and record its UUID next to
+// the staged app so any Apple crash report (.ips) for this build can be
+// symbolicated exactly — the shipped binary carries only public symbols.
+// release/ is gitignored; the ledger and maps stay local.
+const uuidLine = run("otool", ["-l", exe], { capture: true })
+  .split("\n")
+  .find((line) => line.trim().startsWith("uuid "));
+const uuid = (uuidLine?.trim().split(/\s+/)[1] ?? "").toLowerCase();
+const mapSrc = join(fishkitDir, "out", "Surffish.map");
+const mapRel = uuid.length > 0 ? `mac-arm64/Surffish-${uuid}.map` : null;
+if (mapRel && existsSync(mapSrc))
+  copyFileSync(mapSrc, join(releaseDir, mapRel));
+if (uuid.length > 0) {
+  appendFileSync(
+    join(releaseDir, "builds.jsonl"),
+    `${JSON.stringify({
+      date: new Date().toISOString(),
+      version,
+      uuid,
+      zip: zipName,
+      map: mapRel,
+    })}\n`,
+  );
+  log(`build ledger: release/builds.jsonl (+${uuid})`);
+}
 
 const sizeMb = (statSync(zipPath).size / (1024 * 1024)).toFixed(2);
 log(`ready: release/${zipName} (${sizeMb} MB)`);

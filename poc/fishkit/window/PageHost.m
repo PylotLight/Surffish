@@ -901,6 +901,8 @@ static int fishDbgSeq(void) {
 @property(nonatomic, copy) NSString *downloadDirOverride;
 @property(nonatomic) BOOL clampingWindow;
 @property(nonatomic) BOOL clampPending;
+@property(nonatomic) NSInteger clampSchedules;
+@property(nonatomic) NSInteger clampsApplied;
 // F15: certificate challenges and media-capture permission prompts, mirrored
 // into Blood's diagnostics like the download ledger.
 @property(nonatomic) uint32_t challengeCount;
@@ -2367,6 +2369,7 @@ static int fishDbgSeq(void) {
 - (void)scheduleClampToVisibleFrame {
     if (_detached || _clampPending) return;
     _clampPending = YES;
+    _clampSchedules += 1;
     __weak FishPages *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         FishPages *owner = weakSelf;
@@ -2405,6 +2408,10 @@ static int fishDbgSeq(void) {
     }
     if (NSEqualRects(next, frame)) return;
     _clampingWindow = YES;
+    _clampsApplied += 1;
+    NSLog(@"DBG clamp applied %@ -> %@ (scheduled=%ld applied=%ld)",
+          NSStringFromRect(frame), NSStringFromRect(next),
+          (long)_clampSchedules, (long)_clampsApplied);
     [window setFrame:next display:NO];
     _clampingWindow = NO;
 }
@@ -8356,6 +8363,78 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
 // Deliberately one host in this probe. No window lookup by title or key status.
 static FishPages *active;
 
+// Crash journal for AppKit exceptions. Apple's .ips redacts the exception
+// reason and the unified log rotates, so this process — the one place that
+// knows the real reason — appends every uncaught exception to
+// <support>/crash-log.jsonl with its stack and host context, keeping the
+// last 20 entries. Signal crashes stay with Blood's handler and the .ips.
+// The app still terminates normally after the entry lands.
+static NSString *fishCrashLogPath(void) {
+    NSString *sup = fishSupportDirPath();
+    return sup.length ? [sup stringByAppendingPathComponent:@"crash-log.jsonl"] : nil;
+}
+
+static void fishJournalUncaughtException(NSException *exception) {
+    NSString *path = fishCrashLogPath();
+    if (!path.length) return;
+    @autoreleasepool {
+        NSMutableArray<NSString *> *lines = [NSMutableArray new];
+        NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) {
+            if (line.length > 0) [lines addObject:line];
+        }
+        while ((NSInteger)lines.count > 19) [lines removeObjectAtIndex:0];
+
+        NSMutableDictionary *entry = [NSMutableDictionary new];
+        NSISO8601DateFormatter *stamp = [NSISO8601DateFormatter new];
+        // The pre-rename enum case: declared by every SDK from 10.12 through 27.x (the
+        // NSISO8601DateFormatterOption* spelling only exists in the macOS 26 SDKs).
+        stamp.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+        stamp.timeZone = [NSTimeZone localTimeZone];
+        entry[@"ts"] = [stamp stringFromDate:[NSDate date]] ?: @"";
+        entry[@"app"] = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"dev";
+        NSDictionary *userInfo = exception.userInfo ?: @{};
+        id userInfoEntry = [NSJSONSerialization isValidJSONObject:userInfo] ? userInfo : userInfo.description;
+        entry[@"exception"] = @{
+            @"name": exception.name ?: @"",
+            @"reason": exception.reason ?: @"",
+            @"userInfo": userInfoEntry ?: [NSNull null],
+        };
+        NSArray<NSString *> *stack = [NSThread callStackSymbols];
+        entry[@"stack"] = stack.count > 40 ? [stack subarrayWithRange:(NSRange){0, 40}] : stack;
+
+        NSMutableDictionary *context = [NSMutableDictionary new];
+        FishPages *owner = active;
+        if (owner) {
+            context[@"selectedTab"] = @(owner.selected);
+            FishPage *page = [owner current];
+            if (page.URL.absoluteString.length > 0) context[@"tabURL"] = page.URL.absoluteString;
+            NSWindow *window = owner.clip.window;
+            if (window) {
+                context[@"windowFrame"] = NSStringFromRect(window.frame);
+                context[@"screen"] = window.screen.localizedName ?: @"";
+            }
+            context[@"clampSchedules"] = @(owner.clampSchedules);
+            context[@"clampsApplied"] = @(owner.clampsApplied);
+        }
+        entry[@"context"] = context;
+
+        NSData *data = [NSJSONSerialization dataWithJSONObject:entry options:0 error:nil];
+        NSString *line = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (line.length > 0) [lines addObject:line];
+        NSMutableString *out = [NSMutableString new];
+        for (NSString *kept in lines) {
+            [out appendString:kept];
+            [out appendString:@"\n"];
+        }
+        [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+}
+
+__attribute__((constructor)) static void fishInstallCrashJournal(void) {
+    NSSetUncaughtExceptionHandler(&fishJournalUncaughtException);
+}
+
 uint32_t fish_attach(uint64_t host) {
     if (![NSThread isMainThread] || !host || active) return 0;
     @autoreleasepool {
@@ -8367,6 +8446,13 @@ uint32_t fish_attach(uint64_t host) {
         active.material = UINT32_MAX;
         [active attach:window.contentView];
         [active installEdgeResizeMonitors];
+        // Probe seam: journal one synthetic exception so crash-log.jsonl can
+        // be verified without waiting for a real uncaught throw.
+        if (getenv("FISHKIT_JOURNAL_SMOKE")) {
+            fishJournalUncaughtException([NSException exceptionWithName:@"JournalSmoke"
+                                                                reason:@"probe"
+                                                              userInfo:@{@"probe": @YES}]);
+        }
         fishPerf(@"attach");
         return 1;
     }
