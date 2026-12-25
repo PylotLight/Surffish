@@ -57,7 +57,7 @@ Tests: blood 103/103, test-blocking F21 pins, verify and dist:mac gates green. C
 and pushed. Read at 10:41 AEDT: the thread's final messages are stale verify watchers
 confirming "F21 is committed and pushed. Nothing outstanding." Thread settled.
 
-### 4. Blood dep update — pending
+### 4. Blood dep update — landed
 
 Thread `f051787e`'s last run failed (Dec 25, 21:18 AEDT) mid-debug. What it had proven:
 the check-6 flake is a callback-ordering race — `didFailProvisionalNavigation` (err 102,
@@ -74,6 +74,14 @@ ordinal 3, started). The orchestrator's ≤3-min wait was cut short by a bridge 
 ~10:42 AEDT; the run continues in the background. Next wake: check the run's result —
 probes green → relevant `lab.sh` checks → commit → push. If the retry failed too: note it
 here and move on (no further sends).
+
+The retry completed: the race fix (per-page `downloadTransition` flag consumed by
+`finish:`, plus a hold-pick fallback to a previous download's held URL) landed with the
+Blood 0.0.23 dep bump (`406fb81a` — user-cache store resolution, audit updates,
+0.0.23 source updates) and the downloads probe ran 30/30 green. Re-verified on the
+current Blood-only main (beta.7): `lab.sh verify` 103/103 Blood tests, 13/13 probes,
+4/4 signed builds, audit/budget/report; `bun run test`, `test:release`, `test:cli`,
+`typecheck`, `format:check` and ad-hoc `dist:mac` all green. Committed and pushed.
 
 ### 5. Missing-features loop — in progress
 
