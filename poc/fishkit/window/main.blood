@@ -194,6 +194,7 @@ pub enum Msg {
     Shield
     Exception
     RevealDownload { index: u32 }
+    Quit
 }
 
 @derive(Copy, Eq)
@@ -328,6 +329,7 @@ pub struct State {
     geolocations: u32 = 0u32
     audio: u32 = 0u32
     fullscreen: u32 = 0u32
+    quit_requested: bool = false
 }
 
 fn target_left_w(s: State) -> f32 {
@@ -689,6 +691,10 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .ToggleSettings => {
             s.settings_open = !s.settings_open
             if s.settings_open { s.palette = false }
+            .None
+        }
+        .Quit => {
+            s.quit_requested = true
             .None
         }
         .CloseSettings => {
@@ -2702,7 +2708,6 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         }
         fishkit_ui.symbol_button(mut v, "extension", "puzzlepiece.extension", "Extensions", .Muted, false, theme, .ExtensionMenu)
         fishkit_ui.symbol_button(mut v, "shelf", "sidebar.right", "Toggle Shelf", if s.shelf { .Primary } else { .Muted }, s.shelf, theme, .Shelf)
-        fishkit_ui.symbol_button(mut v, "prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
     }
 }
 
@@ -2856,9 +2861,12 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
             }
 
-            // Quiet bottom sidebar footer (sidebar toggle only; Library/History/Settings live in topbar & shelf)
-            v.row("rail_footer", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
+            // Bottom sidebar footer matching Electron Surffish: collapse toggle left, Settings + Quit right
+            v.row("rail_footer", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 10.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
                 fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Collapse Sidebar", .Muted, false, theme, .ToggleRail)
+                v.row("footer_spacer", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => }
+                fishkit_ui.symbol_button(mut v, "prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
+                fishkit_ui.symbol_button(mut v, "quit", "power", "Quit Surffish", .Muted, false, theme, .Quit)
             }
         }
     } else {
@@ -3362,12 +3370,12 @@ pub fn main() -> u8 {
                     move cmds
                 }
                 if ev.kind == ui.engine.EV_UP { s.alt_context_click = false }
-                if !alive {
+                if !alive || s.quit_requested {
                     scene.quit = true
                     break
                 }
             }
-            if scene.quit || !sh.is_open() { break }
+            if s.quit_requested || scene.quit || !sh.is_open() { break }
             let now_ns = ui.WindowHost.now_ns()
             if !s.settings.rail_pinned && s.rail_expanded && s.pin_drag_id == 0u32 && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
                 s.rail_expanded = false
@@ -3915,6 +3923,8 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert scene.rect_of(footer.child("f_lib")) is .None
     assert scene.rect_of(footer.child("f_hist")) is .None
     assert scene.rect_of(footer.child("f_prefs")) is .None
+    assert scene.rect_of(footer.child("prefs")) is .Some(_)
+    assert scene.rect_of(footer.child("quit")) is .Some(_)
     let exp_toggle = scene.rect_of(footer.child("toggle"))
     assert exp_toggle is .Some(_)
     let exp_x = if exp_toggle is .Some(r) { r.x } else { -1000.0 }
@@ -3924,6 +3934,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert scene.rect_of(topbar.child("tb_fwd")) is .None
     assert scene.rect_of(topbar.child("tb_reload")) is .None
     assert scene.rect_of(topbar.child("tb_proxy")) is .None
+    assert scene.rect_of(topbar.child("prefs")) is .None
     assert scene.rect_of(topbar.child("toggle")) is .None
 
     // Collapsed sidebar: no c_prefs_row / c_prefs / c_audio_strip; toggle aligns within 1pt in x & y
