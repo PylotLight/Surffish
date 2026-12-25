@@ -31,7 +31,7 @@ The cleanup instruction went out on an earlier wake and its run completed with a
   separate old spike and deliberately left untouched.
 - (d) Re-verified green, committed and pushed (`382d36a8..d8b0f833`).
 
-Pending: `t3_thread_organize` settle on thread `1aac9423` (blocked on the bridge loss).
+Settled at 10:41 AEDT on the following wake.
 
 ### 3. Adblock implementation — landed (verify/settle pending)
 
@@ -54,7 +54,8 @@ WebKit allows without Chromium's network stack:
 - Filter lists auto-fetch when missing or older than 8 hours, on an 8-hour run-loop timer.
 
 Tests: blood 103/103, test-blocking F21 pins, verify and dist:mac gates green. Committed
-and pushed. Pending: read thread `98d9a2f4`'s final summary and settle it.
+and pushed. Read at 10:41 AEDT: the thread's final messages are stale verify watchers
+confirming "F21 is committed and pushed. Nothing outstanding." Thread settled.
 
 ### 4. Blood dep update — pending
 
@@ -68,18 +69,21 @@ probe/ledger work then continued in the repo outside the thread:
 - `efd7aca3` — keep the downloads probe off Finder.
 - `81623234` — move the lab download ledger onto Blood.
 
-Next: read the thread's newest messages, resend once with "continue where you left off"
-(the queue's single retry), and confirm probes green → relevant `lab.sh` checks → commit →
-push.
+At 10:41 AEDT the queue's single retry — "Continue where you left off." — was sent (run
+ordinal 3, started). The orchestrator's ≤3-min wait was cut short by a bridge loss at
+~10:42 AEDT; the run continues in the background. Next wake: check the run's result —
+probes green → relevant `lab.sh` checks → commit → push. If the retry failed too: note it
+here and move on (no further sends).
 
 ### 5. Missing-features loop — in progress
 
 Thread `19df00bf`'s latest phase completed: `docs/rewrite-comparison.md` restored (743
 lines, linked from the README and stack-map) plus the probe-harness fixes (uncapped
 first-contentful-paint waits bounded), pushed as `b1ec7ef..b35259e`. No "FEATURE LOOP
-DONE" reply yet, and the thread is snoozed until 09:00 AEDT (elapsed). Next wake: unsnooze
-as needed, send the next-phase instruction (highest-value unimplemented feature →
-implement + test + commit + push), and keep looping until the FEATURE LOOP DONE summary.
+DONE" reply yet. Its snooze (stored as 2026-12-26T22:00Z — 09:00 AEDT Dec 27) was lifted
+at 10:41 AEDT. Next wake: send the next-phase instruction (highest-value unimplemented
+feature → implement + test + commit + push); nothing is in flight — the thread's newest
+message is the phase summary — then keep looping until the FEATURE LOOP DONE summary.
 
 ## Overnight commits (01:43–04:14 AEDT)
 
@@ -103,3 +107,8 @@ workers were unaffected — the adblock pass landed at 04:14 and the Bramble com
 anyway. The next wake gets a fresh bridge and finishes the queue: settle threads 2–3,
 resend the dep instruction, drive stage 5, then write the full report and disable the
 "Surffish overnight queue" task once all five stages are done.
+
+The 10:40 AEDT wake settled threads 2–3, unsnoozed the stage-5 thread, and sent the
+stage-4 retry, then lost its T3 bridge mid-wait (~10:42 AEDT — second occurrence). The
+stage-4 run continues in the background; the following wake picks up from the thread
+states recorded above.
