@@ -471,7 +471,7 @@ pub fn TabStore.update_meta(
         s.tabs[ix].title = title.clone()
         changed = true
     }
-    if !url.is_empty() && s.tabs[ix].url != url {
+    if !url.is_empty() && !ascii_lower(url).starts_with("file:") && s.tabs[ix].url != url {
         s.tabs[ix].url = url.clone()
         changed = true
     }

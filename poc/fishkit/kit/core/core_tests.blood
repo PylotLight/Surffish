@@ -547,3 +547,74 @@ test "ProxyConfig auto_connect true round-trips through encode and decode" {
     assert decoded.auto_connect
     assert decoded.direct_hosts.len() == 1u64 && decoded.direct_hosts[0u64] == "internal.local"
 }
+
+test "resolve_omnibox rejects file, javascript, data, blob, and malformed file URLs" {
+    assert resolve_omnibox("file:///Users/lochy/repos/Personal/Surffish/poc/fishkit/out/Surffish.app/Contents/Resources/", "ddg", true) == ""
+    assert resolve_omnibox("FILE:///etc/hosts", "ddg", true) == ""
+    assert resolve_omnibox("https://file///Users/lochy/Surffish.app/Contents/Resources/", "ddg", true) == ""
+    assert resolve_omnibox("http://file///etc/passwd", "ddg", false) == ""
+    assert resolve_omnibox("javascript:alert(1)", "ddg", true) == ""
+    assert resolve_omnibox("data:text/html,hi", "ddg", true) == ""
+    assert resolve_omnibox("blob:https://example.com/123", "ddg", true) == ""
+    assert resolve_omnibox("example.com", "ddg", true) == "https://example.com"
+}
+
+test "HistoryStore rejects and scrubs file and malformed file URLs" {
+    let h = HistoryStore.new()
+    h.record("https://example.com/ok", "OK")
+    h.record("file:///Users/lochy/Surffish.app/Contents/Resources/", "Bad1")
+    h.record("https://file///Users/lochy/Surffish.app/Contents/Resources/", "Bad2")
+    h.record("http://file///etc/hosts", "Bad3")
+    h.record("http://localhost:8080/dev", "Dev")
+    assert h.entries.len() == 2u64
+    assert h.entries[0u64].url == "http://localhost:8080/dev"
+    assert h.entries[1u64].url == "https://example.com/ok"
+
+    let raw = "{\"entries\":[{\"url\":\"https://file///bad\",\"title\":\"Bad\"},{\"url\":\"file:///bad2\",\"title\":\"Bad2\"},{\"url\":\"https://github.com/\",\"title\":\"GitHub\"}]}"
+    let decoded = HistoryStore.decode(raw)
+    assert decoded.entries.len() == 1u64
+    assert decoded.entries[0u64].url == "https://github.com/"
+}
+
+test "TabStore.update_meta ignores file URLs" {
+    let ts = TabStore.new()
+    let id = ts.open("https://example.com/", "Example", false, false)
+    let changed = ts.update_meta(id, "Example", "file:///Users/lochy/Surffish.app/Contents/Resources/", false, false, false, false, false)
+    assert !changed
+    let .Some(ix) = ts.index_of(id) else { assert false }
+    assert ts.tabs[ix].url == "https://example.com/"
+
+    let blank = ts.open("", "New Tab", false, false)
+    let changed_blank = ts.update_meta(blank, "New Tab", "FILE:///etc/hosts", false, false, false, false, false)
+    assert !changed_blank
+    let .Some(bix) = ts.index_of(blank) else { assert false }
+    assert ts.tabs[bix].url == ""
+}
+
+test "ProxyConfig direct_fallback defaults true, decodes legacy JSON, and desired_broker_mode covers all states" {
+    let def = ProxyConfig.defaults()
+    assert def.direct_fallback
+
+    // Legacy JSON omitting direct_fallback must default to true.
+    let legacy = "{\"target\":\"nas\",\"port\":1088,\"lan_direct\":true,\"kill_switch\":false,\"auto_connect\":false,\"direct_hosts\":[]}"
+    let .Some(dec_legacy) = ProxyConfig.decode(legacy) else { assert false }
+    assert dec_legacy.direct_fallback
+
+    // Explicit false round-trips.
+    let off_cfg = ProxyConfig { target: "nas", port: 1088u32, direct_fallback: false }
+    let .Some(dec_off) = ProxyConfig.decode(off_cfg.encode()) else { assert false }
+    assert !dec_off.direct_fallback
+
+    // desired_broker_mode matrix
+    assert desired_broker_mode(.Connected, false, false) == BrokerMode.Tunnel
+    assert desired_broker_mode(.Connected, true, false) == BrokerMode.Tunnel
+    assert desired_broker_mode(.Connected, true, true) == BrokerMode.Tunnel
+    assert desired_broker_mode(.Connected, false, true) == BrokerMode.Tunnel
+
+    for ph in [ProxyPhase.Stopped, ProxyPhase.Connecting, ProxyPhase.Retrying, ProxyPhase.Stopping, ProxyPhase.Failed] {
+        assert desired_broker_mode(ph, true, true) == BrokerMode.KillSwitchBlock
+        assert desired_broker_mode(ph, true, false) == BrokerMode.KillSwitchBlock
+        assert desired_broker_mode(ph, false, true) == BrokerMode.DirectPassthrough
+        assert desired_broker_mode(ph, false, false) == BrokerMode.Off
+    }
+}

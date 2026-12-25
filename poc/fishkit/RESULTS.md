@@ -1012,6 +1012,85 @@ Glass`, `Auto-Sleep Tabs`, `Glance Shift+Click`, `HTTPS-Only Mode`)
   pre-existing top-level `return result;` in
   `poc/fishkit/resources/bramble_unlock.js`).
 
+## MVP polish 8 — URL/newtab race, accurate audio, dynamic SOCKS5 fallback, shelf polish & standalone `fishkit_ui`
+
+- **URL, Gmail & store link navigation + `file://` guard (`omnibox.blood`,
+  `history.blood`, `tabs.blood`, `PageHost.m`, `main.blood`,
+  `PageSession.m`)**: Queued pre-layout navigations in
+  `_pendingInitialURLs` and invoked `open_url_in_host` before `layout(s)`
+  so WebKit never drops an `https://` load behind `loadHTMLString`
+  `newtab.html`. Added `fishIsInternalNewTabURL()` guards across
+  `fish_open_url`, `displayURLStringForPage:`, `fish_tab_url`,
+  `fish_tab_title`, and `reload:`. Added hidden transient
+  `_popupRedirectors` `WKWebView` handling (5 s timeout) in
+  `createWebViewWithConfiguration:` so Gmail `window.open("", "_blank")`
+  redirects open real tabs. Rejected `file:`, `javascript:`, `data:`,
+  `blob:`, and `http(s)://file///` in `resolve_omnibox`,
+  `HistoryStore.record`/`decode`, and `TabStore.update_meta`. Expanded
+  `PageSession.m` to pin pre-layout URL queuing, blank-tab `file://`
+  non-leakage, and `file:///etc/hosts` rejection.
+- **Accurate audio detection & removed `PLAYING AUDIO` strip (`PageHost.m`,
+  `main.blood`)**: Removed `audio_strip` and `c_audio_strip` from the
+  sidebar while retaining persistent audio icons on playing tabs. Added
+  `checkPageAudible:completion:` combining
+  `WKMediaPlaybackStatePlaying` with a `defaultClientWorld` JS audit in
+  `.app` bundles (checking unmuted, non-paused, non-ended, `volume > 0`,
+  `readyState >= 2` `<video>`/`<audio>` elements while preserving the
+  headless `PageDiagnostics.m` F18 contract), cleared `_audioPlaying` on
+  `didStartProvisionalNavigation:`, and re-polled on
+  `didFinishNavigation:`.
+- **Dynamic always-on shared SOCKS5 broker (`proxy.blood`, `window/package.blood`,
+  `PageHost.m`, `main.blood`, `PageDiagnostics.m`)**: Added
+  `ProxyConfig.direct_fallback` (default `true`), `BrokerMode`, and
+  `desired_broker_mode(phase, kill_switch, direct_fallback)`. Added
+  `fishConnectRemote`, RFC 1928 `handleSocksDirectClient:brokerGen:`
+  (IPv4/domain/IPv6 `CONNECT`), `stopSSHKeepingBroker:`, broker socket
+  reuse, and `fish_broker_configure` (shutting down active direct FDs
+  when Kill Switch arms) so local apps pointed at `127.0.0.1:<port>`
+  keep internet access via direct passthrough when SSH is off and fail
+  closed when Kill Switch is armed. Updated `startSSHTest`, shelf `.Proxy`
+  banner, and Settings → Connection banner to report exact tunnel,
+  direct-passthrough, or kill-switch state. Added loopback RFC 1928
+  direct-passthrough, Kill Switch fail-closed, and clean-close checks
+  to `PageDiagnostics.m` (using `Host: 127.0.0.1:<port>` for the fixture
+  server).
+- **Shelf typography, duplicate control removal & `HostText` rendering
+  (`components.blood`, `main.blood`)**: Switched live window rendering to
+  `scene.step_host_with(s, mut sh, draw)` so CoreText (`HostText`)
+  measures labels accurately (keeping `ui.OutlineText {}` for `FakeShell`
+  tests and `poll_window`). Enforced `text_input` single-line vertical
+  centering (`h - pad.top - pad.bottom <= font_pt * 2.2`). Condensed
+  Right Shelf spacing with side-by-side `HOST`/`PORT` fields and a
+  `Direct Fallback` toggle. Removed Reopen Closed UI buttons (keeping
+  `Cmd+Shift+T`) and removed duplicate sidebar footer/collapsed buttons
+  (`f_lib`, `f_hist`, `f_prefs`, `c_prefs_row`), leaving only the fixed
+  bottom-left sidebar toggle.
+- **Cmd+drag pinned-tab reorder & anti-regression contracts
+  (`main.blood`)**: Switched pinned-tab hit-testing and slot targeting to
+  `scene.rect_of` (`hit_pinned_tab_in_scene`, `target_pin_slot_in_scene`,
+  `handle_pin_drag_down`/`move`/`up`), stopped `EV_UP` (`mods == 0`) from
+  clearing `s.cmd_held`, and added `FakeShell` contract tests covering
+  Cmd+drag reordering, removed `audio_strip`/`reopen`/footer duplicates,
+  side-by-side shelf fields, `OpenStoreUrl`, and
+  `ToggleProxyDirectFallback`.
+- **Standalone reusable `fishkit_ui` kit (`kit/ui/package.blood`,
+  `tokens.blood`, `chrome.blood`, `components.blood`, `shell.blood`,
+  `ui_tests.blood`, `README.md`)**: Decoupled `fishkit_ui` from
+  `fishkit_core` (depends only on `ui`), extracted base Liquid Glass
+  components (`symbol_button`, `mini_symbol_button`, `rail_icon_tile`,
+  `list_row`, `compact_row`, `setting_row`, `pill_button`, `text_input`,
+  `status_banner`, `segment_icon_tab`, `segment_text_tab`, labels,
+  separators, `monogram_badge`, `site_badge`) and shell scaffolds
+  (`GlassShellState`, `glass_window_apply`, `topbar_frame`,
+  `inspector_frame`, `settings_frame`), and added documentation plus
+  standalone `FakeShell` tests (with top-level draw helpers in
+  `ui_tests.blood` matching `window/main.blood`). Fixed the
+  `inspector_frame` 2-closure snippet in `kit/ui/README.md`.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.22`, 75/75 Blood tests, 0 refused, 13/13 headless probes, 4/4
+  signed arm64 builds, `audit`, `budget`, `report`; Surffish: 18 system
+  libraries, 102 Blood objects).
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

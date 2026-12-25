@@ -9,6 +9,10 @@
 // the run loop.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "../.blood/pkgs/ba006ec0627757f1e1b53ea642fc2f28ef4b506ee068c5f06714096e9d806da4/mac/ui_types.h"
 
 uint32_t fish_attach(uint64_t host);
@@ -25,6 +29,69 @@ uint32_t fish_permission_count(uint64_t host);
 uint32_t fish_geolocation_count(uint64_t host);
 uint32_t fish_audio_count(uint64_t host);
 uint32_t fish_fullscreen_count(uint64_t host);
+uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch);
+uint32_t fish_ssh_phase(uint64_t host);
+
+static uint32_t pick_free_port(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_in addr = {0};
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = 0;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return 0;
+    }
+    socklen_t len = sizeof(addr);
+    uint32_t port = 0;
+    if (getsockname(fd, (struct sockaddr *)&addr, &len) == 0) {
+        port = (uint32_t)ntohs(addr.sin_port);
+    }
+    close(fd);
+    return port;
+}
+
+static int socks5_connect_loopback(uint32_t proxyPort, uint16_t dstPort, uint8_t *outRep) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in addr = {0};
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)proxyPort);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    const uint8_t greet[3] = {0x05, 0x01, 0x00};
+    uint8_t gresp[2] = {0};
+    if (send(fd, greet, 3, 0) != 3 || recv(fd, gresp, 2, MSG_WAITALL) != 2 ||
+        gresp[0] != 0x05 || gresp[1] != 0x00) {
+        close(fd);
+        return -1;
+    }
+    uint8_t req[10] = {
+        0x05, 0x01, 0x00, 0x01,
+        127, 0, 0, 1,
+        (uint8_t)((dstPort >> 8) & 0xFF),
+        (uint8_t)(dstPort & 0xFF),
+    };
+    uint8_t reply[10] = {0};
+    if (send(fd, req, 10, 0) != 10 || recv(fd, reply, 10, MSG_WAITALL) != 10) {
+        close(fd);
+        return -1;
+    }
+    if (outRep) *outRep = reply[1];
+    if (reply[0] != 0x05 || reply[1] != 0x00) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
 
 static NSWindow *probeWindow;
 
@@ -160,10 +227,38 @@ int main(void) {
         // manual W09 evidence.
         CHECK(fish_geolocation_count(1) == 0, 13);
 
+        // --- Dynamic shared SOCKS5 broker: direct passthrough when SSH is stopped,
+        // fail-closed when Kill Switch is armed, cleanly closed when disabled.
+        NSURL *baseURL = [NSURL URLWithString:base];
+        uint16_t fixturePort = (uint16_t)baseURL.port.unsignedShortValue;
+        uint32_t brokerPort = pick_free_port();
+        CHECK(fixturePort > 0 && brokerPort >= 1024, 14);
+        CHECK(fish_ssh_phase(1) == 0, 15);
+        CHECK(fish_broker_configure(1, brokerPort, 1, 0) == 1, 16);
+
+        uint8_t rep = 0xFF;
+        int tunFD = socks5_connect_loopback(brokerPort, fixturePort, &rep);
+        CHECK(tunFD >= 0 && rep == 0x00, 17);
+        char httpReq[128] = {0};
+        snprintf(httpReq, sizeof(httpReq), "GET /lagoon HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nConnection: close\r\n\r\n", fixturePort);
+        CHECK(send(tunFD, httpReq, strlen(httpReq), 0) == (ssize_t)strlen(httpReq), 18);
+        char httpResp[256] = {0};
+        ssize_t got = recv(tunFD, httpResp, sizeof(httpResp) - 1, 0);
+        close(tunFD);
+        CHECK(got > 12 && strstr(httpResp, "200") != NULL, 19);
+
+        // Kill Switch armed while SSH disconnected must fail closed (REP != 0x00).
+        CHECK(fish_broker_configure(1, brokerPort, 1, 1) == 1, 20);
+        uint8_t ksRep = 0x00;
+        int ksFD = socks5_connect_loopback(brokerPort, fixturePort, &ksRep);
+        CHECK(ksFD < 0 && ksRep != 0x00, 21);
+
+        // Disabling fallback closes the broker socket cleanly.
+        CHECK(fish_broker_configure(1, brokerPort, 0, 0) == 0, 22);
+
         fish_detach(1);
-        printf("Passed PageHost diagnostics: Basic challenge answered and page committed, "
-               "media-capture mirror parked headlessly, playback mirror live, geolocation "
-               "and fullscreen mirrors parked\n");
+        printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "
+               "geolocation/fullscreen parked, and dynamic SOCKS5 direct passthrough + Kill Switch\n");
         return 0;
     }
 }

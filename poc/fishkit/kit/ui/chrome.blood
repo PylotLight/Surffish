@@ -6,8 +6,30 @@ namespace fishkit_ui
 pub const TOOLBAR_HEIGHT: f32 = 44.0
 pub const TRAFFIC_LIGHTS_W: f32 = 68.0
 pub const RAIL_COLLAPSED_W: f32 = 56.0
+pub const RAIL_WIDTH_MIN: f32 = 164.0
+pub const RAIL_WIDTH_MAX: f32 = 350.0
+pub const RAIL_WIDTH_DEFAULT: f32 = 220.0
 pub const SHELF_OPEN_W: f32 = 264.0
 pub const CONTENT_INSET: f32 = 8.0
+
+pub fn clamp_rail_width(w: f32) -> f32 {
+    if w < RAIL_WIDTH_MIN { RAIL_WIDTH_MIN }
+    else if w > RAIL_WIDTH_MAX { RAIL_WIDTH_MAX }
+    else { w }
+}
+
+// Sidebar hover reveal: a pinned-open rail always stays expanded. An
+// unpinned rail expands while the pointer is over the collapsed icon rail
+// (or within the expanded sidebar) and collapses once the pointer moves
+// comfortably past the sidebar's right edge into the page.
+pub fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool {
+    if pinned { return true }
+    // The shell reports mouseExited (pointer crossed onto a native sibling
+    // WKWebView or left the window) as EV_MOVE at (-1, -1): collapse.
+    if x_pt < 0i32 { return false }
+    if !expanded { return x_pt < 56i32 }
+    x_pt <= wide_w.to_i32() + 14i32
+}
 
 // Custom HostEvent kinds posted from native AppKit/WebKit adapters via
 // `blood_ui_post_event(host, kind, mods, a, b)` to wake Blood immediately
@@ -96,7 +118,7 @@ pub fn step_width_anim_dt(current: f32, target: f32, dt_s: f32, speed: f32) -> f
 }
 
 pub fn rail_width(expanded: bool, saved_width: f32) -> f32 {
-    if expanded { fishkit_core.clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }
+    if expanded { clamp_rail_width(saved_width) } else { RAIL_COLLAPSED_W }
 }
 
 pub fn shelf_width(open: bool) -> f32 {

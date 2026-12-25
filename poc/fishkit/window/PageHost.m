@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <os/lock.h>
@@ -174,6 +175,19 @@ static BOOL allowsHTTP(NSURL *url) {
         [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
 }
 
+static BOOL fishIsInternalNewTabURL(NSURL *url) {
+    if (!url) return YES;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!scheme.length || [scheme isEqualToString:@"about"] || [scheme isEqualToString:@"file"]) {
+        return YES;
+    }
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+        NSString *host = url.host.lowercaseString;
+        if ([host isEqualToString:@"file"]) return YES;
+    }
+    return NO;
+}
+
 static NSString *fishSafariApplicationNameForUserAgent(void) {
     static NSString *cached = nil;
     static dispatch_once_t onceToken;
@@ -301,6 +315,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
 @property(nonatomic, copy) NSString *pendingInput;
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabURLs;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *pendingInitialURLs;
+@property(nonatomic, strong) NSMutableSet<WKWebView *> *popupRedirectors;
 @property(nonatomic) uint32_t contextTabID;
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
 @property(nonatomic, strong) NSTask *sshTask;
@@ -330,6 +346,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL sshStopping;
 @property(nonatomic) BOOL sshWasConnected;
 @property(nonatomic) BOOL proxyActive;
+@property(nonatomic) BOOL proxyDirectFallback;
+@property(nonatomic) BOOL proxyKillSwitch;
 @property(nonatomic, copy) NSString *proxyExclusions;
 @property(nonatomic) BOOL detached;
 @property(nonatomic, strong) FishRuleManager *rules;
@@ -473,6 +491,7 @@ static void fishPerf(NSString *name) {
 - (void)installEdgeResizeMonitors;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
+- (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
 - (BOOL)loadExtensionFixture;
 - (void)retireExtension;
@@ -495,6 +514,7 @@ static void fishPerf(NSString *name) {
 - (uint32_t)fillSSHStats:(uint64_t *)dst cap:(uint64_t)cap;
 - (uint32_t)startSSHTest;
 - (uint32_t)revealSSHLog;
+- (uint32_t)configureBrokerOnPort:(uint32_t)port directFallback:(BOOL)directFallback killSwitch:(BOOL)killSwitch;
 @end
 
 @implementation FishPages {
@@ -516,6 +536,8 @@ static void fishPerf(NSString *name) {
     _sshAllStderrTail = [NSMutableString string];
     _sshLastError = @"";
     _sshTestResult = @"";
+    _proxyDirectFallback = YES;
+    _proxyKillSwitch = NO;
     _socksActiveFDs = [NSMutableSet set];
     _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
@@ -988,8 +1010,9 @@ static void fishPerf(NSString *name) {
 - (void)reload:(id)sender {
     FishPage *page = self.current;
     if (page.retryURL) [self loadURL:page.retryURL];
-    else if (!page.URL || [page.URL.scheme isEqual:@"about"]) [page loadHTMLString:page.fixture baseURL:nil];
-    else [page reload];
+    else if (fishIsInternalNewTabURL(page.URL)) {
+        if (page.fixture.length) [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
+    } else [page reload];
 }
 - (void)reloadOrStop:(id)sender {
     if (self.current.isLoading) {
@@ -1074,6 +1097,96 @@ static void fishPerf(NSString *name) {
     [web loadHTMLString:@"" baseURL:nil];
 }
 
+- (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion {
+    if (!page || !completion) {
+        if (completion) completion(NO);
+        return;
+    }
+    BOOL wasPlaying = NO;
+    for (NSNumber *k in _pages.allKeys) {
+        if (_pages[k] == page) {
+            wasPlaying = [_audioPlaying containsObject:k];
+            break;
+        }
+    }
+    __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = page;
+    [page requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+        void (^afterState)(void) = ^{
+            FishPages *owner = weakSelf;
+            FishPage *curPage = weakPage;
+            if (!owner || owner.detached || !curPage) {
+                completion(NO);
+                return;
+            }
+            if (state != WKMediaPlaybackStatePlaying) {
+                completion(NO);
+                return;
+            }
+            if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+                completion(YES);
+                return;
+            }
+            NSString *js = @"(() => {"
+                "let mediaCount = 0;"
+                "let audible = false;"
+                "const queue = [document];"
+                "let visited = 0;"
+                "while (queue.length > 0 && visited < 400) {"
+                "  const root = queue.shift();"
+                "  visited += 1;"
+                "  let els = null;"
+                "  try { els = root.querySelectorAll ? root.querySelectorAll('video, audio') : null; } catch (e) { els = null; }"
+                "  if (els) {"
+                "    for (let i = 0; i < els.length; i++) {"
+                "      const el = els[i];"
+                "      mediaCount += 1;"
+                "      if (el.paused || el.ended || el.muted || el.volume <= 0 || el.readyState < 2) continue;"
+                "      if (el.tagName === 'VIDEO' && el.src && !el.src.startsWith('blob:') && el.videoTracks && el.videoTracks.length > 0 && el.audioTracks && el.audioTracks.length === 0 && el.readyState >= 3) continue;"
+                "      audible = true;"
+                "      break;"
+                "    }"
+                "  }"
+                "  if (audible) break;"
+                "  let all = null;"
+                "  try { all = root.querySelectorAll ? root.querySelectorAll('*') : null; } catch (e) { all = null; }"
+                "  if (all) {"
+                "    for (let i = 0; i < all.length && visited + queue.length < 400; i++) {"
+                "      const sr = all[i].shadowRoot;"
+                "      if (sr) queue.push(sr);"
+                "    }"
+                "  }"
+                "}"
+                "if (audible) return 1;"
+                "if (mediaCount > 0) return 0;"
+                "return 1;"
+                "})()";
+            [curPage evaluateJavaScript:js
+                                inFrame:nil
+                         inContentWorld:WKContentWorld.defaultClientWorld
+                      completionHandler:^(id value, NSError *error) {
+                void (^finish)(void) = ^{
+                    FishPages *sOwner = weakSelf;
+                    FishPage *sPage = weakPage;
+                    if (!sOwner || sOwner.detached || !sPage) {
+                        completion(NO);
+                        return;
+                    }
+                    if (error || ![value respondsToSelector:@selector(intValue)]) {
+                        completion(sPage.isLoading ? NO : wasPlaying);
+                        return;
+                    }
+                    completion([value intValue] != 0);
+                };
+                if ([NSThread isMainThread]) finish();
+                else dispatch_async(dispatch_get_main_queue(), finish);
+            }];
+        };
+        if ([NSThread isMainThread]) afterState();
+        else dispatch_async(dispatch_get_main_queue(), afterState);
+    }];
+}
+
 - (void)sleepTabWithIdentity:(uint32_t)identity {
     if (_detached || !identity || identity == _selected) return;
     NSNumber *key = @(identity);
@@ -1092,7 +1205,7 @@ static void fishPerf(NSString *name) {
     [_sleepingTabIDs addObject:key];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
-    [page requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+    [self checkPageAudible:page completion:^(BOOL audible) {
         void (^checkAndSleep)(void) = ^{
             FishPages *owner = weakSelf;
             FishPage *snapPage = weakPage;
@@ -1100,7 +1213,7 @@ static void fishPerf(NSString *name) {
                 [owner.pendingSleepSnapshotIDs removeObject:key];
                 return;
             }
-            if (state == WKMediaPlaybackStatePlaying) {
+            if (audible) {
                 [owner.audioPlaying addObject:key];
                 owner.audioCount = (uint32_t)owner.audioPlaying.count;
                 [owner.pendingSleepSnapshotIDs removeObject:key];
@@ -1170,11 +1283,7 @@ static void fishPerf(NSString *name) {
 
 - (NSString *)displayURLStringForPage:(FishPage *)page {
     NSURL *shown = page.retryURL ?: page.URL;
-    if (!shown) return @"";
-    NSString *scheme = shown.scheme.lowercaseString;
-    if ([scheme isEqualToString:@"about"]) return @"";
-    NSString *resPath = NSBundle.mainBundle.resourcePath;
-    if ([scheme isEqualToString:@"file"] && resPath.length && [shown.path hasPrefix:resPath]) return @"";
+    if (fishIsInternalNewTabURL(shown)) return @"";
     return shown.absoluteString ?: @"";
 }
 
@@ -1458,6 +1567,8 @@ static void fishPerf(NSString *name) {
     _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
     _privateTabIDs = [NSMutableSet set];
     _pendingNewTabURLs = [NSMutableArray array];
+    _pendingInitialURLs = [NSMutableDictionary dictionary];
+    _popupRedirectors = [NSMutableSet set];
     _settings = [[FishShieldSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
     _rules = [FishRuleManager new];
     _shield = _settings.enabled;
@@ -1527,6 +1638,7 @@ static void fishPerf(NSString *name) {
         [_sleepSnapshots removeObjectForKey:key];
         [_sleepSnapshotOrder removeObject:key];
         [_pendingSleepSnapshotIDs removeObject:key];
+        [_pendingInitialURLs removeObjectForKey:key];
     }
     _audioCount = (uint32_t)_audioPlaying.count;
     [self recountFullscreen];
@@ -1581,12 +1693,11 @@ static const void *fishMetaContext = &fishMetaContext;
     if (!page) return;
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
-    [page requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+    [self checkPageAudible:page completion:^(BOOL playing) {
         void (^apply)(void) = ^{
             FishPages *owner = weakSelf;
             if (!owner || owner.detached) return;
             if (owner.pages[key] != weakPage) return;
-            const BOOL playing = state == WKMediaPlaybackStatePlaying;
             const BOOL was = [owner.audioPlaying containsObject:key];
             if (playing == was) return;
             if (playing) [owner.audioPlaying addObject:key];
@@ -1804,6 +1915,21 @@ static NSString *fishSessionKey(BOOL persistent) {
         if (savedURL) page.intendedURL = savedURL;
         page.interactionState = savedState;
         return;
+    }
+    NSURL *pendingURL = _pendingInitialURLs[@(identity)];
+    if (pendingURL != nil) {
+        [_pendingInitialURLs removeObjectForKey:@(identity)];
+        WKWebExtensionContext *pendingExtCtx = [self extensionContextForURL:pendingURL];
+        if (pendingExtCtx) {
+            _extContext = pendingExtCtx;
+            [self swapPage:identity toExtension:YES target:pendingURL];
+            return;
+        }
+        if (allowsHTTP(pendingURL)) {
+            page.intendedURL = pendingURL;
+            [page loadRequest:[NSURLRequest requestWithURL:pendingURL]];
+            return;
+        }
     }
     // Restored extension pages (options/setup tabs from a prior session)
     // rebuild over their owning context instead of the fixture path.
@@ -2166,6 +2292,26 @@ static NSString *fishSessionKey(BOOL persistent) {
 - (void)webView:(WKWebView *)page decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
     NSURL *url = action.request.URL;
+    if ([_popupRedirectors containsObject:page]) {
+        if (url && allowsHTTP(url)) {
+            [_popupRedirectors removeObject:page];
+            [self silenceAndStopWebView:page];
+            [page removeFromSuperview];
+            [_pendingNewTabURLs addObject:url.absoluteString];
+            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+            reply(WKNavigationActionPolicyCancel);
+            return;
+        }
+        if (!url || [url.absoluteString isEqualToString:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"]) {
+            reply(WKNavigationActionPolicyAllow);
+            return;
+        }
+        [_popupRedirectors removeObject:page];
+        [self silenceAndStopWebView:page];
+        [page removeFromSuperview];
+        reply(WKNavigationActionPolicyCancel);
+        return;
+    }
     NSString *resPath = NSBundle.mainBundle.resourcePath;
     BOOL bundledFile = [url.scheme.lowercaseString isEqualToString:@"file"] && resPath.length && [url.path hasPrefix:resPath];
     // F12: webkit-extension URLs are the fixture's options page, loaded
@@ -2217,7 +2363,6 @@ static NSString *fishSessionKey(BOOL persistent) {
             forNavigationAction:(WKNavigationAction *)navigationAction
                  windowFeatures:(WKWindowFeatures *)windowFeatures {
     (void)webView;
-    (void)configuration;
     (void)windowFeatures;
     NSURL *url = navigationAction.request.URL;
     if (url && allowsHTTP(url)) {
@@ -2227,6 +2372,29 @@ static NSString *fishSessionKey(BOOL persistent) {
         BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
         [_pendingNewTabURLs addObject:url.absoluteString];
         [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(openInBg ? 1 : 0)];
+        return nil;
+    }
+    // Gmail and similar SPAs call window.open("", "_blank") and assign w.location asynchronously.
+    // Give them a hidden transient WKWebView so decidePolicyForNavigationAction catches the real URL.
+    if (!url || [url.absoluteString isEqualToString:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"]) {
+        if (!_clip || _detached) return nil;
+        WKWebView *redir = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
+        redir.hidden = YES;
+        redir.navigationDelegate = self;
+        redir.UIDelegate = self;
+        [_popupRedirectors addObject:redir];
+        [_clip addSubview:redir];
+        __weak FishPages *weakSelf = self;
+        __weak WKWebView *weakRedir = redir;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            WKWebView *r = weakRedir;
+            if (!owner || !r || ![owner.popupRedirectors containsObject:r]) return;
+            [owner.popupRedirectors removeObject:r];
+            [owner silenceAndStopWebView:r];
+            [r removeFromSuperview];
+        });
+        return redir;
     }
     return nil;
 }
@@ -2320,6 +2488,15 @@ static NSString *fishSessionKey(BOOL persistent) {
     page.retryURL = nil;
     page.faviconRGBA = nil;
     page.faviconURL = nil;
+    for (NSNumber *k in _pages.allKeys) {
+        if (_pages[k] == page) {
+            if ([_audioPlaying containsObject:k]) {
+                [_audioPlaying removeObject:k];
+                _audioCount = (uint32_t)_audioPlaying.count;
+            }
+            break;
+        }
+    }
     if (page == self.current) [self refresh];
 }
 
@@ -2452,6 +2629,12 @@ static NSString *fishFaviconScript(void) {
     [self recordHistory:page.URL];
     [self captureFaviconForPage:(FishPage *)page];
     [self notifyExtensionTabChanged:(FishPage *)page];
+    for (NSNumber *k in _pages.allKeys) {
+        if (_pages[k] == page) {
+            [self pollPlaybackForKey:k];
+            break;
+        }
+    }
     if (page == self.current) [self updateStoreBannerForPage:(FishPage *)page];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
@@ -4307,6 +4490,64 @@ static BOOL fishPortListening(uint32_t port, int timeoutMs) {
     return YES;
 }
 
+static int fishConnectRemote(const char *host, uint16_t port, int timeoutMs) {
+    if (!host || !host[0] || port == 0) return -1;
+    char portBuf[16];
+    snprintf(portBuf, sizeof(portBuf), "%u", (unsigned)port);
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, portBuf, &hints, &res) != 0 || !res) return -1;
+    uint64_t overallDeadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
+    int connectedFD = -1;
+    for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+        uint64_t now = fishNowMs();
+        if (now >= overallDeadline) break;
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        fishSetNoSigPipe(fd);
+        fishSetNonBlocking(fd, YES);
+        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc == 0) {
+            fishSetNonBlocking(fd, NO);
+            fishSetNoDelay(fd);
+            connectedFD = fd;
+            break;
+        }
+        if (errno != EINPROGRESS) {
+            close(fd);
+            continue;
+        }
+        int rem = (int)MIN((uint64_t)4000, overallDeadline - now);
+        uint64_t tryDeadline = now + (uint64_t)MAX(1, rem);
+        BOOL ok = NO;
+        for (;;) {
+            uint64_t tNow = fishNowMs();
+            if (tNow >= tryDeadline) break;
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+            int pr = poll(&pfd, 1, (int)(tryDeadline - tNow));
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) break;
+            int soErr = 0;
+            socklen_t soLen = sizeof(soErr);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) == 0 && soErr == 0) {
+                ok = YES;
+            }
+            break;
+        }
+        if (ok) {
+            fishSetNonBlocking(fd, NO);
+            fishSetNoDelay(fd);
+            connectedFD = fd;
+            break;
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return connectedFD;
+}
+
 static BOOL fishWriteAllTimeout(int fd, const uint8_t *buf, size_t len, int timeoutMs) {
     size_t sent = 0;
     uint64_t deadline = fishNowMs() + (uint64_t)MAX(1, timeoutMs);
@@ -4601,25 +4842,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     }
 }
 
-- (void)handleSocksClient:(int)clientFD brokerGen:(uint64_t)expectedGen {
-    fishSetNoSigPipe(clientFD);
-    if (self.brokerGeneration != expectedGen || self.detached) {
-        close(clientFD);
-        return;
-    }
-    uint32_t phase = self.sshPhase;
-    uint32_t privPort = self.sshPrivatePort;
-    if (phase != 2 || privPort == 0) {
-        fishSendSOCKSFail(clientFD);
-        close(clientFD);
-        return;
-    }
-    int upFD = fishConnectLoopback(privPort, 3000);
-    if (upFD < 0) {
-        fishSendSOCKSFail(clientFD);
-        close(clientFD);
-        return;
-    }
+- (void)relayClientFD:(int)clientFD upstreamFD:(int)upFD brokerGen:(uint64_t)expectedGen {
     if (self.brokerGeneration != expectedGen || self.detached) {
         close(upFD);
         close(clientFD);
@@ -4677,6 +4900,135 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [_socksActiveFDs removeObject:@(upFD)];
     }
     close(upFD);
+    close(clientFD);
+}
+
+- (void)handleSocksDirectClient:(int)clientFD brokerGen:(uint64_t)expectedGen {
+    uint8_t greetHdr[2] = {0};
+    if (!fishReadExactTimeout(clientFD, greetHdr, 2, 3000) || greetHdr[0] != 0x05 || greetHdr[1] == 0) {
+        close(clientFD);
+        return;
+    }
+    uint8_t methods[256] = {0};
+    if (!fishReadExactTimeout(clientFD, methods, greetHdr[1], 3000)) {
+        close(clientFD);
+        return;
+    }
+    BOOL hasNoAuth = NO;
+    for (uint16_t i = 0; i < greetHdr[1]; i++) {
+        if (methods[i] == 0x00) {
+            hasNoAuth = YES;
+            break;
+        }
+    }
+    if (!hasNoAuth) {
+        const uint8_t noAccept[2] = {0x05, 0xFF};
+        (void)fishWriteAllTimeout(clientFD, noAccept, sizeof(noAccept), 1000);
+        close(clientFD);
+        return;
+    }
+    const uint8_t methodOK[2] = {0x05, 0x00};
+    if (!fishWriteAllTimeout(clientFD, methodOK, sizeof(methodOK), 3000)) {
+        close(clientFD);
+        return;
+    }
+    uint8_t reqHdr[4] = {0};
+    if (!fishReadExactTimeout(clientFD, reqHdr, 4, 3000) || reqHdr[0] != 0x05) {
+        close(clientFD);
+        return;
+    }
+    if (reqHdr[1] != 0x01) {
+        const uint8_t unsupCmd[10] = {0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+        (void)fishWriteAllTimeout(clientFD, unsupCmd, sizeof(unsupCmd), 1000);
+        close(clientFD);
+        return;
+    }
+    char hostBuf[260] = {0};
+    uint8_t atyp = reqHdr[3];
+    if (atyp == 0x01) {
+        uint8_t addr4[4] = {0};
+        if (!fishReadExactTimeout(clientFD, addr4, 4, 3000) ||
+            !inet_ntop(AF_INET, addr4, hostBuf, sizeof(hostBuf))) {
+            close(clientFD);
+            return;
+        }
+    } else if (atyp == 0x03) {
+        uint8_t dlen = 0;
+        if (!fishReadExactTimeout(clientFD, &dlen, 1, 3000) || dlen == 0) {
+            const uint8_t badAddr[10] = {0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+            (void)fishWriteAllTimeout(clientFD, badAddr, sizeof(badAddr), 1000);
+            close(clientFD);
+            return;
+        }
+        if (!fishReadExactTimeout(clientFD, (uint8_t *)hostBuf, dlen, 3000)) {
+            close(clientFD);
+            return;
+        }
+        hostBuf[dlen] = '\0';
+    } else if (atyp == 0x04) {
+        uint8_t addr6[16] = {0};
+        if (!fishReadExactTimeout(clientFD, addr6, 16, 3000) ||
+            !inet_ntop(AF_INET6, addr6, hostBuf, sizeof(hostBuf))) {
+            close(clientFD);
+            return;
+        }
+    } else {
+        const uint8_t badAddr[10] = {0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+        (void)fishWriteAllTimeout(clientFD, badAddr, sizeof(badAddr), 1000);
+        close(clientFD);
+        return;
+    }
+    uint8_t portBytes[2] = {0};
+    if (!fishReadExactTimeout(clientFD, portBytes, 2, 3000)) {
+        close(clientFD);
+        return;
+    }
+    uint16_t targetPort = (uint16_t)(((uint16_t)portBytes[0] << 8) | portBytes[1]);
+    if (self.brokerGeneration != expectedGen || self.detached || self.proxyKillSwitch) {
+        const uint8_t failReply[10] = {0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+        (void)fishWriteAllTimeout(clientFD, failReply, sizeof(failReply), 1000);
+        close(clientFD);
+        return;
+    }
+    int upFD = fishConnectRemote(hostBuf, targetPort, 10000);
+    if (upFD < 0) {
+        const uint8_t refusedReply[10] = {0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+        (void)fishWriteAllTimeout(clientFD, refusedReply, sizeof(refusedReply), 1000);
+        close(clientFD);
+        return;
+    }
+    const uint8_t okReply[10] = {0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
+    if (!fishWriteAllTimeout(clientFD, okReply, sizeof(okReply), 3000)) {
+        close(upFD);
+        close(clientFD);
+        return;
+    }
+    [self relayClientFD:clientFD upstreamFD:upFD brokerGen:expectedGen];
+}
+
+- (void)handleSocksClient:(int)clientFD brokerGen:(uint64_t)expectedGen {
+    fishSetNoSigPipe(clientFD);
+    if (self.brokerGeneration != expectedGen || self.detached) {
+        close(clientFD);
+        return;
+    }
+    uint32_t phase = self.sshPhase;
+    uint32_t privPort = self.sshPrivatePort;
+    if (phase == 2 && privPort > 0) {
+        int upFD = fishConnectLoopback(privPort, 3000);
+        if (upFD < 0) {
+            fishSendSOCKSFail(clientFD);
+            close(clientFD);
+            return;
+        }
+        [self relayClientFD:clientFD upstreamFD:upFD brokerGen:expectedGen];
+        return;
+    }
+    if (self.proxyDirectFallback && !self.proxyKillSwitch) {
+        [self handleSocksDirectClient:clientFD brokerGen:expectedGen];
+        return;
+    }
+    fishSendSOCKSFail(clientFD);
     close(clientFD);
 }
 
@@ -4798,7 +5150,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         _sshLastError = @"Could not allocate private ephemeral port";
         _sshPhase = 5;
         [self appendSSHLog:_sshLastError];
-        [self closeSharedBroker];
+        if (!_proxyDirectFallback) [self closeSharedBroker];
         [self wakeBlood];
         return;
     }
@@ -4878,7 +5230,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
                         owner.sshPhase = 5;
                         owner.sshLastError = detail;
                         [owner appendSSHLog:[NSString stringWithFormat:@"SSH terminal error: %@", detail]];
-                        [owner closeSharedBroker];
+                        if (!owner.proxyDirectFallback) [owner closeSharedBroker];
                         [owner wakeBlood];
                         return;
                     }
@@ -4918,7 +5270,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         _sshLastError = err.localizedDescription ?: @"Failed to launch /usr/bin/ssh";
         _sshPhase = 5;
         [self appendSSHLog:_sshLastError];
-        [self closeSharedBroker];
+        if (!_proxyDirectFallback) [self closeSharedBroker];
         [self wakeBlood];
         return;
     }
@@ -4978,6 +5330,8 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [self wakeBlood];
         return 0;
     }
+    uint32_t phaseAtTest = _sshPhase;
+    BOOL ksAtTest = _proxyKillSwitch;
     _sshTestResult = @"Testing…";
     [self appendSSHLog:[NSString stringWithFormat:@"Testing SOCKS5 proxy via 127.0.0.1:%u…", port]];
     [self wakeBlood];
@@ -5003,10 +5357,18 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
                     !fishReadExactTimeout(fd, hdr, sizeof(hdr), 5000)) {
                     result = @"Failed: Timed out waiting for CONNECT reply";
                 } else if (hdr[0] != 0x05 || hdr[1] != 0x00) {
-                    result = [NSString stringWithFormat:@"Failed: SOCKS5 error code %u", hdr[1]];
+                    if (phaseAtTest != 2 && ksAtTest) {
+                        result = @"Blocked by Kill Switch (SSH disconnected)";
+                    } else {
+                        result = [NSString stringWithFormat:@"Failed: SOCKS5 error code %u", hdr[1]];
+                    }
                 } else {
                     long ms = (long)(fishNowMs() - t0);
-                    result = [NSString stringWithFormat:@"Connected via 127.0.0.1:%u (%ld ms)", port, ms];
+                    if (phaseAtTest == 2) {
+                        result = [NSString stringWithFormat:@"Connected via SSH tunnel on 127.0.0.1:%u (%ld ms)", port, ms];
+                    } else {
+                        result = [NSString stringWithFormat:@"Direct passthrough via 127.0.0.1:%u (%ld ms · SSH off)", port, ms];
+                    }
                 }
             }
             close(fd);
@@ -5061,7 +5423,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     });
 }
 
-- (void)stopSSH {
+- (void)stopSSHKeepingBroker:(BOOL)keepBroker {
     _sshStopping = YES;
     _sshGeneration += 1;
     if (_sshRetryTimer) {
@@ -5081,13 +5443,58 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _sshWasConnected = NO;
     _sshRetryAttempt = 0;
     _sshTestResult = @"";
-    [self closeSharedBroker];
+    if (!keepBroker) {
+        [self closeSharedBroker];
+    } else {
+        [self appendSSHLog:[NSString stringWithFormat:@"SSH tunnel stopped — shared SOCKS5 broker stays on 127.0.0.1:%u (%@)",
+            _brokerPort, _proxyKillSwitch ? @"kill switch blocking" : @"direct passthrough"]];
+    }
     _sshPhase = 0;
     [self wakeBlood];
 }
 
+- (void)stopSSH {
+    BOOL keep = _proxyDirectFallback && _socksListenFD >= 0 && _brokerPort >= 1024;
+    [self stopSSHKeepingBroker:keep];
+}
+
+- (uint32_t)configureBrokerOnPort:(uint32_t)port directFallback:(BOOL)directFallback killSwitch:(BOOL)killSwitch {
+    BOOL armingKillSwitch = (!_proxyKillSwitch && killSwitch && _sshPhase != 2);
+    _proxyDirectFallback = directFallback;
+    _proxyKillSwitch = killSwitch;
+    if (armingKillSwitch) {
+        NSArray<NSNumber *> *activeFDs = nil;
+        @synchronized(_socksActiveFDs) {
+            activeFDs = _socksActiveFDs.allObjects;
+        }
+        for (NSNumber *n in activeFDs) {
+            shutdown(n.intValue, SHUT_RDWR);
+        }
+    }
+    BOOL wantBroker = (port >= 1024 && port <= 65535) &&
+        (directFallback || _sshPhase == 1 || _sshPhase == 2 || _sshPhase == 3);
+    if (wantBroker) {
+        if (_socksListenFD >= 0 && _brokerPort == port) return 1;
+        if (_socksListenFD >= 0) [self closeSharedBroker];
+        if (fishPortListening(port, 250)) {
+            [self appendSSHLog:[NSString stringWithFormat:@"Shared SOCKS5 broker port %u already in use", port]];
+            return 0;
+        }
+        NSString *err = nil;
+        if (![self startSharedBrokerOnPort:port error:&err]) {
+            [self appendSSHLog:err ?: [NSString stringWithFormat:@"Failed to bind shared SOCKS5 port %u", port]];
+            return 0;
+        }
+        _proxyPort = port;
+        return 1;
+    }
+    if (_socksListenFD >= 0) [self closeSharedBroker];
+    return 0;
+}
+
 - (uint32_t)startSSH:(NSString *)target port:(uint32_t)port {
-    [self stopSSH];
+    BOOL reuseBroker = (_socksListenFD >= 0 && _brokerPort == port);
+    [self stopSSHKeepingBroker:reuseBroker];
     _sshTestResult = @"";
     if (!target.length || port < 1024 || port > 65535) {
         _sshLastError = @"Invalid SSH target or proxy port (must be 1024–65535).";
@@ -5096,20 +5503,22 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [self wakeBlood];
         return 0;
     }
-    if (fishPortListening(port, 250)) {
-        _sshLastError = [NSString stringWithFormat:@"Port %u is already in use by another app — choose a free port.", port];
-        _sshPhase = 5;
-        [self appendSSHLog:_sshLastError];
-        [self wakeBlood];
-        return 0;
-    }
-    NSString *brokerErr = nil;
-    if (![self startSharedBrokerOnPort:port error:&brokerErr]) {
-        _sshLastError = brokerErr ?: [NSString stringWithFormat:@"Failed to bind shared SOCKS5 port %u.", port];
-        _sshPhase = 5;
-        [self appendSSHLog:_sshLastError];
-        [self wakeBlood];
-        return 0;
+    if (!reuseBroker) {
+        if (fishPortListening(port, 250)) {
+            _sshLastError = [NSString stringWithFormat:@"Port %u is already in use by another app — choose a free port.", port];
+            _sshPhase = 5;
+            [self appendSSHLog:_sshLastError];
+            [self wakeBlood];
+            return 0;
+        }
+        NSString *brokerErr = nil;
+        if (![self startSharedBrokerOnPort:port error:&brokerErr]) {
+            _sshLastError = brokerErr ?: [NSString stringWithFormat:@"Failed to bind shared SOCKS5 port %u.", port];
+            _sshPhase = 5;
+            [self appendSSHLog:_sshLastError];
+            [self wakeBlood];
+            return 0;
+        }
     }
     _proxyPort = port;
     _sshTarget = [target copy];
@@ -5281,7 +5690,13 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _edgeUpMon = nil;
     _extPopupKeyMon = nil;
     [self closeGlance];
-    [self stopSSH];
+    [self stopSSHKeepingBroker:NO];
+    for (WKWebView *r in _popupRedirectors.allObjects) {
+        [self silenceAndStopWebView:r];
+        [r removeFromSuperview];
+    }
+    [_popupRedirectors removeAllObjects];
+    [_pendingInitialURLs removeAllObjects];
     [_playbackTimer invalidate];
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
@@ -6235,9 +6650,16 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
     @autoreleasepool {
         NSString *raw = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSURL *url = raw.length ? [NSURL URLWithString:raw] : nil;
-        if (!url) return;
-        FishPage *page = active.pages[@(identity ?: active.selected)];
-        if (!page) return;
+        BOOL isExt = [url.scheme.lowercaseString isEqualToString:@"webkit-extension"];
+        if (!url || fishIsInternalNewTabURL(url) || (!allowsHTTP(url) && !isExt)) return;
+        uint32_t tid = identity ?: active.selected;
+        if (!tid) return;
+        FishPage *page = active.pages[@(tid)];
+        if (!page) {
+            active.pendingInitialURLs[@(tid)] = url;
+            return;
+        }
+        [page stopLoading];
         // Extension setup pages (tabs.create with a getURL target, e.g.
         // Bramble's options.html?screen=...) only commit inside a page
         // built over the owning context's configuration; swap to it the
@@ -6251,12 +6673,12 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
                 page.intendedURL = url;
                 [page loadRequest:[NSURLRequest requestWithURL:url]];
             } else {
-                [active swapPage:identity ?: active.selected toExtension:YES target:url];
+                [active swapPage:tid toExtension:YES target:url];
             }
             return;
         }
         if (page.extensionView && allowsHTTP(url)) {
-            [active swapPage:identity ?: active.selected toExtension:NO target:url];
+            [active swapPage:tid toExtension:NO target:url];
             return;
         }
         page.triedHTTPFallback = NO;
@@ -6269,6 +6691,10 @@ uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) return 0;
+    if (fishIsInternalNewTabURL(page.URL)) {
+        NSString *t = page.title.length ? page.title : @"New Tab";
+        return fishCopyUTF8(t, dst, cap);
+    }
     NSString *title = page.title.length ? page.title : (page.URL.host.length ? page.URL.host : @"");
     return fishCopyUTF8(title, dst, cap);
 }
@@ -6277,12 +6703,17 @@ uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t c
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) {
-        NSURL *saved = active.savedSleepURLs[@(identity)];
+        NSURL *saved = active.savedSleepURLs[@(identity)] ?: active.pendingInitialURLs[@(identity)];
+        if (!saved || fishIsInternalNewTabURL(saved)) return 0;
         return saved.absoluteString.length ? fishCopyUTF8(saved.absoluteString, dst, cap) : 0;
     }
     NSURL *u = page.retryURL ?: page.URL;
-    if ((!u || [u.absoluteString isEqualToString:@"about:blank"]) && page.intendedURL) {
-        u = page.intendedURL;
+    if (fishIsInternalNewTabURL(u)) {
+        if (page.intendedURL && !fishIsInternalNewTabURL(page.intendedURL)) {
+            u = page.intendedURL;
+        } else {
+            return 0;
+        }
     }
     NSString *url = u.absoluteString ?: @"";
     return fishCopyUTF8(url, dst, cap);
@@ -6478,6 +6909,13 @@ void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint
             : @"";
         [active applyProxyToStore:active.store];
         [active applyProxyToStore:active.privateStore];
+    }
+}
+
+uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    @autoreleasepool {
+        return [active configureBrokerOnPort:port directFallback:(direct_fallback != 0) killSwitch:(kill_switch != 0)];
     }
 }
 

@@ -56,6 +56,7 @@ extern service Pages {
     fn focus_address(host: u64) = "fish_focus_address"
     fn tab_menu(host: u64, id: u32, pinned: u32) = "fish_tab_menu"
     fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
+    fn broker_configure(host: u64, port: u32, direct_fallback: u32, kill_switch: u32) -> u32 = "fish_broker_configure"
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
     fn ssh_stop(host: u64) = "fish_ssh_stop"
     fn ssh_phase(host: u64) -> u32 = "fish_ssh_phase"
@@ -148,6 +149,7 @@ pub enum Msg {
     CycleProxyPort
     ToggleSshTunnel
     ToggleProxyAutoConnect
+    ToggleProxyDirectFallback
     ToggleKillSwitch
     ToggleLanDirect
     ToggleDirectSite
@@ -318,12 +320,7 @@ fn left_w(s: State) -> f32 {
 // (or within the expanded sidebar) and collapses once the pointer moves
 // comfortably past the sidebar's right edge into the page.
 fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool {
-    if pinned { return true }
-    // The shell reports mouseExited (pointer crossed onto a native sibling
-    // WKWebView or left the window) as EV_MOVE at (-1, -1): collapse.
-    if x_pt < 0i32 { return false }
-    if !expanded { return x_pt < 56i32 }
-    x_pt <= wide_w.to_i32() + 14i32
+    fishkit_ui.rail_hover_expanded(pinned, expanded, x_pt, wide_w)
 }
 
 fn target_right_w(s: State) -> f32 {
@@ -492,6 +489,12 @@ fn copy_to_clipboard(text: str) needs { Pages } {
 
 fn apply_proxy_policy(s: State) needs { Pages } {
     if s.host == 0u64 { return }
+    let _ = Pages.broker_configure(
+        s.host,
+        s.proxy.port,
+        if s.proxy.direct_fallback { 1u32 } else { 0u32 },
+        if s.proxy.kill_switch { 1u32 } else { 0u32 },
+    )
     let should_route = fishkit_core.desired_proxy_config(s.proxy_phase, s.proxy.kill_switch)
     let ex = fishkit_core.effective_proxy_exclusions(s.proxy)
     let csv = std.text.join(ex, ",")
@@ -812,6 +815,10 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.proxy.auto_connect = !s.proxy.auto_connect
             .PersistAndApplyProxy
         }
+        .ToggleProxyDirectFallback => {
+            s.proxy.direct_fallback = !s.proxy.direct_fallback
+            .PersistAndApplyProxy
+        }
         .ToggleKillSwitch => {
             s.proxy.kill_switch = !s.proxy.kill_switch
             .PersistAndApplyProxy
@@ -1112,14 +1119,14 @@ fn restore(mut s: State) needs { Pages } {
 fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
     let now = ui.WindowHost.now_ns()
     s.tabs.mark_active(s.tabs.selected, now)
-    layout(s)
     let url = active_tab_url(s)
-    if !url.is_empty() && s.tabs.selected != 0u32 {
+    if !url.is_empty() && !fishkit_core.ascii_lower(url).starts_with("file:") && s.tabs.selected != 0u32 {
         let current_native = read_tab_url(s.host, s.tabs.selected)
         if current_native.is_empty() || !current_native.starts_with("http") {
             open_url_in_host(s.host, s.tabs.selected, url)
         }
     }
+    layout(s)
 }
 
 fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
@@ -1206,19 +1213,19 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             }
         }
         .OpenQuick { preset } => {
-            layout(s)
             let url = quick_preset_url(preset)
             if !url.is_empty() && s.tabs.selected != 0u32 {
                 open_url_in_host(s.host, s.tabs.selected, url)
             }
+            layout(s)
         }
         .OpenActiveUrl => {
             s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
-            layout(s)
             let url = active_tab_url(s)
             if !url.is_empty() && s.tabs.selected != 0u32 {
                 open_url_in_host(s.host, s.tabs.selected, url)
             }
+            layout(s)
         }
         .CopyCleanLink => {
             let cleaned = fishkit_core.clean_link(active_tab_url(s))
@@ -1403,8 +1410,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             if s.tabs.selected == 0u32 {
                 let _ = s.tabs.open(resolved, fishkit_core.url_host(resolved), false, false)
             }
-            layout(s)
             open_url_in_host(s.host, s.tabs.selected, resolved)
+            layout(s)
             s.history.record(resolved, fishkit_core.url_host(resolved))
             sync(mut s)
         }
@@ -1426,8 +1433,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 s.tabs.mark_active(s.tabs.selected, now)
                 let _ = s.tabs.open(url, lbl, false, false)
                 s.tabs.mark_active(s.tabs.selected, now)
-                layout(s)
                 open_url_in_host(s.host, s.tabs.selected, url)
+                layout(s)
                 s.history.record(url, fishkit_core.url_host(url))
                 sync(mut s)
             }
@@ -1460,8 +1467,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             let host_lbl = fishkit_core.url_host(url)
             let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
             let _ = s.tabs.open(url, lbl, false, false)
-            layout(s)
             open_url_in_host(s.host, s.tabs.selected, url)
+            layout(s)
             s.history.record(url, fishkit_core.url_host(url))
             let _ = fishkit_core.save_history(s.support_dir, s.history)
             sync(mut s)
@@ -1604,57 +1611,55 @@ fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_stat
 }
 
 fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
-    // Pure Liquid Glass right shelf — NO opaque card backgrounds, NO outer box.
-    v.col("shelf_outer", ui.Box { w: .Fixed { pt: right_w(s) }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 4.0, left: 10.0, right: 10.0, bottom: 4.0 })) { mut v =>
-        // Fixed non-scrolling SF Symbol segment strip + close icon
-        v.row("shelf_hdr", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-            fishkit_ui.segment_icon_tab(mut v, "st_lib", "bookmark", "Library", s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
-            fishkit_ui.segment_icon_tab(mut v, "st_proxy", "network", "Proxy", s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
-            fishkit_ui.segment_icon_tab(mut v, "st_tools", "slider.horizontal.3", "Tools", s.shelf_tab == .Tools, theme, .SetShelfTab { tab: .Tools })
-            fishkit_ui.segment_icon_tab(mut v, "st_set", "gearshape", "Settings", s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
-            fishkit_ui.mini_symbol_button(mut v, "st_close", "xmark", "Close Shelf", .Muted, theme, .Shelf)
-        }
+    // Condensed Liquid Glass right inspector shelf built on extracted fishkit_ui components.
+    fishkit_ui.inspector_frame(mut v, right_w(s), |mut v| {
+        fishkit_ui.segment_icon_tab(mut v, "st_lib", "bookmark", "Library", s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
+        fishkit_ui.segment_icon_tab(mut v, "st_proxy", "network", "Proxy", s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
+        fishkit_ui.segment_icon_tab(mut v, "st_tools", "slider.horizontal.3", "Tools", s.shelf_tab == .Tools, theme, .SetShelfTab { tab: .Tools })
+        fishkit_ui.segment_icon_tab(mut v, "st_set", "gearshape", "Settings", s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
+        fishkit_ui.mini_symbol_button(mut v, "st_close", "xmark", "Close Shelf", .Muted, theme, .Shelf)
+    }, |mut v| {
         fishkit_ui.hairline(mut v, "shelf_sep", theme)
 
-        v.scroll("diagnostics", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+        v.scroll("diagnostics", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
             match s.shelf_tab {
                 .Tools => {
-                    fishkit_ui.section_label(mut v, "pg_hdr", "PAGE", theme)
+                    fishkit_ui.compact_section_label(mut v, "pg_hdr", "PAGE", theme)
                     if s.tabs.selected != 0u32 {
-                        v.row("zoom_row", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad_xy(6.0, 0.0).with_align(.Center)) { mut v =>
+                        v.row("zoom_row", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 26.0 }).with_pad_xy(6.0, 0.0).with_align(.Center)) { mut v =>
                             fishkit_ui.mini_symbol_button(mut v, "zoom-out", "minus.magnifyingglass", "Zoom Out", .Muted, theme, .ZoomOut)
                             let z_st = v.style(ui.Style {
-                                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                                font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
                                 color: .Some(fishkit_ui.palette(theme).text)
                                 hover_bg: .Some(fishkit_ui.palette(theme).hover_bg)
                                 radius: 6.0
                                 corners: .Rounded
                             })
-                            v.row("zoom-reset", ui.Box { style: z_st, w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.row("zoom-reset", ui.Box { style: z_st, w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }) { mut v =>
                                 v.on_click(.ZoomReset)
                                 v.text_box("zlbl", "${s.zoom_percent}%", .Fill, .Hug, z_st)
                             }
                             fishkit_ui.mini_symbol_button(mut v, "zoom-in", "plus.magnifyingglass", "Zoom In", .Muted, theme, .ZoomIn)
                         }
-                        fishkit_ui.list_row(mut v, "find", "magnifyingglass", "Find in Page", "⌘F", false, false, false, theme, .FindToggle)
+                        fishkit_ui.compact_row(mut v, "find", "magnifyingglass", "Find in Page", "⌘F", false, false, false, theme, .FindToggle)
                         let cur_url = active_tab_url(s)
                         let is_bm = s.library.is_bookmarked(cur_url)
-                        fishkit_ui.list_row(mut v, "bm_toggle", if is_bm { "star.fill" } else { "star" }, if is_bm { "Bookmarked" } else { "Bookmark Page" }, "", false, is_bm, false, theme, .ToggleBookmark)
-                        fishkit_ui.list_row(mut v, "read_add", "book", "Add to Reading List", "", false, false, false, theme, .AddReading)
-                        fishkit_ui.list_row(mut v, "clean", "link", "Copy Clean Link", "", false, false, false, theme, .CopyCleanLink)
-                        fishkit_ui.list_row(mut v, "sleep_inact", "moon.zzz", "Sleep Inactive Tabs", "${s.tabs.sleeping_count()} sleeping", false, false, false, theme, .SleepInactiveTabs)
+                        fishkit_ui.compact_row(mut v, "bm_toggle", if is_bm { "star.fill" } else { "star" }, if is_bm { "Bookmarked" } else { "Bookmark Page" }, "", false, is_bm, false, theme, .ToggleBookmark)
+                        fishkit_ui.compact_row(mut v, "read_add", "book", "Add to Reading List", "", false, false, false, theme, .AddReading)
+                        fishkit_ui.compact_row(mut v, "clean", "link", "Copy Clean Link", "", false, false, false, theme, .CopyCleanLink)
+                        fishkit_ui.compact_row(mut v, "sleep_inact", "moon.zzz", "Sleep Inactive Tabs", "${s.tabs.sleeping_count()} asleep", false, false, false, theme, .SleepInactiveTabs)
                     } else {
                         fishkit_ui.body_label(mut v, "no_tab", "Open a tab to use page actions.", theme)
                     }
 
                     fishkit_ui.hairline(mut v, "sep_sh", theme)
-                    fishkit_ui.section_label(mut v, "sh_hdr", "SHIELD", theme)
-                    fishkit_ui.list_row(
+                    fishkit_ui.compact_section_label(mut v, "sh_hdr", "SHIELD", theme)
+                    fishkit_ui.compact_row(
                         mut v,
                         "sh_toggle",
                         if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" },
                         if s.settings.shield_enabled { "Ad Shield Active" } else { "Ad Shield Paused" },
-                        "${s.rule_count} rules",
+                        "${s.rule_count}",
                         false,
                         s.settings.shield_enabled,
                         !s.settings.shield_enabled,
@@ -1663,36 +1668,35 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     )
                     if s.tabs.selected != 0u32 && s.current_host != 0u64 {
                         let exc = excepted(s)
-                        fishkit_ui.list_row(mut v, "exception", if exc { "shield" } else { "hand.raised" }, if exc { "Protect This Site" } else { "Allow This Site" }, if exc { "Allowed" } else { "" }, false, false, false, theme, .Exception)
+                        fishkit_ui.compact_row(mut v, "exception", if exc { "shield" } else { "hand.raised" }, if exc { "Protect This Site" } else { "Allow This Site" }, if exc { "Allowed" } else { "" }, false, false, false, theme, .Exception)
                     }
 
                     fishkit_ui.hairline(mut v, "sep_tl_foot", theme)
-                    fishkit_ui.list_row(mut v, "tl_exts", "puzzlepiece.extension", "Manage Extensions…", "", false, false, false, theme, .SetSettingsSection { section: .Extensions })
-                    fishkit_ui.list_row(mut v, "tl_prefs", "gearshape", "Open Settings…", "⌘,", false, false, false, theme, .SetSettingsSection { section: .General })
+                    fishkit_ui.compact_row(mut v, "tl_exts", "puzzlepiece.extension", "Manage Extensions…", "", false, false, false, theme, .SetSettingsSection { section: .Extensions })
+                    fishkit_ui.compact_row(mut v, "tl_prefs", "gearshape", "Open Settings…", "⌘,", false, false, false, theme, .SetSettingsSection { section: .General })
                 }
                 .Proxy => {
-                    let p = fishkit_ui.palette(theme)
                     let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
                     let port_trimmed = s.proxy_port_field.value.trim()
                     let host_trimmed = s.proxy_host_field.value.trim()
                     let dirty = port_trimmed != "${s.proxy.port}" || host_trimmed != s.proxy.target
-                    let banner_bg = match s.proxy_phase {
-                        .Connected => p.accent_bg
-                        .Failed => p.danger_bg
-                        _ => p.hover_bg
-                    }
-                    let banner_fg = match s.proxy_phase {
-                        .Connected => p.accent
-                        .Failed => p.danger
-                        .Connecting | .Retrying => p.warn
-                        _ => p.muted
+                    let bmode = fishkit_core.desired_broker_mode(s.proxy_phase, s.proxy.kill_switch, s.proxy.direct_fallback)
+                    let banner_tone = match s.proxy_phase {
+                        .Connected => fishkit_ui.BannerTone.Accent
+                        .Failed => fishkit_ui.BannerTone.Danger
+                        .Connecting | .Retrying => fishkit_ui.BannerTone.Warn
+                        _ => if bmode == .KillSwitchBlock { fishkit_ui.BannerTone.Danger }
+                            else if bmode == .DirectPassthrough && s.socks_listening { fishkit_ui.BannerTone.Accent }
+                            else { fishkit_ui.BannerTone.Neutral }
                     }
                     let banner_sym = match s.proxy_phase {
                         .Connected => "checkmark.circle.fill"
                         .Failed => "exclamationmark.triangle.fill"
                         .Connecting | .Retrying => "arrow.trianglehead.2.clockwise"
                         .Stopping => "stop.circle"
-                        .Stopped => "circle"
+                        .Stopped => if bmode == .KillSwitchBlock { "lock.shield.fill" }
+                            else if bmode == .DirectPassthrough && s.socks_listening { "arrow.triangle.branch" }
+                            else { "circle" }
                     }
                     let banner_title = match s.proxy_phase {
                         .Connected => "Connected"
@@ -1700,120 +1704,68 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         .Retrying => "Retrying"
                         .Failed => "Failed"
                         .Stopping => "Stopping"
-                        .Stopped => "Stopped"
+                        .Stopped => if bmode == .KillSwitchBlock { "Blocked · Kill Switch" }
+                            else if bmode == .DirectPassthrough && s.socks_listening { "Direct Passthrough" }
+                            else { "Stopped" }
                     }
                     let host_lbl = if s.proxy.target.is_empty() { "No host" } else { s.proxy.target.clone() }
-                    let banner_st = v.style(ui.Style {
-                        bg: .Some(banner_bg)
-                        radius: 10.0
-                        corners: .Rounded
-                        pad: ui.Insets.xy(10.0, 8.0)
-                    })
-                    v.row("sh_px_banner", ui.Box { style: banner_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        v.system_symbol("bic", banner_sym, 15.0, 13.5, 1u8, .Color { color: banner_fg })
-                        v.col("btxt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                            let bt = v.style(ui.Style {
-                                font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
-                                color: .Some(banner_fg)
-                            })
-                            v.text_box("bt", banner_title, .Fill, .Hug, bt)
-                            let bd = v.style(ui.Style {
-                                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
-                                color: .Some(p.muted)
-                            })
-                            v.text_box("bd", "${host_lbl} · 127.0.0.1:${s.proxy.port}", .Fill, .Hug, bd)
-                            if s.proxy_phase == .Connected {
-                                v.text_box("px_live", "${s.socks_active} active · ↑ ${fishkit_core.format_byte_rate(s.socks_up_bps)} · ↓ ${fishkit_core.format_byte_rate(s.socks_down_bps)}", .Fill, .Hug, bd)
-                            } else if (s.proxy_phase == .Failed || s.proxy_phase == .Retrying) && !s.ssh_last_error.is_empty() {
-                                v.text_box("px_err", s.ssh_last_error, .Fill, .Hug, bd)
-                            }
-                        }
+                    let banner_extra = if s.proxy_phase == .Connected || (s.socks_listening && s.socks_active > 0u64) {
+                        "${s.socks_active} active · ↑ ${fishkit_core.format_byte_rate(s.socks_up_bps)} · ↓ ${fishkit_core.format_byte_rate(s.socks_down_bps)}"
+                    } else if (s.proxy_phase == .Failed || s.proxy_phase == .Retrying) && !s.ssh_last_error.is_empty() {
+                        s.ssh_last_error.clone()
+                    } else {
+                        ""
                     }
+                    fishkit_ui.status_banner(
+                        mut v,
+                        "sh_px_banner",
+                        banner_sym,
+                        banner_title,
+                        "${host_lbl} · 127.0.0.1:${s.proxy.port}",
+                        banner_extra,
+                        banner_tone,
+                        .Compact,
+                        theme,
+                    )
 
-                    v.row("sh_px_actions", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                    v.row("sh_px_actions", ui.Box.row(5.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
                         let prim_is_stop = running && !dirty
-                        let prim_label = if running && dirty { "Save & Reconnect" } else if running { "Stop" } else { "Connect" }
+                        let prim_label = if running && dirty { "Reconnect" } else if running { "Stop" } else { "Connect" }
                         let prim_msg = if prim_is_stop { Msg.ToggleSshTunnel } else { Msg.SaveAndConnectProxy }
-                        let prim_st = v.style(ui.Style {
-                            bg: .Some(if prim_is_stop { p.danger_bg } else { p.accent_bg })
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(10.0, 0.0)
-                        })
-                        let prim_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
-                            color: .Some(if prim_is_stop { p.danger } else { p.accent })
-                        })
-                        v.row("sh_px_primary", ui.Box { style: prim_st, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(move prim_msg)
-                            v.describe(0u8, prim_label)
-                            v.text_box("lbl", prim_label, .Hug, .Hug, prim_lbl_st)
-                        }
-                        let test_st = v.style(ui.Style {
-                            bg: .Some(p.hover_bg)
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(10.0, 0.0)
-                        })
-                        let test_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
-                            color: .Some(p.text)
-                        })
-                        v.row("px_test", ui.Box { style: test_st, w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.TestProxyEndpoint)
-                            v.describe(0u8, "Test")
-                            v.text_box("lbl", "Test", .Hug, .Hug, test_lbl_st)
-                        }
+                        let prim_tone = if prim_is_stop { fishkit_ui.ButtonTone.Danger } else { fishkit_ui.ButtonTone.Primary }
+                        fishkit_ui.pill_button(mut v, "sh_px_primary", prim_label, prim_tone, .Compact, true, theme, move prim_msg)
+                        fishkit_ui.pill_button(mut v, "px_test", "Test", .Secondary, .Compact, false, theme, .TestProxyEndpoint)
                     }
                     if !s.ssh_test_result.is_empty() {
                         fishkit_ui.body_label(mut v, "px_test_out", s.ssh_test_result, theme)
                     }
 
-                    let sh_field_st = v.style(ui.Style {
-                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-                        color: .Some(p.text)
-                        bg: .Some(p.hover_bg)
-                        radius: 8.0
-                        corners: .Rounded
-                        pad: ui.Insets.xy(8.0, 0.0)
-                        border_w: 1.0
-                        border: .Some(p.hairline)
-                    })
-                    let sh_host_spec = ui.FieldSpec {
-                        w: .Fill
-                        h: .Fixed { pt: 30.0 }
-                        font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR))
-                        style: sh_field_st
+                    v.row("sh_px_fields", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Start)) { mut v =>
+                        v.col("sh_px_host_col", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            fishkit_ui.compact_section_label(mut v, "sh_px_host_hdr", "HOST", theme)
+                            fishkit_ui.text_input(mut v, "sh_px_host_in", "SSH host", s.proxy_host_field, .Fill, .Compact, theme, |move c| Msg.ProxyHostInput { change: move c })
+                        }
+                        v.col("sh_px_port_col", ui.Box { w: .Fixed { pt: 76.0 }, h: .Hug, gap: 2.0 }) { mut v =>
+                            fishkit_ui.compact_section_label(mut v, "sh_px_port_hdr", "PORT", theme)
+                            fishkit_ui.text_input(mut v, "sh_px_port_in", "1088", s.proxy_port_field, .Fill, .Compact, theme, |move c| Msg.ProxyPortInput { change: move c })
+                        }
                     }
-                    let sh_port_spec = ui.FieldSpec {
-                        w: .Fill
-                        h: .Fixed { pt: 30.0 }
-                        font: .Some(ui.Font.sized(12.0, ui.FACE_REGULAR))
-                        style: sh_field_st
-                    }
-                    fishkit_ui.section_label(mut v, "sh_px_host_hdr", "SSH HOST", theme)
-                    v.text_field("sh_px_host_in", "SSH host alias", s.proxy_host_field, sh_host_spec, |move c| Msg.ProxyHostInput { change: move c })
-                    fishkit_ui.section_label(mut v, "sh_px_port_hdr", "SHARED SOCKS5 PORT", theme)
-                    v.text_field("sh_px_port_in", "1088", s.proxy_port_field, sh_port_spec, |move c| Msg.ProxyPortInput { change: move c })
 
                     fishkit_ui.hairline(mut v, "sep_pxr", theme)
-                    fishkit_ui.section_label(mut v, "pxr_hdr", "ROUTING", theme)
-                    fishkit_ui.list_row(mut v, "px_ks", "lock.shield", "Kill Switch", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
-                    fishkit_ui.list_row(mut v, "px_lan", "wifi", "LAN Direct", if s.proxy.lan_direct { "On" } else { "Off" }, false, false, false, theme, .ToggleLanDirect)
-                    fishkit_ui.list_row(mut v, "sh_px_auto", "arrow.trianglehead.2.clockwise", "Auto-Reconnect", if s.proxy.auto_connect { "On" } else { "Off" }, s.proxy.auto_connect, s.proxy.auto_connect, false, theme, .ToggleProxyAutoConnect)
+                    fishkit_ui.compact_section_label(mut v, "pxr_hdr", "ROUTING", theme)
+                    fishkit_ui.compact_row(mut v, "px_ks", "lock.shield", "Kill Switch", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
+                    fishkit_ui.compact_row(mut v, "px_lan", "wifi", "LAN Direct", if s.proxy.lan_direct { "On" } else { "Off" }, false, false, false, theme, .ToggleLanDirect)
+                    fishkit_ui.compact_row(mut v, "sh_px_fallback", "arrow.triangle.branch", "Direct Fallback", if s.proxy.direct_fallback { "On" } else { "Off" }, s.proxy.direct_fallback, s.proxy.direct_fallback, false, theme, .ToggleProxyDirectFallback)
+                    fishkit_ui.compact_row(mut v, "sh_px_auto", "arrow.trianglehead.2.clockwise", "Auto-Reconnect", if s.proxy.auto_connect { "On" } else { "Off" }, s.proxy.auto_connect, s.proxy.auto_connect, false, theme, .ToggleProxyAutoConnect)
                     let site_host = fishkit_core.url_host(active_tab_url(s))
                     if !site_host.is_empty() {
                         let is_dir = s.proxy.is_direct_host(site_host)
-                        fishkit_ui.list_row(mut v, "px_site", "arrow.triangle.branch", site_host, if is_dir { "Direct" } else { "Proxied" }, false, is_dir, false, theme, .ToggleDirectSite)
+                        fishkit_ui.compact_row(mut v, "px_site", "arrow.triangle.branch", site_host, if is_dir { "Direct" } else { "Proxied" }, false, is_dir, false, theme, .ToggleDirectSite)
                     }
 
                     fishkit_ui.hairline(mut v, "sep_ssh", theme)
                     v.row("ssh_hdr_row", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        fishkit_ui.section_label(mut v, "ssh_hdr", "SSH HOSTS", theme)
+                        fishkit_ui.compact_section_label(mut v, "ssh_hdr", "SSH HOSTS", theme)
                         fishkit_ui.mini_symbol_button(mut v, "ssh_refresh", "arrow.clockwise", "Refresh SSH Hosts", .Muted, theme, .RefreshSshHosts)
                     }
                     if s.ssh_hosts.is_empty() {
@@ -1823,27 +1775,27 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         for i in 0u64..cap {
                             let alias = s.ssh_hosts[i]
                             let chosen = alias == s.proxy.target
-                            fishkit_ui.list_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
+                            fishkit_ui.compact_row(mut v, "ssh_$i", "server.rack", alias, "", chosen, false, false, theme, .SelectSshHost { index: i.to_u32() })
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "sep_px_cfg", theme)
-                    fishkit_ui.list_row(mut v, "px_cfg", "gearshape", "Full Settings & Logs…", "", false, false, false, theme, .SetSettingsSection { section: .Connection })
+                    fishkit_ui.compact_row(mut v, "px_cfg", "gearshape", "Settings & Logs…", "", false, false, false, theme, .SetSettingsSection { section: .Connection })
                 }
                 .Library => {
-                    fishkit_ui.section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
+                    fishkit_ui.compact_section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
                     if s.library.bookmarks.is_empty() {
                         fishkit_ui.body_label(mut v, "bm_empty", "Click the star to save pages.", theme)
                     } else {
                         let cap = if s.library.bookmarks.len() < 8u64 { s.library.bookmarks.len() } else { 8u64 }
                         for i in 0u64..cap {
                             let lbl = fishkit_ui.truncate_label(s.library.bookmarks[i].title, 22u64)
-                            fishkit_ui.list_row(mut v, "bm_$i", "star.fill", lbl, "", false, false, false, theme, .OpenBookmark { index: i.to_u32() })
+                            fishkit_ui.compact_row(mut v, "bm_$i", "star.fill", lbl, "", false, false, false, theme, .OpenBookmark { index: i.to_u32() })
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "sep_rl", theme)
-                    fishkit_ui.section_label(mut v, "rl_hdr", "READING LIST (${s.library.unread_count()})", theme)
+                    fishkit_ui.compact_section_label(mut v, "rl_hdr", "READING LIST (${s.library.unread_count()})", theme)
                     if s.library.reading_list.is_empty() {
                         fishkit_ui.body_label(mut v, "rl_empty", "No saved articles yet.", theme)
                     } else {
@@ -1851,24 +1803,24 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         for i in 0u64..cap {
                             let item = s.library.reading_list[i]
                             let lbl = fishkit_ui.truncate_label(item.title, 20u64)
-                            fishkit_ui.list_row(mut v, "rl_$i", if item.read { "checkmark.circle.fill" } else { "circle" }, lbl, "", false, false, false, theme, .ToggleReadingDone { id: item.id })
+                            fishkit_ui.compact_row(mut v, "rl_$i", if item.read { "checkmark.circle.fill" } else { "circle" }, lbl, "", false, false, false, theme, .ToggleReadingDone { id: item.id })
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "sep_hi", theme)
-                    fishkit_ui.section_label(mut v, "hi_hdr", "HISTORY (${s.history.entries.len()})", theme)
+                    fishkit_ui.compact_section_label(mut v, "hi_hdr", "HISTORY (${s.history.entries.len()})", theme)
                     if s.history.entries.is_empty() {
                         fishkit_ui.body_label(mut v, "hi_empty", "Recent visits appear here.", theme)
                     } else {
                         let cap = if s.history.entries.len() < 8u64 { s.history.entries.len() } else { 8u64 }
                         for i in 0u64..cap {
                             let lbl = fishkit_ui.truncate_label(s.history.entries[i].url, 24u64)
-                            fishkit_ui.list_row(mut v, "hi_$i", "clock.arrow.circlepath", lbl, "", false, false, false, theme, .OpenHistory { index: i.to_u32() })
+                            fishkit_ui.compact_row(mut v, "hi_$i", "clock.arrow.circlepath", lbl, "", false, false, false, theme, .OpenHistory { index: i.to_u32() })
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "sep_dl", theme)
-                    fishkit_ui.section_label(mut v, "dl_hdr", "DOWNLOADS (${s.dl_total})", theme)
+                    fishkit_ui.compact_section_label(mut v, "dl_hdr", "DOWNLOADS (${s.dl_total})", theme)
                     if s.downloads_view.is_empty() {
                         fishkit_ui.body_label(mut v, "dl_empty", "Saved files appear in ~/Downloads.", theme)
                     } else {
@@ -1881,85 +1833,75 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             let sym = if item.state == 0u32 { "arrow.down.circle" }
                                 else if item.state == 1u32 { "arrow.down.circle.fill" }
                                 else { "exclamationmark.triangle" }
-                            fishkit_ui.list_row(mut v, "dl_$i", sym, lbl, st_lbl, false, item.state == 1u32, item.state == 2u32, theme, .RevealDownload { index: i.to_u32() })
+                            fishkit_ui.compact_row(mut v, "dl_$i", sym, lbl, st_lbl, false, item.state == 1u32, item.state == 2u32, theme, .RevealDownload { index: i.to_u32() })
                         }
                     }
                 }
                 .Settings => {
-                    fishkit_ui.section_label(mut v, "gl_hdr", "QUICK SETTINGS", theme)
+                    fishkit_ui.compact_section_label(mut v, "gl_hdr", "QUICK SETTINGS", theme)
                     let mat_name = match s.settings.material {
-                        0u32 => "Regular Glass"
-                        1u32 => "Clear Glass"
+                        0u32 => "Regular"
+                        1u32 => "Clear"
                         _ => "Frost"
                     }
-                    fishkit_ui.list_row(mut v, "set_mat", "sparkles", "Window Glass", mat_name, false, s.settings.material < 2u32, false, theme, .Material)
-                    fishkit_ui.list_row(mut v, "set_autosleep", "moon.zzz", "Auto-Sleep Tabs", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), false, s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
-                    fishkit_ui.list_row(mut v, "set_glance", "eye", "Glance Shift+Click", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, false, theme, .ToggleGlanceShift)
-                    fishkit_ui.list_row(mut v, "set_https", "lock.fill", "HTTPS-Only Mode", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, false, theme, .HttpsOnly)
+                    fishkit_ui.compact_row(mut v, "set_mat", "sparkles", "Window Glass", mat_name, false, s.settings.material < 2u32, false, theme, .Material)
+                    fishkit_ui.compact_row(mut v, "set_autosleep", "moon.zzz", "Auto-Sleep Tabs", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), false, s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
+                    fishkit_ui.compact_row(mut v, "set_glance", "eye", "Glance Shift+Click", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, false, theme, .ToggleGlanceShift)
+                    fishkit_ui.compact_row(mut v, "set_https", "lock.fill", "HTTPS-Only Mode", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, false, theme, .HttpsOnly)
 
                     fishkit_ui.hairline(mut v, "sep_se", theme)
-                    fishkit_ui.section_label(mut v, "se_hdr", "SEARCH ENGINE", theme)
-                    fishkit_ui.list_row(mut v, "se_ddg", "magnifyingglass", "DuckDuckGo", "", s.settings.search_engine == "ddg", false, false, theme, .SetSearchEngine { index: 0u32 })
-                    fishkit_ui.list_row(mut v, "se_brv", "magnifyingglass", "Brave Search", "", s.settings.search_engine == "brave", false, false, theme, .SetSearchEngine { index: 4u32 })
-                    fishkit_ui.list_row(mut v, "se_g", "magnifyingglass", "Google", "", s.settings.search_engine == "google", false, false, theme, .SetSearchEngine { index: 1u32 })
-                    fishkit_ui.list_row(mut v, "se_kagi", "magnifyingglass", "Kagi", "", s.settings.search_engine == "kagi", false, false, theme, .SetSearchEngine { index: 2u32 })
-                    fishkit_ui.list_row(mut v, "se_gh", "magnifyingglass", "GitHub", "", s.settings.search_engine == "github", false, false, theme, .SetSearchEngine { index: 3u32 })
+                    fishkit_ui.compact_section_label(mut v, "se_hdr", "SEARCH ENGINE", theme)
+                    fishkit_ui.compact_row(mut v, "se_ddg", "magnifyingglass", "DuckDuckGo", "", s.settings.search_engine == "ddg", false, false, theme, .SetSearchEngine { index: 0u32 })
+                    fishkit_ui.compact_row(mut v, "se_brv", "magnifyingglass", "Brave Search", "", s.settings.search_engine == "brave", false, false, theme, .SetSearchEngine { index: 4u32 })
+                    fishkit_ui.compact_row(mut v, "se_g", "magnifyingglass", "Google", "", s.settings.search_engine == "google", false, false, theme, .SetSearchEngine { index: 1u32 })
+                    fishkit_ui.compact_row(mut v, "se_kagi", "magnifyingglass", "Kagi", "", s.settings.search_engine == "kagi", false, false, theme, .SetSearchEngine { index: 2u32 })
+                    fishkit_ui.compact_row(mut v, "se_gh", "magnifyingglass", "GitHub", "", s.settings.search_engine == "github", false, false, theme, .SetSearchEngine { index: 3u32 })
 
                     fishkit_ui.hairline(mut v, "sep_pin", theme)
-                    fishkit_ui.section_label(mut v, "pin_hdr", "INSTALLED EXTENSIONS", theme)
+                    fishkit_ui.compact_section_label(mut v, "pin_hdr", "INSTALLED EXTENSIONS", theme)
                     if s.loaded_ext_names.is_empty() {
                         fishkit_ui.body_label(mut v, "sh_ext_none", "No extensions installed.", theme)
                     } else {
                         for i in 0u64..s.loaded_ext_names.len() {
                             let ename = s.loaded_ext_names[i]
                             let epinned = if i < s.loaded_ext_pinned.len() { s.loaded_ext_pinned[i] } else { false }
-                            fishkit_ui.list_row(mut v, "sh_ext_$i", "puzzlepiece.extension", ename, if epinned { "Pinned" } else { "" }, false, epinned, false, theme, .ExtensionPerformAt { index: i.to_u32() })
+                            fishkit_ui.compact_row(mut v, "sh_ext_$i", "puzzlepiece.extension", ename, if epinned { "Pinned" } else { "" }, false, epinned, false, theme, .ExtensionPerformAt { index: i.to_u32() })
                         }
                     }
 
                     fishkit_ui.hairline(mut v, "sep_set_foot", theme)
-                    fishkit_ui.list_row(mut v, "sh_set_exts", "puzzlepiece.extension", "Manage Extensions…", "", false, false, false, theme, .SetSettingsSection { section: .Extensions })
-                    fishkit_ui.list_row(mut v, "sh_set_all", "gearshape", "Open Full Settings", "⌘,", false, false, false, theme, .SetSettingsSection { section: .General })
+                    fishkit_ui.compact_row(mut v, "sh_set_exts", "puzzlepiece.extension", "Manage Extensions…", "", false, false, false, theme, .SetSettingsSection { section: .Extensions })
+                    fishkit_ui.compact_row(mut v, "sh_set_all", "gearshape", "Open Full Settings", "⌘,", false, false, false, theme, .SetSettingsSection { section: .General })
                 }
             }
         }
-    }
+    })
 }
 
 fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
-    v.row("settings_page", ui.Box.fill().with_pad(ui.Insets { top: 16.0, left: 20.0, right: 24.0, bottom: 16.0 }).with_gap(24.0)) { mut v =>
-        // Left Settings navigation rail (mirrors NSH/Electron settings.tsx groups)
-        v.col("set_nav", ui.Box { w: .Fixed { pt: 186.0 }, h: .Fill, gap: 4.0 }) { mut v =>
-            v.row("set_hdr", ui.Box.row(8.0).with_size(.Fill, .Hug).with_pad(ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 10.0 }).with_align(.Center)) { mut v =>
-                fishkit_ui.title_label(mut v, "set_t", "Settings", theme)
-            }
-
-            fishkit_ui.section_label(mut v, "g_br", "BROWSING", theme)
-            fishkit_ui.list_row(mut v, "nav_gen", "gearshape", "General", "", s.settings_section == .General, false, false, theme, .SetSettingsSection { section: .General })
-            fishkit_ui.list_row(mut v, "nav_app", "sparkles", "Appearance", "", s.settings_section == .Appearance, false, false, theme, .SetSettingsSection { section: .Appearance })
-
-            fishkit_ui.section_label(mut v, "g_pr", "PRIVACY", theme)
-            fishkit_ui.list_row(mut v, "nav_priv", "shield.fill", "Privacy & Shield", "", s.settings_section == .Privacy, false, false, theme, .SetSettingsSection { section: .Privacy })
-            fishkit_ui.list_row(mut v, "nav_ext", "puzzlepiece.extension", "Extensions", "", s.settings_section == .Extensions, false, false, theme, .SetSettingsSection { section: .Extensions })
-
-            fishkit_ui.section_label(mut v, "g_net", "NETWORK", theme)
-            fishkit_ui.list_row(mut v, "nav_con", "network", "Connection", "", s.settings_section == .Connection, false, false, theme, .SetSettingsSection { section: .Connection })
-
-            fishkit_ui.section_label(mut v, "g_ab", "ABOUT & HELP", theme)
-            fishkit_ui.list_row(mut v, "nav_abt", "info.circle", "About", "", s.settings_section == .About, false, false, theme, .SetSettingsSection { section: .About })
-
-            v.spacer("nav_sp", .Fill, .Fill)
-            fishkit_ui.list_row(mut v, "nav_back", "arrow.left", "Back to Page", "Esc", false, false, false, theme, .CloseSettings)
+    fishkit_ui.settings_frame(mut v, theme, |mut v| {
+        v.row("set_hdr", ui.Box.row(8.0).with_size(.Fill, .Hug).with_pad(ui.Insets { top: 0.0, left: 8.0, right: 8.0, bottom: 10.0 }).with_align(.Center)) { mut v =>
+            fishkit_ui.title_label(mut v, "set_t", "Settings", theme)
         }
 
-        let vsep_st = v.style(ui.Style { bg: .Some(p.hairline) })
-        v.col("set_vsep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: vsep_st }) { mut v =>
-            v.decorative()
-        }
+        fishkit_ui.section_label(mut v, "g_br", "BROWSING", theme)
+        fishkit_ui.list_row(mut v, "nav_gen", "gearshape", "General", "", s.settings_section == .General, false, false, theme, .SetSettingsSection { section: .General })
+        fishkit_ui.list_row(mut v, "nav_app", "sparkles", "Appearance", "", s.settings_section == .Appearance, false, false, theme, .SetSettingsSection { section: .Appearance })
 
-        // Right scrollable Settings content column
-        v.scroll("set_body", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 4.0, left: 4.0, right: 16.0, bottom: 24.0 })) { mut v =>
+        fishkit_ui.section_label(mut v, "g_pr", "PRIVACY", theme)
+        fishkit_ui.list_row(mut v, "nav_priv", "shield.fill", "Privacy & Shield", "", s.settings_section == .Privacy, false, false, theme, .SetSettingsSection { section: .Privacy })
+        fishkit_ui.list_row(mut v, "nav_ext", "puzzlepiece.extension", "Extensions", "", s.settings_section == .Extensions, false, false, theme, .SetSettingsSection { section: .Extensions })
+
+        fishkit_ui.section_label(mut v, "g_net", "NETWORK", theme)
+        fishkit_ui.list_row(mut v, "nav_con", "network", "Connection", "", s.settings_section == .Connection, false, false, theme, .SetSettingsSection { section: .Connection })
+
+        fishkit_ui.section_label(mut v, "g_ab", "ABOUT & HELP", theme)
+        fishkit_ui.list_row(mut v, "nav_abt", "info.circle", "About", "", s.settings_section == .About, false, false, theme, .SetSettingsSection { section: .About })
+
+        v.spacer("nav_sp", .Fill, .Fill)
+        fishkit_ui.list_row(mut v, "nav_back", "arrow.left", "Back to Page", "Esc", false, false, false, theme, .CloseSettings)
+    }, |mut v| {
             match s.settings_section {
                 .General => {
                     fishkit_ui.title_label(mut v, "st_gen", "General", theme)
@@ -1982,9 +1924,6 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.setting_row(mut v, "sr_sleep", "Memory Saver · Sleep Inactive Tabs", "Unload WebKit views for background tabs (${s.tabs.sleeping_count()} sleeping now).", "Sleep Now", s.tabs.sleeping_count() > 0u32, false, theme, .SleepInactiveTabs)
                     let imp_hint = if s.import_note.is_empty() { "Import bookmarks from Chrome, Safari, or Electron Surffish Netscape HTML export." } else { s.import_note.clone() }
                     fishkit_ui.setting_row(mut v, "sr_imp", "Import Bookmarks (HTML…)", imp_hint, "Import…", false, false, theme, .ImportBookmarksHtml)
-                    if !s.tabs.closed.is_empty() {
-                        fishkit_ui.setting_row(mut v, "sr_reopen", "Closed Tabs", "Restore the most recently closed tab in this session.", "Reopen (${s.tabs.closed.len()})", true, false, theme, .ReopenClosed)
-                    }
                 }
                 .Appearance => {
                     fishkit_ui.title_label(mut v, "st_app", "Appearance", theme)
@@ -2069,15 +2008,22 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     let port_trimmed = s.proxy_port_field.value.trim()
                     let host_trimmed = s.proxy_host_field.value.trim()
                     let dirty = port_trimmed != "${s.proxy.port}" || host_trimmed != s.proxy.target
+                    let bmode = fishkit_core.desired_broker_mode(s.proxy_phase, s.proxy.kill_switch, s.proxy.direct_fallback)
                     let banner_bg = match s.proxy_phase {
                         .Connected => p.accent_bg
                         .Failed => p.danger_bg
+                        .Stopped => if bmode == .KillSwitchBlock { p.danger_bg }
+                            else if bmode == .DirectPassthrough && s.socks_listening { p.accent_bg }
+                            else { p.hover_bg }
                         _ => p.hover_bg
                     }
                     let banner_fg = match s.proxy_phase {
                         .Connected => p.accent
                         .Failed => p.danger
                         .Connecting | .Retrying => p.warn
+                        .Stopped => if bmode == .KillSwitchBlock { p.danger }
+                            else if bmode == .DirectPassthrough && s.socks_listening { p.accent }
+                            else { p.muted }
                         _ => p.muted
                     }
                     let banner_sym = match s.proxy_phase {
@@ -2085,7 +2031,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         .Failed => "exclamationmark.triangle.fill"
                         .Connecting | .Retrying => "arrow.trianglehead.2.clockwise"
                         .Stopping => "stop.circle"
-                        .Stopped => "circle"
+                        .Stopped => if bmode == .KillSwitchBlock { "lock.shield.fill" }
+                            else if bmode == .DirectPassthrough && s.socks_listening { "arrow.triangle.branch" }
+                            else { "circle" }
                     }
                     let banner_title = match s.proxy_phase {
                         .Connected => "SSH session connected"
@@ -2093,11 +2041,22 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         .Retrying => "Retrying…"
                         .Failed => "Tunnel failed"
                         .Stopping => "Stopping tunnel…"
-                        .Stopped => "Tunnel stopped"
+                        .Stopped => if bmode == .KillSwitchBlock { "Blocked by Kill Switch" }
+                            else if bmode == .DirectPassthrough && s.socks_listening { "Direct passthrough active" }
+                            else { "Tunnel stopped" }
                     }
                     let banner_detail = match s.proxy_phase {
                         .Connected => "Connected to ${s.proxy.target}; Surffish and other apps use SOCKS5 at 127.0.0.1:${s.proxy.port}."
                         .Connecting | .Retrying | .Failed => if s.ssh_last_error.is_empty() { "Waiting for OpenSSH handshake on 127.0.0.1:${s.proxy.port}." } else { s.ssh_last_error.clone() }
+                        .Stopped => if bmode == .KillSwitchBlock {
+                            "Shared broker on 127.0.0.1:${s.proxy.port} is blocking traffic while the SSH tunnel is off."
+                        } else if bmode == .DirectPassthrough && s.socks_listening {
+                            "SSH tunnel is stopped; local apps using 127.0.0.1:${s.proxy.port} connect directly to the internet."
+                        } else if !s.ssh_last_error.is_empty() {
+                            s.ssh_last_error.clone()
+                        } else {
+                            "Save an SSH alias and port below to start the shared SOCKS5 proxy."
+                        }
                         _ => if !s.ssh_last_error.is_empty() { s.ssh_last_error.clone() } else { "Save an SSH alias and port below to start the shared SOCKS5 proxy." }
                     }
                     let banner_st = v.style(ui.Style {
@@ -2139,32 +2098,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
 
                     fishkit_ui.hairline(mut v, "chr_cfg", theme)
-                    let field_st = v.style(ui.Style {
-                        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-                        color: .Some(p.text)
-                        bg: .Some(p.hover_bg)
-                        radius: 8.0
-                        corners: .Rounded
-                        pad: ui.Insets.xy(10.0, 0.0)
-                        border_w: 1.0
-                        border: .Some(p.hairline)
-                    })
-                    let port_spec = ui.FieldSpec {
-                        w: .Fixed { pt: 140.0 }
-                        h: .Fixed { pt: 34.0 }
-                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
-                        style: field_st
-                    }
-                    let host_spec = ui.FieldSpec {
-                        w: .Fill
-                        h: .Fixed { pt: 34.0 }
-                        font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
-                        style: field_st
-                    }
-
                     fishkit_ui.section_label(mut v, "sh_port", "SHARED SOCKS5 PORT", theme)
                     v.row("px_port_row", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        v.text_field("px_port_in", "Shared SOCKS5 port", s.proxy_port_field, port_spec, |move c| Msg.ProxyPortInput { change: move c })
+                        fishkit_ui.text_input(mut v, "px_port_in", "Shared SOCKS5 port", s.proxy_port_field, .Fixed { pt: 140.0 }, .Regular, theme, |move c| Msg.ProxyPortInput { change: move c })
                         let hint_lbl = v.style(ui.Style {
                             font: ui.Font.sized(12.0, ui.FACE_REGULAR)
                             color: .Some(p.muted)
@@ -2184,24 +2120,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                     fishkit_ui.section_label(mut v, "sh_host", "SSH HOST ALIAS", theme)
                     v.row("px_host_row", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        v.text_field("px_host_in", "SSH host alias", s.proxy_host_field, host_spec, |move c| Msg.ProxyHostInput { change: move c })
-                        let btn_st = v.style(ui.Style {
-                            bg: .Some(if s.ssh_picker_open { p.accent_bg } else { p.hover_bg })
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(12.0, 0.0)
-                        })
-                        let btn_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
-                            color: .Some(if s.ssh_picker_open { p.accent } else { p.text })
-                        })
-                        v.row("ssh_pick_btn", ui.Box { style: btn_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.ToggleSshPicker)
-                            v.describe(0u8, "Search SSH config")
-                            v.text_box("lbl", "Search SSH config", .Hug, .Hug, btn_lbl_st)
-                        }
+                        fishkit_ui.text_input(mut v, "px_host_in", "SSH host alias", s.proxy_host_field, .Fill, .Regular, theme, |move c| Msg.ProxyHostInput { change: move c })
+                        let pick_tone = if s.ssh_picker_open { fishkit_ui.ButtonTone.Primary } else { fishkit_ui.ButtonTone.Secondary }
+                        fishkit_ui.pill_button(mut v, "ssh_pick_btn", "Search SSH config", pick_tone, .Regular, false, theme, .ToggleSshPicker)
                         fishkit_ui.symbol_button(mut v, "ssh_refresh", "arrow.clockwise", "Refresh SSH Config", .Muted, false, theme, .RefreshSshHosts)
                     }
 
@@ -2230,8 +2151,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                     fishkit_ui.hairline(mut v, "chr2", theme)
                     fishkit_ui.setting_row(mut v, "sr_auto", "Reconnect automatically", "Reconnect the SSH tunnel on launch and after macOS sleep.", if s.proxy.auto_connect { "On" } else { "Off" }, s.proxy.auto_connect, false, theme, .ToggleProxyAutoConnect)
+                    fishkit_ui.setting_row(mut v, "sr_fallback", "Direct fallback when SSH is off", "Keep 127.0.0.1:${s.proxy.port} serving direct internet to other apps when the SSH tunnel is stopped or unreachable (disabled when Kill Switch is armed).", if s.proxy.direct_fallback { "On" } else { "Off" }, s.proxy.direct_fallback, false, theme, .ToggleProxyDirectFallback)
                     fishkit_ui.setting_row(mut v, "sr_lan", "Local network goes direct", "Keep local network and localhost traffic outside the SSH tunnel.", if s.proxy.lan_direct { "On" } else { "Off" }, s.proxy.lan_direct, false, theme, .ToggleLanDirect)
-                    fishkit_ui.setting_row(mut v, "sr_ks", "Kill switch", "Block WebKit traffic if the SSH tunnel drops instead of falling back direct.", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
+                    fishkit_ui.setting_row(mut v, "sr_ks", "Kill switch", "Block WebKit and shared broker traffic if the SSH tunnel drops instead of falling back direct.", if s.proxy.kill_switch { "Armed" } else { "Off" }, false, s.proxy.kill_switch, theme, .ToggleKillSwitch)
 
                     fishkit_ui.hairline(mut v, "chr_live", theme)
                     fishkit_ui.section_label(mut v, "sh_live", "LIVE ACTIVITY", theme)
@@ -2265,70 +2187,14 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
 
                     v.row("px_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        let act_st = v.style(ui.Style {
-                            bg: .Some(p.hover_bg)
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(14.0, 0.0)
-                        })
-                        let act_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-                            color: .Some(p.text)
-                        })
-                        let save_st = v.style(ui.Style {
-                            bg: .Some(p.accent_bg)
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(14.0, 0.0)
-                        })
-                        let save_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-                            color: .Some(p.accent)
-                        })
-                        let stop_st = v.style(ui.Style {
-                            bg: .Some(p.danger_bg)
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 8.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(14.0, 0.0)
-                        })
-                        let stop_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-                            color: .Some(p.danger)
-                        })
-                        v.row("px_test_btn", ui.Box { style: act_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.TestProxyEndpoint)
-                            v.describe(0u8, "Test endpoint")
-                            v.text_box("lbl", "Test endpoint", .Hug, .Hug, act_lbl_st)
-                        }
+                        fishkit_ui.pill_button(mut v, "px_test_btn", "Test endpoint", .Secondary, .Regular, false, theme, .TestProxyEndpoint)
                         if running && dirty {
-                            v.row("px_reconnect_btn", ui.Box { style: save_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                                v.on_click(.SaveAndConnectProxy)
-                                v.describe(0u8, "Save & Reconnect")
-                                v.text_box("lbl", "Save & Reconnect", .Hug, .Hug, save_lbl_st)
-                            }
-                            v.row("px_stop_btn", ui.Box { style: stop_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                                v.on_click(.ToggleSshTunnel)
-                                v.describe(0u8, "Stop Tunnel")
-                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, stop_lbl_st)
-                            }
+                            fishkit_ui.pill_button(mut v, "px_reconnect_btn", "Save & Reconnect", .Primary, .Regular, false, theme, .SaveAndConnectProxy)
+                            fishkit_ui.pill_button(mut v, "px_stop_btn", "Stop Tunnel", .Danger, .Regular, false, theme, .ToggleSshTunnel)
                         } else if running {
-                            v.row("px_stop_btn", ui.Box { style: stop_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                                v.on_click(.ToggleSshTunnel)
-                                v.describe(0u8, "Stop Tunnel")
-                                v.text_box("lbl", "Stop Tunnel", .Hug, .Hug, stop_lbl_st)
-                            }
+                            fishkit_ui.pill_button(mut v, "px_stop_btn", "Stop Tunnel", .Danger, .Regular, false, theme, .ToggleSshTunnel)
                         } else {
-                            v.row("px_save_btn", ui.Box { style: save_st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                                v.on_click(.SaveAndConnectProxy)
-                                v.describe(0u8, "Save & Connect")
-                                v.text_box("lbl", "Save & Connect", .Hug, .Hug, save_lbl_st)
-                            }
+                            fishkit_ui.pill_button(mut v, "px_save_btn", "Save & Connect", .Primary, .Regular, false, theme, .SaveAndConnectProxy)
                         }
                         if !s.ssh_test_result.is_empty() {
                             let tr_st = v.style(ui.Style {
@@ -2342,28 +2208,8 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.hairline(mut v, "chr_logs", theme)
                     fishkit_ui.section_label(mut v, "sh_logs", "PROXY LOGS", theme)
                     v.row("px_log_actions", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        let lb_st = v.style(ui.Style {
-                            bg: .Some(p.hover_bg)
-                            hover_bg: .Some(p.selected_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 7.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(10.0, 0.0)
-                        })
-                        let lb_lbl_st = v.style(ui.Style {
-                            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
-                            color: .Some(p.text)
-                        })
-                        v.row("px_copy_logs", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.CopyProxyLogs)
-                            v.describe(0u8, "Copy Logs")
-                            v.text_box("lbl", "Copy Logs", .Hug, .Hug, lb_lbl_st)
-                        }
-                        v.row("px_reveal_log", ui.Box { style: lb_st, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
-                            v.on_click(.RevealProxyLog)
-                            v.describe(0u8, "Reveal Log File")
-                            v.text_box("lbl", "Reveal Log File", .Hug, .Hug, lb_lbl_st)
-                        }
+                        fishkit_ui.pill_button(mut v, "px_copy_logs", "Copy Logs", .Secondary, .Compact, false, theme, .CopyProxyLogs)
+                        fishkit_ui.pill_button(mut v, "px_reveal_log", "Reveal Log File", .Secondary, .Compact, false, theme, .RevealProxyLog)
                         let lp_st = v.style(ui.Style {
                             font: ui.Font.sized(11.0, ui.FACE_REGULAR)
                             color: .Some(p.subtle)
@@ -2408,8 +2254,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "k4", "⌘+ / ⌘− / ⌘0  Zoom    ·    ⌘[ / ⌘]  Back / Forward    ·    ⌘R  Reload    ·    ⌘I  Page Details", theme)
                 }
             }
-        }
-    }
+    })
 }
 
 fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
@@ -2424,9 +2269,7 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     // Left: Traffic lights
     // Center: Native centered translucent glass address pill (_addressBox)
     // Right: Quiet borderless SF Symbol utility icons (no text boxes or pills)
-    v.row("topbar", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: fishkit_ui.TOOLBAR_HEIGHT }).with_pad_xy(10.0, 0.0).with_align(.Center)) { mut v =>
-        v.spacer("lights", .Fixed { pt: fishkit_ui.TRAFFIC_LIGHTS_W }, .Fill)
-
+    fishkit_ui.topbar_frame(mut v) { mut v =>
         // Centered address bar zone (native AppKit translucent pill sits above this spacer)
         v.spacer("addr_gap", .Fill, .Hug)
 
@@ -2484,48 +2327,6 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         // 3) Quiet hairline + Space switcher (Home / Work / Play)
         // 4) Quiet bottom footer
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
-            // Always-visible playing audio strip (across all Spaces).
-            let audio_ixs = s.tabs.audio_tab_indices()
-            if !audio_ixs.is_empty() {
-                v.col("audio_strip", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }.with_pad_xy(10.0, 2.0)) { mut v =>
-                    fishkit_ui.section_label(mut v, "aud_hdr", "PLAYING AUDIO", theme)
-                    for ai in 0u64..audio_ixs.len() {
-                        let idx = audio_ixs[ai]
-                        let tab = s.tabs.tabs[idx]
-                        let active = !s.settings_open && s.tabs.selected == tab.id
-                        let arow_st = v.style(ui.Style {
-                            bg: .Some(if active { p.selected_bg } else { p.accent_bg })
-                            hover_bg: .Some(p.hover_bg)
-                            pressed_bg: .Some(p.press_bg)
-                            radius: 9.0
-                            corners: .Rounded
-                            pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
-                        })
-                        v.row("aud_row$idx", ui.Box { style: arow_st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center }) { mut v =>
-                            v.on_click(.Select { index: idx.to_u32() })
-                            v.describe(0u8, "Playing audio · ${tab.title}")
-                            v.system_symbol("ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
-                            let ats = v.style(ui.Style {
-                                font: ui.Font.sized(12.5, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                                color: .Some(if active { p.text } else { p.muted })
-                            })
-                            v.text_box("title", tab_title_clean(tab, idx, active), .Fill, .Hug, ats)
-                            if tab.space != s.tabs.active_space {
-                                let sp_lbl_st = v.style(ui.Style {
-                                    font: ui.Font.sized(10.5, ui.FACE_REGULAR)
-                                    color: .Some(p.subtle)
-                                })
-                                v.text_box("sp", fishkit_core.space_name(tab.space), .Hug, .Hug, sp_lbl_st)
-                            }
-                            fishkit_ui.mini_symbol_button(mut v, "aud_x$idx", "xmark", "Close Tab", .Muted, theme, .CloseId { id: tab.id })
-                        }
-                    }
-                }
-                v.col("audio_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 2.0, left: 16.0, right: 16.0, bottom: 4.0 })) { mut v =>
-                    fishkit_ui.hairline(mut v, "audio_sep", theme)
-                }
-            }
-
             // Pinned tabs: icon-only horizontal strip fixed above the tab
             // list (titles stay in the tooltip/accessibility label). Pinned
             // tabs are excluded from the vertical list below.
@@ -2609,10 +2410,6 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
                     fishkit_ui.symbol_button(mut v, "open_priv", "eyeglasses", "New Private Tab", .Muted, false, theme, .OpenPrivate)
                 }
-
-                if !s.tabs.closed.is_empty() {
-                    fishkit_ui.list_row(mut v, "reopen", "arrow.uturn.backward", "Reopen Closed", "${s.tabs.closed.len()}", false, false, false, theme, .ReopenClosed)
-                }
             }
 
             // Quiet hairline + Space switcher strip (Home / Work / Play) directly above footer
@@ -2648,38 +2445,14 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
             }
 
-            // Quiet bottom sidebar footer (matches hero.webp & Zephium)
-            v.row("rail_footer", ui.Box.row(6.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 10.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
+            // Quiet bottom sidebar footer (sidebar toggle only; Library/History/Settings live in topbar & shelf)
+            v.row("rail_footer", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
                 fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Collapse Sidebar", .Muted, false, theme, .ToggleRail)
-                fishkit_ui.symbol_button(mut v, "f_lib", "bookmark", "Library", if s.shelf && s.shelf_tab == .Library { .Accent } else { .Muted }, s.shelf && s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
-                fishkit_ui.symbol_button(mut v, "f_hist", "clock.arrow.circlepath", "History", .Muted, false, theme, .SetShelfTab { tab: .Library })
-                v.spacer("fsp", .Fill, .Hug)
-                fishkit_ui.symbol_button(mut v, "f_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
             }
         }
     } else {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
-            let audio_ixs = s.tabs.audio_tab_indices()
-            let has_other_audio = false
-            for ai in 0u64..audio_ixs.len() {
-                if s.tabs.tabs[audio_ixs[ai]].space != s.tabs.active_space {
-                    has_other_audio = true
-                }
-            }
-            if has_other_audio {
-                v.col("c_audio_strip", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    for ai in 0u64..audio_ixs.len() {
-                        let idx = audio_ixs[ai]
-                        let tab = s.tabs.tabs[idx]
-                        if tab.space == s.tabs.active_space { continue }
-                        let active = !s.settings_open && s.tabs.selected == tab.id
-                        v.row("ca$idx", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                            draw_rail_tab_tile(tab, active, idx.to_u32(), 0u8, mut v, theme)
-                        }
-                    }
-                }
-            }
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
                 let c_pins: u64 = s.tabs.pinned_ids_in_space(s.tabs.active_space).len()
                 for i in 0u64..s.tabs.count() {
@@ -2694,9 +2467,6 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
                     fishkit_ui.symbol_button(mut v, "open", "plus", "New Tab", .Muted, false, theme, .Open)
                 }
-            }
-            v.row("c_prefs_row", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
-                fishkit_ui.symbol_button(mut v, "c_prefs", "gearshape", "Settings", if s.settings_open { .Accent } else { .Muted }, s.settings_open, theme, .ToggleSettings)
             }
             v.row("c_footer", ui.Box.row(0.0).with_size(.Fill, .Fixed { pt: 30.0 }).with_pad(ui.Insets { top: 0.0, left: 14.0, right: 0.0, bottom: 0.0 }).with_align(.Center)) { mut v =>
                 fishkit_ui.symbol_button(mut v, "toggle", "sidebar.left", "Expand Sidebar", .Muted, false, theme, .ToggleRail)
@@ -2750,6 +2520,101 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u32> {
+    let wide = s.rail_expanded || left_w(s) > 72.0
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    for i in 0u64..s.tabs.count() {
+        let tab = s.tabs.tabs[i]
+        if !tab.pinned || tab.space != s.tabs.active_space { continue }
+        let tid = if wide {
+            rail_id.child("pin_strip").child("pin$i")
+        } else {
+            rail_id.child("rail").child("cr$i").child("tile")
+        }
+        if scene.rect_of(tid) is .Some(r) {
+            if x_pt >= r.x && x_pt <= r.x + r.w && y_pt >= r.y && y_pt <= r.y + r.h {
+                return .Some(tab.id)
+            }
+        }
+    }
+    .None
+}
+
+fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u64> {
+    let wide = s.rail_expanded || left_w(s) > 72.0
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+    if pins.len() < 2u64 { return .None }
+    let slot: u64 = 0u64
+    let best_slot: Option<u64> = .None
+    let best_dist: f32 = 1.0e9
+    for i in 0u64..s.tabs.count() {
+        let tab = s.tabs.tabs[i]
+        if !tab.pinned || tab.space != s.tabs.active_space { continue }
+        let tid = if wide {
+            rail_id.child("pin_strip").child("pin$i")
+        } else {
+            rail_id.child("rail").child("cr$i").child("tile")
+        }
+        if scene.rect_of(tid) is .Some(r) {
+            let center = if wide { r.x + r.w * 0.5 } else { r.y + r.h * 0.5 }
+            let ptr = if wide { x_pt } else { y_pt }
+            let d = if ptr >= center { ptr - center } else { center - ptr }
+            if d < best_dist {
+                best_dist = d
+                best_slot = .Some(slot)
+            }
+        }
+        slot += 1u64
+    }
+    if best_slot is .Some(_) { return best_slot }
+    if wide {
+        fishkit_core.pin_slot_from_coord(x_pt, 10.0, 40.0, pins.len())
+    } else {
+        fishkit_core.pin_slot_from_coord(y_pt, 46.0, 38.0, pins.len())
+    }
+}
+
+fn handle_pin_drag_down(mut s: State, scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    let is_ctx = is_context_click_mods(ev.mods)
+    s.cmd_held = (ev.mods & 1u32) != 0u32
+    if is_ctx || !s.cmd_held || s.settings_open || s.palette { return false }
+    if s.tabs.pinned_ids_in_space(s.tabs.active_space).len() < 2u64 { return false }
+    let x_f = ev.a.to_f32() / 16.0
+    let y_f = ev.b.to_f32() / 16.0
+    if hit_pinned_tab_in_scene(s, scene, x_f, y_f) is .Some(hit_id) {
+        s.pin_drag_id = hit_id
+        s.pin_drag_moved = false
+        return true
+    }
+    false
+}
+
+fn handle_pin_drag_move(mut s: State, scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    if s.pin_drag_id == 0u32 { return false }
+    let x_f = ev.a.to_f32() / 16.0
+    let y_f = ev.b.to_f32() / 16.0
+    if target_pin_slot_in_scene(s, scene, x_f, y_f) is .Some(slot) {
+        if s.tabs.move_pinned_in_space(s.pin_drag_id, slot) {
+            s.pin_drag_moved = true
+            return true
+        }
+    }
+    false
+}
+
+// Note: shell_mac.m sends EV_UP with mods == 0, so EV_UP must NOT clear s.cmd_held;
+// EV_MODS and EV_BLUR track Command state accurately across consecutive drags.
+fn handle_pin_drag_up(mut s: State, _ev: ui.engine.HostEvent) -> (bool, u32, bool) {
+    if s.pin_drag_id == 0u32 { return (false, 0u32, false) }
+    let dragged = s.pin_drag_id
+    let moved = s.pin_drag_moved
+    s.pin_drag_id = 0u32
+    s.pin_drag_moved = false
+    s.alt_context_click = false
+    (true, dragged, moved)
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, Pages, std.sys.Host } {
         let support = fishkit_core.default_support_dir()
@@ -2800,6 +2665,9 @@ pub fn main() -> u8 {
         restore(mut s)
         sync(mut s)
         layout(s)
+        // Start the shared SOCKS5 broker immediately so local apps pointed at 127.0.0.1:<port>
+        // stay online via direct passthrough even before an SSH tunnel connects.
+        apply_proxy_policy(s)
         if s.proxy.auto_connect && !s.proxy.target.is_empty() {
             let t_bytes = std.bytes.of_str(s.proxy.target)
             let _ = Pages.ssh_start(host, t_bytes.view_of(), s.proxy.port)
@@ -2815,7 +2683,7 @@ pub fn main() -> u8 {
         let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
         let evs: [ui.engine.HostEvent; 32] = [empty_ev; 32]
 
-        let first_kind = scene.step_with(s, mut sh, text, draw)
+        let first_kind = scene.step_host_with(s, mut sh, draw)
         let _ = sh.present(mut scene, first_kind, scene.wants_frame())
 
         loop {
@@ -2853,21 +2721,9 @@ pub fn main() -> u8 {
                     }
                 }
                 if ev.kind == ui.engine.EV_MOVE && s.pin_drag_id != 0u32 {
-                    let x_pt = ev.a.to_f32() / 16.0
-                    let y_pt = ev.b.to_f32() / 16.0
-                    let wide = s.rail_expanded || left_w(s) > 72.0
-                    let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
-                    let target_slot = if wide {
-                        fishkit_core.pin_slot_from_coord(x_pt, 10.0, 40.0, pins.len())
-                    } else {
-                        fishkit_core.pin_slot_from_coord(y_pt, 46.0, 38.0, pins.len())
-                    }
-                    if target_slot is .Some(slot) {
-                        if s.tabs.move_pinned_in_space(s.pin_drag_id, slot) {
-                            s.pin_drag_moved = true
-                            layout(s)
-                            need_redraw = true
-                        }
+                    if handle_pin_drag_move(mut s, scene, ev) {
+                        layout(s)
+                        need_redraw = true
                     }
                     continue
                 }
@@ -2887,32 +2743,12 @@ pub fn main() -> u8 {
                     }
                 }
                 if ev.kind == ui.engine.EV_DOWN {
-                    s.cmd_held = (ev.mods & 1u32) != 0u32
+                    if handle_pin_drag_down(mut s, scene, ev) {
+                        need_redraw = true
+                        continue
+                    }
                     let x_pt = ev.a / 16i32
                     let is_ctx = is_context_click_mods(ev.mods)
-                    if !is_ctx && s.cmd_held && !s.settings_open && !s.palette {
-                        let x_f = ev.a.to_f32() / 16.0
-                        let y_f = ev.b.to_f32() / 16.0
-                        let wide = s.rail_expanded || left_w(s) > 72.0
-                        let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
-                        if pins.len() >= 2u64 {
-                            let hit_slot: Option<u64> = if wide && y_f >= 46.0 && y_f <= 86.0 {
-                                fishkit_core.pin_hit_from_coord(x_f, 10.0, 34.0, 40.0, pins.len())
-                            } else if !wide && x_f >= 8.0 && x_f <= 48.0 {
-                                fishkit_core.pin_hit_from_coord(y_f, 46.0, 34.0, 38.0, pins.len())
-                            } else {
-                                .None
-                            }
-                            if hit_slot is .Some(slot) {
-                                if slot < pins.len() {
-                                    s.pin_drag_id = pins[slot]
-                                    s.pin_drag_moved = false
-                                    need_redraw = true
-                                    continue
-                                }
-                            }
-                        }
-                    }
                     if is_ctx && x_pt >= 0i32 && x_pt <= left_w(s).to_i32() {
                         s.alt_context_click = true
                         let ldown = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns }
@@ -2933,13 +2769,8 @@ pub fn main() -> u8 {
                     }
                 }
                 if ev.kind == ui.engine.EV_UP {
-                    s.cmd_held = (ev.mods & 1u32) != 0u32
-                    if s.pin_drag_id != 0u32 {
-                        let dragged = s.pin_drag_id
-                        let moved = s.pin_drag_moved
-                        s.pin_drag_id = 0u32
-                        s.pin_drag_moved = false
-                        s.alt_context_click = false
+                    let (handled, dragged, moved) = handle_pin_drag_up(mut s, ev)
+                    if handled {
                         if !moved {
                             s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
                             let _ = s.tabs.select(dragged)
@@ -3010,7 +2841,7 @@ pub fn main() -> u8 {
                 need_redraw = true
             }
             s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
-            if (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying)
+            if (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
                 && (s.last_stats_ns == 0u64 || (now_ns >= s.last_stats_ns && now_ns - s.last_stats_ns >= 1_000_000_000u64)) {
                 sync_proxy(mut s)
                 s.last_stats_ns = now_ns
@@ -3033,7 +2864,7 @@ pub fn main() -> u8 {
                 }
             }
             if need_redraw { scene.invalidate() }
-            let kind = scene.step_with(s, mut sh, text, draw)
+            let kind = scene.step_host_with(s, mut sh, draw)
             let active = scene.wants_frame() || still_anim
             if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
                 let _ = sh.present(mut scene, kind, active)
@@ -3396,7 +3227,7 @@ test "proxy auto_connect updates on save, stop, and explicit toggle" {
     assert !s.proxy.auto_connect
 }
 
-test "playing audio tab in another Space renders audio_strip and never sleeps" {
+test "playing audio tab in another Space never sleeps and audio_strip is removed" {
     let s = State { host: 0u64, rail_expanded: true }
     let _ = s.tabs.open("https://example.com/", "Home Tab", false, false)
     s.tabs.switch_space(1u32)
@@ -3420,16 +3251,82 @@ test "playing audio tab in another Space renders audio_strip and never sleeps" {
     scene.prefer(.Instant)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
-    assert scene.rect_of(rail_id.child("audio_strip")) is .Some(_)
+    assert scene.rect_of(rail_id.child("audio_strip")) is .None
 
     s.rail_expanded = false
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert scene.rect_of(rail_id.child("c_audio_strip")) is .Some(_)
+    assert scene.rect_of(rail_id.child("c_audio_strip")) is .None
+}
+
+test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losing cmd_held" {
+    let s = State { host: 0u64, rail_expanded: true }
+    let p0 = s.tabs.open("https://a.example/", "A", true, false)
+    let p1 = s.tabs.open("https://b.example/", "B", true, false)
+    let p2 = s.tabs.open("https://c.example/", "C", true, false)
+    let _ = s.tabs.open("https://normal.example/", "N", false, false)
+
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    let .Some(r0) = scene.rect_of(rail_id.child("pin_strip").child("pin0")) else { assert false }
+    let .Some(r2) = scene.rect_of(rail_id.child("pin_strip").child("pin2")) else { assert false }
+
+    // Right / Option / Control clicks must never start a pin drag.
+    let cx0 = ((r0.x + r0.w * 0.5) * 16.0).to_i32()
+    let cy0 = ((r0.y + r0.h * 0.5) * 16.0).to_i32()
+    assert !handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32 << 16u32, a: cx0, b: cy0, t_ns: 1u64 })
+    assert !handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 4u32, a: cx0, b: cy0, t_ns: 2u64 })
+    assert !handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 8u32, a: cx0, b: cy0, t_ns: 3u64 })
+
+    // Expanded drag p0 -> slot 2 gives [p1, p2, p0]; EV_UP (mods == 0) keeps cmd_held true!
+    let cx2 = ((r2.x + r2.w * 0.5) * 16.0).to_i32()
+    let cy2 = ((r2.y + r2.h * 0.5) * 16.0).to_i32()
+    assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: cx0, b: cy0, t_ns: 10u64 })
+    assert s.pin_drag_id == p0
+    assert handle_pin_drag_move(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 1u32, a: cx2, b: cy2, t_ns: 20u64 })
+    let (h1, d1, m1) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: cx2, b: cy2, t_ns: 30u64 })
+    assert h1 && d1 == p0 && m1
+    assert s.cmd_held
+    let order1 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+    assert order1.len() == 3u64 && order1[0u64] == p1 && order1[1u64] == p2 && order1[2u64] == p0
+
+    // Collapsed drag p1 (cr0/tile) -> p0 (cr2/tile) gives [p2, p0, p1]
+    s.rail_expanded = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(cr0) = scene.rect_of(rail_id.child("rail").child("cr0").child("tile")) else { assert false }
+    let .Some(cr2) = scene.rect_of(rail_id.child("rail").child("cr2").child("tile")) else { assert false }
+    let y0 = ((cr0.y + cr0.h * 0.5) * 16.0).to_i32()
+    let x0 = ((cr0.x + cr0.w * 0.5) * 16.0).to_i32()
+    let y2 = ((cr2.y + cr2.h * 0.5) * 16.0).to_i32()
+    assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y0, t_ns: 40u64 })
+    assert s.pin_drag_id == p1
+    assert handle_pin_drag_move(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 1u32, a: x0, b: y2, t_ns: 50u64 })
+    let (h2, d2, m2) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x0, b: y2, t_ns: 60u64 })
+    assert h2 && d2 == p1 && m2
+    assert s.cmd_held
+    let order2 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+    assert order2.len() == 3u64 && order2[0u64] == p2 && order2[1u64] == p0 && order2[2u64] == p1
+
+    // Cmd-tap without move returns moved == false so caller selects the tab.
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(cr1) = scene.rect_of(rail_id.child("rail").child("cr1").child("tile")) else { assert false }
+    let y1 = ((cr1.y + cr1.h * 0.5) * 16.0).to_i32()
+    assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y1, t_ns: 70u64 })
+    let (h3, d3, m3) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x0, b: y1, t_ns: 80u64 })
+    assert h3 && d3 == p0 && !m3
 }
 
 test "layout and anti-regression contract across sidebar, topbar, shelf, and extensions" {
     let s = State { host: 0u64, rail_expanded: true, shelf: false }
+    let closed_id = s.tabs.open("https://closed.example/", "Closed", false, false)
+    assert s.tabs.close(closed_id)
+    assert !s.tabs.closed.is_empty()
     let _ = s.tabs.open("https://github.com/", "GitHub", false, false)
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
@@ -3441,12 +3338,19 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     let rail_id = ws.child("rail_outer")
     let shelf_diag = ws.child("shelf_outer").child("diagnostics")
 
-    // Expanded sidebar + topbar contract
+    // Expanded sidebar + topbar contract (no fav_grid, no reopen row, toggle only in footer)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert scene.rect_of(rail_id.child("fav_grid")) is .None
+    assert scene.rect_of(rail_id.child("audio_strip")) is .None
+    assert scene.rect_of(rail_id.child("rail").child("reopen")) is .None
     assert scene.rect_of(rail_id.child("space_bar")) is .Some(_)
-    let exp_toggle = scene.rect_of(rail_id.child("rail_footer").child("toggle"))
+    let footer = rail_id.child("rail_footer")
+    assert scene.rect_of(footer.child("f_lib")) is .None
+    assert scene.rect_of(footer.child("f_hist")) is .None
+    assert scene.rect_of(footer.child("f_prefs")) is .None
+    let exp_toggle = scene.rect_of(footer.child("toggle"))
     assert exp_toggle is .Some(_)
+    let exp_x = if exp_toggle is .Some(r) { r.x } else { -1000.0 }
     let exp_y = if exp_toggle is .Some(r) { r.y } else { -1000.0 }
 
     assert scene.rect_of(topbar.child("tb_back")) is .None
@@ -3454,15 +3358,20 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert scene.rect_of(topbar.child("tb_reload")) is .None
     assert scene.rect_of(topbar.child("toggle")) is .None
 
-    // Collapsed sidebar toggle aligns vertically with expanded toggle (within 4pt)
+    // Collapsed sidebar: no c_prefs_row / c_prefs / c_audio_strip; toggle aligns within 1pt in x & y
     s.rail_expanded = false
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail_id.child("c_audio_strip")) is .None
+    assert scene.rect_of(rail_id.child("c_prefs_row")) is .None
+    assert scene.rect_of(rail_id.child("c_prefs_row").child("c_prefs")) is .None
     let col_toggle = scene.rect_of(rail_id.child("c_footer").child("toggle"))
     assert col_toggle is .Some(_)
+    let col_x = if col_toggle is .Some(r) { r.x } else { 1000.0 }
     let col_y = if col_toggle is .Some(r) { r.y } else { 1000.0 }
+    let dx = if col_x > exp_x { col_x - exp_x } else { exp_x - col_x }
     let dy = if col_y > exp_y { col_y - exp_y } else { exp_y - col_y }
-    assert dy <= 4.0
+    assert dx <= 1.0 && dy <= 1.0
 
     // Shelf .Tools: no legacy extension/session stubs
     s.rail_expanded = true
@@ -3474,12 +3383,21 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     assert scene.rect_of(shelf_diag.child("extension-options")) is .None
     assert scene.rect_of(shelf_diag.child("switch")) is .None
 
-    // Shelf .Proxy: inline editable fields & Test button present
+    // Shelf .Proxy: side-by-side host & port fields, Direct Fallback toggle, Test button
     s.shelf_tab = .Proxy
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert scene.rect_of(shelf_diag.child("sh_px_port_in")) is .Some(_)
-    assert scene.rect_of(shelf_diag.child("sh_px_host_in")) is .Some(_)
+    let host_r = scene.rect_of(shelf_diag.child("sh_px_fields").child("sh_px_host_col").child("sh_px_host_in"))
+    let port_r = scene.rect_of(shelf_diag.child("sh_px_fields").child("sh_px_port_col").child("sh_px_port_in"))
+    assert host_r is .Some(_) && port_r is .Some(_)
+    if host_r is .Some(hr) {
+        if port_r is .Some(pr) {
+            assert pr.x > hr.x
+            let rdy = if pr.y > hr.y { pr.y - hr.y } else { hr.y - pr.y }
+            assert rdy <= 1.0
+        }
+    }
+    assert scene.rect_of(shelf_diag.child("sh_px_fallback")) is .Some(_)
     assert scene.rect_of(shelf_diag.child("sh_px_actions").child("px_test")) is .Some(_)
 
     // Shelf .Settings: no baked catalog
@@ -3488,16 +3406,37 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert scene.rect_of(shelf_diag.child("pext_0")) is .None
 
-    // Settings -> Extensions: no baked catalog, direct store & install rows present
+    // Settings -> General: no sr_reopen button even with closed tabs
     s.shelf = false
     s.settings_open = true
-    s.settings_section = .Extensions
+    s.settings_section = .General
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let set_body = ws.child("stage").child("settings_page").child("set_body")
+    assert scene.rect_of(set_body.child("sr_reopen")) is .None
+
+    // Settings -> Extensions: no baked catalog, direct store & install rows present
+    s.settings_section = .Extensions
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert scene.rect_of(set_body.child("amo_0")) is .None
     assert scene.rect_of(set_body.child("sr_ext_cws")) is .Some(_)
     assert scene.rect_of(set_body.child("sr_ext_amo")) is .Some(_)
     assert scene.rect_of(set_body.child("sr_ext_store")) is .Some(_)
     assert scene.rect_of(set_body.child("sr_ext_dir")) is .Some(_)
+
+    // OpenStoreUrl opens store URLs via .OpenActiveUrl
+    let eff_cws = update_with_effect(mut s, .OpenStoreUrl { store: 0u32 })
+    assert eff_cws == EffectTag.OpenActiveUrl
+    assert active_tab_url(s) == "https://chromewebstore.google.com"
+    let eff_amo = update_with_effect(mut s, .OpenStoreUrl { store: 1u32 })
+    assert eff_amo == EffectTag.OpenActiveUrl
+    assert active_tab_url(s) == "https://addons.mozilla.org"
+
+    // ToggleProxyDirectFallback toggles config and persists/applies proxy
+    assert s.proxy.direct_fallback
+    assert update_with_effect(mut s, .ToggleProxyDirectFallback) == EffectTag.PersistAndApplyProxy
+    assert !s.proxy.direct_fallback
+    assert update_with_effect(mut s, .ToggleProxyDirectFallback) == EffectTag.PersistAndApplyProxy
+    assert s.proxy.direct_fallback
 }

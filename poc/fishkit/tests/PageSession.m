@@ -13,6 +13,8 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3);
 uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent);
+void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len);
+uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
 
 static NSWindow *probeWindow;
 
@@ -68,8 +70,29 @@ int main(void) {
         CHECK(fish_session_selected(1, 1) == 1, 8);
         CHECK(fish_session_count(1, 0) == 2, 9);
         CHECK(fish_session_selected(1, 0) == 1, 10);
+
+        // Pending initial URL queued before layout loads directly (never leaks file://).
+        const char *u1 = "https://example.com/";
+        fish_open_url(1, 77, (const uint8_t *)u1, strlen(u1));
+        uint8_t buf[256] = {0};
+        uint64_t n1 = fish_tab_url(1, 77, buf, sizeof(buf) - 1);
+        buf[n1] = 0;
+        CHECK(strcmp((const char *)buf, "https://example.com/") == 0, 11);
+        fish_layout(1, 58, 8, 1, 77, 0, 0, 0, 0, 0, 0, 0, 77, 0, 0, 1, 0, 0, 0, 0);
+        memset(buf, 0, sizeof(buf));
+        uint64_t n2 = fish_tab_url(1, 77, buf, sizeof(buf) - 1);
+        buf[n2] = 0;
+        CHECK(strcmp((const char *)buf, "https://example.com/") == 0, 12);
+
+        // Blank tab never leaks file:///.../Resources/, and file:// open_url is rejected.
+        fish_layout(1, 58, 8, 1, 88, 0, 0, 0, 0, 0, 0, 0, 88, 0, 0, 1, 0, 0, 0, 0);
+        CHECK(fish_tab_url(1, 88, buf, sizeof(buf) - 1) == 0, 13);
+        const char *badFile = "file:///etc/hosts";
+        fish_open_url(1, 88, (const uint8_t *)badFile, strlen(badFile));
+        CHECK(fish_tab_url(1, 88, buf, sizeof(buf) - 1) == 0, 14);
+
         fish_detach(1);
-        printf("Passed PageHost session save, load, reorder index and profile split\n");
+        printf("Passed PageHost session save, load, reorder index, profile split, and pending URL guard\n");
         return 0;
     }
 }

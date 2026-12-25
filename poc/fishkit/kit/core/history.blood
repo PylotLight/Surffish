@@ -20,9 +20,16 @@ pub fn HistoryStore.new() -> HistoryStore {
     HistoryStore {}
 }
 
-pub fn HistoryStore.record(mut h: HistoryStore, url: str, title: str) {
+pub fn is_valid_history_url(url: str) -> bool {
     let lo = ascii_lower(url)
-    if !(lo.starts_with("http://") || lo.starts_with("https://")) { return }
+    if !(lo.starts_with("http://") || lo.starts_with("https://")) { return false }
+    if lo.starts_with("https://file///") || lo.starts_with("http://file///") { return false }
+    let host = url_host(url)
+    !host.is_empty() && host != "file"
+}
+
+pub fn HistoryStore.record(mut h: HistoryStore, url: str, title: str) {
+    if !is_valid_history_url(url) { return }
     let next: Vec<HistoryEntry> = []
     next.push(HistoryEntry { url: url.clone(), title: title.clone() })
     for i in 0u64..h.entries.len() {
@@ -62,7 +69,18 @@ pub fn HistoryStore.encode(h: HistoryStore) -> str {
 }
 
 pub fn HistoryStore.decode(raw: str) -> HistoryStore {
-    std.json.decode<HistoryStore>(raw) catch { std.json.Bad { .. } => HistoryStore.new() }
+    let decoded = std.json.decode<HistoryStore>(raw) catch { std.json.Bad { .. } => return HistoryStore.new() }
+    let clean: Vec<HistoryEntry> = []
+    for i in 0u64..decoded.entries.len() {
+        let entry = decoded.entries[i]
+        if is_valid_history_url(entry.url) {
+            clean.push(HistoryEntry {
+                url: entry.url.clone(),
+                title: entry.title.clone(),
+            })
+        }
+    }
+    HistoryStore { entries: move clean }
 }
 
 pub fn load_history(support_dir: str) -> HistoryStore needs { std.sys.Fs } {

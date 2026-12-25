@@ -163,7 +163,14 @@ pub fn resolve_omnibox(raw: str, default_engine: str, https_only: bool) -> str {
     if trimmed.is_empty() { return "" }
     let lower = ascii_lower(trimmed)
 
-    // Explicit safe schemes
+    // Explicit safe schemes; reject dangerous/local schemes before looks_like_host
+    // so e.g. `file:///.../Surffish.app/...` never gets upgraded to `https://file///...`.
+    if lower.starts_with("file:") || lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("blob:") {
+        return ""
+    }
+    if lower.starts_with("https://file///") || lower.starts_with("http://file///") {
+        return ""
+    }
     if lower.starts_with("https://") || lower.starts_with("webkit-extension://") || lower.starts_with("about:") {
         return trimmed.clone()
     }

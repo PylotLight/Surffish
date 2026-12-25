@@ -9,6 +9,9 @@ pub enum ProxyPhase { Stopped, Connecting, Connected, Retrying, Stopping, Failed
 pub const DEFAULT_PROXY_PORT: u32 = 1088u32
 const SSH_INCLUDE_MAX_DEPTH: u32 = 8u32
 
+@derive(Copy, Eq)
+pub enum BrokerMode { Off, Tunnel, DirectPassthrough, KillSwitchBlock }
+
 @derive(std.Json)
 pub struct ProxyConfig {
     pub target: str = ""
@@ -16,6 +19,7 @@ pub struct ProxyConfig {
     pub lan_direct: bool = true
     pub kill_switch: bool = false
     pub auto_connect: bool = false
+    pub direct_fallback: bool = true
     pub direct_hosts: Vec<str> = []
 }
 
@@ -197,6 +201,19 @@ pub fn desired_proxy_config(phase: ProxyPhase, kill_switch: bool) -> bool {
         .Connected => true
         .Connecting | .Retrying | .Failed => kill_switch
         .Stopping | .Stopped => false
+    }
+}
+
+pub fn desired_broker_mode(phase: ProxyPhase, kill_switch: bool, direct_fallback: bool) -> BrokerMode {
+    match phase {
+        .Connected => .Tunnel
+        _ => if kill_switch {
+            .KillSwitchBlock
+        } else if direct_fallback {
+            .DirectPassthrough
+        } else {
+            .Off
+        }
     }
 }
 
