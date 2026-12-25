@@ -215,7 +215,80 @@ test "bramble manifest promotion moves nativeMessaging from optional to required
 }
 
 test "bramble pin lookup rejects unknown digests" {
+    assert find_bramble_pin("f73f187e43c6476b4e0f921366d37a2077b49c2c81c1efa8e5edd55e1c6f2090") is .Some(p0) && p0.version == "1.51.1"
     assert find_bramble_pin("6311a0c27519c511447c8b44d39cde597baa34264b3bc8da0cb65adbf3091e09") is .Some(p) && p.version == "1.48.1"
     assert find_bramble_pin("f1f19370c5830c0505ddc5f5e5fefd5104f8a2964e0de95bfe879a8c09d7ec84") is .Some(p2) && p2.version == "1.47.0"
     assert find_bramble_pin("0000000000000000000000000000000000000000000000000000000000000000") is .None
+}
+
+test "bramble unlock marker discovery handles minified variants and fails closed" {
+    let ctx = "var J={async create(){return navigator.credentials.create({})},async get(){return navigator.credentials.get({})}};const a={authenticatorAttachment:\"platform\"};"
+    let s151 = "${ctx}function Je(){return J.reachesOnlySecurityKeys===!0}"
+    assert find_bramble_unlock_marker(s151) is .Some(m1)
+        && m1.backend_var == "J"
+        && m1.marker == "function Je(){return J.reachesOnlySecurityKeys===!0}"
+
+    let s147 = "${ctx}function Vd(){return Bd.reachesOnlySecurityKeys===!0}"
+    assert find_bramble_unlock_marker(s147) is .Some(m2)
+        && m2.backend_var == "Bd"
+        && m2.marker == "function Vd(){return Bd.reachesOnlySecurityKeys===!0}"
+
+    let sfuture = "${ctx}function Xy(){return _a2.reachesOnlySecurityKeys===true}"
+    assert find_bramble_unlock_marker(sfuture) is .Some(m3)
+        && m3.backend_var == "_a2"
+        && m3.marker == "function Xy(){return _a2.reachesOnlySecurityKeys===true}"
+
+    // Missing WebAuthn backend context, missing marker, or duplicate marker must fail closed.
+    assert find_bramble_unlock_marker("function Je(){return J.reachesOnlySecurityKeys===!0}") is .None
+    assert find_bramble_unlock_marker(ctx) is .None
+    assert find_bramble_unlock_marker("${s151}function K(){return J.reachesOnlySecurityKeys===!0}") is .None
+}
+
+test "bramble manifest check accepts CWS and AMO builds and rejects others" {
+    let cws = "{\"name\":\"Bramble\",\"version\":\"1.51.1\",\"permissions\":[\"storage\",\"webAuthenticationProxy\"],\"optional_permissions\":[\"nativeMessaging\"]}"
+    let amo = "{\"name\":\"__MSG_extName__\",\"browser_specific_settings\":{\"gecko\":{\"id\":\"firefox@bramble.app\"}},\"permissions\":[\"storage\"],\"optional_permissions\":[\"nativeMessaging\"]}"
+    let other = "{\"name\":\"Modern for Hacker News\",\"permissions\":[\"storage\"],\"optional_permissions\":[\"nativeMessaging\"]}"
+    assert is_bramble_manifest(cws)
+    assert is_bramble_manifest(amo)
+    assert !is_bramble_manifest(other)
+    assert !is_bramble_manifest("{bad")
+}
+
+test "bramble cached staging discovers and patches unpinned future Bramble releases" {
+    provide { std.sys.Host } {
+        let root = "/tmp/surffish-bramble-discover-test"
+        let src_dir = "$root/src"
+        let cache_dir = "$root/cache"
+        let other_dir = "$root/other"
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all("$src_dir/chunks") catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all("$other_dir/chunks") catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all(cache_dir) catch { _ => () }
+
+        let manifest = "{\"name\":\"Bramble\",\"version\":\"1.99.0\",\"permissions\":[\"storage\",\"webAuthenticationProxy\"],\"optional_permissions\":[\"nativeMessaging\",\"privacy\"]}"
+        let chunk = "var Zq={async create(){return navigator.credentials.create({})},async get(){return navigator.credentials.get({})}};let k=\"authenticatorAttachment\";function Fn(){return Zq.reachesOnlySecurityKeys===!0}"
+        let adapter = "function(s,send){return s}"
+        let _ = std.sys.write_text("$src_dir/manifest.json", manifest) catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/chunks/future-unlock-ABCD.js", chunk) catch { _ => () }
+
+        let staged = prepare_bramble_touch_id_stage_cached(src_dir, cache_dir, adapter)
+        match staged {
+            .Some(sp) => {
+                let patched_mod = std.sys.Fs.read_text("$sp/chunks/future-unlock-ABCD.js") catch { _ => "" }
+                let patched_man = std.sys.Fs.read_text("$sp/manifest.json") catch { _ => "" }
+                assert patched_mod.contains("Zq = (function(s,send){return s})(Zq, runtime.sendNativeMessage.bind(runtime));")
+                assert patched_man.contains("\"permissions\":[\"storage\",\"webAuthenticationProxy\",\"nativeMessaging\"]")
+                assert patched_man.contains("\"optional_permissions\":[\"privacy\"]")
+            }
+            .None => assert false
+        }
+
+        // Non-Bramble extension with identical chunk must still be rejected.
+        let other_manifest = "{\"name\":\"NotBramble\",\"version\":\"1.0.0\",\"permissions\":[\"storage\"],\"optional_permissions\":[\"nativeMessaging\"]}"
+        let _ = std.sys.write_text("$other_dir/manifest.json", other_manifest) catch { _ => () }
+        let _ = std.sys.write_text("$other_dir/chunks/future-unlock-ABCD.js", chunk) catch { _ => () }
+        assert prepare_bramble_touch_id_stage_cached(other_dir, cache_dir, adapter) is .None
+
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+    }
 }

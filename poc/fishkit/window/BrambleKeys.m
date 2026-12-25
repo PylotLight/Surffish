@@ -22,8 +22,14 @@ static void fishLogError(NSString *step, NSError *error) {
 }
 
 static BOOL fishIsMissingEntitlement(NSError *error) {
-    return error && [error.domain isEqualToString:NSOSStatusErrorDomain] &&
-           error.code == errSecMissingEntitlement;
+    while (error) {
+        if (error.code == errSecMissingEntitlement) {
+            return YES;
+        }
+        id underlying = error.userInfo[NSUnderlyingErrorKey];
+        error = [underlying isKindOfClass:NSError.class] ? underlying : nil;
+    }
+    return NO;
 }
 
 @implementation FishBrambleKeychainStore

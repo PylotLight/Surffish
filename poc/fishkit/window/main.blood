@@ -426,17 +426,27 @@ fn read_bramble_status(host: u64) -> str needs { Pages } {
 }
 
 fn prepare_and_register_bramble_stage(host: u64, support_dir: str) -> str needs { Pages, ui.WindowHost, std.sys.Fs } {
+    let empty = std.bytes.of_str("")
     let src_buf: [u8; 1024] = [0u8; 1024]
     let src_n = Pages.bramble_source_dir(host, mut src_buf)
     let bramble_src = read_utf8_buf(src_n, src_buf)
-    if bramble_src.is_empty() { return "" }
+    if bramble_src.is_empty() {
+        Pages.set_bramble_stage(host, empty.view_of(), empty.view_of())
+        return ""
+    }
     let res_buf: [u8; 1024] = [0u8; 1024]
     let res_name = std.bytes.of_str("bramble_touch_id.js")
     let res_n = Pages.resource_path(res_name.view_of(), mut res_buf)
     let res_path = read_utf8_buf(res_n, res_buf)
-    if res_path.is_empty() { return "" }
+    if res_path.is_empty() {
+        Pages.set_bramble_stage(host, empty.view_of(), empty.view_of())
+        return ""
+    }
     let adapter_js = std.sys.Fs.read_text(res_path) catch { _ => "" }
-    if adapter_js.is_empty() { return "" }
+    if adapter_js.is_empty() {
+        Pages.set_bramble_stage(host, empty.view_of(), empty.view_of())
+        return ""
+    }
     if !support_dir.is_empty() {
         if fishkit_core.prepare_bramble_touch_id_stage_cached(bramble_src, support_dir, adapter_js) is .Some(cached_dir) {
             let src_bytes = std.bytes.of_str(bramble_src)
@@ -453,6 +463,7 @@ fn prepare_and_register_bramble_stage(host: u64, support_dir: str) -> str needs 
         Pages.set_bramble_stage(host, src_bytes.view_of(), st_bytes.view_of())
         return move stage_dir
     }
+    Pages.set_bramble_stage(host, empty.view_of(), empty.view_of())
     ""
 }
 
@@ -1341,6 +1352,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .Profile => {
             restore(mut s)
             layout(s)
+            let _ = prepare_and_register_bramble_stage(s.host, s.support_dir)
             let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
         }
         .FocusAddress => {
@@ -1503,6 +1515,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
                     let _ = Pages.extension_perform(s.host)
                 }
             } else {
+                let _ = prepare_and_register_bramble_stage(s.host, s.support_dir)
                 let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
             }
         }
@@ -1834,6 +1847,10 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 }
             }
         }
+    } else if cmd == fishkit_ui.CMD_RELOAD_EXTENSIONS {
+        let _ = prepare_and_register_bramble_stage(s.host, s.support_dir)
+        let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
+        sync(mut s)
     }
 }
 

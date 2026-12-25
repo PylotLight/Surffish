@@ -11,8 +11,20 @@ pub struct BramblePin {
     pub backend_var: str
 }
 
+pub struct BrambleMarkerMatch {
+    pub marker: str
+    pub backend_var: str
+}
+
 pub fn bramble_pins() -> Vec<BramblePin> {
     let pins: Vec<BramblePin> = []
+    pins.push(BramblePin {
+        version: "1.51.1"
+        digest: "f73f187e43c6476b4e0f921366d37a2077b49c2c81c1efa8e5edd55e1c6f2090"
+        module_rel: "chunks/enroll-judge-DFMLQ9H4.js"
+        marker: "function Je(){return J.reachesOnlySecurityKeys===!0}"
+        backend_var: "J"
+    })
     pins.push(BramblePin {
         version: "1.48.1"
         digest: "6311a0c27519c511447c8b44d39cde597baa34264b3bc8da0cb65adbf3091e09"
@@ -28,6 +40,93 @@ pub fn bramble_pins() -> Vec<BramblePin> {
         backend_var: "Bd"
     })
     pins
+}
+
+priv fn is_js_ident_start_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b == 36u8
+}
+
+priv fn is_js_ident_byte(b: u8) -> bool {
+    is_js_ident_start_byte(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn slice_matches_at(s: str, pos: u64, lit: str) -> bool {
+    if pos + lit.len() > s.len() {
+        return false
+    }
+    for i in 0u64..lit.len() {
+        if s.byte(pos + i) != lit.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+// Finds the unique Bramble unlock-backend marker inside a bundled JS chunk:
+//   `function <fn>(){return <var>.reachesOnlySecurityKeys===!0}` (or `===true`)
+// Requires WebAuthn backend context (`navigator.credentials.create`,
+// `navigator.credentials.get`, `authenticatorAttachment`) and fails closed if
+// missing, malformed, or duplicated.
+pub fn find_bramble_unlock_marker(source: str) -> Option<BrambleMarkerMatch> {
+    if !source.contains("navigator.credentials.create")
+        || !source.contains("navigator.credentials.get")
+        || !source.contains("authenticatorAttachment") {
+        return .None
+    }
+    let needle = ".reachesOnlySecurityKeys==="
+    let pos = source.find(needle) catch { std.NotFound {} => return .None }
+    let after = pos + needle.len()
+    if after < source.len() {
+        let second = std.text.find_from(source, needle, after) catch {
+            std.NotFound {} => source.len()
+        }
+        if second < source.len() {
+            return .None
+        }
+    }
+    let end_pos: u64 = if slice_matches_at(source, after, "!0}") {
+        after + 3u64
+    } else if slice_matches_at(source, after, "true}") {
+        after + 5u64
+    } else {
+        return .None
+    }
+    let vstart = pos
+    while vstart > 0u64 && is_js_ident_byte(source.byte(vstart - 1u64)) {
+        vstart -= 1u64
+    }
+    if vstart == pos || !is_js_ident_start_byte(source.byte(vstart)) {
+        return .None
+    }
+    let ret_lit = "(){return "
+    if vstart < ret_lit.len() {
+        return .None
+    }
+    let ret_start = vstart - ret_lit.len()
+    if !slice_matches_at(source, ret_start, ret_lit) {
+        return .None
+    }
+    let fn_start = ret_start
+    while fn_start > 0u64 && is_js_ident_byte(source.byte(fn_start - 1u64)) {
+        fn_start -= 1u64
+    }
+    if fn_start == ret_start || !is_js_ident_start_byte(source.byte(fn_start)) {
+        return .None
+    }
+    let kw_lit = "function "
+    if fn_start < kw_lit.len() {
+        return .None
+    }
+    let marker_start = fn_start - kw_lit.len()
+    if !slice_matches_at(source, marker_start, kw_lit) {
+        return .None
+    }
+    let marker = source[marker_start..end_pos].clone()
+    let backend_var = source[vstart..pos].clone()
+    .Some(BrambleMarkerMatch { marker, backend_var })
 }
 
 pub fn find_bramble_pin(digest: str) -> Option<BramblePin> {
@@ -409,13 +508,180 @@ pub fn compute_bramble_tree_digest(root: str) -> Option<str> needs { std.sys.Fs 
     .Some(std.enc.hex_32(tree_hash))
 }
 
+// Verifies that `manifest_json` is a valid Bramble extension manifest
+// (top-level `"name": "Bramble"` or Gecko ID `"firefox@bramble.app"`, with a
+// top-level `"permissions"` array).
+pub fn is_bramble_manifest(manifest_json: str) -> bool {
+    let i = skip_json_ws(manifest_json, 0u64)
+    if i >= manifest_json.len() || manifest_json.byte(i) != 123u8 {
+        return false
+    }
+    i = skip_json_ws(manifest_json, i + 1u64)
+    if i < manifest_json.len() && manifest_json.byte(i) == 125u8 {
+        return false
+    }
+    let has_bramble_id = false
+    let has_perm = false
+    loop {
+        if i >= manifest_json.len() || manifest_json.byte(i) != 34u8 {
+            return false
+        }
+        let .Some(key_end) = scan_json_string_end(manifest_json, i) else { return false }
+        let key_raw = manifest_json[i..key_end].clone()
+        i = skip_json_ws(manifest_json, key_end)
+        if i >= manifest_json.len() || manifest_json.byte(i) != 58u8 {
+            return false
+        }
+        i = skip_json_ws(manifest_json, i + 1u64)
+        let val_start = i
+        let .Some(val_end) = scan_json_value_end(manifest_json, val_start) else { return false }
+        if key_raw == "\"name\"" {
+            let val_raw = manifest_json[val_start..val_end].clone()
+            if val_raw == "\"Bramble\"" {
+                has_bramble_id = true
+            }
+        } else if key_raw == "\"browser_specific_settings\"" {
+            let val_raw = manifest_json[val_start..val_end].clone()
+            if val_raw.contains("\"firefox@bramble.app\"") {
+                has_bramble_id = true
+            }
+        } else if key_raw == "\"permissions\"" {
+            if manifest_json.byte(val_start) != 91u8 {
+                return false
+            }
+            has_perm = true
+        }
+        i = skip_json_ws(manifest_json, val_end)
+        if i >= manifest_json.len() {
+            return false
+        }
+        let sep = manifest_json.byte(i)
+        if sep == 125u8 {
+            i = skip_json_ws(manifest_json, i + 1u64)
+            return i == manifest_json.len() && has_bramble_id && has_perm
+        }
+        if sep != 44u8 {
+            return false
+        }
+        i = skip_json_ws(manifest_json, i + 1u64)
+    }
+}
+
+priv fn manifest_has_permission(manifest_json: str, target_quoted: str) -> bool {
+    let i = skip_json_ws(manifest_json, 0u64)
+    if i >= manifest_json.len() || manifest_json.byte(i) != 123u8 {
+        return false
+    }
+    i = skip_json_ws(manifest_json, i + 1u64)
+    if i < manifest_json.len() && manifest_json.byte(i) == 125u8 {
+        return false
+    }
+    loop {
+        if i >= manifest_json.len() || manifest_json.byte(i) != 34u8 {
+            return false
+        }
+        let .Some(key_end) = scan_json_string_end(manifest_json, i) else { return false }
+        let key_raw = manifest_json[i..key_end].clone()
+        i = skip_json_ws(manifest_json, key_end)
+        if i >= manifest_json.len() || manifest_json.byte(i) != 58u8 {
+            return false
+        }
+        i = skip_json_ws(manifest_json, i + 1u64)
+        let val_start = i
+        let .Some(val_end) = scan_json_value_end(manifest_json, val_start) else { return false }
+        if key_raw == "\"permissions\"" {
+            let .Some(items) = parse_json_array_elements(manifest_json, val_start, val_end) else {
+                return false
+            }
+            for k in 0u64..items.len() {
+                if items[k] == target_quoted {
+                    return true
+                }
+            }
+            return false
+        }
+        i = skip_json_ws(manifest_json, val_end)
+        if i >= manifest_json.len() {
+            return false
+        }
+        let sep = manifest_json.byte(i)
+        if sep == 125u8 {
+            return false
+        }
+        if sep != 44u8 {
+            return false
+        }
+        i = skip_json_ws(manifest_json, i + 1u64)
+    }
+}
+
+// Resolves a Bramble staging target for `source_dir`: prefers an exact pinned
+// digest match, and otherwise verifies `manifest.json` is Bramble and discovers
+// the unique unlock-backend marker across `.js` files (failing closed if none
+// or more than one file matches).
+pub fn discover_bramble_pin(source_dir: str, digest: str) -> Option<BramblePin> needs { std.sys.Fs } {
+    if find_bramble_pin(digest) is .Some(pin) {
+        return .Some(pin)
+    }
+    let manifest_path = std.path.join(source_dir, "manifest.json")
+    let manifest_src = std.sys.Fs.read_text(manifest_path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    if !is_bramble_manifest(manifest_src) {
+        return .None
+    }
+    let can_promote = promote_manifest_native_messaging(manifest_src) is .Some(_)
+        || manifest_has_permission(manifest_src, "\"nativeMessaging\"")
+    if !can_promote {
+        return .None
+    }
+    let files: Vec<str> = []
+    if !collect_bramble_files(source_dir, "", mut files) {
+        return .None
+    }
+    files.sort()
+    let found = false
+    let found_rel = ""
+    let found_marker = ""
+    let found_var = ""
+    for i in 0u64..files.len() {
+        let rel = files[i].clone()
+        if !rel.ends_with(".js") {
+            continue
+        }
+        let full = std.path.join(source_dir, rel)
+        let src = std.sys.Fs.read_text(full) catch { _ => continue }
+        if find_bramble_unlock_marker(src) is .Some(m) {
+            if found {
+                return .None
+            }
+            found = true
+            found_rel = move rel
+            found_marker = m.marker
+            found_var = m.backend_var
+        }
+    }
+    if !found {
+        return .None
+    }
+    .Some(BramblePin {
+        version: "discovered"
+        digest: digest.clone()
+        module_rel: move found_rel
+        marker: move found_marker
+        backend_var: move found_var
+    })
+}
+
 priv fn cleanup_bramble_stage(stage_dir: str) needs { std.sys.Fs } {
     let _ = std.sys.Fs.remove_tree(stage_dir) catch { std.sys.IoError { .. } => () }
 }
 
-// Verifies `source_dir` matches a pinned Bramble release digest, copies the
-// tree into a 0700 `stage_dir`, injects `adapter_js` into the pinned unlock
-// module, and promotes `nativeMessaging` in `manifest.json`.
+// Verifies `source_dir` is a valid Bramble extension (pinned release or
+// uniquely discovered unlock module), copies the tree into a 0700 `stage_dir`,
+// injects `adapter_js` into the unlock module, and promotes `nativeMessaging`
+// in `manifest.json`.
 pub fn prepare_bramble_touch_id_stage(
     source_dir: str,
     stage_dir: str,
@@ -427,7 +693,7 @@ pub fn prepare_bramble_touch_id_stage(
     let .Some(digest) = compute_bramble_tree_digest(source_dir) else {
         return false
     }
-    let .Some(pin) = find_bramble_pin(digest) else {
+    let .Some(pin) = discover_bramble_pin(source_dir, digest) else {
         return false
     }
     cleanup_bramble_stage(stage_dir)
@@ -509,15 +775,16 @@ pub fn prepare_bramble_touch_id_stage(
             return false
         },
     }
-    let .Some(patched_manifest) = promote_manifest_native_messaging(manifest_src) else {
+    if promote_manifest_native_messaging(manifest_src) is .Some(patched_manifest) {
+        std.sys.write_text(manifest_path, patched_manifest) catch {
+            std.sys.IoError { .. } => {
+                cleanup_bramble_stage(stage_dir)
+                return false
+            }
+        }
+    } else if !manifest_has_permission(manifest_src, "\"nativeMessaging\"") {
         cleanup_bramble_stage(stage_dir)
         return false
-    }
-    std.sys.write_text(manifest_path, patched_manifest) catch {
-        std.sys.IoError { .. } => {
-            cleanup_bramble_stage(stage_dir)
-            return false
-        }
     }
     true
 }
@@ -536,7 +803,7 @@ pub fn prepare_bramble_touch_id_stage_cached(
     let .Some(digest) = compute_bramble_tree_digest(source_dir) else {
         return .None
     }
-    let .Some(pin) = find_bramble_pin(digest) else {
+    let .Some(pin) = discover_bramble_pin(source_dir, digest) else {
         return .None
     }
     let adapter_bytes = std.bytes.of_str(adapter_js)

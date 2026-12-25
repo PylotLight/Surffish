@@ -64,6 +64,7 @@ static const int64_t FISH_CMD_ABORT_SLEEP_AUDIO = 35;
 static const int64_t FISH_CMD_NEWTAB_PIN_ADD = 36;
 static const int64_t FISH_CMD_NEWTAB_PIN_REMOVE = 37;
 static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
+static const int64_t FISH_CMD_RELOAD_EXTENSIONS = 40;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -4363,7 +4364,9 @@ static BOOL fishIsChromeExtID(NSString *s) {
             [fmc removeItemAtPath:stageDir error:nil];
         }
         owner.extDiagnostic = [NSString stringWithFormat:@"Installed %@", extName];
-        [owner loadExtensionFixture];
+        if (![owner postCmd:FISH_CMD_RELOAD_EXTENSIONS arg:0]) {
+            [owner loadExtensionFixture];
+        }
         [owner wakeBlood];
     };
 
@@ -4631,7 +4634,9 @@ static BOOL fishIsChromeExtID(NSString *s) {
         return NO;
     }
     _extDiagnostic = [NSString stringWithFormat:@"Removed %@", name];
-    [self loadExtensionFixture];
+    if (![self postCmd:FISH_CMD_RELOAD_EXTENSIONS arg:0]) {
+        [self loadExtensionFixture];
+    }
     [self updateNavButtons];
     [self wakeBlood];
     return YES;
@@ -4780,24 +4785,36 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     "(() => {\n"
     "  const credentials = navigator.credentials;\n"
     "  if (!credentials) return;\n"
+    "  const orig = {\n"
+    "    create: credentials.create.bind(credentials),\n"
+    "    get: credentials.get.bind(credentials),\n"
+    "  };\n"
     "  const refused = (error) =>\n"
+    "    error?.name === \"SecurityError\" ||\n"
     "    /RP ID|relying party/i.test(String(error && error.message ? error.message : error));\n"
     "  const withoutRp = (options) => {\n"
-    "    if (!options || !options.publicKey || !options.publicKey.rp) return options;\n"
-    "    const publicKey = { ...options.publicKey };\n"
-    "    delete publicKey.rp.id;\n"
+    "    if (!options || !options.publicKey) return null;\n"
+    "    const pk = options.publicKey;\n"
+    "    const hasRpId = Boolean((pk.rp && pk.rp.id) || pk.rpId);\n"
+    "    if (!hasRpId) return null;\n"
+    "    const publicKey = { ...pk };\n"
+    "    if (publicKey.rp) {\n"
+    "      publicKey.rp = { ...publicKey.rp };\n"
+    "      delete publicKey.rp.id;\n"
+    "    }\n"
+    "    delete publicKey.rpId;\n"
     "    return { ...options, publicKey };\n"
     "  };\n"
     "  const retry = async (name, options) => {\n"
     "    try {\n"
-    "      return await credentials[name].call(credentials, options);\n"
+    "      return await orig[name](options);\n"
     "    } catch (error) {\n"
     "      if (!refused(error)) throw error;\n"
-    "      return await credentials[name].call(credentials, withoutRp(options));\n"
+    "      const relaxed = withoutRp(options);\n"
+    "      if (!relaxed) throw error;\n"
+    "      return await orig[name](relaxed);\n"
     "    }\n"
     "  };\n"
-    "  const create = credentials.create.bind(credentials);\n"
-    "  const get = credentials.get.bind(credentials);\n"
     "  credentials.create = (options) => retry(\"create\", options);\n"
     "  credentials.get = (options) => retry(\"get\", options);\n"
     "})();\n";
@@ -8181,6 +8198,31 @@ uint64_t fish_bramble_status(uint64_t host, uint8_t *dst, uint64_t cap) {
     return fishCopyUTF8(active.brambleNote ?: @"off", dst, cap);
 }
 
+static BOOL fishIsBrambleExtensionDir(NSString *dir) {
+    if (!dir.length) return NO;
+    NSString *manifestPath = [dir stringByAppendingPathComponent:@"manifest.json"];
+    NSData *data = [NSData dataWithContentsOfFile:manifestPath];
+    if (!data.length) return NO;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *manifest = (NSDictionary *)parsed;
+    id name = manifest[@"name"];
+    if ([name isKindOfClass:NSString.class] &&
+        [[(NSString *)name lowercaseString] isEqualToString:@"bramble"]) {
+        return YES;
+    }
+    id bss = manifest[@"browser_specific_settings"];
+    if ([bss isKindOfClass:NSDictionary.class]) {
+        id gecko = bss[@"gecko"];
+        if ([gecko isKindOfClass:NSDictionary.class] &&
+            [gecko[@"id"] isKindOfClass:NSString.class] &&
+            [(NSString *)gecko[@"id"] isEqualToString:kFishBrambleFirefoxID]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
     @autoreleasepool {
@@ -8189,24 +8231,26 @@ uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
         NSString *extRoot = fishExtensionsDirPath();
         if (extRoot.length) {
             NSString *installed = [extRoot stringByAppendingPathComponent:@"bramble"];
-            if ([fm fileExistsAtPath:[installed stringByAppendingPathComponent:@"manifest.json"]]) {
+            if (fishIsBrambleExtensionDir(installed)) {
                 return fishCopyUTF8(installed, dst, cap);
             }
-            NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:extRoot error:nil];
+            NSArray<NSString *> *entries = [[fm contentsOfDirectoryAtPath:extRoot error:nil]
+                sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
             for (NSString *entry in entries) {
                 if ([entry hasPrefix:@"."]) continue;
                 NSString *full = [extRoot stringByAppendingPathComponent:entry];
                 if ([fm fileExistsAtPath:[full stringByAppendingPathComponent:@"manifest.json"]]) {
                     hasInstalledExts = YES;
-                    break;
+                    if (fishIsBrambleExtensionDir(full)) {
+                        return fishCopyUTF8(full, dst, cap);
+                    }
                 }
             }
         }
         NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
         if (override.length) {
             NSURL *ov = [active resolveExtensionOverride:override];
-            if (ov && [fm fileExistsAtPath:[ov.path stringByAppendingPathComponent:@"manifest.json"]] &&
-                [ov.lastPathComponent.lowercaseString containsString:@"bramble"]) {
+            if (ov && fishIsBrambleExtensionDir(ov.path)) {
                 return fishCopyUTF8(ov.path, dst, cap);
             }
             return 0;
@@ -8215,7 +8259,7 @@ uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
         // actually load it (i.e. no user extensions are installed in extRoot).
         if (!hasInstalledExts) {
             NSURL *repo = [active resolveExtensionOverride:@"poc/nsh/extensions/bramble"];
-            if (repo && [fm fileExistsAtPath:[repo.path stringByAppendingPathComponent:@"manifest.json"]]) {
+            if (repo && fishIsBrambleExtensionDir(repo.path)) {
                 return fishCopyUTF8(repo.path, dst, cap);
             }
         }
