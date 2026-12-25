@@ -984,32 +984,27 @@ test "closing the active tab wakes the promoted neighbour tab" {
     assert store.tabs.is_empty() && store.selected == 0u32
 }
 
-test "notes store adds newest-first, edits, labels, removes, and round-trips JSON" {
-    let store = NotesStore.new()
-    let a = store.add()
-    let b = store.add()
-    assert a == 1u32 && b == 2u32
-    assert store.notes.len() == 2u64
-    // Newest first.
-    assert store.notes[0u64].id == b && store.notes[1u64].id == a
+test "notes doc round-trips JSON and migrates the v1 note list into one buffer" {
+    let doc = fishkit_core.NotesDoc { schema: 2u32, text: "idea: debounced rails\nfeedback: nice" }
+    let encoded = doc.encode()
+    let decoded = fishkit_core.NotesDoc.decode(encoded)
+    assert decoded.schema == 2u32 && decoded.text == "idea: debounced rails\nfeedback: nice"
 
-    assert store.set_title(a, "Surffish feedback")
-    assert !store.set_title(a, "Surffish feedback")
-    assert store.set_body(a, "Sidebar should debounce.")
-    assert note_label(store.notes[1u64]) == "Surffish feedback"
-    let blank = Note { id: 99u32, title: "", body: "", updated_ns: 0u64 }
-    assert note_label(blank) == "New Note"
-    let bodyy = Note { id: 98u32, title: "  ", body: "  body first  ", updated_ns: 0u64 }
-    assert note_label(bodyy) == "body first"
-
-    let encoded = store.encode()
-    let decoded = NotesStore.decode(encoded)
-    assert decoded.notes.len() == 2u64 && decoded.next_id == 2u32
-    assert decoded.notes[1u64].title == "Surffish feedback"
-    assert decoded.notes[1u64].body == "Sidebar should debounce."
-
-    assert store.remove(a)
-    assert !store.remove(a)
-    assert store.notes.len() == 1u64 && store.notes[0u64].id == b
-    assert store.index_of(a) is .None
+    provide { std.sys.Host } {
+        let tmp_dir = "/tmp/surffish-notes-test-1"
+        let _ = std.sys.Fs.remove_tree(tmp_dir) catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all(tmp_dir) catch { _ => () }
+        // v1 payload: a newest-first list of titled notes.
+        let legacy = "{\"schema\":1,\"next_id\":2,\"notes\":[{\"id\":2,\"title\":\"Second\",\"body\":\"b2\",\"updated_ns\":9},{\"id\":1,\"title\":\"\",\"body\":\"b1\",\"updated_ns\":5}]}"
+        let _ = std.sys.write_text(std.path.join(tmp_dir, "notes.json"), legacy) catch { _ => assert false }
+        let migrated = load_notes(tmp_dir)
+        assert migrated.schema == 2u32
+        assert migrated.text == "Second\nb2\n\nb1"
+        // Round-trips through save/load as schema 2.
+        let saved = fishkit_core.NotesDoc { schema: 2u32, text: migrated.text.clone() }
+        assert save_notes(tmp_dir, saved)
+        let reloaded = load_notes(tmp_dir)
+        assert reloaded.text == "Second\nb2\n\nb1"
+        let _ = std.sys.Fs.remove_tree(tmp_dir) catch { _ => () }
+    }
 }

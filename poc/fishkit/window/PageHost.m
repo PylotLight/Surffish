@@ -779,7 +779,7 @@ static int fishDbgSeq(void) {
     return ++n;
 }
 
-@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate>
+@interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate, NSTextViewDelegate>
 @property(nonatomic) uint64_t host;
 @property(nonatomic) uint32_t material;
 @property(nonatomic) uint32_t selected;
@@ -878,6 +878,12 @@ static int fishDbgSeq(void) {
 @property(nonatomic, strong) NSVisualEffectView *findCard;
 @property(nonatomic, copy) NSString *findQuery;
 @property(nonatomic) BOOL findOpen;
+// Shelf notes: one native multiline text view filling the Notes shelf slot.
+// Blood draws surface slot 2 inside the Notes panel, glues this view to the
+// slot rect via fish_notes_rect, mirrors its text through fish_notes_text /
+// fish_notes_set_text, and persists the mirror to notes.json.
+@property(nonatomic, strong) NSScrollView *notesScroll;
+@property(nonatomic, strong) NSTextView *notesView;
 @property(nonatomic) BOOL findBackwards;
 @property(nonatomic, strong) NSVisualEffectView *storeBanner;
 @property(nonatomic, strong) NSTextField *storeBannerLabel;
@@ -1033,6 +1039,9 @@ static int fishDbgSeq(void) {
 - (uint32_t)fillSSHStats:(uint64_t *)dst cap:(uint64_t)cap;
 - (uint32_t)startSSHTest;
 - (uint32_t)revealSSHLog;
+- (void)ensureNotesView;
+- (void)setNotesText:(NSString *)text;
+- (void)notesRectX:(int32_t)x y:(int32_t)y width:(int32_t)w height:(int32_t)h;
 - (uint32_t)configureBrokerOnPort:(uint32_t)port directFallback:(BOOL)directFallback killSwitch:(BOOL)killSwitch;
 @end
 
@@ -3217,6 +3226,7 @@ static NSString *fishStripNewlines(id val) {
     if (note.object != _address) return;
     if (_suppressOmniboxSuggest) return;
     NSString *typed = _address.stringValue ?: @"";
+    NSInteger prevOmniboxLen = _lastOmniboxTextLen;
     BOOL growing = typed.length > _lastOmniboxTextLen;
     _lastOmniboxTextLen = typed.length;
 
@@ -3228,6 +3238,11 @@ static NSString *fishStripNewlines(id val) {
 
     // Inline top-host autocomplete when typing forward (e.g. "git" -> "github.com" with "hub.com" selected).
     NSString *trimmed = [typed stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    // A space key re-fires the completion from the trimmed text, which would
+    // swallow the space; whitespace insertion accepts the completion instead
+    // and keeps the space appended.
+    BOOL insertedWhitespace = growing && prevOmniboxLen >= 0 && prevOmniboxLen < (NSInteger)typed.length &&
+        [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[typed characterAtIndex:(NSUInteger)prevOmniboxLen]];
     if (growing && trimmed.length >= 2 &&
         [trimmed rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound &&
         ![trimmed containsString:@"://"] && ![trimmed containsString:@"/"]) {
@@ -3238,9 +3253,14 @@ static NSString *fishStripNewlines(id val) {
             if (editor && editor.selectedRange.location == typed.length && editor.selectedRange.length == 0) {
                 _suppressOmniboxSuggest = YES;
                 NSString *completed = [trimmed stringByAppendingString:[inlineHost substringFromIndex:trimmed.length]];
-                editor.string = completed;
-                editor.selectedRange = NSMakeRange(trimmed.length, completed.length - trimmed.length);
-                _lastOmniboxTextLen = completed.length;
+                if (insertedWhitespace) {
+                    editor.string = [completed stringByAppendingString:@" "];
+                    editor.selectedRange = NSMakeRange((NSUInteger)(completed.length + 1u), 0);
+                } else {
+                    editor.string = completed;
+                    editor.selectedRange = NSMakeRange(trimmed.length, completed.length - trimmed.length);
+                }
+                _lastOmniboxTextLen = editor.string.length;
                 _suppressOmniboxSuggest = NO;
             }
         }
@@ -7546,6 +7566,61 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Shelf notes: one general multiline text view on transparent glass. Blood
+// draws surface slot 2 inside the Notes shelf panel and pushes the slot rect
+// through fish_notes_rect; every edit wakes Blood, which mirrors the text and
+// persists it to notes.json.
+// ---------------------------------------------------------------------------
+- (void)ensureNotesView {
+    if (_notesScroll) return;
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
+    scroll.hasVerticalScroller = YES;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    scroll.hidden = YES;
+    NSTextView *tv = [[NSTextView alloc] initWithFrame:NSZeroRect];
+    tv.autoresizingMask = NSViewWidthSizable;
+    tv.drawsBackground = NO;
+    tv.font = [NSFont systemFontOfSize:12.5];
+    tv.textColor = [NSColor colorWithWhite:0.92 alpha:1.0];
+    tv.insertionPointColor = [NSColor colorWithWhite:0.92 alpha:0.9];
+    tv.textContainerInset = NSMakeSize(4, 6);
+    tv.textContainer.widthTracksTextView = YES;
+    tv.delegate = self;
+    scroll.documentView = tv;
+    _notesScroll = scroll;
+    _notesView = tv;
+    NSView *root = _clip.superview;
+    if (root) [root addSubview:scroll];
+}
+
+- (void)setNotesText:(NSString *)text {
+    [self ensureNotesView];
+    NSString *next = text ?: @"";
+    if ([_notesView.string isEqualToString:next]) return;
+    _notesView.string = next;
+}
+
+- (void)notesRectX:(int32_t)x y:(int32_t)y width:(int32_t)w height:(int32_t)h {
+    [self ensureNotesView];
+    NSView *root = _clip.superview;
+    if (!root) return;
+    if (w <= 0 || h <= 0) {
+        _notesScroll.hidden = YES;
+        return;
+    }
+    // Blood rects are top-left origin; AppKit frames are bottom-left.
+    _notesScroll.hidden = NO;
+    _notesScroll.frame = NSMakeRect((CGFloat)x, root.bounds.size.height - (CGFloat)(y + h), (CGFloat)w, (CGFloat)h);
+}
+
+- (void)textDidChange:(NSNotification *)note {
+    if (note.object != _notesView) return;
+    [self wakeBlood];
+}
+
 - (void)detach {
     _detached = YES;
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -7585,6 +7660,9 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_wakeOverlay removeFromSuperview];
     _wakeOverlay = nil;
     _wakeOverlayTabID = 0;
+    [_notesScroll removeFromSuperview];
+    _notesScroll = nil;
+    _notesView = nil;
     [_savedInteractionStates removeAllObjects];
     [_savedSleepURLs removeAllObjects];
     [_sleepSnapshots removeAllObjects];
@@ -8550,6 +8628,31 @@ uint64_t fish_pick_download_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
         panel.directoryURL = [NSURL fileURLWithPath:[active downloadsFolder]];
         if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
         return fishCopyUTF8(panel.URL.path ?: @"", dst, cap);
+    }
+}
+
+// Shelf notes: the native multiline view is the source of truth while
+// editing; Blood mirrors it through fish_notes_text and seeds it once with
+// fish_notes_set_text, then glues its frame to the Blood surface slot.
+void fish_notes_set_text(uint64_t host, const uint8_t *bytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        NSString *raw = (bytes && len)
+            ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : @"";
+        [active setNotesText:raw ?: @""];
+    }
+}
+
+uint64_t fish_notes_text(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    return fishCopyUTF8(active.notesView.string ?: @"", dst, cap);
+}
+
+void fish_notes_rect(uint64_t host, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        [active notesRectX:x y:y width:w height:h];
     }
 }
 

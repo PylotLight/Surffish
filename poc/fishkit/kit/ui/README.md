@@ -102,7 +102,7 @@ All chrome surfaces are **borderless** — controls float directly over macOS
 - `shelf_width(open: bool) -> f32` — `264.0` open or `8.0` closed.
 - `content_rect(vw: f32, vh: f32, rail_w: f32, shelf_w: f32) -> ui.Rect` — exact inset stage rect (matches AppKit native sibling constraints).
 - `rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool` — expands when hovering `< 56 pt`, collapses past `wide_w + 14 pt` or on pointer exit (`x_pt < 0`). Pair with the `RAIL_HOVER_ENTER_DELAY_NS` / `RAIL_HOVER_LEAVE_DELAY_NS` debounce (below) so incidental edge passes stay deliberate.
-- `RAIL_HOVER_ENTER_DELAY_NS` / `RAIL_HOVER_LEAVE_DELAY_NS` — hover-reveal debounce: the rail only expands after the pointer rests inside the reveal zone (200 ms) and only collapses after leaving it (300 ms).
+- `RAIL_HOVER_ENTER_DELAY_NS` / `RAIL_HOVER_LEAVE_DELAY_NS` — hover-reveal debounce: the rail only expands after the pointer rests inside the reveal zone (300 ms) and only collapses after leaving it (300 ms).
 - `step_width_anim_dt(current: f32, target: f32, dt_s: f32, speed: f32) -> f32` — framerate-independent `1 - exp(-speed * dt)` interpolation (typical `speed = 18.0`), snapping within `0.35 pt`.
 - `truncate_label(s: str, max_bytes: u64) -> str` — UTF-8 safe ellipsis truncation.
 - `badge_host(host: str) -> str`, `site_monogram(host: str) -> str`, `tab_monogram(title: str, fallback_index: u64) -> str`.

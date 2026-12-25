@@ -106,6 +106,9 @@ extern service Pages {
     fn download_open_folder(host: u64) -> u32 = "fish_download_open_folder"
     fn download_set_dir(host: u64, dir: [u8]) = "fish_download_set_dir"
     fn pick_download_dir(host: u64, mut dst: [u8]) -> u64 = "fish_pick_download_dir"
+    fn notes_text(host: u64, mut dst: [u8]) -> u64 = "fish_notes_text"
+    fn notes_set_text(host: u64, bytes: [u8]) = "fish_notes_set_text"
+    fn notes_rect(host: u64, x: u32, y: u32, w: u32, h: u32) = "fish_notes_rect"
     fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
     fn permission_count(host: u64) -> u32 = "fish_permission_count"
     fn geolocation_count(host: u64) -> u32 = "fish_geolocation_count"
@@ -206,11 +209,6 @@ pub enum Msg {
     Exception
     RevealDownload { index: u32 }
     OpenDownloads
-    NewNote
-    SelectNote { id: u32 }
-    NotesTitleInput { change: ui.FieldChange }
-    NotesBodyInput { change: ui.FieldChange }
-    DeleteNote { id: u32 }
     DownloadPrimary { index: u32 }
     CancelDownload { index: u32 }
     RemoveDownload { index: u32 }
@@ -237,7 +235,6 @@ enum EffectTag {
     OpenGlancePreset { preset: u32 }
     ImportBookmarksHtml
     SaveLibrary
-    SaveNotes
     Open
     OpenPrivate
     RevealDownload { index: u32 }
@@ -298,10 +295,9 @@ pub struct State {
     tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
     history: fishkit_core.HistoryStore = fishkit_core.HistoryStore.new()
     library: fishkit_core.LibraryStore = fishkit_core.LibraryStore.new()
-    notes: fishkit_core.NotesStore = fishkit_core.NotesStore.new()
-    notes_selected: u32 = 0u32
-    notes_title_field: ui.TextField = ui.TextField {}
-    notes_body_field: ui.TextField = ui.TextField {}
+    // Mirror of the native multiline notes view; sync() persists drift.
+    notes_text: str = ""
+    last_notes_rect: Option<ui.Rect> = .None
     newtab_pins: fishkit_core.NewTabPinsStore = fishkit_core.NewTabPinsStore.defaults()
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
     proxy_phase: fishkit_core.ProxyPhase = .Stopped
@@ -460,21 +456,12 @@ fn active_tab_is_private(s: State) -> bool {
     if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].private_tab } else { false }
 }
 
-// Points the shelf's notes title/body fields at the selected note, clamping
-// the selection to the first note when the selected one is gone.
-fn sync_notes_fields(mut s: State) {
-    if s.notes.index_of(s.notes_selected) is .None {
-        s.notes_selected = if s.notes.notes.is_empty() { 0u32 } else { s.notes.notes[0u64].id }
-    }
-    if s.notes_selected == 0u32 {
-        if !s.notes_title_field.value.is_empty() { s.notes_title_field.set("") }
-        if !s.notes_body_field.value.is_empty() { s.notes_body_field.set("") }
-        return
-    }
-    let .Some(ix) = s.notes.index_of(s.notes_selected) else { return }
-    let note = s.notes.notes[ix]
-    if s.notes_title_field.value != note.title { s.notes_title_field.set(note.title.clone()) }
-    if s.notes_body_field.value != note.body { s.notes_body_field.set(note.body.clone()) }
+// Reads the native multiline notes view back into the mirror. The view is the
+// source of truth while editing; sync() persists any drift to notes.json.
+fn read_notes_text(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 65536] = [0u8; 65536]
+    let n = Pages.notes_text(host, mut scratch)
+    read_utf8_buf(n, scratch)
 }
 
 fn sync_newtab_pins(s: State) needs { Pages } {
@@ -1185,31 +1172,6 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.shelf_tab = .Downloads
             .None
         }
-        .NewNote => {
-            s.notes_selected = s.notes.add()
-            sync_notes_fields(mut s)
-            .SaveNotes
-        }
-        .SelectNote { id } => {
-            if id != 0u32 && s.notes.index_of(id) is .Some(_) { s.notes_selected = id }
-            sync_notes_fields(mut s)
-            .SaveNotes
-        }
-        .NotesTitleInput { change } => {
-            let _ = s.notes_title_field.apply_change(change)
-            if s.notes_selected != 0u32 { let _ = s.notes.set_title(s.notes_selected, s.notes_title_field.value) }
-            .SaveNotes
-        }
-        .NotesBodyInput { change } => {
-            let _ = s.notes_body_field.apply_change(change)
-            if s.notes_selected != 0u32 { let _ = s.notes.set_body(s.notes_selected, s.notes_body_field.value) }
-            .SaveNotes
-        }
-        .DeleteNote { id } => {
-            let _ = s.notes.remove(id)
-            sync_notes_fields(mut s)
-            .SaveNotes
-        }
         .DownloadPrimary { index } => .DownloadPrimary { index }
         .CancelDownload { index } => .CancelDownload { index }
         .RemoveDownload { index } => .RemoveDownload { index }
@@ -1350,6 +1312,13 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.geolocations = Pages.geolocation_count(s.host)
     s.audio = Pages.audio_count(s.host)
     s.fullscreen = Pages.fullscreen_count(s.host)
+
+    // The native notes view is the source of truth; mirror and persist drift.
+    let notes_now = read_notes_text(s.host)
+    if notes_now != s.notes_text {
+        s.notes_text = notes_now.clone()
+        let _ = fishkit_core.save_notes(s.support_dir, fishkit_core.NotesDoc { schema: 2u32, text: move notes_now })
+    }
 
     let url_changed = false
     let any_tab_changed = false
@@ -1611,12 +1580,6 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         }
         .SaveLibrary => {
             let _ = fishkit_core.save_library(s.support_dir, s.library)
-        }
-        .SaveNotes => {
-            if s.notes_selected != 0u32 {
-                let _ = s.notes.touch(s.notes_selected, ui.WindowHost.now_ns())
-            }
-            let _ = fishkit_core.save_notes(s.support_dir, s.notes)
         }
         .Open => {
             layout(s)
@@ -2557,50 +2520,11 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.compact_row(mut v, "lib_dl", "arrow.down.circle", "Downloads", "${s.dl_total}", false, s.dl_running > 0u32, false, theme, .OpenDownloads)
                 }
                 ShelfTab.Notes => {
-                    // Quick capture shelf: a newest-first note list plus the
-                    // selected note's title/body fields, persisted on edit.
-                    let np = fishkit_ui.palette(theme)
-                    v.row("notes_hdr_row", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
-                        fishkit_ui.compact_section_label(mut v, "nt_hdr", "NOTES (${s.notes.notes.len()})", theme)
-                        fishkit_ui.mini_symbol_button(mut v, "nt_new", "square.and.pencil", "New Note", .Muted, theme, .NewNote)
-                    }
-                    if s.notes.notes.is_empty() {
-                        fishkit_ui.body_label(mut v, "nt_empty", "Capture notes and feedback as you browse.", theme)
-                        fishkit_ui.pill_button(mut v, "nt_empty_new", "New Note", .Primary, .Compact, true, theme, .NewNote)
-                    } else {
-                        for i in 0u64..s.notes.notes.len() {
-                            let note = s.notes.notes[i]
-                            let chosen = note.id == s.notes_selected
-                            let row_st = v.style(ui.Style {
-                                bg: .Some(if chosen { np.selected_bg } else { ui.Color.clear() })
-                                hover_bg: .Some(np.hover_bg)
-                                pressed_bg: .Some(np.press_bg)
-                                radius: 7.0
-                                corners: .Rounded
-                                pad: ui.Insets.xy(8.0, 0.0)
-                            })
-                            let lbl = fishkit_core.note_label(note)
-                            v.row("nt_row_$i", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
-                                v.on_click(.SelectNote { id: note.id })
-                                v.describe(0u8, lbl)
-                                v.system_symbol("ic", "note.text", 13.5, 12.0, 1u8, .Color { color: if chosen { np.accent } else { np.muted } })
-                                let ls = v.style(ui.Style {
-                                    font: ui.Font.sized(12.0, if chosen { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                                    color: .Some(if chosen { np.text } else { np.muted })
-                                })
-                                v.text_box("lbl", fishkit_ui.truncate_label(lbl, 22u64), .Fill, .Hug, ls)
-                                fishkit_ui.mini_symbol_button(mut v, "nt_rm_$i", "trash", "Delete Note", .Muted, theme, .DeleteNote { id: note.id })
-                            }
-                        }
-                    }
-                    if s.notes_selected != 0u32 {
-                        fishkit_ui.hairline(mut v, "sep_nt_edit", theme)
-                        fishkit_ui.compact_section_label(mut v, "nt_title_hdr", "TITLE", theme)
-                        fishkit_ui.text_input(mut v, "nt_title_in", "Note title", s.notes_title_field, .Fill, .Compact, theme, |move c| Msg.NotesTitleInput { change: move c })
-                        fishkit_ui.compact_section_label(mut v, "nt_body_hdr", "NOTE", theme)
-                        fishkit_ui.text_input(mut v, "nt_body_in", "Note or feedback…", s.notes_body_field, .Fill, .Regular, theme, |move c| Msg.NotesBodyInput { change: move c })
-                        fishkit_ui.hairline(mut v, "sep_nt_del", theme)
-                        fishkit_ui.compact_row(mut v, "nt_del", "trash", "Delete Note", "", false, false, true, theme, .DeleteNote { id: s.notes_selected })
+                    // One general notes space: the native multiline text view
+                    // (PageHost) fills the shelf through surface slot 2; Blood
+                    // mirrors and persists whatever it contains.
+                    v.col("notes_body", ui.Box { w: .Fill, h: .Fill }.with_pad(ui.Insets { top: 0.0, left: 2.0, right: 6.0, bottom: 4.0 })) { mut v =>
+                        v.surface("notes_editor", 2u32, .Fill, .Fill)
                     }
                 }
                 ShelfTab.Downloads => {
@@ -3566,6 +3490,7 @@ pub fn main() -> u8 {
         let initial_proxy = fishkit_core.load_proxy_config(support)
         let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
         let loaded_notes = fishkit_core.load_notes(support)
+        let init_notes_text = loaded_notes.text.clone()
         let init_host_field = ui.TextField {}
         init_host_field.set(initial_proxy.target.clone())
         let init_port_field = ui.TextField {}
@@ -3596,13 +3521,17 @@ pub fn main() -> u8 {
             shelf_anim_w: init_right
             settings: move loaded_settings
             newtab_pins: move loaded_newtab_pins
-            notes: move loaded_notes
+            notes_text: move init_notes_text
             proxy: move initial_proxy
             proxy_host_field: move init_host_field
             proxy_port_field: move init_port_field
         }
         sync_newtab_pins(s)
-        sync_notes_fields(mut s)
+        // Seed the native multiline notes view with the persisted buffer.
+        if !s.notes_text.is_empty() {
+            let notes_bytes = std.bytes.of_str(s.notes_text)
+            Pages.notes_set_text(s.host, notes_bytes.view_of())
+        }
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
             s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
         Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
@@ -3837,6 +3766,17 @@ pub fn main() -> u8 {
                 let active = scene.wants_frame() || still_anim
                 if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
                     let _ = sh.present(mut scene, kind, active)
+                }
+            }
+            // Keep PageHost's native notes view glued to the Blood surface slot.
+            let notes_slot: Option<ui.engine.SurfacePlacement> = if s.shelf && s.shelf_tab == .Notes { scene.surface(2u32) } else { .None }
+            let notes_want: Option<ui.Rect> = if notes_slot is .Some(sl) && sl.visible { .Some(sl.rect) } else { .None }
+            if notes_want != s.last_notes_rect {
+                s.last_notes_rect = notes_want
+                if notes_want is .Some(r) {
+                    Pages.notes_rect(s.host, r.x.to_u32(), r.y.to_u32(), r.w.to_u32(), r.h.to_u32())
+                } else {
+                    Pages.notes_rect(s.host, 0u32, 0u32, 0u32, 0u32)
                 }
             }
         }
@@ -4612,47 +4552,26 @@ test "closing a tab promotes and wakes the next tab" {
     assert !s2.tabs.tabs[ix2].sleeping
 }
 
-test "notes shelf panel creates, edits, selects, and deletes notes" {
+test "notes shelf panel hosts the multiline notes surface slot inside the shelf" {
     let s = State { host: 0u64, shelf: true, shelf_tab: .Notes }
-    update(mut s, .NewNote)
-    assert s.notes.notes.len() == 1u64 && s.notes_selected != 0u32
-    let first = s.notes_selected
-
-    // Typing in the body field writes through to the selected note.
-    let change = ui.FieldChange {
-        operation: ui.FieldOperation.Type
-        selection: ui.FieldSelection {}
-        text: "Sidebar feels jerky on hover"
-        time_ns: 0u64
-    }
-    update(mut s, .NotesBodyInput { change })
-    let .Some(ix) = s.notes.index_of(first) else { assert false }
-    assert s.notes.notes[ix].body == "Sidebar feels jerky on hover"
-
-    update(mut s, .NewNote)
-    let second = s.notes_selected
-    assert second != first
-    let .Some(ix2) = s.notes.index_of(second) else { assert false }
-    assert s.notes.notes[ix2].body.is_empty()
-
-    // Selecting the first note reloads its body into the field.
-    update(mut s, .SelectNote { id: first })
-    assert s.notes_selected == first
-    assert s.notes_body_field.value == "Sidebar feels jerky on hover"
-
-    update(mut s, .DeleteNote { id: first })
-    assert s.notes.notes.len() == 1u64 && s.notes_selected == second
-    assert s.notes_body_field.value.is_empty()
-
-    // The panel renders its fields cleanly in FakeShell with a note selected.
+    update(mut s, .Open)
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let notes_id = ui.Id.root().child("window_root").child("workspace").child("shelf_outer").child("diagnostics")
-    assert scene.rect_of(notes_id.child("nt_title_in")) is .Some(_)
-    assert scene.rect_of(notes_id.child("nt_body_in")) is .Some(_)
-    assert scene.rect_of(notes_id.child("nt_row_0")) is .Some(_)
+    let slot = scene.surface(2u32)
+    assert slot is .Some(sl) && sl.visible
+    if slot is .Some(sl) {
+        // The slot lives inside the open shelf band, right of the page stage.
+        let shelf_x = 1100.0 - fishkit_ui.SHELF_OPEN_W
+        assert sl.rect.x >= shelf_x - 0.5 && sl.rect.x + sl.rect.w <= 1100.0 + 0.5
+        assert sl.rect.y >= fishkit_ui.TOOLBAR_HEIGHT - 0.5 && sl.rect.y + sl.rect.h <= 760.0 + 0.5
+    }
+    // Switching shelf tabs removes the slot.
+    s.shelf_tab = .Tools
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.surface(2u32) is .None
 }
 
 test "sidebar hover reveal debounces expansion and collapse" {
@@ -4661,9 +4580,9 @@ test "sidebar hover reveal debounces expansion and collapse" {
     // Pointer enters the 56 pt reveal zone: armed, not instant.
     apply_rail_hover(mut s, 20i32, 1_000_000_000u64)
     assert s.hover_enter_ns == 1_000_000_000u64 && !s.rail_expanded
-    assert !tick_rail_hover(mut s, 1_100_000_000u64)
+    assert !tick_rail_hover(mut s, 1_200_000_000u64)
     assert !s.rail_expanded
-    assert tick_rail_hover(mut s, 1_250_000_000u64)
+    assert tick_rail_hover(mut s, 1_350_000_000u64)
     assert s.rail_expanded && s.hover_enter_ns == 0u64
     // Leaving the zone arms the collapse delay; re-entry cancels it.
     apply_rail_hover(mut s, 400i32, 2_000_000_000u64)

@@ -34,7 +34,7 @@ pub fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32)
 // Hover-reveal debounce: the rail only expands after the pointer has rested
 // inside the reveal zone this long, and only collapses after the pointer has
 // left it this long — incidental passes across the edge stay deliberate.
-pub const RAIL_HOVER_ENTER_DELAY_NS: u64 = 200_000_000u64
+pub const RAIL_HOVER_ENTER_DELAY_NS: u64 = 300_000_000u64
 pub const RAIL_HOVER_LEAVE_DELAY_NS: u64 = 300_000_000u64
 
 // Custom HostEvent kinds posted from native AppKit/WebKit adapters via

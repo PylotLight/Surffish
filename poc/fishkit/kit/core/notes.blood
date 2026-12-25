@@ -1,7 +1,54 @@
 namespace fishkit_core
 
-// Quick-capture Notes store: title + body per note, newest first, JSON
-// persistence to the app support directory. Zero UI or OS dependencies.
+// Quick-capture Notes: one general multiline text buffer (the shelf's notes
+// space), persisted as JSON in the app support directory. Zero UI or OS deps.
+
+@derive(std.Json)
+pub struct NotesDoc {
+    pub schema: u32 = 2u32
+    pub text: str = ""
+}
+
+pub fn NotesDoc.new() -> NotesDoc {
+    NotesDoc {}
+}
+
+pub fn NotesDoc.encode(s: NotesDoc) -> str {
+    std.json.encode(s)
+}
+
+pub fn NotesDoc.decode(raw: str) -> NotesDoc {
+    std.json.decode<NotesDoc>(raw) catch { std.json.Bad { .. } => NotesDoc.new() }
+}
+
+pub fn load_notes(dir: str) -> NotesDoc needs { std.sys.Fs } {
+    if dir.is_empty() { return NotesDoc.new() }
+    let raw = std.sys.Fs.read_text(std.path.join(dir, "notes.json")) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if raw.is_empty() { return NotesDoc.new() }
+    let doc = NotesDoc.decode(raw)
+    if doc.schema >= 2u32 { return doc }
+    // v1 stored a newest-first list of titled notes; fold them all into the
+    // single general buffer, most recent first.
+    NotesDoc { schema: 2u32, text: flatten_notes(NotesStore.decode(raw)) }
+}
+
+pub fn save_notes(dir: str, doc: NotesDoc) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    try {
+        std.sys.write_text(std.path.join(dir, "notes.json"), doc.encode())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1 list format (beta.7), kept only to migrate old notes.json files.
+// ---------------------------------------------------------------------------
 
 @derive(std.Json)
 pub struct Note {
@@ -18,93 +65,22 @@ pub struct NotesStore {
     pub notes: Vec<Note> = []
 }
 
-pub fn NotesStore.new() -> NotesStore {
-    NotesStore {}
-}
-
-pub fn NotesStore.index_of(s: NotesStore, id: u32) -> Option<u64> {
-    if id == 0u32 { return .None }
-    for i in 0u64..s.notes.len() {
-        if s.notes[i].id == id { return .Some(i) }
-    }
-    .None
-}
-
-// Creates an empty note at the front of the list and returns its id.
-pub fn NotesStore.add(mut s: NotesStore) -> u32 {
-    s.next_id += 1u32
-    let id = s.next_id
-    let note = Note { id, title: "", body: "", updated_ns: 0u64 }
-    try s.notes.insert(0u64, move note)
-    id
-}
-
-pub fn NotesStore.set_title(mut s: NotesStore, id: u32, title: str) -> bool {
-    let .Some(ix) = s.index_of(id) else { return false }
-    if s.notes[ix].title == title { return false }
-    s.notes[ix].title = title.clone()
-    true
-}
-
-pub fn NotesStore.set_body(mut s: NotesStore, id: u32, body: str) -> bool {
-    let .Some(ix) = s.index_of(id) else { return false }
-    if s.notes[ix].body == body { return false }
-    s.notes[ix].body = body.clone()
-    true
-}
-
-pub fn NotesStore.touch(mut s: NotesStore, id: u32, now_ns: u64) -> bool {
-    let .Some(ix) = s.index_of(id) else { return false }
-    s.notes[ix].updated_ns = now_ns
-    true
-}
-
-pub fn NotesStore.remove(mut s: NotesStore, id: u32) -> bool {
-    let .Some(ix) = s.index_of(id) else { return false }
-    let next: Vec<Note> = []
-    for i in 0u64..s.notes.len() {
-        if i != ix {
-            let n = s.notes[i]
-            next.push(Note { id: n.id, title: n.title.clone(), body: n.body.clone(), updated_ns: n.updated_ns })
-        }
-    }
-    s.notes = move next
-    true
-}
-
-// Display label for a note row: the title, else the body, else a placeholder.
-pub fn note_label(note: Note) -> str {
-    let t = note.title.trim()
-    if !t.is_empty() { return t.clone() }
-    let b = note.body.trim()
-    if !b.is_empty() { return b.clone() }
-    "New Note"
-}
-
-pub fn NotesStore.encode(s: NotesStore) -> str {
-    std.json.encode(s)
-}
-
 pub fn NotesStore.decode(raw: str) -> NotesStore {
-    std.json.decode<NotesStore>(raw) catch { std.json.Bad { .. } => NotesStore.new() }
+    std.json.decode<NotesStore>(raw) catch { std.json.Bad { .. } => NotesStore {} }
 }
 
-pub fn load_notes(dir: str) -> NotesStore needs { std.sys.Fs } {
-    if dir.is_empty() { return NotesStore.new() }
-    let raw = std.sys.Fs.read_text(std.path.join(dir, "notes.json")) catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
+// Title line plus body line per note, blank line between notes.
+pub fn flatten_notes(store: NotesStore) -> str {
+    let out: str = ""
+    let first = true
+    for i in 0u64..store.notes.len() {
+        let n = store.notes[i]
+        let t = n.title.trim()
+        let b = n.body.trim()
+        if t.is_empty() && b.is_empty() { continue }
+        let chunk: str = if t.is_empty() { b.clone() } else if b.is_empty() { t.clone() } else { "$t\n$b" }
+        out = if first { chunk } else { "$out\n\n$chunk" }
+        first = false
     }
-    if raw.is_empty() { NotesStore.new() } else { NotesStore.decode(raw) }
-}
-
-pub fn save_notes(dir: str, store: NotesStore) -> bool needs { std.sys.Fs } {
-    if dir.is_empty() { return false }
-    let _ = try std.sys.Fs.make_dir_all(dir)
-    try {
-        std.sys.write_text(std.path.join(dir, "notes.json"), store.encode())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    out
 }

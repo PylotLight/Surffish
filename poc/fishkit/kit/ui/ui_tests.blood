@@ -132,9 +132,9 @@ test "GlassShellState debounces hover reveal and hysteresis and animates widths"
     let s = s0
     let _ = s.on_hover_move(20i32, 1_000_000_000u64)
     assert s.hover_enter_ns == 1_000_000_000u64 && !s.rail_expanded
-    assert !s.tick_hover_reveal(1_100_000_000u64, false)
+    assert !s.tick_hover_reveal(1_200_000_000u64, false)
     assert !s.rail_expanded
-    assert s.tick_hover_reveal(1_250_000_000u64, false)
+    assert s.tick_hover_reveal(1_350_000_000u64, false)
     assert s.rail_expanded && s.hover_enter_ns == 0u64
 
     // Staying inside keeps the rail; leaving arms the debounced collapse.
@@ -230,7 +230,7 @@ test "GlassShellState.poll_wait_ms paces animations at 16ms and sleeps when idle
     // Pending hover expand or hover-leave countdown active -> 25 ms
     let _ = s.on_hover_move(10i32, 1_000_000_000u64)
     assert s.poll_wait_ms(false, false) == 25u64
-    let _ = s.tick_hover_reveal(1_300_000_000u64, false)
-    let _ = s.on_hover_move(500i32, 1_400_000_000u64)
+    let _ = s.tick_hover_reveal(1_400_000_000u64, false)
+    let _ = s.on_hover_move(500i32, 1_500_000_000u64)
     assert s.poll_wait_ms(false, false) == 25u64
 }
