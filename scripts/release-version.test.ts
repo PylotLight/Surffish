@@ -4,6 +4,7 @@ import {
   dependencyDifferences,
   draftReleaseNotes,
   isPrereleaseVersion,
+  latestAnyVersionTag,
   latestVersionTag,
   plistString,
   resolveFromTagVersion,
@@ -74,6 +75,21 @@ test("latestVersionTag sorts numerically and skips junk", () => {
   assert.equal(latestVersionTag([]), null);
 });
 
+test("latestAnyVersionTag includes prerelease tags in semver order", () => {
+  assert.equal(
+    latestAnyVersionTag([
+      "v0.2.7",
+      "v0.3.0-beta.2",
+      "v0.3.0-beta.10",
+      "v0.3.0-beta.3",
+      "nightly",
+    ]),
+    "v0.3.0-beta.10",
+  );
+  assert.equal(latestAnyVersionTag(["v0.3.0-beta.1", "v0.3.0"]), "v0.3.0");
+  assert.equal(latestAnyVersionTag([]), null);
+});
+
 test("setPackageVersion only touches the top-level version", () => {
   const json =
     '{\n  "name": "surffish",\n  "version": "0.1.1",\n  "dependencies": { "x": { "version": "9.9.9" } }\n}\n';
@@ -88,10 +104,12 @@ test("draft notes list commits and drop release chores", () => {
     "fix(tabs): thing (#44)",
     "chore(tap): update Surffish Cask to v0.1.1",
     "chore: release v0.1.1",
+    "docs: release notes for v0.1.1",
   ]);
   assert.match(notes, /^# Surffish v0\.1\.2/);
   assert.match(notes, /- fix\(tabs\): thing \(#44\)/);
   assert.doesNotMatch(notes, /Cask to v0\.1\.1/);
+  assert.doesNotMatch(notes, /release notes for v0\.1\.1/);
 });
 
 test("--from-tag takes an explicit, already-tagged version", () => {

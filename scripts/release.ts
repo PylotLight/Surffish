@@ -18,6 +18,7 @@ import { createInterface } from "node:readline/promises";
 import {
   draftReleaseNotes,
   isPrereleaseVersion,
+  latestAnyVersionTag,
   latestVersionTag,
   plistString,
   resolveFromTagVersion,
@@ -39,11 +40,12 @@ const spec = args.find((arg) => !arg.startsWith("-")) ?? "patch";
 const yes = flag("--yes") || flag("-y");
 const dryRun = flag("--dry-run");
 const skipChecks = flag("--skip-checks");
+const autoNotes = flag("--auto-notes");
 const fromTag = flag("--from-tag");
 const resume = flag("--resume") || fromTag;
 
 if (flag("--help") || flag("-h")) {
-  console.log(`usage: bun run release [patch|minor|major|current|X.Y.Z[-prerelease]] [--yes] [--dry-run] [--skip-checks] [--resume]
+  console.log(`usage: bun run release [patch|minor|major|current|X.Y.Z[-prerelease]] [--yes] [--dry-run] [--skip-checks] [--auto-notes] [--resume]
 
   patch (default)  bump X.Y.Z -> X.Y.(Z+1) from the latest tag / package.json
   minor, major     the usual
@@ -54,6 +56,7 @@ if (flag("--help") || flag("-h")) {
   --dry-run        bump + build + verify locally, publish nothing, then undo the bump commit
   --yes            don't ask before publishing
   --skip-checks    skip release/CLI tests and FishKit verify
+  --auto-notes     commit the drafted docs/releases/vX.Y.Z.md and continue if missing
   --resume         finish a release whose bump + tag already reached origin but whose GitHub
                    release didn't (e.g. the gh upload failed): rebuilds package.json's version,
                    then creates the release and updates the Cask
@@ -62,10 +65,11 @@ if (flag("--help") || flag("-h")) {
                    docs/releases/vX.Y.Z.md, then update the Cask on main
 
 release notes come from docs/releases/vX.Y.Z.md; if it's missing a draft is written from
-commits since the last tag and the script stops so you can edit it.
+commits since the last tag (including prereleases) and interactive local runs offer to commit it.
 GitHub calls: with SURFFISH_GH_PROXY set (e.g. socks5h://127.0.0.1:1080) they're REST calls via curl
 through that proxy only, using SURFFISH_GH_TOKEN (or GITHUB_TOKEN / GH_TOKEN); --dry-run checks that
-route read-only. Without it they go through your fish \`ghp\` function (SURFFISH_GH=gh uses plain gh).`);
+route read-only. Without it they go through your fish \`ghp\` function (SURFFISH_GH=gh uses plain gh),
+which also supplies the fallback token for updating PylotLight/homebrew-tap on local runs.`);
   process.exit(0);
 }
 
@@ -166,7 +170,9 @@ if (githubApi) {
 const packagePath = join(root, "package.json");
 const packageJson = readFileSync(packagePath, "utf8");
 const packageVersion = JSON.parse(packageJson).version as string;
-const latestTag = latestVersionTag(git("tag", "-l", "v*").split("\n"));
+const allTags = git("tag", "-l", "v*").split("\n");
+const latestTag = latestVersionTag(allTags);
+const notesBaseTag = latestAnyVersionTag(allTags) ?? latestTag;
 let version: string;
 if (fromTag) {
   try {
@@ -211,30 +217,50 @@ log(
 
 // ---- notes -----------------------------------------------------------------
 const notesPath = join(root, "docs", "releases", `${tag}.md`);
+let notesDrafted = false;
 if (!existsSync(notesPath)) {
-  const range = latestTag ? [`${latestTag}..HEAD`] : [];
+  const range = notesBaseTag ? [`${notesBaseTag}..HEAD`] : [];
   const subjects = git("log", "--format=%s", ...range).split("\n");
   writeFileSync(notesPath, draftReleaseNotes(version, subjects));
-  log(
-    `wrote a draft at docs/releases/${tag}.md — tidy it up, commit + push it, then run this again`,
-  );
-  process.exit(1);
+  const canPrompt = Boolean(process.stdin.isTTY) && !process.env.CI;
+  const acceptDraft =
+    autoNotes ||
+    (canPrompt &&
+      (await confirm(
+        `wrote draft docs/releases/${tag}.md (since ${notesBaseTag ?? "initial commit"}) — use it and continue?`,
+      )));
+  if (!acceptDraft) {
+    log(
+      `wrote a draft at docs/releases/${tag}.md — tidy it up, commit + push it, then run this again`,
+    );
+    process.exit(1);
+  }
+  notesDrafted = true;
+  log(`using drafted docs/releases/${tag}.md (will commit with the bump)`);
 }
 const notes = readFileSync(notesPath, "utf8");
 
 // ---- bump + checks + build ------------------------------------------------
-const bumped = !resume && version !== packageVersion;
+const bumped = !resume && (version !== packageVersion || notesDrafted);
 if (bumped) {
-  writeFileSync(packagePath, setPackageVersion(packageJson, version));
+  if (version !== packageVersion) {
+    writeFileSync(packagePath, setPackageVersion(packageJson, version));
+  }
+  const commitFiles: string[] = [];
+  if (version !== packageVersion) commitFiles.push("package.json");
+  if (notesDrafted) commitFiles.push(`docs/releases/${tag}.md`);
+  if (notesDrafted) run("git", ["add", "--", `docs/releases/${tag}.md`]);
   run("git", [
     "commit",
     "--quiet",
     "-m",
     `chore: release ${tag}`,
     "--",
-    "package.json",
+    ...commitFiles,
   ]);
-  log(`bumped package.json to ${version} (local commit, not pushed yet)`);
+  log(
+    `committed ${commitFiles.join(" + ")} for ${version} (local commit, not pushed yet)`,
+  );
 }
 const undoBump = (): void => {
   if (bumped) {
@@ -377,13 +403,57 @@ if (githubApi) {
 
 // The cask lives in the shared tap (PylotLight/homebrew-tap), not this repo:
 // update-tap.ts clones it with HOMEBREW_TAP_TOKEN, commits `surffish X.Y.Z`
-// and pushes. Without the token (local runs) it only reports the would-be
-// update, and the release stays resumable either way (--resume reruns this).
-run("bun", [
-  "scripts/update-tap.ts",
-  "--version",
-  version,
-  "--sha256-arm64",
-  sha256,
-]);
+// and pushes. On local runs (no SURFFISH_GH_PROXY), fall back to `ghp auth
+// token` when HOMEBREW_TAP_TOKEN is unset or belongs to a different account.
+function resolveTapEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (githubApi || process.env.SURFFISH_GH === "gh") return env;
+  const current = env.HOMEBREW_TAP_TOKEN?.trim();
+  const tokenOwner = (tok: string): string | null => {
+    const res = spawnSync(
+      "curl",
+      [
+        "-sf",
+        "-H",
+        `Authorization: Bearer ${tok}`,
+        "https://api.github.com/user",
+      ],
+      { encoding: "utf8" },
+    );
+    if (res.status !== 0 || !res.stdout) return null;
+    try {
+      return (JSON.parse(res.stdout) as { login?: string }).login ?? null;
+    } catch {
+      return null;
+    }
+  };
+  if (current) {
+    const owner = tokenOwner(current);
+    if (owner === "PylotLight") return env;
+    if (owner) {
+      log(
+        `HOMEBREW_TAP_TOKEN belongs to ${owner}, not PylotLight — trying ghp auth token`,
+      );
+    }
+  }
+  const ghpTok = spawnSync(
+    "bash",
+    ["-c", 'source "$0/scripts/fish-ghp.sh" && surffish_ghp auth token', root],
+    { encoding: "utf8" },
+  );
+  if (ghpTok.status === 0 && ghpTok.stdout.trim()) {
+    env.HOMEBREW_TAP_TOKEN = ghpTok.stdout.trim();
+    log("using ghp auth token for PylotLight/homebrew-tap");
+  }
+  return env;
+}
+
+const tapResult = spawnSync(
+  "bun",
+  ["scripts/update-tap.ts", "--version", version, "--sha256-arm64", sha256],
+  { cwd: root, env: resolveTapEnv(), stdio: "inherit" },
+);
+if (tapResult.status !== 0) {
+  fail(`update-tap exited ${tapResult.status ?? tapResult.signal}`);
+}
 log(`done: https://github.com/${REPO}/releases/tag/${tag}`);

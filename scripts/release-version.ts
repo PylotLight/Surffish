@@ -126,6 +126,15 @@ export function latestVersionTag(tags: string[]): string | null {
   return versions.at(-1) ?? null;
 }
 
+/** Newest vX.Y.Z or vX.Y.Z-prerelease tag from a `git tag` listing. */
+export function latestAnyVersionTag(tags: string[]): string | null {
+  const versions = tags
+    .map((tag) => tag.trim())
+    .filter((tag) => /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag));
+  versions.sort((a, b) => compareVersions(a.slice(1), b.slice(1)));
+  return versions.at(-1) ?? null;
+}
+
 /** Rewrite only the top-level "version" field, keeping the file's formatting intact. */
 export function setPackageVersion(
   packageJson: string,
@@ -150,7 +159,8 @@ export function draftReleaseNotes(version: string, subjects: string[]): string {
     .filter(
       (subject) =>
         subject &&
-        !/^chore(\(.*\))?: (release|update surffish cask)/i.test(subject),
+        !/^chore(\(.*\))?: (release|update surffish cask)/i.test(subject) &&
+        !/^docs: release notes for v/i.test(subject),
     )
     .map((subject) => `- ${subject}`);
   return `# Surffish v${version}\n\n## Changes\n${lines.length ? lines.join("\n") : "- "}\n\n## Packaging\n- Apple silicon macOS 15.4+ zip, signed with a stable local identity and not notarized. If macOS reports the app is damaged, run \`xattr -cr /Applications/Surffish.app\` on a copy downloaded from the official release.\n`;
