@@ -2339,7 +2339,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
                     fishkit_ui.section_label(mut v, "sh_loaded", "ACTIVE EXTENSIONS (${s.loaded_ext_names.len()})", theme)
                     if s.loaded_ext_names.is_empty() {
-                        fishkit_ui.setting_row(mut v, "sr_ext_act", "No Extensions Loaded", "Click to scan ~/Library/Application Support/FishKit/Extensions.", "Reload", false, false, theme, .Extension)
+                        fishkit_ui.setting_row(mut v, "sr_ext_act", "No Extensions Loaded", "Click to scan ~/Library/Application Support/Surffish/Extensions.", "Reload", false, false, theme, .Extension)
                     } else {
                         for i in 0u64..s.loaded_ext_names.len() {
                             let ename = s.loaded_ext_names[i]
@@ -2586,7 +2586,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             color: .Some(p.subtle)
                         })
                         let log_path = if s.support_dir.is_empty() {
-                            "~/Library/Application Support/FishKit/ssh-proxy.log"
+                            "~/Library/Application Support/Surffish/ssh-proxy.log"
                         } else {
                             "${s.support_dir}/ssh-proxy.log"
                         }
@@ -3114,6 +3114,14 @@ pub fn main() -> u8 {
         let support = if !native_support.is_empty() { move native_support } else { fishkit_core.default_support_dir() }
         let is_dev = Pages.is_dev_profile() != 0u32
         let win_title = if is_dev { "Surffish (Dev)" } else { "Surffish" }
+        if !is_dev && !support.is_empty() {
+            let legacy = fishkit_core.default_legacy_support_dir()
+            let home = std.sys.Env.var("HOME") ?? ""
+            let live_default = fishkit_core.resolve_support_dir(home, "", "live")
+            if support == live_default && !legacy.is_empty() {
+                let _ = fishkit_core.migrate_legacy_support_dir(legacy, support)
+            }
+        }
         let nsh = fishkit_core.default_nsh_dir()
         // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
         // History, library, SSH config, adblock lists, and extensions defer

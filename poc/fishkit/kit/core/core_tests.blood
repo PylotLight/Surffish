@@ -867,14 +867,48 @@ test "NewTabPinsStore supports defaults, add, dedupe, MAX_NEWTAB_PINS cap, remov
 
 test "resolve_support_dir honors live default, dev profile, override precedence, and empty home" {
     let home = "/Users/tester"
-    assert resolve_support_dir(home, "", "") == "/Users/tester/Library/Application Support/FishKit"
-    assert resolve_support_dir(home, "", "dev") == "/Users/tester/Library/Application Support/FishKit-Dev"
-    assert resolve_support_dir(home, "", "DEV") == "/Users/tester/Library/Application Support/FishKit-Dev"
-    assert resolve_support_dir(home, "", "  dev  ") == "/Users/tester/Library/Application Support/FishKit-Dev"
-    assert resolve_support_dir(home, "", "live") == "/Users/tester/Library/Application Support/FishKit"
-    assert resolve_support_dir(home, "/tmp/custom-fishkit", "dev") == "/tmp/custom-fishkit"
-    assert resolve_support_dir(home, "  /tmp/custom-fishkit  ", "dev") == "/tmp/custom-fishkit"
+    assert resolve_support_dir(home, "", "") == "/Users/tester/Library/Application Support/Surffish"
+    assert resolve_support_dir(home, "", "dev") == "/Users/tester/Library/Application Support/Surffish-Dev"
+    assert resolve_support_dir(home, "", "DEV") == "/Users/tester/Library/Application Support/Surffish-Dev"
+    assert resolve_support_dir(home, "", "  dev  ") == "/Users/tester/Library/Application Support/Surffish-Dev"
+    assert resolve_support_dir(home, "", "live") == "/Users/tester/Library/Application Support/Surffish"
+    assert resolve_support_dir(home, "/tmp/custom-surffish", "dev") == "/tmp/custom-surffish"
+    assert resolve_support_dir(home, "  /tmp/custom-surffish  ", "dev") == "/tmp/custom-surffish"
     assert resolve_support_dir("", "", "") == ""
     assert resolve_support_dir("", "", "dev") == ""
     assert resolve_support_dir("", "/tmp/override-only", "dev") == "/tmp/override-only"
+}
+
+test "migrate_legacy_support_dir copies missing Blood files and Extensions without overwriting" {
+    provide { std.sys.Host } {
+        let root = "/tmp/surffish-migrate-test-1"
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+        let legacy = std.path.join(root, "FishKit")
+        let target = std.path.join(root, "Surffish")
+        let _ = std.sys.Fs.make_dir_all(std.path.join(legacy, "favicons")) catch { _ => assert false }
+        let _ = std.sys.Fs.make_dir_all(std.path.join(legacy, "Extensions/cws-demo")) catch { _ => assert false }
+        let _ = std.sys.Fs.make_dir_all(target) catch { _ => assert false }
+
+        // Legacy data to migrate
+        let _ = std.sys.write_text(std.path.join(legacy, "settings.json"), "{\"schema\":1}") catch { _ => assert false }
+        let _ = std.sys.write_text(std.path.join(legacy, "history.json"), "{\"entries\":[]}") catch { _ => assert false }
+        let _ = std.sys.write_text(std.path.join(legacy, "favicons/abc.rgba"), "icon") catch { _ => assert false }
+        let _ = std.sys.write_text(std.path.join(legacy, "Extensions/cws-demo/manifest.json"), "{\"name\":\"Demo\"}") catch { _ => assert false }
+        // Existing target file must NOT be overwritten
+        let _ = std.sys.write_text(std.path.join(target, "settings.json"), "{\"existing\":true}") catch { _ => assert false }
+
+        let copied = migrate_legacy_support_dir(legacy, target)
+        assert copied == 3u32
+        let kept = std.sys.Fs.read_text(std.path.join(target, "settings.json")) catch { _ => "" }
+        assert kept == "{\"existing\":true}"
+        let hist = std.sys.Fs.read_text(std.path.join(target, "history.json")) catch { _ => "" }
+        assert hist == "{\"entries\":[]}"
+        let fav = std.sys.Fs.read_text(std.path.join(target, "favicons/abc.rgba")) catch { _ => "" }
+        assert fav == "icon"
+        let man = std.sys.Fs.read_text(std.path.join(target, "Extensions/cws-demo/manifest.json")) catch { _ => "" }
+        assert man == "{\"name\":\"Demo\"}"
+        // Legacy source remains intact and re-running is a no-op
+        assert migrate_legacy_support_dir(legacy, target) == 0u32
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+    }
 }

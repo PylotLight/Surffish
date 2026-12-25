@@ -75,7 +75,7 @@ export default {
     notes: [
       "If Surffish is your default browser, pick another one first (System Settings → Desktop & Dock →",
       "Default web browser); macOS forgets the registration once the app is gone.",
-      "Blood beta profiles, settings, extensions and proxy logs also live under ~/Library/Application Support/FishKit.",
+      "Legacy Blood beta profiles (pre-rename) may also exist under ~/Library/Application Support/FishKit.",
       "Installed with Homebrew too? brew uninstall --cask surffish",
     ],
   },

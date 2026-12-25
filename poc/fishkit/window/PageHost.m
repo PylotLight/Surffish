@@ -236,7 +236,7 @@ static NSString *fishSupportDirPath(void) {
     if (override.length > 0) return override.stringByExpandingTildeInPath;
     NSString *appSup = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
     if (!appSup.length) return nil;
-    return [appSup stringByAppendingPathComponent:(fishIsDevProfile() ? @"FishKit-Dev" : @"FishKit")];
+    return [appSup stringByAppendingPathComponent:(fishIsDevProfile() ? @"Surffish-Dev" : @"Surffish")];
 }
 
 static NSUserDefaults *fishDefaults(void) {
@@ -5041,7 +5041,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     }
 
     // Tier 1B: multi-extension discovery for Surffish.app.
-    // Loads all unpacked extensions from ~/Library/Application Support/FishKit/Extensions/
+    // Loads all unpacked extensions from ~/Library/Application Support/Surffish/Extensions/
     // plus any FISHKIT_EXTENSION_DIR override (or repo Bramble if none installed yet).
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSDictionary<NSString *, id> *> *targets = [NSMutableArray array];
