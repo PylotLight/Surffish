@@ -8639,9 +8639,18 @@ uint64_t fish_download_error(uint64_t host, uint32_t index, uint8_t *dst, uint64
     return fishCopyUTF8(rec.errorMessage ?: @"", dst, cap);
 }
 
+// The headless downloads probe runs without a scene: handing a download to
+// Finder or LaunchServices pops a window over the probe's own. The probe
+// sets FISHKIT_DOWNLOADS_QUIET for its process; the live shell never does,
+// so "Show in Finder" and open still work there.
+static BOOL fishDownloadsQuiet(void) {
+    return getenv("FISHKIT_DOWNLOADS_QUIET") != nil;
+}
+
 uint32_t fish_download_reveal(uint64_t host, uint32_t index) {
     FishDownloadRecord *rec = fishUserDownloadAt(host, index);
     if (!rec || !rec.destinationURL) return 0;
+    if (fishDownloadsQuiet()) return 1;
     if ([NSFileManager.defaultManager fileExistsAtPath:rec.destinationURL.path]) {
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[rec.destinationURL]];
     } else {
@@ -8655,6 +8664,7 @@ uint32_t fish_download_open(uint64_t host, uint32_t index) {
     FishDownloadRecord *rec = fishUserDownloadAt(host, index);
     if (!rec || rec.state != 1 || !rec.destinationURL) return 0;
     if (![NSFileManager.defaultManager fileExistsAtPath:rec.destinationURL.path]) return 0;
+    if (fishDownloadsQuiet()) return 1;
     return [NSWorkspace.sharedWorkspace openURL:rec.destinationURL] ? 1 : 0;
 }
 
@@ -8703,6 +8713,7 @@ uint32_t fish_download_open_folder(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     NSString *folder = [active downloadsFolder];
     if (!folder.length) return 0;
+    if (fishDownloadsQuiet()) return 1;
     return [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:folder]] ? 1 : 0;
 }
 

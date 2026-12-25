@@ -6,6 +6,7 @@
 // loop, never sleep on a delay.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "mac/ui_types.h"
@@ -91,6 +92,9 @@ int main(void) {
             return 2;
         }
         NSString *base = arguments[1];
+        // Quiet seam: the probe owns the screen, so reveal/open must not pop
+        // Finder or LaunchServices windows over it.
+        setenv("FISHKIT_DOWNLOADS_QUIET", "1", 1);
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         for (NSString *key in @[@"fishkit.session.ephemeral", @"fishkit.session.persistent",
                                 @"fishkit.history.ephemeral", @"fishkit.history.persistent"]) {
