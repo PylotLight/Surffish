@@ -646,6 +646,11 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) NSUInteger appliedScriptletRevision;
 @property(nonatomic) BOOL appliedShieldProtected;
 @property(nonatomic) BOOL appliedShieldInitialized;
+// F21: userscript attachment state — the controller revision that produced
+// the currently attached user scripts plus an FNV signature of the matched
+// script names, so navigating between hosts with different matches re-arms.
+@property(nonatomic) NSUInteger appliedUserscriptRevision;
+@property(nonatomic) NSUInteger appliedUserscriptSig;
 @end
 // Finds WebKit's own "Download Linked File" (or image-save) menu item,
 // searching submenus depth-first, "linked" phrasing first so a generic
@@ -832,6 +837,12 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic, strong) FishShieldSettings *settings;
 @property(nonatomic) BOOL shield;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *exceptions;
+// F21: userscripts loaded from support_dir/userscripts, the $removeparam
+// nav-rule engine, and the 8-hour filter-list refresh timer.
+@property(nonatomic, strong) NSMutableArray<FishUserScript *> *userscripts;
+@property(nonatomic) NSUInteger userscriptRevision;
+@property(nonatomic, strong, nullable) FishNavRuleEngine *navRuleEngine;
+@property(nonatomic, strong, nullable) NSTimer *adblockRefreshTimer;
 @property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) FishRailGrip *railGrip;
@@ -1585,7 +1596,8 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 - (void)applyShieldToController:(WKUserContentController *)controller
                       protected:(BOOL)protected
                       extension:(BOOL)extension
-                     privateTab:(BOOL)privateTab {
+                     privateTab:(BOOL)privateTab
+                    userscripts:(NSArray<FishUserScript *> *)userscripts {
     [_rules applyToController:controller protected:protected];
     // ShieldRules clears all user scripts on the controller; re-attach the
     // per-launch WebAuthn passkey bridge script immediately afterward so it
@@ -1597,26 +1609,67 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
                                                        inContentWorld:WKContentWorld.pageWorld];
         [controller addUserScript:waScript];
     }
+    // F21: userscripts attach after the shield and WebAuthn bridges so the
+    // GM_* shim and page scripts still run in a predictable order. Extension
+    // and private-tab pages keep the same matching as normal pages.
+    for (FishUserScript *userScript in userscripts) {
+        WKUserScript *script = [[WKUserScript alloc] initWithSource:userScript.source
+                                                      injectionTime:userScript.runAt
+                                                   forMainFrameOnly:userScript.noFrames];
+        [controller addUserScript:script];
+    }
+}
+
+// F21: FNV-1a over the matched script names so applyShield can skip pages
+// whose attachment is already current.
++ (NSUInteger)userscriptSignature:(NSArray<FishUserScript *> *)userscripts {
+    uint64_t hash = 1469598103934665603;
+    hash = (hash ^ (uint64_t)userscripts.count) * 1099511628211;
+    for (FishUserScript *userScript in userscripts) {
+        const char *bytes = userScript.name.UTF8String;
+        if (!bytes) continue;
+        for (; *bytes; bytes++) hash = (hash ^ (uint64_t)(unsigned char)*bytes) * 1099511628211;
+    }
+    return (NSUInteger)hash;
+}
+
+- (NSArray<FishUserScript *> *)userscriptsMatchingHost:(NSString *)host skipExtension:(BOOL)extension {
+    if (extension || host.length == 0 || _userscripts.count == 0) return @[];
+    NSString *lower = host.lowercaseString;
+    NSMutableArray<FishUserScript *> *matched = [NSMutableArray array];
+    for (FishUserScript *userScript in _userscripts) {
+        if ([userScript matchesHost:lower]) [matched addObject:userScript];
+    }
+    return matched;
 }
 
 - (void)applyShield {
     NSUInteger ruleRev = _rules.revision;
     NSUInteger scriptRev = _rules.scriptletRevision;
+    NSUInteger userScriptRev = _userscriptRevision;
     for (FishPage *page in _pages.allValues) {
         BOOL wantProtected = [self protectedHost:page.URL.host];
+        NSArray<FishUserScript *> *matched =
+            [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
+        NSUInteger userScriptSig = [FishPages userscriptSignature:matched];
         if (page.appliedShieldInitialized &&
             page.appliedShieldRevision == ruleRev &&
             page.appliedScriptletRevision == scriptRev &&
+            page.appliedUserscriptRevision == userScriptRev &&
+            page.appliedUserscriptSig == userScriptSig &&
             page.appliedShieldProtected == wantProtected) {
             continue;
         }
         [self applyShieldToController:page.configuration.userContentController
                             protected:wantProtected
                             extension:page.extensionView
-                           privateTab:page.isPrivateTab];
+                           privateTab:page.isPrivateTab
+                          userscripts:matched];
         page.appliedShieldInitialized = YES;
         page.appliedShieldRevision = ruleRev;
         page.appliedScriptletRevision = scriptRev;
+        page.appliedUserscriptRevision = userScriptRev;
+        page.appliedUserscriptSig = userScriptSig;
         page.appliedShieldProtected = wantProtected;
     }
 }
@@ -2285,6 +2338,7 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     for (NSNumber *id in _settings.exceptions) {
         if (id.unsignedLongLongValue) [_exceptions addObject:id];
     }
+    _userscripts = [NSMutableArray array];
     _extTabs = [NSMutableDictionary dictionary];
     _extContexts = [NSMutableArray array];
     _extNames = [NSMutableArray array];
@@ -2305,6 +2359,20 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
         [owner applyShield];
         [owner wakeBlood];
     }];
+    // F21: userscripts from support_dir/userscripts plus the auto-refresh
+    // pair — fetch the filter lists when the cache is missing or older than
+    // 8 hours, then re-fetch every 8 hours while the app runs.
+    [self loadUserscripts];
+    _adblockRefreshTimer = [NSTimer timerWithTimeInterval:8 * 3600 target:self
+                                                 selector:@selector(adblockRefreshTimerFired:)
+                                               userInfo:nil repeats:YES];
+    _adblockRefreshTimer.tolerance = 300;
+    [[NSRunLoop mainRunLoop] addTimer:_adblockRefreshTimer forMode:NSRunLoopCommonModes];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached) return;
+        [owner maybeRefreshAdblockLists];
+    });
     // F18: NSH's playback poll — ask the selected page, loading pages,
     // pages already playing, and a full sweep every sixth tick so a
     // background tab starting audio is noticed.
@@ -2749,7 +2817,8 @@ static NSString *fishStripNewlines(id val) {
     [self applyShieldToController:config.userContentController
                         protected:_shield
                         extension:extension
-                       privateTab:privateTab];
+                       privateTab:privateTab
+                      userscripts:@[]];
     return config;
 }
 
@@ -2777,6 +2846,10 @@ static NSString *fishStripNewlines(id val) {
         page.appliedShieldRevision = _rules.revision;
         page.appliedScriptletRevision = _rules.scriptletRevision;
         page.appliedShieldProtected = _shield;
+        // F21: userscripts attach on the first navigation (the page has no
+        // committed URL yet); stamping revision 0 forces that first pass.
+        page.appliedUserscriptRevision = _userscriptRevision;
+        page.appliedUserscriptSig = 0;
     }
     page.extensionView = extension;
     page.isPrivateTab = isPrivate;
@@ -3558,6 +3631,18 @@ static NSString *fishStripNewlines(id val) {
         reply(WKNavigationActionPolicyCancel);
         return;
     }
+    // F21: $removeparam navigation cleanup — strip matching query params
+    // before the URL reaches the download, glance and new-tab branches so
+    // cleaned links win everywhere. A rewritten URL re-loads once; the second
+    // pass matches nothing and commits.
+    BOOL urlRewritten = NO;
+    if (_navRuleEngine && url && allowsHTTP(url)) {
+        NSURL *cleaned = [_navRuleEngine transformURL:url];
+        if (cleaned && cleaned != url && ![cleaned.absoluteString isEqual:url.absoluteString]) {
+            url = cleaned;
+            urlRewritten = YES;
+        }
+    }
     // Download links (the `download` attribute, blob: URLs the page
     // generates, and known downloadable extensions) become WKDownloads
     // right here: the current page stays put instead of navigating to a
@@ -3609,7 +3694,13 @@ static NSString *fishStripNewlines(id val) {
         [self applyShieldToController:fp.configuration.userContentController
                             protected:[self protectedHost:url.host.length ? url.host : nil]
                             extension:fp.extensionView
-                           privateTab:fp.isPrivateTab];
+                           privateTab:fp.isPrivateTab
+                          userscripts:[self userscriptsMatchingHost:url.host skipExtension:fp.extensionView]];
+    }
+    if (allowed && urlRewritten && mainFrameAction) {
+        reply(WKNavigationActionPolicyCancel);
+        [page loadRequest:[NSURLRequest requestWithURL:url]];
+        return;
     }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
@@ -5292,6 +5383,56 @@ static BOOL fishIsChromeExtID(NSString *s) {
     }];
     [metaTask resume];
     return YES;
+}
+
+// F21: loads *.user.js / *.js scripts from support_dir/userscripts in
+// deterministic (name-sorted) order, prepending the GM_* localStorage shim
+// so userscripts get working storage without a native bridge. A reload bumps
+// userscriptRevision so applyShield re-arms every page.
+- (void)loadUserscripts {
+    NSString *sup = fishSupportDirPath();
+    NSMutableArray<FishUserScript *> *loaded = [NSMutableArray array];
+    if (sup.length) {
+        NSString *dir = [sup stringByAppendingPathComponent:@"userscripts"];
+        NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
+        names = [names sortedArrayUsingSelector:@selector(compare:)];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        for (NSString *name in names) {
+            if ([name hasPrefix:@"."]) continue;
+            if (![[name pathExtension] isEqualToString:@"js"]) continue;
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:path error:nil];
+            if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+            NSString *contents = [NSString stringWithContentsOfFile:path
+                                                            encoding:NSUTF8StringEncoding
+                                                               error:nil];
+            if (contents.length == 0) continue;
+            FishUserScript *userScript = [FishUserScript userScriptWithContents:contents];
+            if (!userScript) continue;
+            [loaded addObject:userScript];
+        }
+    }
+    _userscripts = loaded;
+    _userscriptRevision += 1;
+    [self applyShield];
+}
+
+- (void)adblockRefreshTimerFired:(NSTimer *)timer {
+    (void)timer;
+    [self fetchAdblockLists];
+}
+
+// F21: fetches the filter lists when adblock-lists.txt is missing or older
+// than 8 hours; the 8-hour timer covers lists that go stale mid-session.
+- (void)maybeRefreshAdblockLists {
+    NSString *sup = fishSupportDirPath();
+    if (!sup.length) return;
+    NSString *path = [sup stringByAppendingPathComponent:@"adblock-lists.txt"];
+    NSDictionary<NSFileAttributeKey, id> *attrs =
+        [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSDate *mtime = attrs[NSFileModificationDate];
+    NSTimeInterval age = mtime ? (-[mtime timeIntervalSinceNow]) : INFINITY;
+    if (!mtime || age > 8 * 3600) [self fetchAdblockLists];
 }
 
 - (BOOL)fetchAdblockLists {
@@ -7672,6 +7813,8 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _newTabBridge.owner = nil;
     [_pendingInitialURLs removeAllObjects];
     [_playbackTimer invalidate];
+    [_adblockRefreshTimer invalidate];
+    _adblockRefreshTimer = nil;
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [_details close];
@@ -8447,9 +8590,13 @@ uint64_t fish_exception(uint64_t host, uint32_t slot) {
     return active.settings.exceptions[slot].unsignedLongLongValue;
 }
 
-void fish_save(uint64_t host, uint32_t enabled, uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+// F21: variable-length exception slots replace the fixed e0..e3 ABI.
+void fish_save(uint64_t host, uint32_t enabled, const uint64_t *excs, uint64_t exc_count) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
-    NSArray *exceptions = @[@(e0), @(e1), @(e2), @(e3)];
+    NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
+    for (uint64_t i = 0; i < exc_count; i++) {
+        if (excs[i]) [exceptions addObject:@(excs[i])];
+    }
     active.settings.enabled = enabled != 0;
     [active.settings setExceptions:exceptions];
     [active setShield:enabled != 0 exceptions:exceptions];
@@ -8903,7 +9050,7 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                    uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+                    const uint64_t *excs, uint64_t exc_count) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         BOOL wasAnimating = active.insetAnimating;
@@ -8912,7 +9059,11 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         active.right.constant = -(CGFloat)right;
         active.addressBox.hidden = NO;
         active.railGrip.hidden = left < 140;
-        [active setShield:shield != 0 exceptions:@[@(e0), @(e1), @(e2), @(e3)]];
+        NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
+        for (uint64_t i = 0; i < exc_count; i++) {
+            if (excs[i]) [exceptions addObject:@(excs[i])];
+        }
+        [active setShield:shield != 0 exceptions:exceptions];
         [active syncOrder:ids count:(uint32_t)count selected:selected persistent:profile != 0];
         if (material != active.material) {
             active.material = material;
@@ -8933,10 +9084,10 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
                  uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3) {
+                 const uint64_t *excs, uint64_t exc_count) {
     const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
     if (count > 8) count = 8;
-    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, e0, e1, e2, e3);
+    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, excs, exc_count);
 }
 
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len) {
@@ -9597,6 +9748,34 @@ uint32_t fish_adblock_fetch_lists(uint64_t host) {
 uint64_t fish_adblock_feed_status(uint64_t host, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return fishCopyUTF8(active.adblockFeedStatus ?: @"Curated v1", dst, cap);
+}
+
+// F21: installs the compiled $removeparam navigation rules.
+void fish_set_nav_rules(uint64_t host, const uint8_t *json, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        NSString *raw = (json && len)
+            ? [[NSString alloc] initWithBytes:json length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : nil;
+        active.navRuleEngine = raw.length ? [FishNavRuleEngine engineWithJSON:raw] : nil;
+    }
+}
+
+// F21: the last rule-compile diagnostic, for the settings readout.
+uint64_t fish_rule_diagnostic(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return fishCopyUTF8(active.rules.diagnostic ?: @"", dst, cap);
+}
+
+uint32_t fish_userscript_count(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (uint32_t)active.userscripts.count;
+}
+
+uint32_t fish_userscript_reload(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active loadUserscripts];
+    return (uint32_t)active.userscripts.count;
 }
 
 uint64_t fish_host_favicon(uint64_t host, const uint8_t *hostBytes, uint64_t len, uint8_t *dst, uint64_t cap) {

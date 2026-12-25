@@ -145,5 +145,17 @@
       "type": "css-display-none",
       "selector": ".ad-banner, .advertisement, ins.adsbygoogle, [id^='google_ads_'], [id^='div-gpt-ad'], iframe[src*='doubleclick.net/']"
     }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://static\\.doubleclick\\.net/"
+    },
+    "action": { "type": "ignore-previous-rules" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://googleads\\.g\\.doubleclick\\.net/pagead/id"
+    },
+    "action": { "type": "ignore-previous-rules" }
   }
 ]

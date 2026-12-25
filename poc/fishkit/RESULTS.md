@@ -634,6 +634,69 @@ flight · D done · F failed`. FishWindow mirrors natively (`FishDownloadRecord`
   (F15), playback and fullscreen (F18) and geolocation (F20) are all
   wired; what remains there is product work, not delegates.
 
+## F21 — Ad-blocking parity pass: SABR no-ad flag, scriptlet/nav/style subsets, userscripts, auto-refresh
+
+The YouTube-ad investigation mapped every option WebKit offers against what
+Shields shipped. This batch closes the gaps that do not need Chromium's
+network stack; the DNR-only remainders (`redirect`/`csp`/`method`, element
+picker, system-wide NEURLFilter) stay open and are recorded in MIGRATION §9.
+
+- **Shield scriptlet v2 (`kit/core/adblock.blood`)** — the YouTube bundle
+  now stamps `isInlinePlaybackNoAd` onto outbound player request bodies
+  through both a `JSON.stringify` hook and an `Object.assign` proxy, so
+  InnerTube serves no ad payload and GVS sends no fake-buffering backoff.
+  The `Object.assign` proxy is the locker-proof path: YouTube's `bc-def`
+  script freezes `fetch`/`JSON`/`Array` but not `Object.assign`. The
+  cosmetic sweep now scopes inside `<ytd-app>`, so YouTube's element-hiding
+  detection probes (which append bait trees straight to `document.body` and
+  check computed display) no longer fire, and the host gate covers
+  `youtube-nocookie.com` embeds.
+- **Anti-adblock unblocks (`resources/adblock-v1.json`)** — the curated list
+  grows two `ignore-previous-rules` entries after the doubleclick block:
+  `static.doubleclick.net` (the `ad_status.js` DCLKSTAT probe) and
+  `googleads.g.doubleclick.net/pagead/id` (the biscotti id XHR), the two
+  requests YouTube's detection reads back. 23 curated rules; the F16
+  combined-compile probe pins the new count.
+- **Bounded filter subsets** — `compile_filter_list` now also compiles the
+  syntax a `WKContentRuleList` cannot express: `##+js(name, args)` scriptlets
+  (`set` with dotted paths and an assignment-intercepting accessor,
+  `removeattr`, `remove-class`, `add-class`, `json-prune`,
+  `abort-on-property-read`, plus `trusted-` aliases) into one page-JS bundle
+  appended after the base scriptlet; `$removeparam=` into nav rules the
+  native `FishNavRuleEngine` applies in `decidePolicyForNavigationAction`
+  (exact names and trailing-`*` globs, `if-domain`/`unless-domain` scoping,
+  rewrite-then-reload so the cleaned URL wins the address bar, history and
+  new-tab handoff); `#$#` style injection into native `css-display-none`
+  rules when the declarations hide, or an injected `<style>` scriptlet
+  otherwise. Caps: 64 scriptlets, 64 styles, 256 nav rules. The shard cache
+  format gains `@@fishkit-extras-v2@@`/`@@fishkit-nav-v2@@` sentinels plus a
+  stats CSV line; a pre-F21 cache is a miss and recompiles once.
+- **Variable-length exceptions** — `FishSettings.exceptions`/
+  `exception_hosts` replace the fixed `e0..e3` slots (capped at 64, parallel
+  display names), with a one-time decode migration that zeroes the legacy
+  fields; `fish_save`/`fish_sync_tabs`/`fish_layout` take the list over the
+  FFI as a slice. Settings → Privacy grows a site-exception ledger with
+  per-slot remove, a rule-compile diagnostic line, and per-layer compile
+  stats (network/cosmetic/scriptlet/nav/skipped) on the shield row.
+- **Userscripts** — `.js` files in `support_dir/userscripts` load as
+  `WKUserScript`s: `@name`, `@match`/`@include`, `@exclude`, `@run-at`
+  (document-start default; document-end/idle both map to end) and
+  `@noframes` are parsed natively (`FishUserScript`), a `GM_getValue`/
+  `GM_setValue`/`GM_deleteValue`/`GM_listKeys`/`GM_info` shim backed by
+  `localStorage` is prepended, and per-page attachment re-arms on host
+  changes through a name-signature check in `applyShield`. A
+  `fish_userscript_reload` action re-scans the folder from Settings.
+- **Auto-refresh** — `FishPages` fetches the filter lists at startup when
+  `adblock-lists.txt` is missing or older than 8 hours and re-fetches every
+  8 hours on a run-loop timer, matching the README's documented behaviour
+  for the first time.
+- **Evidence**: `test-blocking` pins the 23-rule curated list and the two
+  unblocks, six-slot and 64-cap exception round-trips, nav-rule stripping
+  (exact, glob, domain-scoped, full-query) and userscript metadata parsing
+  (including `@namespace` not corrupting `@name`). Blood tests cover the
+  scriptlet v2 bundle, the three subset compilers, the cache round-trip of
+  extras, legacy-slot migration and the exception toggle/remove/cap paths.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window

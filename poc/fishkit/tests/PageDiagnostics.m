@@ -21,7 +21,7 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
                  uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3);
+                 const uint64_t *excs, uint64_t exc_count);
 uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
 uint32_t fish_challenge_count(uint64_t host);
@@ -173,7 +173,7 @@ int main(void) {
                               @"selected": @0 }
                       forKey:@"fishkit.session.ephemeral"];
         CHECK(fish_session_count(1, 0) == 1, 3);
-        fish_layout(1, 58, 8, 1, 11, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 1, 0, 0, 0, 0);
+        fish_layout(1, 58, 8, 1, 11, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 1, 0, 0);
         WKWebView *page = fish_extension_page(1, 0);
         CHECK(page != nil, 4);
         CHECK(settle(@"challenge answered", 30, ^BOOL {

@@ -287,18 +287,26 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
 
 - (NSArray<NSNumber *> *)exceptions {
     NSArray *saved = [self.defaults arrayForKey:@"FishKitShieldExceptions"] ?: @[];
-    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:4];
-    for (NSUInteger i = 0; i < 4; i++) {
-        NSNumber *value = i < saved.count && [saved[i] isKindOfClass:NSNumber.class] ? saved[i] : @0;
-        [out addObject:value];
+    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:saved.count];
+    for (id value in saved) {
+        if ([value isKindOfClass:NSNumber.class]) [out addObject:value];
     }
+    // F21: variable-length exception list, capped at 64 slots.
+    if (out.count > 64) return [out subarrayWithRange:NSMakeRange(0, 64)];
     return out;
 }
 
 - (void)setExceptions:(NSArray<NSNumber *> *)exceptions {
-    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:4];
-    for (NSUInteger i = 0; i < 4; i++) {
-        [out addObject:i < exceptions.count ? exceptions[i] : @0];
+    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:exceptions.count];
+    for (id value in exceptions) {
+        if ([value isKindOfClass:NSNumber.class] && ((NSNumber *)value).unsignedLongLongValue != 0) {
+            [out addObject:value];
+        }
+    }
+    if (out.count > 64) {
+        NSArray<NSNumber *> *capped = [out subarrayWithRange:NSMakeRange(0, 64)];
+        [self.defaults setObject:capped forKey:@"FishKitShieldExceptions"];
+        return;
     }
     [self.defaults setObject:out forKey:@"FishKitShieldExceptions"];
 }
@@ -309,5 +317,263 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
         if (value.unsignedLongLongValue == hostID) return YES;
     }
     return NO;
+}
+@end
+
+#pragma mark - F21 userscripts
+
+@interface FishUserScript ()
+@property(nonatomic, copy, readwrite) NSString *name;
+@property(nonatomic, copy, readwrite) NSString *source;
+@property(nonatomic, copy, readwrite) NSArray<NSString *> *matchHosts;
+@property(nonatomic, copy, readwrite) NSArray<NSString *> *excludeHosts;
+@property(nonatomic, assign, readwrite) BOOL matchAll;
+@property(nonatomic, assign, readwrite) WKUserScriptInjectionTime runAt;
+@property(nonatomic, assign, readwrite) BOOL noFrames;
+@end
+
+@implementation FishUserScript
+
+// Extracts the host pattern from a @match/@include pattern
+// ("*://*.youtube.com/*" → "*.youtube.com", "https://a.b/*" → "a.b").
+static NSString *FishUserScriptHostPattern(NSString *pattern) {
+    NSRange scheme = [pattern rangeOfString:@"://"];
+    NSString *rest = scheme.location == NSNotFound ? pattern : [pattern substringFromIndex:(scheme.location + scheme.length)];
+    NSRange slash = [rest rangeOfString:@"/"];
+    NSString *host = slash.location == NSNotFound ? rest : [rest substringToIndex:slash.location];
+    host = host.lowercaseString;
+    if (host.length == 0 || [host isEqualToString:@"*"]) return nil;
+    return host;
+}
+
+// Matches one metadata key with a strict boundary: "@key value", "@key=value"
+// or bare "@key". "@namespace" must not satisfy the "name" key.
+static BOOL FishUserScriptMetaValue(NSString *line, NSString *key, NSString **valueOut) {
+    NSString *prefix = [NSString stringWithFormat:@"@%@", key];
+    if (![line hasPrefix:prefix]) return NO;
+    NSUInteger after = prefix.length;
+    if (line.length > after) {
+        unichar c = [line characterAtIndex:after];
+        if (c != ' ' && c != '\t' && c != '=') return NO;
+    }
+    NSString *value = line.length > after ? [line substringFromIndex:after] : @"";
+    if ([value hasPrefix:@"="]) value = [value substringFromIndex:1];
+    *valueOut = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return YES;
+}
+
+// F21: GM_getValue/GM_setValue/GM_deleteValue/GM_listKeys/GM_info backed by
+// the page's localStorage under a "surffish-us:" namespace. Prepended to the
+// parsed source so userscripts get working storage without a native bridge.
+static NSString *FishUserScriptGMShim(NSString *name) {
+    NSMutableString *jsonName = [NSMutableString stringWithString:@"\""];
+    for (NSUInteger i = 0; i < name.length; i++) {
+        unichar c = [name characterAtIndex:i];
+        if (c == '"' || c == '\\') [jsonName appendFormat:@"\\%C", c];
+        else if (c < 32) [jsonName appendFormat:@"\\u%04X", c];
+        else [jsonName appendFormat:@"%C", c];
+    }
+    [jsonName appendString:@"\""];
+    return [NSString stringWithFormat:
+        @"(function(){try{if(typeof GM_getValue===\"function\"&&typeof GM_setValue===\"function\")return;"
+        @"var P=\"surffish-us:\";function K(n){return P+n;}"
+        @"window.GM_getValue=function(n,d){try{var v=localStorage.getItem(K(n));if(v===null)return d===undefined?null:d;return JSON.parse(v);}catch(_){return d===undefined?null:d;}};"
+        @"window.GM_setValue=function(n,v){try{localStorage.setItem(K(n),JSON.stringify(v));}catch(_){}};"
+        @"window.GM_deleteValue=function(n){try{localStorage.removeItem(K(n));}catch(_){}};"
+        @"window.GM_listKeys=function(){var r=[];try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&k.indexOf(P)===0)r.push(k.slice(P.length));}}catch(_){}return r;};"
+        @"window.GM_info={script:{name:%@}};"
+        @"}catch(_){}})();\n", jsonName];
+}
+
++ (nullable instancetype)userScriptWithContents:(NSString *)contents {
+    if (contents.length == 0) return nil;
+    FishUserScript *script = [[FishUserScript alloc] init];
+    script.source = contents;
+    script.name = @"";
+    script.matchHosts = @[];
+    script.excludeHosts = @[];
+    script.matchAll = NO;
+    script.runAt = WKUserScriptInjectionTimeAtDocumentStart;
+    script.noFrames = NO;
+    NSMutableArray<NSString *> *matches = [NSMutableArray array];
+    NSMutableArray<NSString *> *excludes = [NSMutableArray array];
+    for (NSString *line in [contents componentsSeparatedByString:@"\n"]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        // Metadata lines live inside the leading /* */ or // comment block;
+        // stop at the first line that is neither a comment fragment nor @key.
+        if (trimmed.length > 0 && ![trimmed hasPrefix:@"@"] && ![trimmed hasPrefix:@"/*"]
+            && ![trimmed hasPrefix:@"*"] && ![trimmed hasPrefix:@"//"]) {
+            break;
+        }
+        // Strip comment markers so "// @name x", "/* @name x */" and
+        // "* @name x" all reduce to "@name x".
+        NSUInteger metaStart = 0;
+        while (metaStart < trimmed.length
+            && ([@"/* \t" containsString:[trimmed substringWithRange:NSMakeRange(metaStart, 1)]])) {
+            metaStart++;
+        }
+        NSString *meta = metaStart > 0 ? [trimmed substringFromIndex:metaStart] : trimmed;
+        NSString *value = nil;
+        if (FishUserScriptMetaValue(meta, @"match", &value)
+            || FishUserScriptMetaValue(meta, @"include", &value)) {
+            if (value.length == 0) continue;
+            if ([value isEqualToString:@"*"]) {
+                script.matchAll = YES;
+            } else {
+                NSString *host = FishUserScriptHostPattern(value);
+                if (host) [matches addObject:host];
+            }
+        } else if (FishUserScriptMetaValue(meta, @"exclude", &value)) {
+            NSString *host = value.length ? FishUserScriptHostPattern(value) : nil;
+            if (host) [excludes addObject:host];
+        } else if (FishUserScriptMetaValue(meta, @"name", &value)) {
+            if (!script.name.length && value.length) script.name = value;
+        } else if (FishUserScriptMetaValue(meta, @"run-at", &value)) {
+            if ([value isEqualToString:@"document-end"] || [value isEqualToString:@"document-idle"]) {
+                script.runAt = WKUserScriptInjectionTimeAtDocumentEnd;
+            } else {
+                script.runAt = WKUserScriptInjectionTimeAtDocumentStart;
+            }
+        } else if ([meta hasPrefix:@"@noframes"]) {
+            script.noFrames = YES;
+        }
+    }
+    script.matchHosts = matches.count ? matches : @[];
+    script.excludeHosts = excludes.count ? excludes : @[];
+    script.source = [FishUserScriptGMShim(script.name) stringByAppendingString:contents];
+    return script;
+}
+
++ (BOOL)host:(NSString *)host matchesPattern:(NSString *)pattern {
+    if (pattern.length == 0) return NO;
+    if ([pattern isEqualToString:@"*"]) return YES;
+    if ([pattern hasPrefix:@"*."]) {
+        NSString *bare = [pattern substringFromIndex:2];
+        NSString *suffix = [NSString stringWithFormat:@".%@", bare];
+        return [host isEqualToString:bare] || [host hasSuffix:suffix];
+    }
+    return [host isEqualToString:pattern];
+}
+
+- (BOOL)matchesHost:(NSString *)host {
+    if (host.length == 0) return NO;
+    NSString *lower = host.lowercaseString;
+    for (NSString *pattern in self.excludeHosts) {
+        if ([FishUserScript host:lower matchesPattern:pattern]) return NO;
+    }
+    if (self.matchAll) return YES;
+    if (self.matchHosts.count == 0) return YES;
+    for (NSString *pattern in self.matchHosts) {
+        if ([FishUserScript host:lower matchesPattern:pattern]) return YES;
+    }
+    return NO;
+}
+@end
+
+#pragma mark - F21 nav rules
+
+@interface FishNavRule : NSObject
+@property(nonatomic, copy) NSString *urlFilter;
+@property(nonatomic, strong, nullable) NSRegularExpression *regex;
+@property(nonatomic, copy) NSArray<NSString *> *ifDomains;
+@property(nonatomic, copy) NSArray<NSString *> *unlessDomains;
+@property(nonatomic, copy) NSArray<NSString *> *removeParams;
+@end
+
+@implementation FishNavRule
+
+- (BOOL)domainMatches:(NSString *)host patterns:(NSArray<NSString *> *)patterns {
+    for (NSString *raw in patterns) {
+        NSString *pattern = raw.lowercaseString;
+        if ([pattern hasPrefix:@"*"]) pattern = [pattern substringFromIndex:1];
+        if (pattern.length == 0) continue;
+        if ([host isEqualToString:pattern] || [host hasSuffix:[NSString stringWithFormat:@".%@", pattern]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)param:(NSString *)name matches:(NSString *)pattern {
+    if (pattern.length == 0) return NO;
+    if ([pattern hasSuffix:@"*"]) {
+        return [name hasPrefix:[pattern substringToIndex:(pattern.length - 1)]];
+    }
+    return [name isEqualToString:pattern];
+}
+
+- (BOOL)matchesHost:(NSString *)host absoluteURL:(NSString *)absolute {
+    if (self.ifDomains.count > 0 && ![self domainMatches:host patterns:self.ifDomains]) return NO;
+    if (self.unlessDomains.count > 0 && [self domainMatches:host patterns:self.unlessDomains]) return NO;
+    if (!self.regex) return NO;
+    NSRange range = NSMakeRange(0, absolute.length);
+    return [self.regex firstMatchInString:absolute options:0 range:range] != nil;
+}
+@end
+
+@interface FishNavRuleEngine ()
+@property(nonatomic, strong) NSArray<FishNavRule *> *rules;
+@end
+
+@implementation FishNavRuleEngine
+
++ (instancetype)engineWithJSON:(NSString *)json {
+    FishNavRuleEngine *engine = [[FishNavRuleEngine alloc] init];
+    engine.rules = @[];
+    if (json.length == 0 || [json isEqualToString:@"[]"]) return engine;
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return engine;
+    NSError *error = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    if (error || ![parsed isKindOfClass:NSArray.class]) return engine;
+    NSMutableArray<FishNavRule *> *rules = [NSMutableArray array];
+    for (id item in (NSArray *)parsed) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *dict = item;
+        FishNavRule *rule = [[FishNavRule alloc] init];
+        rule.urlFilter = [dict[@"url-filter"] isKindOfClass:NSString.class] ? dict[@"url-filter"] : @"";
+        if (rule.urlFilter.length == 0) continue;
+        rule.regex = [NSRegularExpression regularExpressionWithPattern:rule.urlFilter options:0 error:nil];
+        if (!rule.regex) continue;
+        rule.ifDomains = [dict[@"if-domain"] isKindOfClass:NSArray.class] ? dict[@"if-domain"] : @[];
+        rule.unlessDomains = [dict[@"unless-domain"] isKindOfClass:NSArray.class] ? dict[@"unless-domain"] : @[];
+        rule.removeParams = [dict[@"remove"] isKindOfClass:NSArray.class] ? dict[@"remove"] : @[];
+        if (rule.removeParams.count == 0) continue;
+        [rules addObject:rule];
+    }
+    engine.rules = rules;
+    return engine;
+}
+
+- (NSUInteger)ruleCount {
+    return self.rules.count;
+}
+
+- (nullable NSURL *)transformURL:(NSURL *)url {
+    if (!url || url.host.length == 0 || self.rules.count == 0) return url;
+    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (!components) return url;
+    NSArray<NSURLQueryItem *> *items = components.queryItems;
+    if (items.count == 0) return url;
+    NSString *host = url.host.lowercaseString;
+    NSString *absolute = url.absoluteString;
+    NSMutableArray<NSURLQueryItem *> *kept = [NSMutableArray arrayWithCapacity:items.count];
+    BOOL changed = NO;
+    for (NSURLQueryItem *item in items) {
+        NSString *name = item.name ?: @"";
+        BOOL dropped = NO;
+        for (FishNavRule *rule in self.rules) {
+            if (![rule matchesHost:host absoluteURL:absolute]) continue;
+            for (NSString *pattern in rule.removeParams) {
+                if ([rule param:name matches:pattern]) { dropped = YES; break; }
+            }
+            if (dropped) break;
+        }
+        if (dropped) changed = YES;
+        else [kept addObject:item];
+    }
+    if (!changed) return url;
+    components.queryItems = kept.count > 0 ? kept : nil;
+    return components.URL ?: url;
 }
 @end

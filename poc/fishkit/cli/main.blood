@@ -67,7 +67,10 @@ pub fn main() -> u8 {
             }
             let out = fishkit_core.compile_filter_list(raw, 50000u32)
             println_out("compiled: ${out.stats.compiled_rules} rules (network=${out.stats.network_rules}, cosmetic=${out.stats.cosmetic_rules}, allow=${out.stats.allow_rules}, skipped=${out.stats.skipped_lines})")
+            println_out("extras: ${out.stats.scriptlet_rules} scriptlets, ${out.stats.nav_rules} nav-param rules, ${out.stats.style_rules} style rules")
             println_out(out.json)
+            if !out.scriptlet_js.is_empty() { println_out(out.scriptlet_js) }
+            if out.nav_json != "[]" { println_out(out.nav_json) }
             return 0u8
         }
         println_out("Unknown command: $cmd")

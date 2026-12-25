@@ -225,6 +225,17 @@ from a stale callback. Track live pages, observers and pending requests.
   separately from observed blocked requests. Later try a bounded filter
   subset; report unsupported options. uBlock Origin Lite is a separate
   WebExtension/DNR experiment with native blocking off.
+- F21 bounded non-rule subsets: `##+js(...)` scriptlets compile into a
+  page-JS bundle injected after the shield scriptlet, `$removeparam=`
+  compiles into navigation rules the page host applies before a load
+  commits, and `#$#` compiles to native hide rules or an injected
+  `<style>`. The YouTube scriptlet stamps `isInlinePlaybackNoAd` onto
+  player requests and scopes its cosmetic sweep inside `<ytd-app>` so
+  YouTube's detection bait trees stay visible. Userscripts load from the
+  profile's `userscripts` folder with `@match`/`@exclude`/`@run-at` and a
+  `GM_*` localStorage shim. Filter lists auto-refresh when stale and every
+  8 hours. Per-site exceptions are a variable-length list with a settings
+  ledger; `redirect`/`csp`/`method` stay DNR-only (uBOL covers them).
 
 ## 6. Optional QuickJS and product boundary
 

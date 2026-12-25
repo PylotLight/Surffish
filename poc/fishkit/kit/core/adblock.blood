@@ -3,6 +3,13 @@ namespace fishkit_core
 // Pure-Blood EasyList / uBlock Origin filter-list parser & WebKit
 // WKContentRuleList JSON compiler. Zero alternation regexes so WebKit's
 // content-rule engine compiles every emitted rule cleanly.
+//
+// F21 adds the bounded non-rule subsets a WKContentRuleList cannot express:
+// `##+js(...)` scriptlets (set / removeattr / remove-class / add-class /
+// json-prune / abort-on-property-read, plus trusted- aliases) compile into a
+// page-JS bundle, `$removeparam=` compiles into navigation rules the native
+// host strips before a load commits, and `#$#` compiles to either a native
+// css-display-none rule or an injected <style> scriptlet.
 
 @derive(Copy, Eq)
 pub struct AdblockCompileStats {
@@ -12,26 +19,55 @@ pub struct AdblockCompileStats {
     pub cosmetic_rules: u32 = 0u32
     pub allow_rules: u32 = 0u32
     pub skipped_lines: u32 = 0u32
+    // F21: bounded-subset extras counted separately from WKContentRuleList
+    // rules so the settings UI can report what each layer compiled.
+    pub scriptlet_rules: u32 = 0u32
+    pub nav_rules: u32 = 0u32
+    pub style_rules: u32 = 0u32
 }
 
 pub struct AdblockCompileOutput {
     pub json: str
     pub stats: AdblockCompileStats
+    // F21: page-JS bundle for the compiled ##+js(...) / <style> subsets;
+    // empty when the list carried none. Appended after the base shield
+    // scriptlet before it reaches WKUserScript.
+    pub scriptlet_js: str
+    // F21: JSON array of $removeparam navigation rules consumed by the
+    // native FishNavRuleEngine; "[]" when the list carried none.
+    pub nav_json: str
 }
 
 pub struct ShardedAdblockOutput {
     pub shards: Vec<str>
     pub stats: AdblockCompileStats
     pub scriptlet_count: u32
+    pub scriptlet_js: str
+    pub nav_json: str
 }
+
+// F21 caps: the bounded scriptlet/style/nav subsets stay small so a huge
+// uAssets fetch cannot bloat the injected bundle or the navigation path.
+pub const SCRIPTLET_CAP: u32 = 64u32
+pub const STYLE_CAP: u32 = 64u32
+pub const NAV_CAP: u32 = 256u32
 
 // Pure-Blood YouTube & anti-adblock document-start scriptlet bundle.
 // Runs in the main world via WKUserScript only on protected sites (never when
-// Shield is off or the host has an exception). Prunes YouTube ad slots from
-// ytInitialPlayerResponse / JSON.parse / Response.prototype.json and skips
-// video ad overlays without blocking page playback.
+// Shield is off or the host has an exception). Three layers:
+//  1. Inbound pruning — strips adPlacements/playerAds/adSlots from
+//     JSON.parse, Response.prototype.json and ytInitialPlayerResponse.
+//  2. SABR no-ad flag — stamps isInlinePlaybackNoAd onto outbound player
+//     request bodies through JSON.stringify and an Object.assign proxy, so
+//     InnerTube serves no ad payload and GVS sends no fake-buffering backoff.
+//     The Object.assign proxy survives YouTube's `bc-def` locker script,
+//     which freezes fetch/JSON/Array but not Object.assign.
+//  3. Ad sweep — mutes and skips residual ads, and hides ad containers
+//     scoped inside <ytd-app> so YouTube's detection bait trees appended
+//     straight to document.body stay visible (their element-hiding probes
+//     check computed display on body-level decoys).
 pub fn build_shield_scriptlet_js() -> str {
-    "(function(){try{if(window.__fishShieldV1)return;window.__fishShieldV1=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var sweep=function(){try{var p=document.querySelector('.html5-video-player');if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btn=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');if(btn)btn.click();}var sels=document.querySelectorAll('ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-banner-promo-renderer,.ytp-ad-overlay-container,.ytp-ad-message-container');for(var i=0;i<sels.length;i++){sels[i].style.display='none';}}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,450);});}else{sweep();setInterval(sweep,450);}}}catch(_){}})();"
+    "(function(){try{if(window.__fishShieldV2)return;window.__fishShieldV2=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var MARK='\"contentPlaybackContext\":{';var NOAD='\"contentPlaybackContext\":{\"isInlinePlaybackNoAd\":true,';var markBody=function(b){if(typeof b==='string'&&b.indexOf(MARK)!==-1&&b.indexOf('isInlinePlaybackNoAd')===-1)return b.replace(MARK,NOAD);return b;};var origStringify=JSON.stringify;JSON.stringify=function(){var r=origStringify.apply(this,arguments);return typeof r==='string'?markBody(r):r;};if(typeof Proxy!=='undefined'&&typeof Reflect!=='undefined'){try{window.Object.assign=new Proxy(Object.assign,{apply:function(t,th,a){var r=Reflect.apply(t,th,a);if(a.length===3&&r&&typeof r.body==='string'){var nb=markBody(r.body);if(nb!==r.body){try{r.body=nb;}catch(_){}}}return r;}});}catch(_){}}var sweep=function(){try{var app=document.querySelector('ytd-app');var root=app||document;var p=root.querySelector('.html5-video-player');if(!p)p=document.querySelector('.html5-video-player');if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btn=p.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');if(btn)btn.click();}var sels=root.querySelectorAll('ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-banner-promo-renderer,ytd-masthead-ad-renderer,.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-ad-progress-list');for(var i=0;i<sels.length;i++){sels[i].style.display='none';}}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,450);});}else{sweep();setInterval(sweep,450);}}}catch(_){}})();"
 }
 
 priv fn is_pure_ascii(s: str) -> bool {
@@ -107,6 +143,149 @@ priv fn build_json_string_array(items: Vec<str>) -> str {
     out.to_str() catch { std.Malformed { .. } => "[]" }
 }
 
+// F21: parses the domain prefix of a cosmetic/scriptlet/style filter
+// ("a.com,~b.org") into include/exclude lists of validated domains.
+// Returns false when neither side produced a usable domain.
+priv fn parse_domain_part(domain_part: str, mut inc: Vec<str>, mut exc: Vec<str>) -> bool {
+    let dparts = domain_part.split(",")
+    for j in 0u64..dparts.len() {
+        let d = ascii_lower(dparts[j].trim())
+        if d.is_empty() { continue }
+        if d.starts_with("~") && d.len() > 1u64 {
+            let sub = d[1u64..d.len()].clone()
+            if is_valid_webkit_domain(sub) { exc.push(sub) }
+        } else if is_valid_webkit_domain(d) {
+            inc.push(d)
+        }
+    }
+    !inc.is_empty() || !exc.is_empty()
+}
+
+// Wraps bare domains as WebKit if-domain/unless-domain patterns ("*d").
+priv fn star_domains(domains: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..domains.len() {
+        let d = domains[i]
+        let starred = std.bytes.Bytes.with_capacity(d.len() + 1u64)
+        starred.push_byte(42u8)
+        starred.push_str(d)
+        out.push(starred.to_str() catch { std.Malformed { .. } => d.clone() })
+    }
+    out
+}
+
+// F21: builds the `hm(H,"d")` domain condition used by the extras JS
+// bundle. H is the lowercased location.hostname defined by the bundle.
+priv fn domain_cond_js(inc: Vec<str>, exc: Vec<str>) -> str {
+    let conds: Vec<str> = []
+    if !inc.is_empty() {
+        let parts: Vec<str> = []
+        for i in 0u64..inc.len() {
+            let d = inc[i]
+            parts.push("hm(H,\"$d\")")
+        }
+        conds.push(std.text.join(parts, "||"))
+    }
+    if !exc.is_empty() {
+        let parts: Vec<str> = []
+        for i in 0u64..exc.len() {
+            let d = exc[i]
+            parts.push("hm(H,\"$d\")")
+        }
+        let joined = std.text.join(parts, "||")
+        conds.push("!($joined)")
+    }
+    if conds.is_empty() { return "true" }
+    std.text.join(conds, "&&")
+}
+
+// F21: splits a scriptlet argument list on top-level commas, honoring
+// single/double quotes and parenthesis nesting so `set(a, "b,c")` survives.
+priv fn split_top_level_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let depth = 0u32
+    let quote: u8 = 0u8
+    let i = 0u64
+    let cut = start
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0u8 {
+            if b == 92u8 { i += 1u64 }
+            else if b == quote { quote = 0u8 }
+        } else if b == 34u8 || b == 39u8 {
+            quote = b
+        } else if b == 40u8 {
+            depth += 1u32
+        } else if b == 41u8 && depth > 0u32 {
+            depth -= 1u32
+        } else if b == 44u8 && depth == 0u32 {
+            let piece = s[cut..i].trim()
+            out.push(piece.clone())
+            cut = i + 1u64
+        }
+        i += 1u64
+    }
+    let tail = s[cut..s.len()].trim()
+    if !tail.is_empty() || !out.is_empty() { out.push(tail.clone()) }
+    out
+}
+
+// F21: renders a scriptlet argument as a JS literal. true/false/null/
+// undefined and bare numbers pass through; quoted strings keep their
+// quotes; everything else becomes a string literal.
+priv fn scriptlet_js_value(v: str) -> str {
+    if v == "true" { return "true" }
+    if v == "false" { return "false" }
+    if v == "null" { return "null" }
+    if v == "undefined" { return "undefined" }
+    let digits = 0u32
+    let dots = 0u32
+    let numeric = !v.is_empty()
+    for i in 0u64..v.len() {
+        let b = v.byte(i)
+        if b >= 48u8 && b <= 57u8 { digits += 1u32 }
+        else if b == 46u8 { dots += 1u32 }
+        else { numeric = false; break }
+    }
+    if numeric && digits > 0u32 && dots <= 1u32 { return v.clone() }
+    let inner = if v.len() >= 2u64
+        && ((v.starts_with("\"") && v.ends_with("\"")) || (v.starts_with("'") && v.ends_with("'"))) {
+        v[1u64..(v.len() - 1u64)].clone()
+    } else {
+        v.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(inner.len() + 2u64)
+    out.push_byte(34u8)
+    out.push_str(escape_json_str(inner))
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+// F21: one `domain##selector` css-display-none rule as JSON, or "" when the
+// selector or domains are unsupported. Shared by cosmetic filters and the
+// `#$#` style-injection hide subset.
+priv fn cosmetic_rule_json(domain_part: str, selector: str) -> str {
+    if selector.is_empty() || selector.contains(":has(") || selector.contains(":has-text(")
+        || selector.contains(":style(") || selector.contains(":upward(") || selector.contains(":-abp-") {
+        return ""
+    }
+    let esc_sel = escape_json_str(selector)
+    if domain_part.trim().is_empty() {
+        return "{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}"
+    }
+    let inc: Vec<str> = []
+    let exc: Vec<str> = []
+    if !parse_domain_part(domain_part, mut inc, mut exc) { return "" }
+    if !inc.is_empty() {
+        let arr = build_json_string_array(star_domains(inc))
+        return "{\"trigger\":{\"url-filter\":\"^https?://\",\"if-domain\":$arr},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}"
+    }
+    let arr = build_json_string_array(star_domains(exc))
+    "{\"trigger\":{\"url-filter\":\"^https?://\",\"unless-domain\":$arr},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}"
+}
+
+
 priv fn map_resource_type(opt: str) -> str {
     if opt == "script" { "script" }
     else if opt == "image" { "image" }
@@ -120,10 +299,17 @@ priv fn map_resource_type(opt: str) -> str {
 }
 
 // Compiles a filter-list text (EasyList / uBlock syntax subset) into a valid
-// WebKit WKContentRuleList JSON array.
+// WebKit WKContentRuleList JSON array plus the F21 bounded extras bundles
+// (##+js scriptlets, $removeparam navigation rules, #$# style injection).
 pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     let stats = AdblockCompileStats {}
     let rules: Vec<str> = []
+    // F21 extras accumulators: immediate page JS (set/json-prune/abort),
+    // DOM-ready page JS (class/attr mutations and <style> injection), and
+    // $removeparam navigation rules.
+    let imm_parts: Vec<str> = []
+    let dom_parts: Vec<str> = []
+    let nav_parts: Vec<str> = []
     let lines = text.lines()
 
     for i in 0u64..lines.len() {
@@ -133,13 +319,142 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             stats.skipped_lines += 1u32
             continue
         }
-        if rules.len().to_u32() >= max_rules {
-            stats.skipped_lines += 1u32
+
+        // F21: `domain#$#selector { declarations }` style injection. Hide
+        // declarations compile to native css-display-none rules; anything
+        // else becomes an injected <style> scriptlet.
+        let sty_ix = raw.find("#$#") catch { std.NotFound {} => std.u64.MAX }
+        if sty_ix != std.u64.MAX {
+            let dom_part = raw[0u64..sty_ix].trim().clone()
+            let rest = raw[(sty_ix + 3u64)..raw.len()].trim().clone()
+            let brace_ix = rest.find("{") catch { std.NotFound {} => std.u64.MAX }
+            let close_ix = rest.find("}") catch { std.NotFound {} => std.u64.MAX }
+            if brace_ix == std.u64.MAX || close_ix == std.u64.MAX || close_ix <= (brace_ix + 1u64)
+                || stats.style_rules >= STYLE_CAP {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let sel = rest[0u64..brace_ix].trim().clone()
+            let decls = rest[(brace_ix + 1u64)..close_ix].trim().clone()
+            if sel.is_empty() {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let decls_low = ascii_lower(decls)
+            let hides = decls_low.contains("display:none") || decls_low.contains("display: none")
+                || decls_low.contains("visibility:hidden") || decls_low.contains("visibility: hidden")
+            if hides {
+                let rule = cosmetic_rule_json(dom_part, sel)
+                if rule.is_empty() || rules.len().to_u32() >= max_rules {
+                    stats.skipped_lines += 1u32
+                    continue
+                }
+                rules.push(rule)
+                stats.style_rules += 1u32
+                stats.compiled_rules += 1u32
+            } else {
+                let inc: Vec<str> = []
+                let exc: Vec<str> = []
+                let _ = parse_domain_part(dom_part, mut inc, mut exc)
+                let cond = domain_cond_js(inc, exc)
+                let esc_decls = escape_json_str(decls)
+                dom_parts.push("try{if($cond){var st=document.createElement(\"style\");st.textContent=\"$esc_decls\";var hd=document.head||document.documentElement;if(hd)hd.appendChild(st);}}catch(_){}")
+                stats.style_rules += 1u32
+            }
             continue
         }
 
-        // Skip scriptlets, exceptions, procedural cosmetic rules, and snippet filters
-        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") || raw.contains("#$#") || raw.contains("+js(") {
+        // F21: `[domains]##+js(name, args)` scriptlets — the bounded
+        // trusted subset. trusted- aliases map onto the bare name when the
+        // bare name is one we compile.
+        let js_ix = raw.find("+js(") catch { std.NotFound {} => std.u64.MAX }
+        if js_ix != std.u64.MAX {
+            let cos2 = raw.find("##") catch { std.NotFound {} => std.u64.MAX }
+            let dom_part = if cos2 != std.u64.MAX && cos2 < js_ix { raw[0u64..cos2].trim().clone() } else { "" }
+            let open = js_ix + 4u64
+            let depth = 1u32
+            let quote: u8 = 0u8
+            let end_ix = std.u64.MAX
+            let j = open
+            while j < raw.len() {
+                let b = raw.byte(j)
+                if quote != 0u8 {
+                    if b == 92u8 { j += 1u64 }
+                    else if b == quote { quote = 0u8 }
+                } else if b == 34u8 || b == 39u8 {
+                    quote = b
+                } else if b == 40u8 {
+                    depth += 1u32
+                } else if b == 41u8 {
+                    depth -= 1u32
+                    if depth == 0u32 { end_ix = j; break }
+                }
+                j += 1u64
+            }
+            if end_ix == std.u64.MAX {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let inside = raw[open..end_ix].clone()
+            let comma_ix = inside.find(",") catch { std.NotFound {} => std.u64.MAX }
+            let name_part = if comma_ix != std.u64.MAX { inside[0u64..comma_ix].clone() } else { inside.clone() }
+            let raw_name = ascii_lower(name_part.trim())
+            let name = if raw_name.starts_with("trusted-") { raw_name[7u64..raw_name.len()].clone() } else { raw_name.clone() }
+            let known = name == "set" || name == "removeattr" || name == "remove-class"
+                || name == "add-class" || name == "json-prune" || name == "abort-on-property-read"
+            if !known || stats.scriptlet_rules >= SCRIPTLET_CAP {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let arg_str = if comma_ix != std.u64.MAX { inside[(comma_ix + 1u64)..inside.len()].clone() } else { "" }
+            let args = split_top_level_commas(arg_str)
+            let inc: Vec<str> = []
+            let exc: Vec<str> = []
+            let _ = parse_domain_part(dom_part, mut inc, mut exc)
+            let cond = domain_cond_js(inc, exc)
+            let action = ""
+            let dom_action = false
+            if name == "set" && args.len() >= 2u64 {
+                let key = args[0].trim().clone()
+                let val = scriptlet_js_value(args[1].trim())
+                let esc_key = escape_json_str(key)
+                if !key.is_empty() && !key.starts_with(".") && !key.ends_with(".") && !key.contains("..") {
+                    action = "spath(window,\"$esc_key\",$val);"
+                }
+            } else if (name == "removeattr" || name == "remove-class" || name == "add-class") && args.len() >= 2u64 {
+                let esc_sel = escape_json_str(args[0].trim())
+                let esc_arg = escape_json_str(args[1].trim())
+                let verb = if name == "removeattr" { "el.removeAttribute" }
+                    else if name == "remove-class" { "el.classList.remove" }
+                    else { "el.classList.add" }
+                action = "each(\"$esc_sel\",function(el){try{$verb(\"$esc_arg\");}catch(_){}});"
+                dom_action = true
+            } else if name == "json-prune" && args.len() >= 1u64 {
+                let esc_path = escape_json_str(args[0].trim())
+                let slot = stats.scriptlet_rules
+                action = "var op${slot}=JSON.parse;JSON.parse=function(){var r=op${slot}.apply(this,arguments);ppath(r,\"$esc_path\");return r;};"
+            } else if name == "abort-on-property-read" && args.len() >= 2u64 {
+                let esc_prop = escape_json_str(args[1].trim())
+                action = "try{Object.defineProperty(window,\"$esc_prop\",{configurable:true,get:function(){throw new Error(\"fishkit-abort\");}});}catch(_){}"
+            }
+            if action.is_empty() {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let wrapped = std.bytes.Bytes.with_capacity(cond.len() + action.len() + 24u64)
+            wrapped.push_str("try{if(")
+            wrapped.push_str(cond)
+            wrapped.push_str("){")
+            wrapped.push_str(action)
+            wrapped.push_str("}}catch(_){}")
+            let wrapped_str = wrapped.to_str() catch { std.Malformed { .. } => continue }
+            if dom_action { dom_parts.push(wrapped_str) } else { imm_parts.push(wrapped_str) }
+            stats.scriptlet_rules += 1u32
+            continue
+        }
+
+        // Procedural cosmetics, exceptions and snippet filters stay out.
+        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") {
             stats.skipped_lines += 1u32
             continue
         }
@@ -149,41 +464,20 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         if cos_ix != std.u64.MAX {
             let domain_part = raw[0u64..cos_ix].trim().clone()
             let selector = raw[(cos_ix + 2u64)..raw.len()].trim().clone()
-            if selector.is_empty() || selector.contains(":has(") || selector.contains(":has-text(")
-                || selector.contains(":style(") || selector.contains(":upward(") || selector.contains(":-abp-") {
+            if selector.is_empty() {
                 stats.skipped_lines += 1u32
                 continue
             }
-            let esc_sel = escape_json_str(selector)
-            if domain_part.is_empty() {
-                rules.push("{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}")
-            } else {
-                let inc: Vec<str> = []
-                let exc: Vec<str> = []
-                let dparts = domain_part.split(",")
-                for j in 0u64..dparts.len() {
-                    let d = ascii_lower(dparts[j].trim())
-                    if d.is_empty() { continue }
-                    if d.starts_with("~") && d.len() > 1u64 {
-                        let sub = d[1u64..d.len()].clone()
-                        if is_valid_webkit_domain(sub) { exc.push("*$sub") }
-                    } else if is_valid_webkit_domain(d) {
-                        inc.push("*$d")
-                    }
-                }
-                if inc.is_empty() && exc.is_empty() {
-                    stats.skipped_lines += 1u32
-                    continue
-                }
-                let trig = if !inc.is_empty() {
-                    let arr = build_json_string_array(inc)
-                    "\"url-filter\":\"^https?://\",\"if-domain\":$arr"
-                } else {
-                    let arr = build_json_string_array(exc)
-                    "\"url-filter\":\"^https?://\",\"unless-domain\":$arr"
-                }
-                rules.push("{\"trigger\":{$trig},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}")
+            if rules.len().to_u32() >= max_rules {
+                stats.skipped_lines += 1u32
+                continue
             }
+            let rule = cosmetic_rule_json(domain_part, selector)
+            if rule.is_empty() {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            rules.push(rule)
             stats.cosmetic_rules += 1u32
             stats.compiled_rules += 1u32
             continue
@@ -201,22 +495,27 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        // Parse options ($third-party, $script, $image, $domain=...)
+        // Parse options ($third-party, $script, $image, $domain=...,
+        // $removeparam=...)
         let unsupported = false
         let load_type = ""
         let res_types: Vec<str> = []
         let if_domains: Vec<str> = []
         let unless_domains: Vec<str> = []
+        let nav_params: Vec<str> = []
 
         if !opts_raw.is_empty() {
             let opts = opts_raw.split(",")
             for j in 0u64..opts.len() {
                 let opt = ascii_lower(opts[j].trim())
                 if opt.is_empty() { continue }
-                if opt.starts_with("redirect=") || opt.starts_with("csp=") || opt.starts_with("removeparam=")
+                if opt.starts_with("redirect=") || opt.starts_with("csp=")
                     || opt.starts_with("denyallow=") || opt.starts_with("method=") || opt.starts_with("permissions=") {
                     unsupported = true
                     break
+                } else if opt.starts_with("removeparam=") {
+                    let pname = opt[11u64..opt.len()].trim()
+                    if !pname.is_empty() && !nav_params.contains(pname) { nav_params.push(pname) }
                 } else if opt == "third-party" || opt == "3p" {
                     load_type = "third-party"
                 } else if opt == "~third-party" || opt == "1p" || opt == "first-party" {
@@ -267,6 +566,37 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         }
         let esc_filter = escape_json_str(url_filter)
 
+        // F21: $removeparam patterns modify navigation URLs instead of
+        // blocking, so they compile to a nav rule and emit no block rule.
+        if !nav_params.is_empty() {
+            if stats.nav_rules >= NAV_CAP {
+                stats.skipped_lines += 1u32
+                continue
+            }
+            let nb = std.bytes.Bytes.with_capacity(esc_filter.len() + 96u64)
+            nb.push_str("{\"url-filter\":\"")
+            nb.push_str(esc_filter)
+            nb.push_byte(34u8)
+            if !if_domains.is_empty() {
+                nb.push_str(",\"if-domain\":")
+                nb.push_str(build_json_string_array(if_domains))
+            } else if !unless_domains.is_empty() {
+                nb.push_str(",\"unless-domain\":")
+                nb.push_str(build_json_string_array(unless_domains))
+            }
+            nb.push_str(",\"remove\":")
+            nb.push_str(build_json_string_array(nav_params))
+            nb.push_byte(125u8)
+            let entry = nb.to_str() catch { std.Malformed { .. } => continue }
+            nav_parts.push(entry)
+            stats.nav_rules += 1u32
+            continue
+        }
+
+        if rules.len().to_u32() >= max_rules {
+            stats.skipped_lines += 1u32
+            continue
+        }
         let trig = std.bytes.Bytes.new()
         trig.push_str("\"url-filter\":\"")
         trig.push_str(esc_filter)
@@ -295,29 +625,63 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     }
 
     let joined = std.text.join(rules, ",")
-    AdblockCompileOutput { json: "[$joined]", stats }
+    let scriptlet_js = if imm_parts.is_empty() && dom_parts.is_empty() { "" } else { build_extras_bundle(imm_parts, dom_parts) }
+    let nav_json = if nav_parts.is_empty() {
+        "[]"
+    } else {
+        let nav_joined = std.text.join(nav_parts, ",")
+        "[${nav_joined}]"
+    }
+    AdblockCompileOutput { json: "[$joined]", stats, scriptlet_js, nav_json }
+}
+
+// F21: wraps the compiled scriptlet/style parts into one page-JS bundle.
+// The prelude defines the shared helpers (host match, dotted-path set with
+// an assignment-intercepting accessor, JSON prune, element walk); immediate
+// parts run at document start, DOM parts run once the document is ready
+// plus two bounded delayed retries for late-rendered nodes.
+pub fn build_extras_bundle(imm_parts: Vec<str>, dom_parts: Vec<str>) -> str {
+    let imm_js = std.text.join(imm_parts, "")
+    let dom_js = std.text.join(dom_parts, "")
+    let prelude = "(function(){try{if(window.__fishExtrasV1)return;window.__fishExtrasV1=1;var H=location.hostname.toLowerCase();function hm(h,d){if(!d)return true;if(h===d)return true;var suf=\".\"+d;return h.length>suf.length&&h.slice(h.length-suf.length)===suf;}function spath(root,path,val){var p=path.split(\".\");var ap=function(o){if(!o||typeof o!==\"object\")return;for(var i=0;i<p.length-1;i++){var k=p[i];if(o[k]==null||typeof o[k]!==\"object\"){try{o[k]={};}catch(_){return;}}o=o[k];}try{o[p[p.length-1]]=val;}catch(_){}};if(p.length===1){try{root[p[0]]=val;}catch(_){}return;}var ex=root[p[0]];if(ex&&typeof ex===\"object\"){ap(ex);return;}var stored=ex;try{Object.defineProperty(root,p[0],{configurable:true,get:function(){return stored;},set:function(v){stored=v;ap(v);}});}catch(_){}}function ppath(o,path){if(!o||typeof o!==\"object\")return;var p=path.split(\".\");for(var i=0;i<p.length-1;i++){if(o[p[i]]==null||typeof o[p[i]]!==\"object\")return;o=o[p[i]];}try{delete o[p[p.length-1]];}catch(_){}}function each(sel,fn){try{var l=document.querySelectorAll(sel);for(var i=0;i<l.length;i++){fn(l[i]);}}catch(_){}}"
+    let mid = std.bytes.Bytes.with_capacity(prelude.len() + imm_js.len() + dom_js.len() + 256u64)
+    mid.push_str(prelude)
+    mid.push_str("function imm(){")
+    mid.push_str(imm_js)
+    mid.push_str("}function dom(){")
+    mid.push_str(dom_js)
+    mid.push_str("}imm();if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",dom);setTimeout(dom,500);setTimeout(dom,1500);}else{dom();setTimeout(dom,500);}}catch(_){}})();")
+    mid.to_str() catch { std.Malformed { .. } => "" }
 }
 
 // Shards a large filter list across multiple WebKit WKContentRuleList JSON
 // arrays (up to max_slots x max_per_slot rules) to surpass WebKit's per-list
-// ceiling while preserving full native C++ matching speed.
+// ceiling while preserving full native C++ matching speed. The F21 extras
+// bundles travel alongside the shards untouched.
 pub fn compile_filter_list_sharded(text: str, max_per_slot: u32, max_slots: u32) -> ShardedAdblockOutput {
     let cap_slots = if max_slots == 0u32 { 1u32 } else if max_slots > 6u32 { 6u32 } else { max_slots }
     let per_slot = if max_per_slot == 0u32 { 1000u32 } else { max_per_slot }
     let total_cap = per_slot * cap_slots
     let single = compile_filter_list(text, total_cap)
-    let scriptlet_count: u32 = 0u32
-    let lines = text.lines()
-    for i in 0u64..lines.len() {
-        if lines[i].contains("##+js(") { scriptlet_count += 1u32 }
-    }
     let shards: Vec<str> = []
     if single.stats.compiled_rules == 0u32 {
-        return ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
+        return ShardedAdblockOutput {
+            shards: move shards,
+            stats: single.stats,
+            scriptlet_count: single.stats.scriptlet_rules,
+            scriptlet_js: single.scriptlet_js,
+            nav_json: single.nav_json,
+        }
     }
     if single.stats.compiled_rules <= per_slot {
         shards.push(single.json)
-        return ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
+        return ShardedAdblockOutput {
+            shards: move shards,
+            stats: single.stats,
+            scriptlet_count: single.stats.scriptlet_rules,
+            scriptlet_js: single.scriptlet_js,
+            nav_json: single.nav_json,
+        }
     }
     // Split the compiled JSON array cleanly at top-level `},{"trigger":` boundaries.
     let raw = single.json
@@ -346,7 +710,13 @@ pub fn compile_filter_list_sharded(text: str, max_per_slot: u32, max_slots: u32)
         let chunk = std.text.join(cur, ",")
         shards.push("[$chunk]")
     }
-    ShardedAdblockOutput { shards: move shards, stats: single.stats, scriptlet_count }
+    ShardedAdblockOutput {
+        shards: move shards,
+        stats: single.stats,
+        scriptlet_count: single.stats.scriptlet_rules,
+        scriptlet_js: single.scriptlet_js,
+        nav_json: single.nav_json,
+    }
 }
 
 // Fast 64-bit FNV-1a fingerprint over raw bytes for on-disk shard cache validation.
@@ -359,33 +729,117 @@ pub fn adblock_source_fingerprint(raw: str) -> str {
     "v1:${raw.len()}:${hash}"
 }
 
-// Loads pre-compiled adblock shards from `support_dir/adblock-shards.cache` if
-// the cache header matches `raw`'s fingerprint; otherwise compiles in Blood and
-// writes the cache so subsequent launches skip re-parsing 100k+ filter lines.
-pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: u32, max_slots: u32) -> Vec<str> needs { std.sys.Fs } {
-    if raw.is_empty() { return [] }
+// Serialises the compile stats into the cache's final line so a cache hit
+// can still report per-layer counts to the settings UI.
+priv fn stats_csv(s: AdblockCompileStats) -> str {
+    "${s.network_rules},${s.cosmetic_rules},${s.allow_rules},${s.skipped_lines},${s.scriptlet_rules},${s.nav_rules},${s.style_rules}"
+}
+
+priv fn csv_field(line: str, from: u64, to: u64) -> u32 {
+    let acc = 0u32
+    for i in from..to {
+        let b = line.byte(i)
+        if b >= 48u8 && b <= 57u8 { acc = acc * 10u32 + (b - 48u8).to_u32() }
+    }
+    acc
+}
+
+priv fn stats_from_csv(line: str) -> AdblockCompileStats {
+    let stats = AdblockCompileStats {}
+    let field = 0u32
+    let start = 0u64
+    let pos = 0u64
+    while pos <= line.len() && field < 7u32 {
+        if pos == line.len() || line.byte(pos) == 44u8 {
+            let v = csv_field(line, start, pos)
+            if field == 0u32 { stats.network_rules = v }
+            else if field == 1u32 { stats.cosmetic_rules = v }
+            else if field == 2u32 { stats.allow_rules = v }
+            else if field == 3u32 { stats.skipped_lines = v }
+            else if field == 4u32 { stats.scriptlet_rules = v }
+            else if field == 5u32 { stats.nav_rules = v }
+            else { stats.style_rules = v }
+            field += 1u32
+            start = pos + 1u64
+        }
+        pos += 1u64
+    }
+    move stats
+}
+
+// Loads pre-compiled adblock shards plus the F21 extras bundles from
+// `support_dir/adblock-shards.cache` when the cache header matches `raw`'s
+// fingerprint; otherwise compiles in Blood and writes the cache so
+// subsequent launches skip re-parsing 100k+ filter lines.
+//
+// Cache layout (one entry per line): fingerprint, one shard per line, the
+// `@@fishkit-extras-v2@@` sentinel, the scriptlet JS bundle, the
+// `@@fishkit-nav-v2@@` sentinel, the nav-rule JSON, and the stats CSV.
+// A pre-F21 cache (no sentinels) is a miss and recompiles once.
+pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: u32, max_slots: u32) -> ShardedAdblockOutput needs { std.sys.Fs } {
+    if raw.is_empty() {
+        return ShardedAdblockOutput { shards: [], stats: AdblockCompileStats {}, scriptlet_count: 0u32, scriptlet_js: "", nav_json: "" }
+    }
     let fp = adblock_source_fingerprint(raw)
     let cache_path = if support_dir.is_empty() { "" } else { "$support_dir/adblock-shards.cache" }
     if !cache_path.is_empty() {
         let cached = std.sys.Fs.read_text(cache_path) catch { _ => "" }
         if !cached.is_empty() {
-            let nl = cached.find("\n") catch { std.NotFound {} => std.u64.MAX }
-            if nl != std.u64.MAX && cached[0u64..nl] == fp {
-                let body = cached[(nl + 1u64)..cached.len()]
-                let lines = body.lines()
-                let out: Vec<str> = []
-                for i in 0u64..lines.len() {
+            let lines = cached.lines()
+            let sent_ix = std.u64.MAX
+            let li = 1u64
+            while li < lines.len() {
+                if lines[li].trim() == "@@fishkit-extras-v2@@" { sent_ix = li; break }
+                li += 1u64
+            }
+            if lines[0u64] == fp && sent_ix != std.u64.MAX && sent_ix + 4u64 <= lines.len()
+                && lines[(sent_ix + 2u64)].trim() == "@@fishkit-nav-v2@@" {
+                let shards: Vec<str> = []
+                for i in 1u64..sent_ix {
                     let t = lines[i].trim()
-                    if t.len() > 2u64 { out.push(t.clone()) }
+                    if t.len() > 2u64 { shards.push(t.clone()) }
                 }
-                if !out.is_empty() { return move out }
+                let scriptlet_js = lines[(sent_ix + 1u64)].trim().clone()
+                let nav_json = lines[(sent_ix + 3u64)].trim().clone()
+                let stats = stats_from_csv(lines[(sent_ix + 4u64)].trim())
+                if !shards.is_empty() || !scriptlet_js.is_empty() || nav_json != "[]" {
+                    return ShardedAdblockOutput {
+                        shards: move shards,
+                        stats,
+                        scriptlet_count: stats.scriptlet_rules,
+                        scriptlet_js,
+                        nav_json,
+                    }
+                }
             }
         }
     }
     let sharded = compile_filter_list_sharded(raw, max_per_slot, max_slots)
-    if !cache_path.is_empty() && !sharded.shards.is_empty() {
-        let joined = std.text.join(sharded.shards, "\n")
-        let _ = std.sys.write_text(cache_path, "$fp\n$joined") catch { _ => () }
+    if !cache_path.is_empty() && (!sharded.shards.is_empty() || !sharded.scriptlet_js.is_empty()) {
+        let body = std.bytes.Bytes.with_capacity(4096u64)
+        body.push_str(fp)
+        body.push_byte(10u8)
+        for i in 0u64..sharded.shards.len() {
+            body.push_str(sharded.shards[i])
+            body.push_byte(10u8)
+        }
+        body.push_str("@@fishkit-extras-v2@@\n")
+        body.push_str(sharded.scriptlet_js)
+        body.push_byte(10u8)
+        body.push_str("@@fishkit-nav-v2@@\n")
+        body.push_str(sharded.nav_json)
+        body.push_byte(10u8)
+        body.push_str(stats_csv(sharded.stats))
+        let cache_text = body.to_str() catch { std.Malformed { .. } => "" }
+        if !cache_text.is_empty() {
+            let _ = std.sys.write_text(cache_path, cache_text) catch { _ => () }
+        }
     }
-    move sharded.shards
+    ShardedAdblockOutput {
+        shards: move sharded.shards,
+        stats: sharded.stats,
+        scriptlet_count: sharded.stats.scriptlet_rules,
+        scriptlet_js: sharded.scriptlet_js,
+        nav_json: sharded.nav_json,
+    }
 }

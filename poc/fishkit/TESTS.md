@@ -53,11 +53,16 @@ top-level test hosts (e.g. `localhost` and `127.0.0.1` after confirming
 their behavior), unique no-store URLs and an origin request ledger.
 No live ads, external DNS dependency or production subscriptions.
 
-| ID  | Check                                                                                  | Evidence required                                                                                                             |
-| --- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| A01 | All extensions off, native shield off → on → off, fresh load each time                 | Candidate requests observed → absent → observed. Control always reaches server. Distinguish CSS hiding from network blocking. |
-| A02 | Except site A, leave B protected, switch tabs, redirect, relaunch and remove exception | Per-host ledger and saved settings; no bleed or unprotected initial navigation.                                               |
-| A03 | Bad rule JSON, delayed older compile, toggle during navigation, reload                 | Last valid revision retained, visible diagnostic, no stale install or duplicated list.                                        |
+| ID  | Check                                                                                   | Evidence required                                                                                                             |
+| --- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| A01 | All extensions off, native shield off → on → off, fresh load each time                  | Candidate requests observed → absent → observed. Control always reaches server. Distinguish CSS hiding from network blocking. |
+| A02 | Except site A, leave B protected, switch tabs, redirect, relaunch and remove exception  | Per-host ledger and saved settings; no bleed or unprotected initial navigation.                                               |
+| A03 | Bad rule JSON, delayed older compile, toggle during navigation, reload                  | Last valid revision retained, visible diagnostic, no stale install or duplicated list.                                        |
+| A04 | YouTube watch page with mid-rolls; `music.youtube.com`; `youtube-nocookie.com` embed    | No ad plays, no ad-blocker enforcement popup, no fake-buffering stall on any of the three hosts.                              |
+| A05 | Cold start with no `adblock-lists.txt`; delete the file and relaunch                    | Filter lists fetched automatically at startup (and on the 8-hour timer); per-layer compile counts update on the shield row.   |
+| A06 | Except two sites from the toolbar, remove one via the settings ledger, relaunch         | Both rows appear with hostnames; removal persists across relaunch; a fifth exception keeps every slot.                        |
+| A07 | `.user.js` with `@match *://*.youtube.com/*` and a `GM_setValue` call in `userscripts/` | Script runs on YouTube only; Settings shows the count; **Userscripts → reload** re-scans without relaunching.                 |
+| A08 | Navigate to a URL carrying `utm_source=…`                                               | `$removeparam` strips the parameter before commit; address bar and history record the cleaned URL.                            |
 
 ## WebExtensions and Bramble
 

@@ -220,7 +220,8 @@ func run(base: String, alternate: String) async throws {
     precondition(count(reloadedOn, "a03nav", "/guard/ad.js") == count(reloadedOff, "a03nav", "/guard/ad.js"))
     precondition(offAd >= 0)
 
-    // F16: the curated adblock list (NSH's 21 rules) compiles together with
+    // F16: the curated adblock list (NSH's 21 rules plus the F21
+    // anti-adblock unblocks) compiles together with
     // the fixture rules into one installed list.
     guard let curated = FishCuratedAdblockJSON() else {
         preconditionFailure("the curated adblock list must ship with the repo")
@@ -228,13 +229,78 @@ func run(base: String, alternate: String) async throws {
     guard let curatedRules = (try? JSONSerialization.jsonObject(with: Data(curated.utf8))) as? [Any] else {
         preconditionFailure("the curated adblock list must be a rule array")
     }
-    precondition(curatedRules.count == 21, "the curated list must carry NSH's 21 rules")
+    precondition(curatedRules.count == 23, "the curated list must carry NSH's 21 rules plus 2 F21 unblocks")
     precondition(FishCuratedAdblockVersion() == "v1", "the curated list must report its version")
     let combinedManager = FishRuleManager()
     try await waitForCompile(combinedManager, FishCombinedShieldJSON(curated))
     precondition(combinedManager.ruleList != nil && combinedManager.diagnostic == nil)
     precondition(combinedManager.ruleCount == 3 + curatedRules.count)
     print("Compiled combined shield: \(combinedManager.ruleCount) rules (3 fixture + \(curatedRules.count) curated v1)")
+
+    // F21: the curated list unblocks the YouTube anti-adblock probes.
+    // The JSON escapes the dots, so pin the raw escaped form.
+    precondition(curated.contains("static\\\\.doubleclick\\\\.net"), "ad_status.js must stay unblocked for the DCLKSTAT probe")
+    precondition(curated.contains("pagead/id"), "the biscotti id endpoint must stay unblocked")
+    precondition(curated.contains("ignore-previous-rules"), "the unblocks must override the doubleclick block")
+
+    // F21: FishShieldSettings stores variable-length exception lists.
+    let sixSuite = "com.pylotlight.fishkit.BlockingTest.six.\(UUID().uuidString)"
+    let sixDefaults = UserDefaults(suiteName: sixSuite)!
+    defer { sixDefaults.removePersistentDomain(forName: sixSuite) }
+    let sixSettings = FishShieldSettings(defaults: sixDefaults)
+    sixSettings.enabled = true
+    sixSettings.exceptions = (1...6).map { NSNumber(value: UInt64($0) * 1000) }
+    let sixRestored = FishShieldSettings(defaults: sixDefaults)
+    precondition(sixRestored.exceptions.count == 6, "six exception slots must round-trip")
+    precondition(sixRestored.isExceptedHostID(3000) && sixRestored.isExceptedHostID(6000))
+    precondition(!sixRestored.isExceptedHostID(7000))
+    sixSettings.exceptions = Array(1...70).map { NSNumber(value: UInt64($0)) }
+    precondition(sixSettings.exceptions.count == 64, "exception lists cap at 64 slots")
+    print("Passed F21 variable-length shield exceptions and curated unblocks")
+
+    // F21: the $removeparam nav-rule engine.
+    let engine = FishNavRuleEngine(json: """
+    [{"url-filter":"^https?://([^/]+\\\\.)?example\\\\.com","remove":["utm_source","utm_*"]},\
+    {"url-filter":"^https?://","if-domain":["*safe.example"],"remove":["ref"]}]
+    """)
+    precondition(engine.ruleCount == 2, "both nav rules must compile")
+    let stripped = engine.transform(URL(string: "http://www.example.com/a?utm_source=n&utm_medium=x&keep=1")!)!
+    precondition(stripped.absoluteString == "http://www.example.com/a?keep=1",
+        "exact and glob params strip while others survive: \(stripped.absoluteString)")
+    let untouched = engine.transform(URL(string: "http://other.com/a?utm_source=n")!)!
+    precondition(untouched.absoluteString == "http://other.com/a?utm_source=n",
+        "non-matching hosts stay untouched")
+    let scoped = engine.transform(URL(string: "http://safe.example/x?ref=1&utm_source=n")!)!
+    precondition(scoped.absoluteString == "http://safe.example/x?utm_source=n",
+        "the if-domain rule strips only its own param: \(scoped.absoluteString)")
+    let allGone = engine.transform(URL(string: "http://sub.example.com/p?utm_source=a")!)!
+    precondition(allGone.absoluteString == "http://sub.example.com/p",
+        "a fully stripped query leaves no question mark: \(allGone.absoluteString)")
+    print("Passed F21 navigation param cleanup")
+
+    // F21: userscript metadata parsing and host matching.
+    let script = FishUserScript(contents: """
+    // ==UserScript==
+    // @name         Test Script
+    // @namespace    https://example.org
+    // @match        *://*.youtube.com/*
+    // @exclude      *://music.youtube.com/*
+    // @run-at       document-end
+    // @noframes
+    // ==/UserScript==
+    console.log("hi");
+    """)!
+    precondition(script.name == "Test Script", "@namespace must not corrupt @name")
+    precondition(script.runAt == WKUserScriptInjectionTime.atDocumentEnd, "@run-at document-end maps to document end")
+    precondition(script.noFrames, "@noframes marks main-frame-only injection")
+    precondition(script.matchesHost("www.youtube.com"))
+    precondition(script.matchesHost("WATCH.YOUTUBE.COM"), "host matching lowercases")
+    precondition(!script.matchesHost("music.youtube.com"), "@exclude wins")
+    precondition(!script.matchesHost("example.com"), "unlisted hosts do not match")
+    let globalScript = FishUserScript(contents: "// ==UserScript==\n// @name Global\n// ==/UserScript==\n")!
+    precondition(globalScript.matchesHost("anything.example"), "scripts without @match run everywhere")
+    precondition(globalScript.source.contains("GM_getValue"), "the GM_* localStorage shim is prepended")
+    print("Passed F21 userscript metadata parsing")
     print("Passed A03 bad JSON retention, stale compile rejection and navigation toggle/reload")
 }
 

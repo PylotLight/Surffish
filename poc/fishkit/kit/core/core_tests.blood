@@ -462,7 +462,14 @@ test "sleep_after helpers and FishSettings.decode backward compatibility" {
     assert s.rail_width > 259.5 && s.rail_width < 260.5
     assert s.material == 2u32
     assert !s.shield_enabled
-    assert s.e0 == 11u64 && s.e1 == 22u64 && s.e2 == 33u64 && s.e3 == 44u64
+    // F21: the legacy fixed slots migrate into the variable-length
+    // exception list once and the old fields are zeroed.
+    assert s.e0 == 0u64 && s.e1 == 0u64 && s.e2 == 0u64 && s.e3 == 0u64
+    assert s.exceptions.len() == 4u64
+    assert s.exceptions[0u64] == 11u64 && s.exceptions[1u64] == 22u64
+    assert s.exceptions[2u64] == 33u64 && s.exceptions[3u64] == 44u64
+    assert s.exception_hosts.len() == 4u64
+    assert s.exception_hosts[0u64].is_empty()
     assert s.zoom_percent == 125u32
     assert s.search_engine == "brave"
     assert !s.https_only
@@ -473,6 +480,29 @@ test "sleep_after helpers and FishSettings.decode backward compatibility" {
     // Round-trip preserves explicit sleep_after_secs
     let custom = FishSettings { schema: 1u32, sleep_after_secs: 900u32 }
     assert FishSettings.decode(custom.encode()) is .Some(rt) && rt.sleep_after_secs == 900u32
+
+    // F21: exception slots toggle, remove, and cap at EXCEPTION_CAP.
+    let base = FishSettings.defaults()
+    assert !base.has_exception(7u64)
+    let added = base.toggle_exception(7u64, "example.com")
+    assert added
+    assert base.has_exception(7u64) && base.exception_index(7u64) == 0u64
+    assert base.exception_hosts.len() == 1u64 && base.exception_hosts[0u64] == "example.com"
+    let removed = base.toggle_exception(7u64, "")
+    assert removed && !base.has_exception(7u64) && base.exceptions.is_empty() && base.exception_hosts.is_empty()
+    let t1 = base.toggle_exception(1u64, "a.example")
+    let t2 = base.toggle_exception(2u64, "b.example")
+    assert t1 && t2 && base.exception_index(2u64) == 1u64
+    let pruned = base.remove_exception(0u64)
+    assert pruned && !base.has_exception(1u64) && base.has_exception(2u64) && base.exception_index(2u64) == 0u64
+    assert base.exception_hosts.len() == 1u64 && base.exception_hosts[0u64] == "b.example"
+    let filled = FishSettings.defaults()
+    let n = 0u32
+    while n < 70u32 {
+        let _ = filled.toggle_exception(n.to_u64() + 1000u64, "")
+        n += 1u32
+    }
+    assert filled.exceptions.len().to_u32() == EXCEPTION_CAP
 }
 
 test "analyze_webkit_compat classifies supported, partial, unsupported, and mixed manifests" {
@@ -670,9 +700,13 @@ test "adblock_source_fingerprint is deterministic and load_or_compile_adblock_sh
         let tmp_dir = "/tmp/fishkit-adblock-cache-test"
         let _ = std.sys.Fs.make_dir_all(tmp_dir) catch { _ => () }
         let shards1 = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
-        assert shards1.len() == 1u64
+        assert shards1.shards.len() == 1u64
         let shards2 = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
-        assert shards2.len() == 1u64 && shards2[0u64] == shards1[0u64]
+        assert shards2.shards.len() == 1u64 && shards2.shards[0u64] == shards1.shards[0u64]
+        // F21: the cache round-trips the extras bundles alongside the shards.
+        assert shards2.scriptlet_js == shards1.scriptlet_js
+        assert shards2.nav_json == shards1.nav_json
+        assert shards2.stats.network_rules == 2u32
         let _ = std.sys.Fs.remove_tree(tmp_dir) catch { _ => () }
     }
 }

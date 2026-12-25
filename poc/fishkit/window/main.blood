@@ -2,7 +2,7 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_sync_tabs"
+    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64]) = "fish_sync_tabs"
     fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
     fn set_insets_anim(host: u64, left: u32, right: u32, target_left: u32, target_right: u32, animating: u32) = "fish_set_insets_anim"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
@@ -23,7 +23,7 @@ extern service Pages {
     fn copy_text(src: [u8]) = "fish_copy_text"
     fn enabled(host: u64) -> u32 = "fish_enabled"
     fn exception(host: u64, slot: u32) -> u64 = "fish_exception"
-    fn save(host: u64, enabled: u32, e0: u64, e1: u64, e2: u64, e3: u64) = "fish_save"
+    fn save(host: u64, enabled: u32, excs: [u64]) = "fish_save"
     fn host_id(host: u64, id: u32) -> u64 = "fish_host_id"
     fn rule_state(host: u64) -> u32 = "fish_rule_state"
     fn rule_count(host: u64) -> u32 = "fish_rule_count"
@@ -61,6 +61,10 @@ extern service Pages {
     fn extension_install_store_prompt(host: u64) = "fish_extension_install_store_prompt"
     fn adblock_fetch_lists(host: u64) -> u32 = "fish_adblock_fetch_lists"
     fn adblock_feed_status(host: u64, mut dst: [u8]) -> u64 = "fish_adblock_feed_status"
+    fn set_nav_rules(host: u64, json: [u8]) = "fish_set_nav_rules"
+    fn rule_diagnostic(host: u64, mut dst: [u8]) -> u64 = "fish_rule_diagnostic"
+    fn userscript_count(host: u64) -> u32 = "fish_userscript_count"
+    fn userscript_reload(host: u64) -> u32 = "fish_userscript_reload"
     fn find_toggle(host: u64) -> u32 = "fish_find_toggle"
     fn zoom(host: u64, direction: u32) -> u32 = "fish_zoom"
     fn zoom_percent(host: u64) -> u32 = "fish_zoom_percent"
@@ -192,6 +196,7 @@ pub enum Msg {
     MoveTabSpace { id: u32, space: u32 }
     CloseOtherTabs { id: u32 }
     UpdateAdblockLists
+    ReloadUserscripts
     FindToggle
     ToggleInspector
     ZoomIn
@@ -207,6 +212,7 @@ pub enum Msg {
     ImportBookmarksHtml
     Shield
     Exception
+    RemoveException { index: u32 }
     RevealDownload { index: u32 }
     OpenDownloads
     DownloadPrimary { index: u32 }
@@ -267,6 +273,7 @@ enum EffectTag {
     InstallStorePrompt
     InstallExtensionFolder
     UpdateAdblockLists
+    ReloadUserscripts
     FindToggle
     ToggleInspector
     ZoomIn
@@ -326,6 +333,15 @@ pub struct State {
     ext_status: str = ""
     adblock_feed: str = "Curated v1"
     adblock_shards: u32 = 1u32
+    // F21: per-layer compile counts from the latest filter-list compile, the
+    // last rule-compile diagnostic, and the loaded userscript count.
+    adblock_network_rules: u32 = 0u32
+    adblock_cosmetic_rules: u32 = 0u32
+    adblock_scriptlets: u32 = 0u32
+    adblock_nav_rules: u32 = 0u32
+    adblock_skipped: u32 = 0u32
+    rule_diagnostic: str = ""
+    userscript_count: u32 = 0u32
     import_note: str = ""
     rail_expanded: bool = true
     rail_anim_w: f32 = 0.0
@@ -436,12 +452,11 @@ fn right_w(s: State) -> f32 {
 }
 
 fn excepted(s: State) -> bool {
-    let h = s.current_host
-    h != 0u64 && (h == s.settings.e0 || h == s.settings.e1 || h == s.settings.e2 || h == s.settings.e3)
+    s.settings.has_exception(s.current_host)
 }
 
 fn has_exception(s: State, host: u64) -> bool {
-    host != 0u64 && (host == s.settings.e0 || host == s.settings.e1 || host == s.settings.e2 || host == s.settings.e3)
+    s.settings.has_exception(host)
 }
 
 fn active_tab_url(s: State) -> str {
@@ -619,19 +634,35 @@ fn read_adblock_feed_status(host: u64) -> str needs { Pages } {
 
 fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
     if s.host == 0u64 { return }
-    let script = fishkit_core.build_shield_scriptlet_js()
-    let sbytes = std.bytes.of_str(script)
+    let base_script = fishkit_core.build_shield_scriptlet_js()
+    let path = if s.support_dir.is_empty() { "" } else { "${s.support_dir}/adblock-lists.txt" }
+    let raw = if path.is_empty() { "" } else { std.sys.Fs.read_text(path) catch { _ => "" } }
+    if raw.is_empty() {
+        let sbytes = std.bytes.of_str(base_script)
+        Pages.set_shield_script(s.host, sbytes.view_of())
+        return
+    }
+    let loaded = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 4u32)
+    // F21: the list-derived scriptlet bundle rides after the base YouTube
+    // scriptlet in the same document-start injection.
+    let parts: Vec<str> = []
+    parts.push(base_script)
+    if !loaded.scriptlet_js.is_empty() { parts.push(loaded.scriptlet_js) }
+    let full_script = std.text.join(parts, "\n")
+    let sbytes = std.bytes.of_str(full_script)
     Pages.set_shield_script(s.host, sbytes.view_of())
-    if s.support_dir.is_empty() { return }
-    let path = "${s.support_dir}/adblock-lists.txt"
-    let raw = std.sys.Fs.read_text(path) catch { _ => return }
-    if raw.is_empty() { return }
-    let shards = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 4u32)
-    if !shards.is_empty() {
-        let joined = std.text.join(shards, "\n")
+    if !loaded.shards.is_empty() {
+        let joined = std.text.join(loaded.shards, "\n")
         let bytes = std.bytes.of_str(joined)
         s.adblock_shards = Pages.compile_rule_shards(s.host, bytes.view_of())
     }
+    let nav_bytes = std.bytes.of_str(loaded.nav_json)
+    Pages.set_nav_rules(s.host, nav_bytes.view_of())
+    s.adblock_network_rules = loaded.stats.network_rules
+    s.adblock_cosmetic_rules = loaded.stats.cosmetic_rules
+    s.adblock_scriptlets = loaded.stats.scriptlet_rules
+    s.adblock_nav_rules = loaded.stats.nav_rules
+    s.adblock_skipped = loaded.stats.skipped_lines
 }
 
 fn ensure_ssh_hosts_loaded(mut s: State) needs { std.sys.Env, std.sys.Fs } {
@@ -1073,15 +1104,14 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         }
         .Exception => {
             let h = s.current_host
-            if h == 0u64 { }
-            else if h == s.settings.e0 { s.settings.e0 = 0u64 }
-            else if h == s.settings.e1 { s.settings.e1 = 0u64 }
-            else if h == s.settings.e2 { s.settings.e2 = 0u64 }
-            else if h == s.settings.e3 { s.settings.e3 = 0u64 }
-            else if s.settings.e0 == 0u64 { s.settings.e0 = h }
-            else if s.settings.e1 == 0u64 { s.settings.e1 = h }
-            else if s.settings.e2 == 0u64 { s.settings.e2 = h }
-            else { s.settings.e3 = h }
+            if h != 0u64 {
+                let name = fishkit_core.url_host(active_tab_url(s))
+                let _ = s.settings.toggle_exception(h, name)
+            }
+            .PersistSettings
+        }
+        .RemoveException { index } => {
+            let _ = s.settings.remove_exception(index.to_u64())
             .PersistSettings
         }
         .SwitchSpace { space } => {
@@ -1160,6 +1190,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             .OpenActiveUrl
         }
         .UpdateAdblockLists => .UpdateAdblockLists
+        .ReloadUserscripts => .ReloadUserscripts
         .ImportBookmarksHtml => .ImportBookmarksHtml
         .FindToggle => .FindToggle
         .ToggleInspector => .ToggleInspector
@@ -1224,6 +1255,10 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.rule_ready = (rstate & 1u32) != 0u32
     s.rule_error = (rstate & 2u32) != 0u32
     s.rule_count = Pages.rule_count(s.host)
+    let diag_buf: [u8; 512] = [0u8; 512]
+    let diag_n = Pages.rule_diagnostic(s.host, mut diag_buf)
+    s.rule_diagnostic = read_utf8_buf(diag_n, diag_buf)
+    s.userscript_count = Pages.userscript_count(s.host)
     s.bramble = read_bramble_status(s.host)
     sync_proxy(mut s)
     let ext = Pages.extension_state(s.host)
@@ -1402,7 +1437,7 @@ fn persist_session(s: State) needs { Pages } {
 fn persist_settings(s: State) needs { Pages, std.sys.Fs } {
     if s.host != 0u64 {
         Pages.save(s.host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
-            s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
+            s.settings.exceptions.view_of())
     }
     if !s.support_dir.is_empty() {
         let _ = fishkit_core.save_settings(s.support_dir, s.settings)
@@ -1427,10 +1462,7 @@ fn layout(s: State) needs { Pages } {
         s.settings.material,
         if s.persistent { 1u32 } else { 0u32 },
         if s.settings.shield_enabled { 1u32 } else { 0u32 },
-        s.settings.e0,
-        s.settings.e1,
-        s.settings.e2,
-        s.settings.e3,
+        s.settings.exceptions.view_of(),
     )
     persist_session(s)
 }
@@ -1757,6 +1789,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         }
         .UpdateAdblockLists => {
             let _ = Pages.adblock_fetch_lists(s.host)
+        }
+        .ReloadUserscripts => {
+            let _ = Pages.userscript_reload(s.host)
         }
         .FindToggle => { let _ = Pages.find_toggle(s.host) }
         .ToggleInspector => { Pages.toggle_inspector(s.host) }
@@ -2674,8 +2709,25 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
-                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + EasyPrivacy + Peter Lowe + uBO Filters/Quick-Fixes compiled natively in Blood (${s.adblock_feed}).", "Update Lists", false, false, theme, .UpdateAdblockLists)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    if s.rule_error && !s.rule_diagnostic.is_empty() {
+                        fishkit_ui.body_label(mut v, "sd_rule_err", "Rule compile: ${s.rule_diagnostic} — last known good rules stay active.", theme)
+                    }
+                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + EasyPrivacy + Peter Lowe + uBO Filters/Quick-Fixes compiled natively in Blood (${s.adblock_feed}). Auto-refreshes at startup when stale and every 8 hours.", "Update Lists", false, false, theme, .UpdateAdblockLists)
+                    fishkit_ui.setting_row(mut v, "sr_us", "Userscripts", "Drop .user.js files into the userscripts folder in your Surffish support directory; @match, @exclude, @run-at and GM_* storage are supported.", "${s.userscript_count} loaded", false, false, theme, .ReloadUserscripts)
+                    let exc_count = s.settings.exceptions.len()
+                    fishkit_ui.section_label(mut v, "sh_exc_list", "SITE EXCEPTIONS (${exc_count})", theme)
+                    if exc_count == 0u64 {
+                        fishkit_ui.body_label(mut v, "sd_exc_none", "No sites are excepted — the shield protects every page.", theme)
+                    } else {
+                        for ei in 0u64..exc_count {
+                            let eid = s.settings.exceptions[ei]
+                            if eid == 0u64 { continue }
+                            let ehost = if ei < s.settings.exception_hosts.len() { s.settings.exception_hosts[ei].clone() } else { "" }
+                            let elabel = if ehost.is_empty() { "Exception slot ${ei}" } else { ehost }
+                            fishkit_ui.list_row(mut v, "exc_rm_$ei", "hand.raised", elabel, "Remove", false, false, true, theme, .RemoveException { index: ei.to_u32() })
+                        }
+                    }
                     fishkit_ui.setting_row(mut v, "sr_https", "HTTPS-Only Mode", "Upgrade bare domain navigations to HTTPS automatically.", if s.settings.https_only { "On" } else { "Off" }, s.settings.https_only, false, theme, .HttpsOnly)
                     if s.current_host != 0u64 {
                         let exc = excepted(s)
@@ -3534,7 +3586,7 @@ pub fn main() -> u8 {
             Pages.notes_set_text(s.host, notes_bytes.view_of())
         }
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
-            s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
+            s.settings.exceptions.view_of())
         Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
         push_download_dir(s)
 
@@ -3885,9 +3937,17 @@ test "shield toggles and per-host exceptions round-trip" {
     assert s.settings.shield_enabled
     s.current_host = 7u64
     update(mut s, .Exception)
-    assert has_exception(s, 7u64) && s.settings.e0 == 7u64
+    assert has_exception(s, 7u64) && s.settings.exceptions.len() == 1u64
+    assert s.settings.exceptions[0u64] == 7u64
     update(mut s, .Exception)
-    assert !has_exception(s, 7u64) && s.settings.e0 == 0u64
+    assert !has_exception(s, 7u64) && s.settings.exceptions.is_empty()
+    // F21: a second host lands in its own slot and RemoveException drops it.
+    update(mut s, .Exception)
+    s.current_host = 9u64
+    update(mut s, .Exception)
+    assert s.settings.exceptions.len() == 2u64 && has_exception(s, 7u64) && has_exception(s, 9u64)
+    update(mut s, .RemoveException { index: 0u32 })
+    assert !has_exception(s, 7u64) && has_exception(s, 9u64) && s.settings.exceptions.len() == 1u64
 }
 
 test "sidebar hover reveal expands at the left edge and collapses past the rail" {

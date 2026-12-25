@@ -479,8 +479,8 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
 
     private func saveShield() {
         shieldSettings.enabled = shieldEnabled
-        shieldSettings.exceptions = Array((shieldExceptions + [0, 0, 0, 0]).prefix(4))
-            .map { NSNumber(value: $0) }
+        // F21: variable-length exception slots — no 4-slot padding.
+        shieldSettings.exceptions = shieldExceptions.map { NSNumber(value: $0) }
     }
 
     @objc private func toggleShield() {
@@ -498,7 +498,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         }
         let id = FishHostID(host)
         if let index = shieldExceptions.firstIndex(of: id) { shieldExceptions.remove(at: index) }
-        else if shieldExceptions.count < 4 { shieldExceptions.append(id) }
+        else if shieldExceptions.count < 64 { shieldExceptions.append(id) }
         else { shieldExceptions.removeLast(); shieldExceptions.append(id) }
         saveShield()
         applyShieldToPages()

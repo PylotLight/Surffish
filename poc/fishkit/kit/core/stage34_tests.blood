@@ -132,11 +132,75 @@ test "adblock filter compiler emits WebKit content rules for network, cosmetic, 
     assert out.json.contains("css-display-none")
     assert out.json.contains(".ad-banner")
     assert !out.json.contains("skip\\\\.me")
+    // F21: no extras in this list.
+    assert out.scriptlet_js.is_empty() && out.nav_json == "[]"
 
     let sharded = compile_filter_list_sharded(list, 2u32, 4u32)
     assert sharded.shards.len() == 2u64
     assert sharded.stats.compiled_rules == 4u32
     assert build_shield_scriptlet_js().contains("ytInitialPlayerResponse")
+}
+
+test "shield scriptlet v2 carries the SABR no-ad flag, locker-proof hooks, and scoped sweep" {
+    let js = build_shield_scriptlet_js()
+    // SABR fix: stamp isInlinePlaybackNoAd onto outbound player bodies.
+    assert js.contains("isInlinePlaybackNoAd")
+    assert js.contains("contentPlaybackContext")
+    // Locker-proof outbound hook: Object.assign proxy (bc-def freezes
+    // fetch/JSON/Array but not Object.assign).
+    assert js.contains("Object.assign") && js.contains("new Proxy")
+    // Inbound pruning stays.
+    assert js.contains("adPlacements") && js.contains("playerAds") && js.contains("adSlots")
+    // The cosmetic sweep scopes inside <ytd-app> so YouTube's body-level
+    // detection bait trees keep their computed display.
+    assert js.contains("ytd-app")
+    assert js.contains("__fishShieldV2")
+}
+
+test "adblock compiler compiles the bounded scriptlet, nav-param, and style subsets" {
+    let list = "www.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.all_web_enable_network_machine, false)\n||news.example^$$removeparam=utm_source,removeparam=utm_medium\nexample.com#$#.promo { display:none !important }\nexample.com#$#.theme { color:#222 }\n##+js(remove-class, .ad-card, hidden)\nwww.youtube.com##+js(trusted-replace-outbound-text, JSON.stringify, x)\n##+js(unknown-scriptlet, a, b)\n"
+    let out = compile_filter_list(list, 100u32)
+    // set + remove-class compile; trusted- unknown alias and unknown
+    // scriptlet skip.
+    assert out.stats.scriptlet_rules == 2u32
+    assert out.scriptlet_js.contains("__fishExtrasV1")
+    assert out.scriptlet_js.contains("spath(window")
+    assert out.scriptlet_js.contains("all_web_enable_network_machine")
+    assert out.scriptlet_js.contains("classList.remove")
+    assert !out.scriptlet_js.contains("trusted-replace")
+    // $removeparam compiles to a nav rule with both params, no block rule.
+    assert out.stats.nav_rules == 1u32
+    assert out.nav_json.contains("utm_source") && out.nav_json.contains("utm_medium")
+    assert out.nav_json.contains("news")
+    assert !out.json.contains("news\\\\.example")
+    // #$# hide declarations become native css-display-none rules; the
+    // color rule becomes an injected <style> scriptlet.
+    assert out.stats.style_rules == 2u32
+    assert out.json.contains(".promo") && out.json.contains("css-display-none")
+    assert out.scriptlet_js.contains("createElement(\"style\")")
+    assert out.scriptlet_js.contains("color:#222")
+    // The domain-conditioned scriptlets carry their host guard.
+    assert out.scriptlet_js.contains("hm(H,\"www.youtube.com\")")
+    assert out.scriptlet_js.contains("hm(H,\"example.com\")")
+    assert out.stats.skipped_lines >= 2u32
+}
+
+test "adblock extras bundle and nav cache survive the shard cache round-trip" {
+    provide { std.sys.Host } {
+        let tmp_dir = "/tmp/fishkit-adblock-extras-test"
+        let _ = std.sys.Fs.make_dir_all(tmp_dir) catch { _ => () }
+        let raw = "||ads.example.com^\nwww.youtube.com##+js(set, fishFlag, true)\n||news.example^$$removeparam=utm_source\n"
+        let first = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
+        assert first.shards.len() == 1u64
+        assert first.stats.scriptlet_rules == 1u32 && first.stats.nav_rules == 1u32
+        assert !first.scriptlet_js.is_empty() && first.nav_json != "[]"
+        let second = load_or_compile_adblock_shards(tmp_dir, raw, 100u32, 4u32)
+        assert second.shards[0u64] == first.shards[0u64]
+        assert second.scriptlet_js == first.scriptlet_js
+        assert second.nav_json == first.nav_json
+        assert second.stats.scriptlet_rules == 1u32 && second.stats.nav_rules == 1u32
+        let _ = std.sys.Fs.remove_tree(tmp_dir) catch { _ => () }
+    }
 }
 
 test "extension store feed parses AMO GUIDs, compares versions, and verifies SHA-256" {

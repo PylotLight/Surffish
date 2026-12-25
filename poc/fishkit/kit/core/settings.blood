@@ -4,7 +4,7 @@ namespace fishkit_core
 // with zero Swift/ObjC/UI deps so Surffish and every future Fish app share
 // the exact same settings layer.
 
-pub const SETTINGS_SCHEMA: u32 = 1u32
+pub const SETTINGS_SCHEMA: u32 = 2u32
 pub const RAIL_WIDTH_MIN: f32 = 164.0
 pub const RAIL_WIDTH_MAX: f32 = 350.0
 pub const RAIL_WIDTH_DEFAULT: f32 = 220.0
@@ -18,10 +18,19 @@ pub struct FishSettings {
     pub rail_width: f32 = 220.0
     pub material: u32 = 0u32
     pub shield_enabled: bool = true
+    // Legacy fixed exception slots (pre-F21). decode() migrates them into
+    // `exceptions` once and zeroes them so a re-added exception never
+    // resurrects a removed legacy slot.
     pub e0: u64 = 0u64
     pub e1: u64 = 0u64
     pub e2: u64 = 0u64
     pub e3: u64 = 0u64
+    // F21: variable-length per-site shield exceptions. `exceptions` holds
+    // FishHostID hashes (the native rule layer's key); `exception_hosts`
+    // holds the matching display hostnames in the same slot order and may
+    // carry "" for legacy-imported entries.
+    pub exceptions: Vec<u64> = []
+    pub exception_hosts: Vec<str> = []
     pub zoom_percent: u32 = 100u32
     pub search_engine: str = "ddg"
     pub https_only: bool = true
@@ -36,8 +45,87 @@ pub struct FishSettings {
     pub download_dir: str = ""
 }
 
+pub const EXCEPTION_CAP: u32 = 64u32
+
 pub fn FishSettings.defaults() -> FishSettings {
     FishSettings { schema: SETTINGS_SCHEMA }
+}
+
+// F21: index of `host` in the exception slots, or u64::MAX when absent.
+pub fn FishSettings.exception_index(s: FishSettings, host: u64) -> u64 {
+    if host == 0u64 { return std.u64.MAX }
+    let count = s.exceptions.len()
+    for i in 0u64..count {
+        if s.exceptions[i] == host { return i }
+    }
+    std.u64.MAX
+}
+
+pub fn FishSettings.has_exception(s: FishSettings, host: u64) -> bool {
+    FishSettings.exception_index(s, host) != std.u64.MAX
+}
+
+// F21: adds or removes `host`/`name` as an exception slot; true when a slot
+// changed. Removal also drops the parallel display name; adding appends
+// until EXCEPTION_CAP.
+pub fn FishSettings.toggle_exception(mut s: FishSettings, host: u64, name: str) -> bool {
+    let ix = FishSettings.exception_index(s, host)
+    if ix != std.u64.MAX {
+        let kept_ids: Vec<u64> = []
+        let kept_names: Vec<str> = []
+        let count = s.exceptions.len()
+        let hcount = s.exception_hosts.len()
+        for i in 0u64..count {
+            if i != ix {
+                kept_ids.push(s.exceptions[i])
+                if i < hcount { kept_names.push(s.exception_hosts[i].clone()) }
+            }
+        }
+        s.exceptions = move kept_ids
+        s.exception_hosts = move kept_names
+        return true
+    }
+    if host == 0u64 { return false }
+    let count = s.exceptions.len()
+    if count.to_u32() >= EXCEPTION_CAP { return false }
+    s.exceptions.push(host)
+    s.exception_hosts.push(name.clone())
+    true
+}
+
+pub fn FishSettings.remove_exception(mut s: FishSettings, index: u64) -> bool {
+    let count = s.exceptions.len()
+    if index >= count { return false }
+    let kept_ids: Vec<u64> = []
+    let kept_names: Vec<str> = []
+    let hcount = s.exception_hosts.len()
+    for i in 0u64..count {
+        if i != index {
+            kept_ids.push(s.exceptions[i])
+            if i < hcount { kept_names.push(s.exception_hosts[i].clone()) }
+        }
+    }
+    s.exceptions = move kept_ids
+    s.exception_hosts = move kept_names
+    true
+}
+
+// F21: migration — seeds `exceptions` from the legacy fixed e0..e3 slots
+// once, then zeroes them so removing every exception never resurrects a
+// legacy slot on the next decode. Unit return: the borrowed length view
+// must not outlive the function while the struct is handed back.
+pub fn FishSettings.migrate_legacy_exceptions(mut s: FishSettings) {
+    let count = s.exceptions.len()
+    if count == 0u64 {
+        if s.e0 != 0u64 { s.exceptions.push(s.e0); s.exception_hosts.push("") }
+        if s.e1 != 0u64 { s.exceptions.push(s.e1); s.exception_hosts.push("") }
+        if s.e2 != 0u64 { s.exceptions.push(s.e2); s.exception_hosts.push("") }
+        if s.e3 != 0u64 { s.exceptions.push(s.e3); s.exception_hosts.push("") }
+    }
+    s.e0 = 0u64
+    s.e1 = 0u64
+    s.e2 = 0u64
+    s.e3 = 0u64
 }
 
 pub fn clamp_rail_width(w: f32) -> f32 {
@@ -80,6 +168,7 @@ pub fn FishSettings.encode(s: FishSettings) -> str {
 
 pub fn FishSettings.decode(raw: str) -> Option<FishSettings> {
     let s = std.json.decode<FishSettings>(raw) catch { std.json.Bad { .. } => return .None }
+    FishSettings.migrate_legacy_exceptions(mut s)
     s.rail_width = clamp_rail_width(s.rail_width)
     s.zoom_percent = clamp_zoom(s.zoom_percent)
     .Some(move s)

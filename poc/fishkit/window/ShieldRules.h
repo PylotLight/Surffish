@@ -42,7 +42,8 @@ NS_SWIFT_UI_ACTOR
 @end
 
 // App-level persisted settings. Callers pass the profile/test defaults; no
-// browsing data or host names are stored here, only a shield bit and four IDs.
+// browsing data or host names are stored here, only a shield bit and the
+// exception host-ID list (F21: variable length, capped at 64).
 NS_SWIFT_UI_ACTOR
 @interface FishShieldSettings : NSObject
 @property(nonatomic) BOOL enabled;
@@ -50,6 +51,35 @@ NS_SWIFT_UI_ACTOR
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults NS_DESIGNATED_INITIALIZER;
 - (instancetype)init;
 - (BOOL)isExceptedHostID:(uint64_t)hostID;
+@end
+
+// F21: a parsed userscript (*.user.js metadata block). The source keeps the
+// original file text; PageHost prepends the GM_* localStorage shim when it
+// injects the script. matchHosts/excludeHosts hold lowercased host patterns
+// ("youtube.com" exact, "*.youtube.com" subdomains); matchAll marks the
+// wildcard "*://*/*" include.
+NS_SWIFT_UI_ACTOR
+@interface FishUserScript : NSObject
+@property(nonatomic, copy, readonly) NSString *name;
+@property(nonatomic, copy, readonly) NSString *source;
+@property(nonatomic, copy, readonly) NSArray<NSString *> *matchHosts;
+@property(nonatomic, copy, readonly) NSArray<NSString *> *excludeHosts;
+@property(nonatomic, readonly) BOOL matchAll;
+@property(nonatomic, readonly) WKUserScriptInjectionTime runAt;
+@property(nonatomic, readonly) BOOL noFrames;
++ (nullable instancetype)userScriptWithContents:(NSString *)contents;
+- (BOOL)matchesHost:(NSString *)host;
+@end
+
+// F21: compiles the Blood $removeparam nav-rule JSON
+// ([{url-filter, if-domain?, unless-domain?, remove:[names]}]) and rewrites
+// navigation URLs before they commit, stripping matching query parameters
+// (exact names or trailing-"*" prefix globs).
+NS_SWIFT_UI_ACTOR
+@interface FishNavRuleEngine : NSObject
++ (instancetype)engineWithJSON:(NSString *)json;
+@property(nonatomic, readonly) NSUInteger ruleCount;
+- (nullable NSURL *)transformURL:(NSURL *)url;
 @end
 
 NS_ASSUME_NONNULL_END

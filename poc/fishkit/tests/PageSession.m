@@ -10,7 +10,7 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
                  uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 uint64_t e0, uint64_t e1, uint64_t e2, uint64_t e3);
+                 const uint64_t *excs, uint64_t exc_count);
 uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent);
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len);
@@ -40,7 +40,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 
 static void layout(uint32_t i0, uint32_t i1, uint32_t selected, uint32_t profile) {
     uint32_t count = i0 == 0 ? (i1 == 0 ? 0 : 1) : (i1 == 0 ? 1 : 2);
-    fish_layout(1, 58, 8, count, i0, i1, 0, 0, 0, 0, 0, 0, selected, 0, profile, 1, 0, 0, 0, 0);
+    fish_layout(1, 58, 8, count, i0, i1, 0, 0, 0, 0, 0, 0, selected, 0, profile, 1, 0, 0);
 }
 
 #define CHECK(expr, code)                     \
@@ -80,14 +80,14 @@ int main(void) {
         uint64_t n1 = fish_tab_url(1, 77, buf, sizeof(buf) - 1);
         buf[n1] = 0;
         CHECK(strcmp((const char *)buf, "https://example.com/") == 0, 11);
-        fish_layout(1, 58, 8, 1, 77, 0, 0, 0, 0, 0, 0, 0, 77, 0, 0, 1, 0, 0, 0, 0);
+        fish_layout(1, 58, 8, 1, 77, 0, 0, 0, 0, 0, 0, 0, 77, 0, 0, 1, 0, 0);
         memset(buf, 0, sizeof(buf));
         uint64_t n2 = fish_tab_url(1, 77, buf, sizeof(buf) - 1);
         buf[n2] = 0;
         CHECK(strcmp((const char *)buf, "https://example.com/") == 0, 12);
 
         // Blank tab never leaks file:///.../Resources/, and file:// open_url is rejected.
-        fish_layout(1, 58, 8, 1, 88, 0, 0, 0, 0, 0, 0, 0, 88, 0, 0, 1, 0, 0, 0, 0);
+        fish_layout(1, 58, 8, 1, 88, 0, 0, 0, 0, 0, 0, 0, 88, 0, 0, 1, 0, 0);
         CHECK(fish_tab_url(1, 88, buf, sizeof(buf) - 1) == 0, 13);
         const char *badFile = "file:///etc/hosts";
         fish_open_url(1, 88, (const uint8_t *)badFile, strlen(badFile));

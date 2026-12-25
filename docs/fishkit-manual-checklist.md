@@ -94,6 +94,28 @@ manual pending — none has been run in a real window yet.**
 - [ ] **A03 (app level)** — Toggle during a slow navigation, reload;
       diagnostic visible if rule compilation ever fails in-app.
 
+## F21 ad-blocking parity
+
+- [ ] **A04 (app level)** — YouTube: load a watch page with mid-rolls; no
+      ad plays, no "ad blocker" enforcement popup, and playback starts
+      without the fake-buffering stall. Repeat on `music.youtube.com` and
+      a `youtube-nocookie.com` embed.
+- [ ] **A05 (app level)** — Settings → Privacy → **Filter List Subscriptions**
+      → Update Lists after a cold start with no `adblock-lists.txt`: the
+      fetch runs automatically; delete the file, relaunch, and confirm it
+      fetches again. The shield row's per-layer counts update after a fetch.
+- [ ] **A06 (app level)** — Exception ledger: except two sites from the
+      toolbar, confirm both rows appear in Settings → Privacy with their
+      hostnames, remove one with **Remove**, relaunch, and confirm the
+      removal persisted. Add a 5th exception and confirm no slot is lost.
+- [ ] **A07 (app level)** — Userscripts: drop a `.user.js` with
+      `@match *://*.youtube.com/*` and a `GM_setValue` call into
+      `~/Library/Application Support/Surffish/userscripts`, relaunch, and
+      confirm it runs on YouTube only (Settings → Privacy shows the count;
+      **Userscripts → reload** re-scans without a relaunch).
+- [ ] **A08 (app level)** — `$removeparam`: navigate to a URL carrying
+      `utm_source=…`; the address bar and history record the cleaned URL.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the
