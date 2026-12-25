@@ -900,6 +900,7 @@ static int fishDbgSeq(void) {
 @property(nonatomic, strong) NSTimer *downloadTimer;
 @property(nonatomic, copy) NSString *downloadDirOverride;
 @property(nonatomic) BOOL clampingWindow;
+@property(nonatomic) BOOL clampPending;
 // F15: certificate challenges and media-capture permission prompts, mirrored
 // into Blood's diagnostics like the download ledger.
 @property(nonatomic) uint32_t challengeCount;
@@ -1009,6 +1010,7 @@ static int fishDbgSeq(void) {
 - (void)installEdgeResizeMonitors;
 - (BOOL)startDownloadForURL:(NSURL *)url;
 - (void)clampWindowToVisibleFrame:(BOOL)forceFull;
+- (void)scheduleClampToVisibleFrame;
 - (NSString *)downloadsFolder;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
@@ -2341,17 +2343,37 @@ static int fishDbgSeq(void) {
 
 - (void)windowFrameChanged:(NSNotification *)note {
     (void)note;
-    [self clampWindowToVisibleFrame:NO];
+    [self scheduleClampToVisibleFrame];
 }
 
 - (void)windowLiveResizeEnded:(NSNotification *)note {
     (void)note;
-    [self clampWindowToVisibleFrame:NO];
+    [self scheduleClampToVisibleFrame];
 }
 
 - (void)screenParametersChanged:(NSNotification *)note {
     (void)note;
     [self clampWindowToVisibleFrame:YES];
+}
+
+// The resize notification lands mid-display-cycle: a synchronous setFrame
+// here resizes the theme frame, marks the window as needing layout, and
+// restarts the same flush. With the constraint engine also re-setting the
+// frame the two ping-pong until AppKit's layout-count guard throws (the
+// 0.3.0-beta.7 crash: layout count 94 against a limit of 92). Coalesce
+// instead onto the next runloop turn so the flush finishes first; the
+// clamp is idempotent and consecutive notifications fold into one pending
+// clamp. Drag monitors and forceFull callers keep clamping synchronously.
+- (void)scheduleClampToVisibleFrame {
+    if (_detached || _clampPending) return;
+    _clampPending = YES;
+    __weak FishPages *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FishPages *owner = weakSelf;
+        if (!owner) return;
+        [owner clampWindowToVisibleFrame:NO];
+        owner->_clampPending = NO;
+    });
 }
 
 // Zoom/maximize (and a frame restored from a larger display) must never
