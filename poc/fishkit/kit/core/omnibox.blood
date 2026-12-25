@@ -1,6 +1,6 @@
 namespace fishkit_core
 
-// Pure-Blood URL normalization, host hashing, search keywords/bangs,
+// Pure-Blood URL normalization, host hashing, search bangs,
 // HTTPS-only upgrade, and tracking-parameter stripping. Zero UI or OS deps.
 
 pub fn ascii_lower_byte(b: u8) -> u8 {
@@ -156,7 +156,7 @@ priv fn looks_like_host(s: str) -> bool {
 // Resolves typed omnibox input into a safe URL:
 // - preserves http://, https://, about:, webkit-extension:
 // - upgrades http:// -> https:// when https_only is true (except local hosts)
-// - resolves keyword prefixes (`gh surffish`) and anywhere bangs (`lofi !yt`)
+// - resolves anywhere bangs (`!gh surffish`, `lofi !yt`)
 // - turns bare domains/localhost into URLs, otherwise searches default_engine
 pub fn resolve_omnibox(raw: str, default_engine: str, https_only: bool) -> str {
     let trimmed = raw.trim()
@@ -202,18 +202,6 @@ pub fn resolve_omnibox(raw: str, default_engine: str, https_only: bool) -> str {
         }
         if !bang_engine.is_empty() && !rest.is_empty() {
             return search_url_for_engine(bang_engine, std.text.join(rest, " "))
-        }
-        // Prefix keyword (`gh surffish`)
-        let first = tokens[0u64].trim()
-        if is_known_keyword(first) {
-            let tail_parts: Vec<str> = []
-            for i in 1u64..tokens.len() {
-                let tok = tokens[i].trim()
-                if !tok.is_empty() { tail_parts.push(tok.clone()) }
-            }
-            if !tail_parts.is_empty() {
-                return search_url_for_engine(first, std.text.join(tail_parts, " "))
-            }
         }
     }
 

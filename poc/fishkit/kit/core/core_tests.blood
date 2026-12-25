@@ -8,7 +8,7 @@ test "fnv1a_host_id normalizes case and trailing dots" {
     assert fnv1a_host_id("localhost") != fnv1a_host_id("127.0.0.1")
 }
 
-test "omnibox resolves urls, https-only upgrades, keywords, bangs, and search" {
+test "omnibox resolves urls, https-only upgrades, bangs, and search" {
     // Explicit HTTPS & extension URLs pass through
     assert resolve_omnibox("https://example.com/a", "ddg", true) == "https://example.com/a"
     assert resolve_omnibox("webkit-extension://abc/options.html", "ddg", true) == "webkit-extension://abc/options.html"
@@ -19,9 +19,12 @@ test "omnibox resolves urls, https-only upgrades, keywords, bangs, and search" {
     assert resolve_omnibox("localhost:3000/test", "ddg", true) == "http://localhost:3000/test"
     // Bare domains upgrade to HTTPS
     assert resolve_omnibox("github.com/anomalyco/blood", "ddg", true) == "https://github.com/anomalyco/blood"
-    // Prefix keywords and anywhere bangs
-    assert resolve_omnibox("gh surffish browser", "ddg", true) == "https://github.com/search?q=surffish+browser"
+    // Anywhere bangs (`!gh ...`, `... !yt`); bare keywords search the default engine
+    assert resolve_omnibox("!gh surffish browser", "ddg", true) == "https://github.com/search?q=surffish+browser"
     assert resolve_omnibox("lofi beats !yt", "ddg", true) == "https://www.youtube.com/results?search_query=lofi+beats"
+    assert resolve_omnibox("gh surffish browser", "ddg", true) == "https://duckduckgo.com/?q=gh+surffish+browser"
+    assert resolve_omnibox("g blood language", "ddg", true) == "https://duckduckgo.com/?q=g+blood+language"
+    assert resolve_omnibox("npm install foo", "ddg", true) == "https://duckduckgo.com/?q=npm+install+foo"
     // Default search fallback
     assert resolve_omnibox("blood language", "ddg", true) == "https://duckduckgo.com/?q=blood+language"
 }
@@ -177,9 +180,10 @@ test "favicon texture record uploads once per url and resets on navigation" {
     assert !ts.set_favicon(999u32, "https://example.com/", 3u32)
 }
 
-test "brave search engine resolves default queries, prefix keywords, and bangs" {
+test "brave search engine resolves default queries and bangs" {
     assert resolve_omnibox("surffish browser", "brave", true) == "https://search.brave.com/search?q=surffish+browser"
-    assert resolve_omnibox("b blood lang", "ddg", true) == "https://search.brave.com/search?q=blood+lang"
+    assert resolve_omnibox("b blood lang", "ddg", true) == "https://duckduckgo.com/?q=b+blood+lang"
+    assert resolve_omnibox("!b blood lang", "ddg", true) == "https://search.brave.com/search?q=blood+lang"
     assert resolve_omnibox("webkit glass !brave", "ddg", true) == "https://search.brave.com/search?q=webkit+glass"
 }
 
