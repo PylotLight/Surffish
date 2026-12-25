@@ -211,6 +211,7 @@ Electron gives a current Chromium engine with a small, readable codebase on top,
 
 - [Development](docs/development.md): setup, scripts, smoke tests, Electron gotchas
 - [Architecture](docs/architecture.md): main process, renderer surfaces, how the window is put together
+- [Rewrite comparison](docs/rewrite-comparison.md): Electron vs NSH vs Blood — the large feature checklist, full perf comparison, optimisation log and untuned list
 - [Profile storage](docs/storage.md): the `surffish.db` schema and JSON fallbacks
 - [Bramble quick unlock](docs/bramble-quick-unlock.md): how the PIN and Touch ID unlock works
 - [Bramble desktop link](docs/bramble-desktop-link.md): the native-messaging bridge to the desktop app

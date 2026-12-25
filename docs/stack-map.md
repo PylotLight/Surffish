@@ -3,7 +3,11 @@
 A single map of what both stacks are made of, how they connect, what the PoC
 still misses, and which languages could replace pieces of the native layer as
 their tooling matures. Written 2026-12-20 from a full-repo inventory; revisit
-on the cadence at the bottom.
+on the cadence at the bottom. The **third implementation** (the Blood rewrite,
+`poc/fishkit/`, shipping as v0.3.0-beta.x since 2026-12-24) is compared
+against both stacks — feature checklist, perf, optimisations — in
+[docs/rewrite-comparison.md](rewrite-comparison.md); this doc keeps the
+Electron↔NSH correspondence and the language watchlist that motivated it.
 
 ## 1. Why this document exists
 
