@@ -12,6 +12,7 @@ pub struct GlassShellState {
     pub shelf_open: bool = false
     pub shelf_anim_w: f32 = CONTENT_INSET
     pub last_anim_ns: u64 = 0u64
+    pub hover_enter_ns: u64 = 0u64
     pub hover_leave_ns: u64 = 0u64
     pub material: u32 = 0u32
 }
@@ -27,6 +28,7 @@ pub fn GlassShellState.new(rail_pinned: bool, rail_w: f32, material: u32) -> Gla
         shelf_open: false
         shelf_anim_w: shelf_width(false)
         last_anim_ns: 0u64
+        hover_enter_ns: 0u64
         hover_leave_ns: 0u64
         material: material % 4u32
     }
@@ -51,6 +53,7 @@ pub fn GlassShellState.right_w(s: GlassShellState) -> f32 {
 pub fn GlassShellState.toggle_rail(mut s: GlassShellState) {
     s.rail_expanded = !s.rail_expanded
     s.rail_pinned = s.rail_expanded
+    s.hover_enter_ns = 0u64
     s.hover_leave_ns = 0u64
 }
 
@@ -58,23 +61,38 @@ pub fn GlassShellState.toggle_shelf(mut s: GlassShellState) {
     s.shelf_open = !s.shelf_open
 }
 
+// Arms or cancels the debounced hover timers from a pointer move. Entering
+// the reveal zone only arms a pending expansion; leaving it while expanded
+// arms the pending collapse. tick_hover_reveal / tick_hover_collapse commit
+// them once the pointer has rested long enough (RAIL_HOVER_*_DELAY_NS).
 pub fn GlassShellState.on_hover_move(mut s: GlassShellState, x_pt: i32, now_ns: u64) -> bool {
     if s.rail_pinned { return false }
     let want = rail_hover_expanded(false, s.rail_expanded, x_pt, s.target_left_w())
     if want && !s.rail_expanded {
-        s.rail_expanded = true
-        s.hover_leave_ns = 0u64
-        return true
+        if s.hover_enter_ns == 0u64 { s.hover_enter_ns = now_ns }
     } else if want && s.rail_expanded {
         s.hover_leave_ns = 0u64
-    } else if !want && s.rail_expanded && s.hover_leave_ns == 0u64 {
-        s.hover_leave_ns = now_ns
+        s.hover_enter_ns = 0u64
+    } else if !want {
+        s.hover_enter_ns = 0u64
+        if s.rail_expanded && s.hover_leave_ns == 0u64 { s.hover_leave_ns = now_ns }
+    }
+    false
+}
+
+// Commits a pending hover expansion; returns true when the rail expanded.
+pub fn GlassShellState.tick_hover_reveal(mut s: GlassShellState, now_ns: u64, drag_active: bool) -> bool {
+    if s.rail_pinned || drag_active || s.rail_expanded || s.hover_enter_ns == 0u64 { return false }
+    if now_ns >= s.hover_enter_ns && now_ns - s.hover_enter_ns >= RAIL_HOVER_ENTER_DELAY_NS {
+        s.rail_expanded = true
+        s.hover_enter_ns = 0u64
+        return true
     }
     false
 }
 
 pub fn GlassShellState.tick_hover_collapse(mut s: GlassShellState, now_ns: u64, drag_active: bool) -> bool {
-    if !s.rail_pinned && s.rail_expanded && !drag_active && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
+    if !s.rail_pinned && s.rail_expanded && !drag_active && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= RAIL_HOVER_LEAVE_DELAY_NS {
         s.rail_expanded = false
         s.hover_leave_ns = 0u64
         return true
@@ -102,12 +120,12 @@ pub fn GlassShellState.step_anim(mut s: GlassShellState, now_ns: u64) -> (bool, 
 }
 
 // Adaptive poll timeout for `Window.poll_window`: 16 ms during active animations
-// or Blood frame requests, 25 ms while hover-leave grace is pending, and a long
+// or Blood frame requests, 25 ms while a debounced hover transition is pending, and a long
 // sleep (default 30 s) when completely idle. Native events and `post_event` wake
 // `poll_window` immediately (0 ms latency).
 pub fn GlassShellState.poll_wait_ms(s: GlassShellState, scene_wants_frame: bool, still_anim: bool, idle_ms: u64 = 30_000u64) -> u64 {
     if still_anim || scene_wants_frame { return 16u64 }
-    if !s.rail_pinned && s.rail_expanded && s.hover_leave_ns != 0u64 { return 25u64 }
+    if !s.rail_pinned && (s.hover_enter_ns != 0u64 || (s.rail_expanded && s.hover_leave_ns != 0u64)) { return 25u64 }
     if idle_ms < 16u64 { 16u64 } else { idle_ms }
 }
 

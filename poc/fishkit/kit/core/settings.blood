@@ -32,6 +32,9 @@ pub struct FishSettings {
     pub hover_peek_rail: bool = true
     pub glance_shift_click: bool = true
     pub sleep_after_secs: u32 = 300u32
+    // Custom downloads folder; empty keeps the platform default
+    // (~/Downloads in the app bundle, temp dir otherwise).
+    pub download_dir: str = ""
 }
 
 pub fn FishSettings.defaults() -> FishSettings {

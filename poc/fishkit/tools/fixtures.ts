@@ -140,6 +140,42 @@ export function startServer() {
           },
         });
       }
+      // Inline octet-stream: the linked-.exe shape (Content-Disposition
+      // inline, unrenderable MIME) that must download, not fail the page.
+      if (pathname === "/download-inline") {
+        record();
+        return new Response("Inline octet-stream payload.\n", {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": 'inline; filename="fishkit-inline.bin"',
+          },
+        });
+      }
+      // Trickled body: first chunk lands immediately, the rest after a
+      // pause, so probes can observe progress mid-flight and cancel it.
+      if (pathname === "/download-slow") {
+        record();
+        const first = new Uint8Array(8192).fill(97);
+        const rest = new Uint8Array(24576).fill(98);
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(first);
+            setTimeout(() => {
+              controller.enqueue(rest);
+              controller.close();
+            }, 2500);
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": 'attachment; filename="fishkit-slow.bin"',
+            "Content-Length": String(first.length + rest.length),
+          },
+        });
+      }
       if (pathname === "/challenge") {
         if (!request.headers.get("Authorization")) {
           return new Response(null, {
@@ -267,6 +303,19 @@ if (import.meta.main) {
         ),
       );
       assert((await download.text()).includes("Caught in a FishKit net."));
+      const inline = await fetch(
+        `http://127.0.0.1:${server.port}/download-inline`,
+      );
+      assert.equal(inline.status, 200);
+      assert(
+        (inline.headers.get("Content-Disposition") ?? "").includes("inline"),
+      );
+      assert(
+        (inline.headers.get("Content-Type") ?? "").includes(
+          "application/octet-stream",
+        ),
+      );
+      assert((await inline.text()).includes("Inline octet-stream payload."));
       const challenge = await fetch(
         `http://127.0.0.1:${server.port}/challenge`,
       );

@@ -92,9 +92,20 @@ extern service Pages {
     fn download_running(host: u64) -> u32 = "fish_download_running"
     fn download_done(host: u64) -> u32 = "fish_download_done"
     fn download_failed(host: u64) -> u32 = "fish_download_failed"
+    fn download_cancelled(host: u64) -> u32 = "fish_download_cancelled"
+    fn download_received(host: u64, index: u32) -> u64 = "fish_download_received"
+    fn download_expected(host: u64, index: u32) -> u64 = "fish_download_expected"
+    fn download_error(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_download_error"
     fn download_name(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_download_name"
     fn download_state(host: u64, index: u32) -> u32 = "fish_download_state"
     fn download_reveal(host: u64, index: u32) -> u32 = "fish_download_reveal"
+    fn download_open(host: u64, index: u32) -> u32 = "fish_download_open"
+    fn download_cancel(host: u64, index: u32) -> u32 = "fish_download_cancel"
+    fn download_remove(host: u64, index: u32) -> u32 = "fish_download_remove"
+    fn download_clear_finished(host: u64) -> u32 = "fish_download_clear_finished"
+    fn download_open_folder(host: u64) -> u32 = "fish_download_open_folder"
+    fn download_set_dir(host: u64, dir: [u8]) = "fish_download_set_dir"
+    fn pick_download_dir(host: u64, mut dst: [u8]) -> u64 = "fish_pick_download_dir"
     fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
     fn permission_count(host: u64) -> u32 = "fish_permission_count"
     fn geolocation_count(host: u64) -> u32 = "fish_geolocation_count"
@@ -104,7 +115,7 @@ extern service Pages {
 }
 
 @derive(Copy, Eq)
-pub enum ShelfTab { Tools, Proxy, Library, Settings }
+pub enum ShelfTab { Tools, Proxy, Library, Notes, Downloads, Settings }
 
 @derive(Copy, Eq)
 pub enum SettingsSection { General, Appearance, Privacy, Extensions, Connection, About }
@@ -194,6 +205,19 @@ pub enum Msg {
     Shield
     Exception
     RevealDownload { index: u32 }
+    OpenDownloads
+    NewNote
+    SelectNote { id: u32 }
+    NotesTitleInput { change: ui.FieldChange }
+    NotesBodyInput { change: ui.FieldChange }
+    DeleteNote { id: u32 }
+    DownloadPrimary { index: u32 }
+    CancelDownload { index: u32 }
+    RemoveDownload { index: u32 }
+    ClearFinishedDownloads
+    OpenDownloadFolder
+    ChooseDownloadDir
+    ResetDownloadDir
     Quit
 }
 
@@ -208,13 +232,22 @@ enum EffectTag {
     SleepTab { id: u32 }
     SleepInactiveTabs
     Select { index: u32 }
+    WakeSelected
     SwitchSpace
     OpenGlancePreset { preset: u32 }
     ImportBookmarksHtml
     SaveLibrary
+    SaveNotes
     Open
     OpenPrivate
     RevealDownload { index: u32 }
+    DownloadPrimary { index: u32 }
+    CancelDownload { index: u32 }
+    RemoveDownload { index: u32 }
+    ClearFinishedDownloads
+    OpenDownloadFolder
+    ChooseDownloadDir
+    ResetDownloadDir
     OpenQuick { preset: u32 }
     OpenActiveUrl
     CopyCleanLink
@@ -251,6 +284,9 @@ enum EffectTag {
 pub struct DownloadViewItem {
     pub name: str
     pub state: u32
+    pub received: u64 = 0u64
+    pub expected: u64 = 0u64
+    pub error: str = ""
 }
 
 pub struct State {
@@ -262,6 +298,10 @@ pub struct State {
     tabs: fishkit_core.TabStore = fishkit_core.TabStore.new()
     history: fishkit_core.HistoryStore = fishkit_core.HistoryStore.new()
     library: fishkit_core.LibraryStore = fishkit_core.LibraryStore.new()
+    notes: fishkit_core.NotesStore = fishkit_core.NotesStore.new()
+    notes_selected: u32 = 0u32
+    notes_title_field: ui.TextField = ui.TextField {}
+    notes_body_field: ui.TextField = ui.TextField {}
     newtab_pins: fishkit_core.NewTabPinsStore = fishkit_core.NewTabPinsStore.defaults()
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
     proxy_phase: fishkit_core.ProxyPhase = .Stopped
@@ -295,6 +335,7 @@ pub struct State {
     rail_anim_w: f32 = 0.0
     last_anim_ns: u64 = 0u64
     hover_leave_ns: u64 = 0u64
+    hover_enter_ns: u64 = 0u64
     last_stats_ns: u64 = 0u64
     last_sleep_sweep_ns: u64 = 0u64
     history_dirty: bool = false
@@ -324,6 +365,7 @@ pub struct State {
     dl_running: u32 = 0u32
     dl_done: u32 = 0u32
     dl_failed: u32 = 0u32
+    dl_cancelled: u32 = 0u32
     challenges: u32 = 0u32
     permissions: u32 = 0u32
     geolocations: u32 = 0u32
@@ -346,6 +388,47 @@ fn left_w(s: State) -> f32 {
 // comfortably past the sidebar's right edge into the page.
 fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool {
     fishkit_ui.rail_hover_expanded(pinned, expanded, x_pt, wide_w)
+}
+
+// Sidebar hover debounce: pointer moves arm (or cancel) the pending reveal
+// and collapse timers instead of flipping the rail instantly, so incidental
+// passes across the edge stay deliberate. tick_rail_hover commits the timers
+// once the pointer has rested long enough (RAIL_HOVER_*_DELAY_NS).
+fn apply_rail_hover(mut s: State, x_pt: i32, now_ns: u64) {
+    if s.settings.rail_pinned { return }
+    let want = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
+    if want && !s.rail_expanded {
+        if s.hover_enter_ns == 0u64 { s.hover_enter_ns = now_ns }
+    } else if want {
+        s.hover_leave_ns = 0u64
+        s.hover_enter_ns = 0u64
+    } else {
+        s.hover_enter_ns = 0u64
+        if s.rail_expanded && s.hover_leave_ns == 0u64 { s.hover_leave_ns = now_ns }
+    }
+}
+
+// Commits a debounced hover transition; returns true when the rail changed.
+fn tick_rail_hover(mut s: State, now_ns: u64) -> bool {
+    if s.settings.rail_pinned || s.pin_drag_id != 0u32 { return false }
+    if !s.rail_expanded && s.hover_enter_ns != 0u64 && now_ns >= s.hover_enter_ns && now_ns - s.hover_enter_ns >= fishkit_ui.RAIL_HOVER_ENTER_DELAY_NS {
+        s.rail_expanded = true
+        s.hover_enter_ns = 0u64
+        return true
+    }
+    if s.rail_expanded && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= fishkit_ui.RAIL_HOVER_LEAVE_DELAY_NS {
+        s.rail_expanded = false
+        s.hover_leave_ns = 0u64
+        return true
+    }
+    false
+}
+
+// Explicit pin/width changes own the rail from here on: pending hover
+// timers must not fire against them later.
+fn clear_rail_hover(mut s: State) {
+    s.hover_enter_ns = 0u64
+    s.hover_leave_ns = 0u64
 }
 
 fn target_right_w(s: State) -> f32 {
@@ -375,6 +458,23 @@ fn active_tab_title(s: State) -> str {
 
 fn active_tab_is_private(s: State) -> bool {
     if s.tabs.selected_index() is .Some(ix) { s.tabs.tabs[ix].private_tab } else { false }
+}
+
+// Points the shelf's notes title/body fields at the selected note, clamping
+// the selection to the first note when the selected one is gone.
+fn sync_notes_fields(mut s: State) {
+    if s.notes.index_of(s.notes_selected) is .None {
+        s.notes_selected = if s.notes.notes.is_empty() { 0u32 } else { s.notes.notes[0u64].id }
+    }
+    if s.notes_selected == 0u32 {
+        if !s.notes_title_field.value.is_empty() { s.notes_title_field.set("") }
+        if !s.notes_body_field.value.is_empty() { s.notes_body_field.set("") }
+        return
+    }
+    let .Some(ix) = s.notes.index_of(s.notes_selected) else { return }
+    let note = s.notes.notes[ix]
+    if s.notes_title_field.value != note.title { s.notes_title_field.set(note.title.clone()) }
+    if s.notes_body_field.value != note.body { s.notes_body_field.set(note.body.clone()) }
 }
 
 fn sync_newtab_pins(s: State) needs { Pages } {
@@ -492,6 +592,18 @@ fn read_download_name(host: u64, index: u32) -> str needs { Pages } {
     read_utf8_buf(n, scratch)
 }
 
+fn read_download_error(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.download_error(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn push_download_dir(s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let bytes = std.bytes.of_str(s.settings.download_dir)
+    Pages.download_set_dir(s.host, bytes.view_of())
+}
+
 fn read_extension_name(host: u64, index: u32) -> str needs { Pages } {
     let scratch: [u8; 256] = [0u8; 256]
     let n = Pages.extension_name(host, index, mut scratch)
@@ -590,6 +702,12 @@ fn pick_bookmark_path(host: u64) -> str needs { Pages } {
     read_utf8_buf(n, scratch)
 }
 
+fn pick_download_dir_path(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 1024] = [0u8; 1024]
+    let n = Pages.pick_download_dir(host, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
 fn open_url_in_host(host: u64, id: u32, url: str) needs { Pages } {
     if host == 0u64 || url.is_empty() { return }
     let bytes = std.bytes.of_str(url)
@@ -654,18 +772,21 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .ToggleRail => {
             s.rail_expanded = !s.rail_expanded
             s.settings.rail_pinned = s.rail_expanded
+            clear_rail_hover(mut s)
             .PersistSettings
         }
         .RailWider => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width + 24.0)
+            clear_rail_hover(mut s)
             .PersistSettings
         }
         .RailNarrower => {
             s.rail_expanded = true
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(s.settings.rail_width - 24.0)
+            clear_rail_hover(mut s)
             .PersistSettings
         }
         .SetRailWidth { width } => {
@@ -673,6 +794,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.settings.rail_pinned = true
             s.settings.rail_width = fishkit_core.clamp_rail_width(width.to_f32())
             if s.rail_anim_w > 0.0 { s.rail_anim_w = s.settings.rail_width }
+            clear_rail_hover(mut s)
             .PersistSettings
         }
         .Shelf => {
@@ -785,11 +907,20 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         }
         .Close => {
             let id = s.tabs.selected
-            if id != 0u32 { let _ = s.tabs.close(id) }
+            if id != 0u32 {
+                let _ = s.tabs.close(id)
+                // Cmd+W lands on the neighbour: wake it so the page never
+                // sits blank on a sleeping tab.
+                if s.tabs.selected != id && s.tabs.selected != 0u32 { return .WakeSelected }
+            }
             .None
         }
         .CloseId { id } => {
-            if id != 0u32 { let _ = s.tabs.close(id) }
+            if id != 0u32 {
+                let was_selected = s.tabs.selected == id
+                let _ = s.tabs.close(id)
+                if was_selected && s.tabs.selected != 0u32 { return .WakeSelected }
+            }
             .None
         }
         .ReopenClosed => {
@@ -824,7 +955,9 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             .None
         }
         .CloseOtherTabs { id } => {
+            let prev = s.tabs.selected
             let _ = s.tabs.close_others(id)
+            if prev != 0u32 && s.tabs.selected != prev && s.tabs.selected != 0u32 { return .WakeSelected }
             .None
         }
         .MoveUp { index } => {
@@ -1047,6 +1180,46 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .ZoomOut => .ZoomOut
         .ZoomReset => .ZoomReset
         .RevealDownload { index } => .RevealDownload { index }
+        .OpenDownloads => {
+            s.shelf = true
+            s.shelf_tab = .Downloads
+            .None
+        }
+        .NewNote => {
+            s.notes_selected = s.notes.add()
+            sync_notes_fields(mut s)
+            .SaveNotes
+        }
+        .SelectNote { id } => {
+            if id != 0u32 && s.notes.index_of(id) is .Some(_) { s.notes_selected = id }
+            sync_notes_fields(mut s)
+            .SaveNotes
+        }
+        .NotesTitleInput { change } => {
+            let _ = s.notes_title_field.apply_change(change)
+            if s.notes_selected != 0u32 { let _ = s.notes.set_title(s.notes_selected, s.notes_title_field.value) }
+            .SaveNotes
+        }
+        .NotesBodyInput { change } => {
+            let _ = s.notes_body_field.apply_change(change)
+            if s.notes_selected != 0u32 { let _ = s.notes.set_body(s.notes_selected, s.notes_body_field.value) }
+            .SaveNotes
+        }
+        .DeleteNote { id } => {
+            let _ = s.notes.remove(id)
+            sync_notes_fields(mut s)
+            .SaveNotes
+        }
+        .DownloadPrimary { index } => .DownloadPrimary { index }
+        .CancelDownload { index } => .CancelDownload { index }
+        .RemoveDownload { index } => .RemoveDownload { index }
+        .ClearFinishedDownloads => .ClearFinishedDownloads
+        .OpenDownloadFolder => .OpenDownloadFolder
+        .ChooseDownloadDir => .ChooseDownloadDir
+        .ResetDownloadDir => {
+            s.settings.download_dir = ""
+            .ResetDownloadDir
+        }
     }
 }
 
@@ -1142,17 +1315,34 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     if zp > 0u32 { s.zoom_percent = zp }
     let cur_dl_rev = Pages.download_revision(s.host)
     if cur_dl_rev != s.dl_rev {
+        let prev_dl_total = s.dl_total
         s.dl_rev = cur_dl_rev
         s.dl_total = Pages.download_total(s.host)
         s.dl_running = Pages.download_running(s.host)
         s.dl_done = Pages.download_done(s.host)
         s.dl_failed = Pages.download_failed(s.host)
+        s.dl_cancelled = Pages.download_cancelled(s.host)
         s.downloads_view = []
-        let dl_cap = if s.dl_total < 8u32 { s.dl_total } else { 8u32 }
+        let dl_cap = if s.dl_total < 50u32 { s.dl_total } else { 50u32 }
         for di in 0u32..dl_cap {
             let dname = read_download_name(s.host, di)
             let dstate = Pages.download_state(s.host, di)
-            s.downloads_view.push(DownloadViewItem { name: move dname, state: dstate })
+            let dreceived = Pages.download_received(s.host, di)
+            let dexpected = Pages.download_expected(s.host, di)
+            let derror = read_download_error(s.host, di)
+            s.downloads_view.push(DownloadViewItem {
+                name: move dname,
+                state: dstate,
+                received: dreceived,
+                expected: dexpected,
+                error: move derror,
+            })
+        }
+        // A download just started: surface the manager once (progress
+        // ticks keep the same total, so they never re-steal the shelf).
+        if s.dl_total > prev_dl_total && !s.shelf {
+            s.shelf = true
+            s.shelf_tab = .Downloads
         }
     }
     s.challenges = Pages.challenge_count(s.host)
@@ -1395,6 +1585,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             }
             wake_selected_tab(mut s)
         }
+        .WakeSelected => {
+            wake_selected_tab(mut s)
+        }
         .SwitchSpace => {
             wake_selected_tab(mut s)
         }
@@ -1419,6 +1612,12 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .SaveLibrary => {
             let _ = fishkit_core.save_library(s.support_dir, s.library)
         }
+        .SaveNotes => {
+            if s.notes_selected != 0u32 {
+                let _ = s.notes.touch(s.notes_selected, ui.WindowHost.now_ns())
+            }
+            let _ = fishkit_core.save_notes(s.support_dir, s.notes)
+        }
         .Open => {
             layout(s)
             Pages.focus_address(s.host)
@@ -1434,6 +1633,47 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             if s.host != 0u64 {
                 let _ = Pages.download_reveal(s.host, index)
             }
+        }
+        .DownloadPrimary { index } => {
+            if s.host != 0u64 {
+                if Pages.download_open(s.host, index) == 0u32 {
+                    let _ = Pages.download_reveal(s.host, index)
+                }
+            }
+        }
+        .CancelDownload { index } => {
+            if s.host != 0u64 {
+                let _ = Pages.download_cancel(s.host, index)
+            }
+        }
+        .RemoveDownload { index } => {
+            if s.host != 0u64 {
+                let _ = Pages.download_remove(s.host, index)
+            }
+        }
+        .ClearFinishedDownloads => {
+            if s.host != 0u64 {
+                let _ = Pages.download_clear_finished(s.host)
+            }
+        }
+        .OpenDownloadFolder => {
+            if s.host != 0u64 {
+                let _ = Pages.download_open_folder(s.host)
+            }
+        }
+        .ChooseDownloadDir => {
+            if s.host != 0u64 {
+                let picked = pick_download_dir_path(s.host)
+                if !picked.is_empty() {
+                    s.settings.download_dir = picked
+                    persist_settings(s)
+                    push_download_dir(s)
+                }
+            }
+        }
+        .ResetDownloadDir => {
+            persist_settings(s)
+            push_download_dir(s)
         }
         .OpenQuick { preset } => {
             let url = quick_preset_url(preset)
@@ -1602,6 +1842,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .ToggleRail)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SHELF {
         dispatch(mut s, .Shelf)
+    } else if cmd == fishkit_ui.CMD_OPEN_DOWNLOADS {
+        dispatch(mut s, .OpenDownloads)
     } else if cmd == fishkit_ui.CMD_TOGGLE_FIND {
         dispatch(mut s, .FindToggle)
     } else if cmd == fishkit_ui.CMD_TOGGLE_INSPECTOR {
@@ -2003,10 +2245,108 @@ fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_stat
     }
 }
 
+// One manager row: click opens a finished file (or reveals anything
+// else in Finder); trailing mini buttons cancel a running download,
+// reveal a finished one, or remove a settled entry from the list.
+fn draw_download_row(ix: u32, item: DownloadViewItem, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let failed = item.state == fishkit_core.DL_FAILED
+    let done = item.state == fishkit_core.DL_DONE
+    let running = item.state == fishkit_core.DL_RUNNING
+    let sym = if failed { "exclamationmark.triangle" }
+        else if item.state == fishkit_core.DL_CANCELLED { "xmark.circle" }
+        else if done { "arrow.down.circle.fill" }
+        else { "arrow.down.circle" }
+    let icon_fg = if failed { p.danger } else if done || running { p.accent } else { p.muted }
+    let bg = if failed { p.danger_bg } else if done { p.accent_bg } else { ui.Color.clear() }
+    let status = fishkit_core.download_status_label(item.state, item.received, item.expected)
+    let detail = fishkit_core.download_detail_label(item.state, item.received, item.expected)
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        radius: 7.0
+        corners: .Rounded
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    v.col("dlrow$ix", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("dlmain$ix", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.DownloadPrimary { index: ix })
+            v.describe(0u8, item.name.clone())
+            v.system_symbol("ic", sym, 13.5, 12.0, 1u8, .Color { color: icon_fg })
+            let ls = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                color: .Some(if failed { p.danger } else { p.text })
+            })
+            v.text_box("lbl", fishkit_ui.truncate_label(item.name, 20u64), .Fill, .Hug, ls)
+            let ss = v.style(ui.Style {
+                font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Right)
+                color: .Some(if failed { p.danger } else if done || running { p.accent } else { p.subtle })
+                pad: ui.Insets.zero()
+            })
+            v.text_box("st", status, .Hug, .Hug, ss)
+            if running {
+                fishkit_ui.mini_symbol_button(mut v, "dlcancel$ix", "xmark.circle", "Cancel Download", .Danger, theme, .CancelDownload { index: ix })
+            } else if done {
+                fishkit_ui.mini_symbol_button(mut v, "dlreveal$ix", "folder", "Show in Finder", .Muted, theme, .RevealDownload { index: ix })
+            }
+            if !running {
+                fishkit_ui.mini_symbol_button(mut v, "dlremove$ix", "trash", "Remove from List", .Muted, theme, .RemoveDownload { index: ix })
+            }
+        }
+        if running && item.expected > 0u64 {
+            let pct = fishkit_core.download_percent(item.received, item.expected)
+            let fill_w = 200.0 * pct.to_f32() / 100.0
+            v.row("dlprog$ix", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 } }.with_pad(ui.Insets { top: 0.0, left: 30.0, right: 8.0, bottom: 0.0 })) { mut v =>
+                let track_st = v.style(ui.Style {
+                    bg: .Some(p.hairline)
+                    radius: 1.5
+                    corners: .Rounded
+                })
+                v.row("dltrack$ix", ui.Box { style: track_st, w: .Fill, h: .Fixed { pt: 3.0 } }) { mut v =>
+                    let fill_st = v.style(ui.Style {
+                        bg: .Some(p.accent)
+                        radius: 1.5
+                        corners: .Rounded
+                    })
+                    v.row("dlfill$ix", ui.Box { style: fill_st, w: .Fixed { pt: fill_w }, h: .Fixed { pt: 3.0 } }) { mut v =>
+                        v.decorative()
+                    }
+                }
+            }
+            if !detail.is_empty() {
+                let ds = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(p.subtle)
+                    pad: ui.Insets { top: 0.0, left: 30.0, right: 8.0, bottom: 2.0 }
+                })
+                v.text_box("dldet$ix", detail, .Fill, .Hug, ds)
+            }
+        } else if !detail.is_empty() {
+            let ds = v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(p.subtle)
+                pad: ui.Insets { top: 0.0, left: 30.0, right: 8.0, bottom: 2.0 }
+            })
+            v.text_box("dldet$ix", detail, .Fill, .Hug, ds)
+        }
+        if failed && !item.error.is_empty() {
+            let es = v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(p.danger)
+                pad: ui.Insets { top: 0.0, left: 30.0, right: 8.0, bottom: 2.0 }
+            })
+            v.text_box("dlerr$ix", fishkit_ui.truncate_label(item.error, 34u64), .Fill, .Hug, es)
+        }
+    }
+}
+
 fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     // Condensed Liquid Glass right inspector shelf built on extracted fishkit_ui components.
     fishkit_ui.inspector_frame(mut v, right_w(s), |mut v| {
         fishkit_ui.segment_icon_tab(mut v, "st_lib", "bookmark", "Library", s.shelf_tab == .Library, theme, .SetShelfTab { tab: .Library })
+        fishkit_ui.segment_icon_tab(mut v, "st_notes", "note.text", "Notes", s.shelf_tab == .Notes, theme, .SetShelfTab { tab: .Notes })
+        fishkit_ui.segment_icon_tab(mut v, "st_dl", if s.dl_running > 0u32 { "arrow.down.circle.fill" } else { "arrow.down.circle" }, "Downloads", s.shelf_tab == .Downloads, theme, .SetShelfTab { tab: .Downloads })
         fishkit_ui.segment_icon_tab(mut v, "st_proxy", "network", "Proxy", s.shelf_tab == .Proxy, theme, .SetShelfTab { tab: .Proxy })
         fishkit_ui.segment_icon_tab(mut v, "st_tools", "slider.horizontal.3", "Tools", s.shelf_tab == .Tools, theme, .SetShelfTab { tab: .Tools })
         fishkit_ui.segment_icon_tab(mut v, "st_set", "gearshape", "Settings", s.shelf_tab == .Settings, theme, .SetShelfTab { tab: .Settings })
@@ -2016,7 +2356,7 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
         v.scroll("diagnostics", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
             match s.shelf_tab {
-                .Tools => {
+                ShelfTab.Tools => {
                     fishkit_ui.compact_section_label(mut v, "pg_hdr", "PAGE", theme)
                     if s.tabs.selected != 0u32 {
                         v.row("zoom_row", ui.Box.row(4.0).with_size(.Fill, .Fixed { pt: 26.0 }).with_pad_xy(6.0, 0.0).with_align(.Center)) { mut v =>
@@ -2069,7 +2409,7 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.compact_row(mut v, "tl_exts", "puzzlepiece.extension", "Manage Extensions…", "", false, false, false, theme, .SetSettingsSection { section: .Extensions })
                     fishkit_ui.compact_row(mut v, "tl_prefs", "gearshape", "Open Settings…", "⌘,", false, false, false, theme, .SetSettingsSection { section: .General })
                 }
-                .Proxy => {
+                ShelfTab.Proxy => {
                     let running = s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying
                     let port_trimmed = s.proxy_port_field.value.trim()
                     let host_trimmed = s.proxy_host_field.value.trim()
@@ -2176,7 +2516,7 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.hairline(mut v, "sep_px_cfg", theme)
                     fishkit_ui.compact_row(mut v, "px_cfg", "gearshape", "Settings & Logs…", "", false, false, false, theme, .SetSettingsSection { section: .Connection })
                 }
-                .Library => {
+                ShelfTab.Library => {
                     fishkit_ui.compact_section_label(mut v, "bm_hdr", "BOOKMARKS (${s.library.bookmarks.len()})", theme)
                     if s.library.bookmarks.is_empty() {
                         fishkit_ui.body_label(mut v, "bm_empty", "Click the star to save pages.", theme)
@@ -2214,24 +2554,88 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
 
                     fishkit_ui.hairline(mut v, "sep_dl", theme)
-                    fishkit_ui.compact_section_label(mut v, "dl_hdr", "DOWNLOADS (${s.dl_total})", theme)
+                    fishkit_ui.compact_row(mut v, "lib_dl", "arrow.down.circle", "Downloads", "${s.dl_total}", false, s.dl_running > 0u32, false, theme, .OpenDownloads)
+                }
+                ShelfTab.Notes => {
+                    // Quick capture shelf: a newest-first note list plus the
+                    // selected note's title/body fields, persisted on edit.
+                    let np = fishkit_ui.palette(theme)
+                    v.row("notes_hdr_row", ui.Box.row(4.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+                        fishkit_ui.compact_section_label(mut v, "nt_hdr", "NOTES (${s.notes.notes.len()})", theme)
+                        fishkit_ui.mini_symbol_button(mut v, "nt_new", "square.and.pencil", "New Note", .Muted, theme, .NewNote)
+                    }
+                    if s.notes.notes.is_empty() {
+                        fishkit_ui.body_label(mut v, "nt_empty", "Capture notes and feedback as you browse.", theme)
+                        fishkit_ui.pill_button(mut v, "nt_empty_new", "New Note", .Primary, .Compact, true, theme, .NewNote)
+                    } else {
+                        for i in 0u64..s.notes.notes.len() {
+                            let note = s.notes.notes[i]
+                            let chosen = note.id == s.notes_selected
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(if chosen { np.selected_bg } else { ui.Color.clear() })
+                                hover_bg: .Some(np.hover_bg)
+                                pressed_bg: .Some(np.press_bg)
+                                radius: 7.0
+                                corners: .Rounded
+                                pad: ui.Insets.xy(8.0, 0.0)
+                            })
+                            let lbl = fishkit_core.note_label(note)
+                            v.row("nt_row_$i", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }) { mut v =>
+                                v.on_click(.SelectNote { id: note.id })
+                                v.describe(0u8, lbl)
+                                v.system_symbol("ic", "note.text", 13.5, 12.0, 1u8, .Color { color: if chosen { np.accent } else { np.muted } })
+                                let ls = v.style(ui.Style {
+                                    font: ui.Font.sized(12.0, if chosen { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                                    color: .Some(if chosen { np.text } else { np.muted })
+                                })
+                                v.text_box("lbl", fishkit_ui.truncate_label(lbl, 22u64), .Fill, .Hug, ls)
+                                fishkit_ui.mini_symbol_button(mut v, "nt_rm_$i", "trash", "Delete Note", .Muted, theme, .DeleteNote { id: note.id })
+                            }
+                        }
+                    }
+                    if s.notes_selected != 0u32 {
+                        fishkit_ui.hairline(mut v, "sep_nt_edit", theme)
+                        fishkit_ui.compact_section_label(mut v, "nt_title_hdr", "TITLE", theme)
+                        fishkit_ui.text_input(mut v, "nt_title_in", "Note title", s.notes_title_field, .Fill, .Compact, theme, |move c| Msg.NotesTitleInput { change: move c })
+                        fishkit_ui.compact_section_label(mut v, "nt_body_hdr", "NOTE", theme)
+                        fishkit_ui.text_input(mut v, "nt_body_in", "Note or feedback…", s.notes_body_field, .Fill, .Regular, theme, |move c| Msg.NotesBodyInput { change: move c })
+                        fishkit_ui.hairline(mut v, "sep_nt_del", theme)
+                        fishkit_ui.compact_row(mut v, "nt_del", "trash", "Delete Note", "", false, false, true, theme, .DeleteNote { id: s.notes_selected })
+                    }
+                }
+                ShelfTab.Downloads => {
+                    fishkit_ui.compact_section_label(mut v, "dlm_hdr", "DOWNLOADS (${s.dl_total})", theme)
+                    if s.dl_total > 0u32 {
+                        let in_flight = if s.dl_running > 0u32 { "${s.dl_running} in flight · " } else { "" }
+                        let failed_part = if s.dl_failed > 0u32 { " · ${s.dl_failed} failed" } else { "" }
+                        let canc_part = if s.dl_cancelled > 0u32 { " · ${s.dl_cancelled} cancelled" } else { "" }
+                        fishkit_ui.body_label(mut v, "dlm_sum", "${in_flight}${s.dl_done} done${failed_part}${canc_part}", theme)
+                    }
+                    let folder_lbl = fishkit_core.download_folder_label(s.settings.download_dir)
+                    let folder_short = fishkit_ui.truncate_label(folder_lbl, 26u64)
+                    fishkit_ui.compact_row(mut v, "dlm_folder", "folder", folder_short, if s.settings.download_dir.is_empty() { "Default" } else { "Custom" }, false, false, false, theme, .OpenDownloadFolder)
+                    fishkit_ui.compact_row(mut v, "dlm_choose", "folder.badge.plus", "Choose Folder…", "", false, false, false, theme, .ChooseDownloadDir)
+                    if !s.settings.download_dir.is_empty() {
+                        fishkit_ui.compact_row(mut v, "dlm_reset", "arrow.counterclockwise", "Reset to ~/Downloads", "", false, false, false, theme, .ResetDownloadDir)
+                    }
+                    fishkit_ui.hairline(mut v, "sep_dlm_list", theme)
                     if s.downloads_view.is_empty() {
-                        fishkit_ui.body_label(mut v, "dl_empty", "Saved files appear in ~/Downloads.", theme)
+                        fishkit_ui.body_label(mut v, "dlm_empty", "No downloads yet. Downloaded files appear here.", theme)
                     } else {
                         for i in 0u64..s.downloads_view.len() {
                             let item = s.downloads_view[i]
-                            let lbl = fishkit_ui.truncate_label(item.name, 18u64)
-                            let st_lbl = if item.state == 0u32 { "Saving" }
-                                else if item.state == 1u32 { "Finder" }
-                                else { "Failed" }
-                            let sym = if item.state == 0u32 { "arrow.down.circle" }
-                                else if item.state == 1u32 { "arrow.down.circle.fill" }
-                                else { "exclamationmark.triangle" }
-                            fishkit_ui.compact_row(mut v, "dl_$i", sym, lbl, st_lbl, false, item.state == 1u32, item.state == 2u32, theme, .RevealDownload { index: i.to_u32() })
+                            draw_download_row(i.to_u32(), item, mut v, theme)
+                        }
+                        if s.dl_total > 50u32 {
+                            fishkit_ui.body_label(mut v, "dlm_more", "+${s.dl_total - 50u32} more in the downloads folder", theme)
                         }
                     }
+                    if s.dl_done + s.dl_failed + s.dl_cancelled > 0u32 {
+                        fishkit_ui.hairline(mut v, "sep_dlm_clear", theme)
+                        fishkit_ui.compact_row(mut v, "dlm_clear", "checkmark.circle", "Clear Finished", "", false, false, false, theme, .ClearFinishedDownloads)
+                    }
                 }
-                .Settings => {
+                ShelfTab.Settings => {
                     fishkit_ui.compact_section_label(mut v, "gl_hdr", "QUICK SETTINGS", theme)
                     let mat_name = match s.settings.material {
                         0u32 => "Regular"
@@ -2313,6 +2717,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.section_label(mut v, "sh_sess", "SESSION & ZOOM", theme)
                     fishkit_ui.setting_row(mut v, "sr_prof", "Session Profile", "Switch between ephemeral and persistent WebKit data stores (reopens tabs).", if s.persistent { "Persistent" } else { "Ephemeral" }, s.persistent, false, theme, .Profile)
                     fishkit_ui.setting_row(mut v, "sr_zoom", "Page Zoom", "Click to reset the active page back to 100%.", "${s.zoom_percent}%", s.zoom_percent != 100u32, false, theme, .ZoomReset)
+                    fishkit_ui.setting_row(mut v, "sr_dl", "Downloads Folder", "New downloads save here instead of ~/Downloads.", fishkit_ui.truncate_label(fishkit_core.download_folder_label(s.settings.download_dir), 18u64), !s.settings.download_dir.is_empty(), false, theme, .ChooseDownloadDir)
                     fishkit_ui.setting_row(mut v, "sr_glance", "Shift+Click Opens Glance", "Peek any link in a floating preview sheet; Esc dismisses or Open in Tab promotes.", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, theme, .ToggleGlanceShift)
                     fishkit_ui.setting_row(mut v, "sr_autosleep", "Auto-Sleep Background Tabs", "Hibernate idle background tabs with instant snapshot & scroll restore (skips pinned & audio).", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
                     fishkit_ui.setting_row(mut v, "sr_sleep", "Memory Saver · Sleep Inactive Tabs", "Unload WebKit views for background tabs (${s.tabs.sleeping_count()} sleeping now).", "Sleep Now", s.tabs.sleeping_count() > 0u32, false, theme, .SleepInactiveTabs)
@@ -2707,6 +3112,7 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             }
         }
         fishkit_ui.symbol_button(mut v, "extension", "puzzlepiece.extension", "Extensions", .Muted, false, theme, .ExtensionMenu)
+        fishkit_ui.symbol_button(mut v, "tb_dl", if s.dl_running > 0u32 { "arrow.down.circle.fill" } else { "arrow.down.circle" }, if s.dl_running > 0u32 { "Downloads · ${s.dl_running} in flight" } else { "Downloads" }, if s.dl_running > 0u32 { .Accent } else { .Muted }, s.shelf && s.shelf_tab == .Downloads, theme, .OpenDownloads)
         fishkit_ui.symbol_button(mut v, "shelf", "sidebar.right", "Toggle Shelf", if s.shelf { .Primary } else { .Muted }, s.shelf, theme, .Shelf)
     }
 }
@@ -3011,6 +3417,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         fishkit_ui.list_row(mut v, "nt_gh", "chevron.left.forwardslash.chevron.right", "Blood on GitHub", "", false, false, false, theme, .OpenQuick { preset: 2u32 })
                         fishkit_ui.list_row(mut v, "nt_gl", "eye", "Peek Hacker News in Glance", "⇧Click", false, false, false, theme, .OpenGlancePreset { preset: 3u32 })
                         fishkit_ui.list_row(mut v, "nt_px", "network", "SSH SOCKS5 Proxy", "", false, false, false, theme, .SetShelfTab { tab: .Proxy })
+                        fishkit_ui.list_row(mut v, "nt_dl", "arrow.down.circle", "Downloads", "", false, false, false, theme, .OpenDownloads)
                         fishkit_ui.list_row(mut v, "nt_set", "gearshape", "Settings", "⌘,", false, false, false, theme, .ToggleSettings)
                         if s.palette {
                             fishkit_ui.list_row(mut v, "nt_close", "xmark", "Dismiss", "Esc", false, false, false, theme, .Palette)
@@ -3158,6 +3565,7 @@ pub fn main() -> u8 {
         }
         let initial_proxy = fishkit_core.load_proxy_config(support)
         let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
+        let loaded_notes = fishkit_core.load_notes(support)
         let init_host_field = ui.TextField {}
         init_host_field.set(initial_proxy.target.clone())
         let init_port_field = ui.TextField {}
@@ -3188,14 +3596,17 @@ pub fn main() -> u8 {
             shelf_anim_w: init_right
             settings: move loaded_settings
             newtab_pins: move loaded_newtab_pins
+            notes: move loaded_notes
             proxy: move initial_proxy
             proxy_host_field: move init_host_field
             proxy_port_field: move init_port_field
         }
         sync_newtab_pins(s)
+        sync_notes_fields(mut s)
         Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
             s.settings.e0, s.settings.e1, s.settings.e2, s.settings.e3)
         Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
+        push_download_dir(s)
 
         // Arm fail-closed Kill Switch before the active tab loads any URL.
         let proxy_armed_early = s.proxy.kill_switch || (s.proxy.auto_connect && !s.proxy.target.is_empty())
@@ -3223,7 +3634,8 @@ pub fn main() -> u8 {
             if scene.quit || !sh.is_open() { break }
             let live_proxy_visible = ((s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy))
                 && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
-            let hover_pending = !s.settings.rail_pinned && s.rail_expanded && s.pin_drag_id == 0u32 && s.hover_leave_ns != 0u64
+            let hover_pending = !s.settings.rail_pinned && s.pin_drag_id == 0u32
+                && ((s.rail_expanded && s.hover_leave_ns != 0u64) || (!s.rail_expanded && s.hover_enter_ns != 0u64))
             let wait_ms = compute_poll_wait_ms(
                 still_anim,
                 scene.wants_frame(),
@@ -3232,6 +3644,9 @@ pub fn main() -> u8 {
                 live_proxy_visible,
                 has_sleepable_background_tab(s),
             )
+            // Download progress ticks ride on the native wake event, but
+            // poll at a steady cadence while anything is in flight too.
+            let wait_ms = if s.dl_running > 0u32 && wait_ms > 250u64 { 250u64 } else { wait_ms }
             let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
             let need_redraw = false
             if !s.startup_deferred_done {
@@ -3292,19 +3707,7 @@ pub fn main() -> u8 {
                     continue
                 }
                 if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
-                    let x_pt = ev.a / 16i32
-                    let want = rail_hover_expanded(false, s.rail_expanded, x_pt, target_left_w(s))
-                    if want && !s.rail_expanded {
-                        s.rail_expanded = true
-                        s.hover_leave_ns = 0u64
-                        need_redraw = true
-                    } else if want && s.rail_expanded {
-                        s.hover_leave_ns = 0u64
-                    } else if !want && s.rail_expanded {
-                        if s.hover_leave_ns == 0u64 {
-                            s.hover_leave_ns = ui.WindowHost.now_ns()
-                        }
-                    }
+                    apply_rail_hover(mut s, ev.a / 16i32, ui.WindowHost.now_ns())
                 }
                 if ev.kind == ui.engine.EV_DOWN {
                     if handle_pin_drag_down(mut s, scene, ev) {
@@ -3377,9 +3780,7 @@ pub fn main() -> u8 {
             }
             if s.quit_requested || scene.quit || !sh.is_open() { break }
             let now_ns = ui.WindowHost.now_ns()
-            if !s.settings.rail_pinned && s.rail_expanded && s.pin_drag_id == 0u32 && s.hover_leave_ns != 0u64 && now_ns >= s.hover_leave_ns && now_ns - s.hover_leave_ns >= 100_000_000u64 {
-                s.rail_expanded = false
-                s.hover_leave_ns = 0u64
+            if tick_rail_hover(mut s, now_ns) {
                 need_redraw = true
             }
             let dt_s: f32 = if s.last_anim_ns != 0u64 && now_ns > s.last_anim_ns {
@@ -3477,8 +3878,8 @@ test "unlimited rail lists >8 tabs, pins, reopens closed, and preserves selectio
     assert s.tabs.count() == 9u64
 }
 
-test "shelf tabs render Proxy, Library, and Settings panels cleanly in FakeShell" {
-    for tab in [ShelfTab.Tools, ShelfTab.Proxy, ShelfTab.Library, ShelfTab.Settings] {
+test "shelf tabs render Notes, Proxy, Library, Downloads, and Settings panels cleanly in FakeShell" {
+    for tab in [ShelfTab.Tools, ShelfTab.Proxy, ShelfTab.Library, ShelfTab.Notes, ShelfTab.Downloads, ShelfTab.Settings] {
         let state = State { host: 0u64, shelf: true, shelf_tab: tab }
         update(mut state, .Open)
         let sh = ui.FakeShell {}
@@ -3488,6 +3889,50 @@ test "shelf tabs render Proxy, Library, and Settings panels cleanly in FakeShell
         let expected = fishkit_ui.content_rect(1100.0, 760.0, left_w(state), right_w(state))
         assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
     }
+}
+
+test "downloads tab opens from the topbar command, renders manager rows, and folder reset clears the custom dir" {
+    let s = State { host: 0u64 }
+    update(mut s, .OpenDownloads)
+    assert s.shelf && s.shelf_tab == .Downloads
+    s.settings.download_dir = "/tmp/snags"
+    update(mut s, .ResetDownloadDir)
+    assert s.settings.download_dir == ""
+    update(mut s, .CloseShelf)
+    assert !s.shelf
+    // Manager rows for a running and a finished download render cleanly.
+    s.shelf = true
+    s.shelf_tab = .Downloads
+    s.dl_total = 2u32
+    s.dl_running = 1u32
+    s.dl_done = 1u32
+    s.downloads_view.push(DownloadViewItem {
+        name: "slow.bin",
+        state: fishkit_core.DL_RUNNING,
+        received: 512u64,
+        expected: 1024u64,
+        error: "",
+    })
+    s.downloads_view.push(DownloadViewItem {
+        name: "VIctory-Bogdy-Launcher.exe",
+        state: fishkit_core.DL_DONE,
+        received: 17609728u64,
+        expected: 17609728u64,
+        error: "",
+    })
+    s.downloads_view.push(DownloadViewItem {
+        name: "broken.zip",
+        state: fishkit_core.DL_FAILED,
+        received: 0u64,
+        expected: 0u64,
+        error: "The network connection was lost",
+    })
+    update(mut s, .Open)
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.surface(1u32) is .Some(slot) && slot.visible
 }
 
 test "shield toggles and per-host exceptions round-trip" {
@@ -4132,4 +4577,122 @@ test "collapsed pin deck keeps regular tabs at exact same Y as expanded sidebar"
     let dy4 = if er4.y > cr4.y { er4.y - cr4.y } else { cr4.y - er4.y }
     let dy5 = if er5.y > cr5.y { er5.y - cr5.y } else { cr5.y - er5.y }
     assert dy4 <= 0.5 && dy5 <= 0.5
+}
+
+test "closing a tab promotes and wakes the next tab" {
+    let s = State { host: 0u64 }
+    let a = s.tabs.open("https://a.example/", "A", false, false)
+    let b = s.tabs.open("https://b.example/", "B", false, false)
+    let _ = s.tabs.open("https://c.example/", "C", false, false)
+    let _ = s.tabs.select(a)
+    assert s.tabs.set_sleeping(b, true)
+    let eff = update_with_effect(mut s, .Close)
+    assert eff == EffectTag.WakeSelected
+    assert s.tabs.selected == b
+    let .Some(ix) = s.tabs.index_of(b) else { assert false }
+    assert !s.tabs.tabs[ix].sleeping
+
+    // Closing a background tab keeps the selection and needs no wake.
+    let _ = s.tabs.select_index(1u64)
+    assert s.tabs.set_sleeping(b, true)
+    assert update_with_effect(mut s, .CloseId { id: b }) == EffectTag.None
+    assert s.tabs.selected != b
+
+    // Close Other Tabs keeps the target tab and wakes it when selection moves.
+    let s2 = State { host: 0u64 }
+    let _ = s2.tabs.open("https://keep.example/", "Keep", false, false)
+    let target = s2.tabs.open("https://target.example/", "Target", false, false)
+    let _ = s2.tabs.open("https://other.example/", "Other", false, false)
+    let _ = s2.tabs.select_index(0u64)
+    assert s2.tabs.set_sleeping(target, true)
+    let eff2 = update_with_effect(mut s2, .CloseOtherTabs { id: target })
+    assert eff2 == EffectTag.WakeSelected
+    assert s2.tabs.count() == 1u64 && s2.tabs.selected == target
+    let .Some(ix2) = s2.tabs.index_of(target) else { assert false }
+    assert !s2.tabs.tabs[ix2].sleeping
+}
+
+test "notes shelf panel creates, edits, selects, and deletes notes" {
+    let s = State { host: 0u64, shelf: true, shelf_tab: .Notes }
+    update(mut s, .NewNote)
+    assert s.notes.notes.len() == 1u64 && s.notes_selected != 0u32
+    let first = s.notes_selected
+
+    // Typing in the body field writes through to the selected note.
+    let change = ui.FieldChange {
+        operation: ui.FieldOperation.Type
+        selection: ui.FieldSelection {}
+        text: "Sidebar feels jerky on hover"
+        time_ns: 0u64
+    }
+    update(mut s, .NotesBodyInput { change })
+    let .Some(ix) = s.notes.index_of(first) else { assert false }
+    assert s.notes.notes[ix].body == "Sidebar feels jerky on hover"
+
+    update(mut s, .NewNote)
+    let second = s.notes_selected
+    assert second != first
+    let .Some(ix2) = s.notes.index_of(second) else { assert false }
+    assert s.notes.notes[ix2].body.is_empty()
+
+    // Selecting the first note reloads its body into the field.
+    update(mut s, .SelectNote { id: first })
+    assert s.notes_selected == first
+    assert s.notes_body_field.value == "Sidebar feels jerky on hover"
+
+    update(mut s, .DeleteNote { id: first })
+    assert s.notes.notes.len() == 1u64 && s.notes_selected == second
+    assert s.notes_body_field.value.is_empty()
+
+    // The panel renders its fields cleanly in FakeShell with a note selected.
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let notes_id = ui.Id.root().child("window_root").child("workspace").child("shelf_outer").child("diagnostics")
+    assert scene.rect_of(notes_id.child("nt_title_in")) is .Some(_)
+    assert scene.rect_of(notes_id.child("nt_body_in")) is .Some(_)
+    assert scene.rect_of(notes_id.child("nt_row_0")) is .Some(_)
+}
+
+test "sidebar hover reveal debounces expansion and collapse" {
+    let s = State { host: 0u64, rail_expanded: false }
+    s.settings.rail_pinned = false
+    // Pointer enters the 56 pt reveal zone: armed, not instant.
+    apply_rail_hover(mut s, 20i32, 1_000_000_000u64)
+    assert s.hover_enter_ns == 1_000_000_000u64 && !s.rail_expanded
+    assert !tick_rail_hover(mut s, 1_100_000_000u64)
+    assert !s.rail_expanded
+    assert tick_rail_hover(mut s, 1_250_000_000u64)
+    assert s.rail_expanded && s.hover_enter_ns == 0u64
+    // Leaving the zone arms the collapse delay; re-entry cancels it.
+    apply_rail_hover(mut s, 400i32, 2_000_000_000u64)
+    assert s.hover_leave_ns == 2_000_000_000u64
+    apply_rail_hover(mut s, 200i32, 2_100_000_000u64)
+    assert s.hover_leave_ns == 0u64
+    apply_rail_hover(mut s, 400i32, 3_000_000_000u64)
+    assert !tick_rail_hover(mut s, 3_200_000_000u64)
+    assert tick_rail_hover(mut s, 3_400_000_000u64)
+    assert !s.rail_expanded
+    // A quick pass through the zone never expands the rail.
+    apply_rail_hover(mut s, 20i32, 4_000_000_000u64)
+    apply_rail_hover(mut s, 400i32, 4_100_000_000u64)
+    assert s.hover_enter_ns == 0u64 && !s.rail_expanded
+    assert !tick_rail_hover(mut s, 4_400_000_000u64)
+    // An explicit toggle owns the rail: armed timers must not fire later.
+    let t = State { host: 0u64, rail_expanded: false }
+    t.settings.rail_pinned = false
+    apply_rail_hover(mut t, 20i32, 1_000_000_000u64)
+    update(mut t, .ToggleRail)
+    assert t.rail_expanded && t.settings.rail_pinned && t.hover_enter_ns == 0u64
+    let _ = update_with_effect(mut t, .ToggleRail)
+    assert !t.rail_expanded && !t.settings.rail_pinned
+    assert !tick_rail_hover(mut t, 1_250_000_000u64)
+    assert !t.rail_expanded
+    // Pinned rails ignore hover entirely.
+    let p = State { host: 0u64, rail_expanded: true }
+    p.settings.rail_pinned = true
+    apply_rail_hover(mut p, 400i32, 5_000_000_000u64)
+    assert p.rail_expanded && p.hover_leave_ns == 0u64
+    assert !tick_rail_hover(mut p, 9_000_000_000u64)
 }

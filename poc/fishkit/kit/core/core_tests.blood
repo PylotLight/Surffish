@@ -118,6 +118,58 @@ test "download ledger tracks running, done, failed, and summary wording" {
     assert d.finish(a, true)
     assert d.finish(b, false)
     assert d.summary() == "Downloads · 2 · 0 in flight · 1 done · 1 failed"
+
+    // Cancellation, progress, removal and clear-finished keep the counts
+    // the shelf manager derives from the same ledger shape.
+    let c = d.begin("slow.bin")
+    assert d.set_progress(c, 512u64, 1024u64)
+    assert d.items[2u64].received_bytes == 512u64
+    assert d.cancel(c)
+    assert d.cancelled_count() == 1u32
+    assert d.summary() == "Downloads · 3 · 0 in flight · 1 done · 1 failed · 1 cancelled"
+    assert d.remove(b)
+    assert !d.remove(b)
+    assert d.items.len() == 2u64
+    assert d.clear_finished() == 2u32
+    assert d.items.len() == 0u64
+    let keep = d.begin("keep.dat")
+    assert d.clear_finished() == 0u32
+    assert d.running_count() == 1u32
+    assert d.items[0u64].id == keep
+}
+
+test "download formatting helpers render sizes, percents, labels, and folder default" {
+    assert format_download_size(0u64) == "0 B"
+    assert format_download_size(512u64) == "512 B"
+    assert format_download_size(1024u64) == "1 KB"
+    assert format_download_size(1536u64) == "1.5 KB"
+    assert format_download_size(1048576u64) == "1 MB"
+    assert format_download_size(17609728u64) == "16.8 MB"
+    assert download_percent(0u64, 0u64) == 0u32
+    assert download_percent(1u64, 4u64) == 25u32
+    assert download_percent(400u64, 100u64) == 100u32
+    assert download_status_label(DL_RUNNING, 50u64, 100u64) == "50%"
+    assert download_status_label(DL_RUNNING, 50u64, 0u64) == "Saving"
+    assert download_status_label(DL_DONE, 100u64, 100u64) == "Done"
+    assert download_status_label(DL_FAILED, 0u64, 0u64) == "Failed"
+    assert download_status_label(DL_CANCELLED, 0u64, 0u64) == "Cancelled"
+    assert download_detail_label(DL_RUNNING, 512u64, 1024u64) == "512 B of 1 KB"
+    assert download_detail_label(DL_RUNNING, 512u64, 0u64) == "512 B received"
+    assert download_detail_label(DL_DONE, 2048u64, 2048u64) == "2 KB"
+    assert download_detail_label(DL_FAILED, 0u64, 0u64) == ""
+    assert download_folder_label("") == "~/Downloads"
+    assert download_folder_label("/Users/me/Downloads2") == "/Users/me/Downloads2"
+    assert DL_RUNNING == 0u32 && DL_DONE == 1u32 && DL_FAILED == 2u32 && DL_CANCELLED == 3u32
+}
+
+test "settings round-trip the custom downloads folder and default it when absent" {
+    let s = FishSettings.defaults()
+    assert s.download_dir == ""
+    s.download_dir = "/Users/me/Snags"
+    let round = FishSettings.decode(s.encode())
+    assert round is .Some(rt) && rt.download_dir == "/Users/me/Snags"
+    let legacy = FishSettings.decode("{\"schema\":1,\"rail_pinned\":true}")
+    assert legacy is .Some(old) && old.download_dir == ""
 }
 
 test "settings import replays NSH storage.json + storage.log once-only" {
@@ -911,4 +963,53 @@ test "migrate_legacy_support_dir copies missing Blood files and Extensions witho
         assert migrate_legacy_support_dir(legacy, target) == 0u32
         let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
     }
+}
+
+test "closing the active tab wakes the promoted neighbour tab" {
+    let store = TabStore.new()
+    let a = store.open("https://a.example/", "A", false, false)
+    let b = store.open("https://b.example/", "B", false, false)
+    let _ = store.open("https://c.example/", "C", false, false)
+    assert store.select(a)
+    // The neighbour is asleep (auto-sleep); promoting it on close must wake it.
+    assert store.set_sleeping(b, true)
+    assert store.close(a)
+    assert store.selected == b
+    let .Some(ix) = store.index_of(b) else { assert false }
+    assert !store.tabs[ix].sleeping
+
+    // Closing the final tab clears the selection.
+    let _ = store.close(b)
+    let _ = store.close(store.selected)
+    assert store.tabs.is_empty() && store.selected == 0u32
+}
+
+test "notes store adds newest-first, edits, labels, removes, and round-trips JSON" {
+    let store = NotesStore.new()
+    let a = store.add()
+    let b = store.add()
+    assert a == 1u32 && b == 2u32
+    assert store.notes.len() == 2u64
+    // Newest first.
+    assert store.notes[0u64].id == b && store.notes[1u64].id == a
+
+    assert store.set_title(a, "Surffish feedback")
+    assert !store.set_title(a, "Surffish feedback")
+    assert store.set_body(a, "Sidebar should debounce.")
+    assert note_label(store.notes[1u64]) == "Surffish feedback"
+    let blank = Note { id: 99u32, title: "", body: "", updated_ns: 0u64 }
+    assert note_label(blank) == "New Note"
+    let bodyy = Note { id: 98u32, title: "  ", body: "  body first  ", updated_ns: 0u64 }
+    assert note_label(bodyy) == "body first"
+
+    let encoded = store.encode()
+    let decoded = NotesStore.decode(encoded)
+    assert decoded.notes.len() == 2u64 && decoded.next_id == 2u32
+    assert decoded.notes[1u64].title == "Surffish feedback"
+    assert decoded.notes[1u64].body == "Sidebar should debounce."
+
+    assert store.remove(a)
+    assert !store.remove(a)
+    assert store.notes.len() == 1u64 && store.notes[0u64].id == b
+    assert store.index_of(a) is .None
 }

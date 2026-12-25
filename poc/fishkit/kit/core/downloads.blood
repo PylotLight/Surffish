@@ -1,14 +1,24 @@
 namespace fishkit_core
 
 // Pure-Blood download ledger replacing lab/Downloads.swift for Blood hosts.
+// The native host mirrors its WKDownload records into this shape (state
+// codes 0 running / 1 done / 2 failed / 3 cancelled, below); the helpers
+// here format sizes, percents and status labels for the shelf manager.
+
+pub const DL_RUNNING: u32 = 0u32
+pub const DL_DONE: u32 = 1u32
+pub const DL_FAILED: u32 = 2u32
+pub const DL_CANCELLED: u32 = 3u32
 
 @derive(Copy, Eq)
-pub enum DownloadState { Running, Done, Failed }
+pub enum DownloadState { Running, Done, Failed, Cancelled }
 
 pub struct DownloadItem {
     pub id: u32
     pub filename: str
     pub state: DownloadState = .Running
+    pub received_bytes: u64 = 0u64
+    pub total_bytes: u64 = 0u64
 }
 
 pub struct DownloadLedger {
@@ -38,6 +48,57 @@ pub fn DownloadLedger.finish(mut d: DownloadLedger, id: u32, ok: bool) -> bool {
     false
 }
 
+pub fn DownloadLedger.cancel(mut d: DownloadLedger, id: u32) -> bool {
+    for i in 0u64..d.items.len() {
+        if d.items[i].id == id {
+            d.items[i].state = .Cancelled
+            return true
+        }
+    }
+    false
+}
+
+pub fn DownloadLedger.set_progress(mut d: DownloadLedger, id: u32, received: u64, total: u64) -> bool {
+    for i in 0u64..d.items.len() {
+        if d.items[i].id == id {
+            d.items[i].received_bytes = received
+            d.items[i].total_bytes = total
+            return true
+        }
+    }
+    false
+}
+
+pub fn DownloadLedger.remove(mut d: DownloadLedger, id: u32) -> bool {
+    let kept: Vec<DownloadItem> = []
+    let removed: bool = false
+    for i in 0u64..d.items.len() {
+        let item = d.items[i]
+        if item.id == id {
+            removed = true
+        } else {
+            kept.push(item.clone())
+        }
+    }
+    if removed { d.items = move kept }
+    removed
+}
+
+pub fn DownloadLedger.clear_finished(mut d: DownloadLedger) -> u32 {
+    let removed: u32 = 0u32
+    let kept: Vec<DownloadItem> = []
+    for i in 0u64..d.items.len() {
+        let item = d.items[i]
+        if item.state == .Running {
+            kept.push(item.clone())
+        } else {
+            removed += 1u32
+        }
+    }
+    d.items = move kept
+    removed
+}
+
 pub fn DownloadLedger.running_count(d: DownloadLedger) -> u32 {
     let n: u32 = 0u32
     for i in 0u64..d.items.len() {
@@ -62,10 +123,70 @@ pub fn DownloadLedger.failed_count(d: DownloadLedger) -> u32 {
     n
 }
 
+pub fn DownloadLedger.cancelled_count(d: DownloadLedger) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..d.items.len() {
+        if d.items[i].state == .Cancelled { n += 1u32 }
+    }
+    n
+}
+
 pub fn DownloadLedger.summary(d: DownloadLedger) -> str {
     let total = d.items.len()
     let r = d.running_count()
     let done = d.done_count()
     let fail = d.failed_count()
-    "Downloads · $total · $r in flight · $done done · $fail failed"
+    let cancelled = d.cancelled_count()
+    let base = "Downloads · $total · $r in flight · $done done · $fail failed"
+    if cancelled > 0u32 { "$base · $cancelled cancelled" } else { base }
+}
+
+// Human-readable byte size ("512 B", "4.2 KB", "17.6 MB", "1.3 GB").
+// Integer tenths keep the rendering exact (no float stringification).
+fn format_tenths(bytes: u64, unit_bytes: u64, unit: str) -> str {
+    let tenths = (bytes * 10u64 + unit_bytes / 2u64) / unit_bytes
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    if frac == 0u64 { "$whole $unit" } else { "$whole.$frac $unit" }
+}
+
+pub fn format_download_size(bytes: u64) -> str {
+    if bytes < 1024u64 { "$bytes B" }
+    else if bytes < 1024u64 * 1024u64 { format_tenths(bytes, 1024u64, "KB") }
+    else if bytes < 1024u64 * 1024u64 * 1024u64 { format_tenths(bytes, 1048576u64, "MB") }
+    else { format_tenths(bytes, 1073741824u64, "GB") }
+}
+
+// Percent complete, 0..100. Unknown total (0) reads as 0; callers show an
+// indeterminate "Saving" label instead of a percent in that case.
+pub fn download_percent(received: u64, total: u64) -> u32 {
+    if total == 0u64 { return 0u32 }
+    let pct = received * 100u64 / total
+    if pct > 100u64 { 100u32 } else { pct.to_u32() }
+}
+
+// Short right-aligned status for one download row. `state` uses the native
+// mirror codes (DL_RUNNING / DL_DONE / DL_FAILED / DL_CANCELLED).
+pub fn download_status_label(state: u32, received: u64, total: u64) -> str {
+    if state == DL_DONE { "Done" }
+    else if state == DL_FAILED { "Failed" }
+    else if state == DL_CANCELLED { "Cancelled" }
+    else if total > 0u64 { "${download_percent(received, total)}%" }
+    else { "Saving" }
+}
+
+// Detail line under a download row's name.
+pub fn download_detail_label(state: u32, received: u64, total: u64) -> str {
+    if state == DL_DONE {
+        if received > 0u64 { format_download_size(received) } else { "" }
+    } else if state == DL_RUNNING {
+        let got = format_download_size(received)
+        if total > 0u64 { "$got of ${format_download_size(total)}" } else { "$got received" }
+    } else { "" }
+}
+
+// Display label for the configured downloads folder: empty means the
+// platform default ("~/Downloads").
+pub fn download_folder_label(dir: str) -> str {
+    if dir.is_empty() { "~/Downloads" } else { dir.clone() }
 }

@@ -12,9 +12,9 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "0d07ddcf89721ce27cff19f8a346029fc0f28937";
+const REVISION = "f3fc22cb0beab5bef698feaf274a7d472deb61af";
 const COMPILER =
-  "ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4";
+  "afa1d66753c45e036ff0764befcddab2395ea34f7819cd72b9e70ff7fcab03e3";
 const SHADERS =
   "e348cd821c67ee1b39348d9d9f7e7c8b97a42c8579a6ab5ef4dfc00a84da0274";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
@@ -63,6 +63,12 @@ function isSymlink(file: string): boolean {
   }
 }
 
+// Link-map entries are repo-relative (.blood/…) or absolute user-cache
+// paths (0.0.23 workspace store); resolve both against the window package.
+function objectPath(object: string): string {
+  return path.isAbsolute(object) ? object : path.join(ROOT, "window", object);
+}
+
 /** Relative paths of every entry under root, like Path.rglob("*"). */
 function walk(root: string): string[] {
   const entries: string[] = [];
@@ -101,10 +107,19 @@ function packages(): Record<string, string> {
       /^[0-9a-f]{64}$/.test(key) && !(fields["name"]! in hashes),
       "Invalid workspace lock",
     );
-    const folder = path.join(ROOT, ".blood", "pkgs", key);
+    // Blood 0.0.23 keeps locked packages in the user cache, keyed by the
+    // lock hash; `blood pkg info --json` reports the resolved root.
+    const info = JSON.parse(
+      execFileSync(
+        path.join(OUT, "blood", "blood"),
+        ["pkg", "info", fields["name"]!, "--json"],
+        { cwd: ROOT, encoding: "utf8" },
+      ),
+    ) as { cache_path?: string };
+    const folder = info.cache_path ?? "";
     check(
-      isDirectory(folder),
-      `Missing ${fields["name"]}; run tests and builds first`,
+      folder.endsWith(`${path.sep}${key}`) && isDirectory(folder),
+      `Missing ${fields["name"]}; run lab.sh bootstrap first`,
     );
     hashes[fields["name"]!] = key;
     const manifest = readFileSync(path.join(folder, "package.blood"), "utf8");
@@ -202,9 +217,9 @@ function linkInputs(target: string): LinkInputs {
     }
     if (
       target === "Surffish" &&
-      /^\.blood\/store-main\/k2-objects\/c[0-9a-f]{64}\.o$/.test(object)
+      /(^|\/)k2-objects\/c[0-9a-f]{64}\.o$/.test(object)
     ) {
-      const symbols = run("nm", "-gU", path.join(ROOT, "window", object));
+      const symbols = run("nm", "-gU", objectPath(object));
       const markers = NATIVE_MARKERS.filter((name) =>
         symbols.includes(` T ${name}\n`),
       );
@@ -235,12 +250,15 @@ function linkInputs(target: string): LinkInputs {
     }
     if (
       target === "Surffish" &&
-      /^\.blood\/store-main\/k2-objects\/o[0-9a-f]{64}\.o$/.test(object)
+      /(^|\/)k2-objects\/o[0-9a-f]{64}\.o$/.test(object)
     ) {
-      check(
-        isFile(path.join(ROOT, "window", object)),
-        `Missing Blood input: ${object}`,
-      );
+      check(isFile(objectPath(object)), `Missing Blood input: ${object}`);
+      blood.push(object);
+      continue;
+    }
+    if (/libblood_std-[0-9a-f]{64}\.a\([A-Za-z0-9_.+-]+\.o\)$/.test(object)) {
+      // Blood 0.0.23 links the shared toolchain std archive; its members
+      // are Blood objects like any other.
       blood.push(object);
       continue;
     }

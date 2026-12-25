@@ -1146,6 +1146,38 @@ Glass`, `Auto-Sleep Tabs`, `Glance Shift+Click`, `HTTPS-Only Mode`)
   libraries, 103 Blood objects). Root `bun run format:check`,
   `bun run typecheck`, and `bun run test` (1,244/1,244) passed.
 
+## MVP polish 10 — Blood 0.0.23 toolchain bump
+
+- **Blood `v0.0.23` (`f3fc22c`, store vintage `#ce5d0f30`)**: Re-pinned
+  `lab.sh` (SHA-256-checked `blood-0.0.23-macos-arm64.tar.gz`) and
+  `package.lock` (`blood pkg update`; `ui` package hash
+  `2d8c5fc9a8c72a319e504cd822a4dd6c45770d2f3694f727d7c91d4114fbfb63`).
+- **User-cache store**: 0.0.23 moves locked packages and the workspace
+  store out of the repo `.blood/` into `~/.cache/blood/v1/…`. The native
+  seam now resolves `ui` headers at build time instead: `lab.sh` passes
+  the locked package root (`blood pkg info ui --json`) as `-I` to the
+  probe compiles and exports `FISHKIT_UI_PKG`; the `BLOOD_CC` wrapper
+  (`tools/compiler.sh`) injects the same `-I` for `blood build`/`blood
+test`; `window/PageHost.m` and `tests/Page*.m` include
+  `mac/ui_abi.h` / `mac/ui_types.h`. `tools/audit.ts` resolves locked
+  packages through `blood pkg info`, accepts absolute user-cache object
+  paths, and counts the new shared `libblood_std` archive members;
+  CI/release no longer preserve the unused `.blood/` across runs.
+- **0.0.23 source updates**: `assert … is .Some(x)` bindings must live in
+  the same expression as their uses (merged the settings round-trip
+  asserts); `DownloadLedger.remove`/`clear_finished` clone ledger items
+  before pushing (view-escape borrow rule); `draw_shelf` match arms are
+  qualified `ShelfTab.X`. The downloads probe's "Frame load interrupted"
+  race — WebKit's provisional failure landing before `didBecomeDownload`
+  — is absorbed by a per-page `downloadTransition` flag that `finish:`
+  consumes, and hold selection falls back to a previous download's held
+  URL so download-chained navigations keep presenting the page URL.
+- **Verification**: `bash poc/fishkit/lab.sh verify` passed (Blood
+  `0.0.23`, 95/95 Blood tests, 0 refused, 13/13 headless probes, 4/4
+  signed arm64 builds, `audit`, `budget`, `report`; Surffish: 18 system
+  libraries, 190 Blood objects). Root `bun run format:check`,
+  `bun run typecheck`, and `bun run test` (1,245/1,245) passed.
+
 ## F2 host decision
 
 **Continue with Blood-owned FishWindow as the primary route.** The initial

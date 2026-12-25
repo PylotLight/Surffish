@@ -42,13 +42,13 @@ Package {
 
 ## 2. Module Overview
 
-| Module     | File                                   | Purpose                                                                                                                                                                                      |
-| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tokens     | [`tokens.blood`](tokens.blood)         | Dark/Light `FishPalette`, semantic tones (`IconTone`, `ButtonTone`, `BannerTone`), `ControlSize`, `GlassMaterial`, `glass_knobs`, local `fnv1a_hash`                                         |
-| Chrome     | [`chrome.blood`](chrome.blood)         | Window geometry constants, rail width clamp & hover-peek hysteresis, framerate-independent `step_width_anim_dt`, `content_rect`, label truncation/monograms, native wake/command event codes |
-| Components | [`components.blood`](components.blood) | Borderless Liquid Glass primitives: buttons, list/compact/setting rows, single-line inputs, banners, segment tabs, typography labels, dividers, and monogram/site badges                     |
-| Shell      | [`shell.blood`](shell.blood)           | `GlassShellState` (animated sidebar + shelf + hover-peek + adaptive `poll_wait_ms`), `glass_window_apply`, and layout scaffolds (`topbar_frame`, `inspector_frame`, `settings_frame`)        |
-| Tests      | [`ui_tests.blood`](ui_tests.blood)     | Standalone headless `FakeShell` and state-machine unit tests                                                                                                                                 |
+| Module     | File                                   | Purpose                                                                                                                                                                                            |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tokens     | [`tokens.blood`](tokens.blood)         | Dark/Light `FishPalette`, semantic tones (`IconTone`, `ButtonTone`, `BannerTone`), `ControlSize`, `GlassMaterial`, `glass_knobs`, local `fnv1a_hash`                                               |
+| Chrome     | [`chrome.blood`](chrome.blood)         | Window geometry constants, rail width clamp & debounced hover-peek reveal, framerate-independent `step_width_anim_dt`, `content_rect`, label truncation/monograms, native wake/command event codes |
+| Components | [`components.blood`](components.blood) | Borderless Liquid Glass primitives: buttons, list/compact/setting rows, single-line inputs, banners, segment tabs, typography labels, dividers, and monogram/site badges                           |
+| Shell      | [`shell.blood`](shell.blood)           | `GlassShellState` (animated sidebar + shelf + hover-peek + adaptive `poll_wait_ms`), `glass_window_apply`, and layout scaffolds (`topbar_frame`, `inspector_frame`, `settings_frame`)              |
+| Tests      | [`ui_tests.blood`](ui_tests.blood)     | Standalone headless `FakeShell` and state-machine unit tests                                                                                                                                       |
 
 ---
 
@@ -101,7 +101,8 @@ All chrome surfaces are **borderless** — controls float directly over macOS
 - `rail_width(expanded: bool, saved_width: f32) -> f32` — `56.0` collapsed or clamped `saved_width`.
 - `shelf_width(open: bool) -> f32` — `264.0` open or `8.0` closed.
 - `content_rect(vw: f32, vh: f32, rail_w: f32, shelf_w: f32) -> ui.Rect` — exact inset stage rect (matches AppKit native sibling constraints).
-- `rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool` — expands when hovering `< 56 pt`, collapses past `wide_w + 14 pt` or on pointer exit (`x_pt < 0`).
+- `rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32) -> bool` — expands when hovering `< 56 pt`, collapses past `wide_w + 14 pt` or on pointer exit (`x_pt < 0`). Pair with the `RAIL_HOVER_ENTER_DELAY_NS` / `RAIL_HOVER_LEAVE_DELAY_NS` debounce (below) so incidental edge passes stay deliberate.
+- `RAIL_HOVER_ENTER_DELAY_NS` / `RAIL_HOVER_LEAVE_DELAY_NS` — hover-reveal debounce: the rail only expands after the pointer rests inside the reveal zone (200 ms) and only collapses after leaving it (300 ms).
 - `step_width_anim_dt(current: f32, target: f32, dt_s: f32, speed: f32) -> f32` — framerate-independent `1 - exp(-speed * dt)` interpolation (typical `speed = 18.0`), snapping within `0.35 pt`.
 - `truncate_label(s: str, max_bytes: u64) -> str` — UTF-8 safe ellipsis truncation.
 - `badge_host(host: str) -> str`, `site_monogram(host: str) -> str`, `tab_monogram(title: str, fallback_index: u64) -> str`.
@@ -177,15 +178,16 @@ fishkit_ui.status_banner(mut v, "st", "checkmark.circle.fill", "Connected", "nas
 
 ### `GlassShellState`
 
-Holds collapsible/hover-peek sidebar state, animated right shelf width, and
-selected glass material:
+Holds collapsible/hover-peek sidebar state (with debounced reveal/collapse
+timers), animated right shelf width, and selected glass material:
 
 ```blood
 let shell = fishkit_ui.GlassShellState.new(true, 220.0, 0u32)
 shell.toggle_rail()
 shell.toggle_shelf()
-let opened = shell.on_hover_move(x_pt, now_ns)
-let collapsed = shell.tick_hover_collapse(now_ns, drag_active)
+let _ = shell.on_hover_move(x_pt, now_ns)          // arms/cancels hover timers
+let revealed = shell.tick_hover_reveal(now_ns, drag_active)   // debounced expand
+let collapsed = shell.tick_hover_collapse(now_ns, drag_active) // debounced collapse
 let (changed, still_anim) = shell.step_anim(now_ns)
 let wait_ms = shell.poll_wait_ms(scene.wants_frame(), still_anim) // 16ms anim, 25ms hover, 30s idle
 ```

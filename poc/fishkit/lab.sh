@@ -6,8 +6,8 @@ mkdir -p out
 out="$PWD/out"
 project="$PWD"
 blood="$out/blood/blood"
-version=0.0.22
-digest=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+version=0.0.23
+digest=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
 bridge=(-D BLOOD out/libfishcore.a)
 
@@ -16,6 +16,35 @@ need_blood() {
         echo "Run bash lab.sh bootstrap to provision Blood $version locally." >&2
         exit 1
     fi
+}
+
+# Locked `ui` package root in the user cache. Blood 0.0.23 reads locked
+# packages from <cache>/v1/pkgs/<hash>/ (no repo .blood/); native sources
+# include its headers as "mac/ui_abi.h" / "mac/ui_types.h", resolved with
+# -I here and in tools/compiler.sh (the BLOOD_CC wrapper for blood build).
+# Sets $ui_dir; empty when Blood is missing or packages are unfetched.
+ui_pkg() {
+    ui_dir=""
+    [[ -x "$blood" ]] || return 0
+    ui_dir="$("$blood" pkg info ui --json 2>/dev/null | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p')"
+}
+
+need_ui_pkg() {
+    ui_pkg
+    if [[ -z "$ui_dir" || ! -d "$ui_dir" ]]; then
+        echo "Run bash lab.sh bootstrap to fetch the locked Blood packages." >&2
+        exit 1
+    fi
+}
+
+# Point BLOOD_CC at the project compiler wrapper (tools/compiler.sh) so
+# every lab.sh-driven blood invocation that compiles native sources —
+# `blood build` and `blood test` — resolves "mac/ui_abi.h" via
+# FISHKIT_UI_PKG. The window target adds FISHKIT_LINK_MAP/FISHKIT_CC_LOG.
+blood_cc_setup() {
+    install -m 755 "$project/tools/compiler.sh" "$out/fishkit-cc"
+    ui_pkg
+    export BLOOD_CC="$out/fishkit-cc" FISHKIT_UI_PKG="$ui_dir"
 }
 
 # Recompile an output file only when missing or older than any input dependency.
@@ -34,13 +63,19 @@ compile_objc() {
     local src="$1"
     local obj="$2"
     shift 2
+    # ShieldRules/BrambleKeys build without bootstrap (the control app), so
+    # only add the ui include dir when the locked package is fetched.
+    ui_pkg
+    local inc=()
+    [[ -n "$ui_dir" ]] && inc+=("-I$ui_dir")
     if needs_build "$obj" "$src" "$@"; then
         xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
-            -c "$src" -o "$obj"
+            ${inc[@]+"${inc[@]}"} -c "$src" -o "$obj"
     fi
 }
 
 core() {
+    blood_cc_setup
     [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/libfishcore.a" && -f "$out/FishCore.h" ]] && return 0
     need_blood
     if needs_build "$out/libfishcore.a" core/lib.blood core/package.blood || [[ ! -f "$out/FishCore.h" ]]; then
@@ -74,7 +109,8 @@ shield_headers() {
 pagehost_obj() {
     shield_headers
     [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/PageHost.o" ]] && return 0
-    compile_objc window/PageHost.m out/PageHost.o window/ShieldRules.h window/BrambleKeys.h
+    need_ui_pkg
+    compile_objc window/PageHost.m out/PageHost.o window/ShieldRules.h window/BrambleKeys.h "$ui_dir/mac/ui_abi.h"
 }
 
 quickjs_objs() {
@@ -336,8 +372,10 @@ case "${1:-}" in
         ;;
     test-window-extensions)
         pagehost_obj
-        if needs_build out/check-window-extensions tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+        need_ui_pkg
+        if needs_build out/check-window-extensions tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
@@ -386,8 +424,10 @@ case "${1:-}" in
         ;;
     test-session)
         pagehost_obj
-        if needs_build out/check-session tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+        need_ui_pkg
+        if needs_build out/check-session tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
+                -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
@@ -402,8 +442,10 @@ case "${1:-}" in
                 -o out/check-downloads
         fi
         out/check-downloads
-        if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+        need_ui_pkg
+        if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
@@ -433,8 +475,10 @@ case "${1:-}" in
         ;;
     test-diagnostics)
         pagehost_obj
-        if needs_build out/check-page-diagnostics tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o; then
+        need_ui_pkg
+        if needs_build out/check-page-diagnostics tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+                -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
                 tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
@@ -546,12 +590,13 @@ case "${1:-}" in
         ;;
     window)
         need_blood
+        need_ui_pkg
         cd window
         "$blood" check
         rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
         mkdir -p "$out/Surffish.app/Contents/MacOS"
-        install -m 755 "$project/tools/compiler.sh" "$out/fishkit-cc"
-        export BLOOD_CC="$out/fishkit-cc" FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
+        blood_cc_setup
+        export FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
         : > "$FISHKIT_CC_LOG"
         "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
         finish_bundle Surffish

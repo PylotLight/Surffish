@@ -1,6 +1,9 @@
 // C-only native window accessor from the exact ui revision in package.lock.
 // A package update must revalidate this seam against the new header.
-#include "../.blood/pkgs/ba006ec0627757f1e1b53ea642fc2f28ef4b506ee068c5f06714096e9d806da4/mac/ui_abi.h"
+// Resolved via -I by lab.sh (manual clang) and tools/compiler.sh (blood
+// build BLOOD_CC), from `blood pkg info ui`; Blood 0.0.23 keeps locked
+// packages in the user cache, not in a repo .blood/ directory.
+#include "mac/ui_abi.h"
 #import <AppKit/AppKit.h>
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
@@ -65,6 +68,7 @@ static const int64_t FISH_CMD_NEWTAB_PIN_ADD = 36;
 static const int64_t FISH_CMD_NEWTAB_PIN_REMOVE = 37;
 static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
 static const int64_t FISH_CMD_RELOAD_EXTENSIONS = 40;
+static const int64_t FISH_CMD_OPEN_DOWNLOADS = 41;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -601,9 +605,29 @@ static void fishPerf(NSString *name) {
     fflush(stdout);
 }
 
+@protocol FishDownloadStarting
+- (BOOL)startDownloadForURL:(NSURL *)url;
+@end
+
 @interface FishPage : WKWebView
+@property(nonatomic, weak) id<FishDownloadStarting> downloadOwner;
+@property(nonatomic) NSPoint contextMenuPoint;
 @property(nonatomic, strong) WKNavigation *pending;
+// Set when the response policy (or didBecomeDownload) turns a main-frame
+// navigation into a download. WebKit then fails the provisional navigation
+// with "Frame load interrupted"; whether that failure lands before or after
+// didBecomeDownload races, so finish: consumes the flag and ignores the
+// failure instead of recording it. didStartProvisionalNavigation resets it,
+// so it never leaks into the next navigation.
+@property(nonatomic, assign) BOOL downloadTransition;
 @property(nonatomic, strong) NSURL *retryURL;
+// Download navigations rewrite WKWebView.URL to the file URL even though
+// the committed content stays put. urlBeforeProvisional is captured at
+// provisional start; while heldDownloadURL matches the live URL the page
+// keeps presenting urlBeforeDownload (address bar, tab URL, history).
+@property(nonatomic, strong) NSURL *urlBeforeProvisional;
+@property(nonatomic, strong) NSURL *urlBeforeDownload;
+@property(nonatomic, strong) NSURL *heldDownloadURL;
 @property(nonatomic, copy) NSString *failure;
 @property(nonatomic, copy) NSString *fixture;
 // F12: the URL this page should show, independent of the committed URL.
@@ -623,7 +647,62 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL appliedShieldProtected;
 @property(nonatomic) BOOL appliedShieldInitialized;
 @end
+// Finds WebKit's own "Download Linked File" (or image-save) menu item,
+// searching submenus depth-first, "linked" phrasing first so a generic
+// "Save …" item never shadows the link download.
+static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
+    for (NSMenuItem *item in menu.itemArray) {
+        if (item.submenu) {
+            NSMenuItem *found = fishDownloadMenuItemInMenu(item.submenu, linkedOnly);
+            if (found) return found;
+        }
+        NSString *title = item.title.lowercaseString ?: @"";
+        if ([title containsString:@"download"] && (!linkedOnly || [title containsString:@"linked"])) {
+            return item;
+        }
+    }
+    return nil;
+}
+
 @implementation FishPage
+
+// WebKit's default "Download Linked File" item silently does nothing when
+// the response is served inline (e.g. octet-stream .exe links): the
+// context-menu download still flows through navigation policy and renders
+// (and fails) as a page. Retarget that one item at an explicit download of
+// the link under the pointer, driven through a transient web view whose
+// response policy turns the file into a WKDownload.
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    NSMenu *menu = [super menuForEvent:event];
+    if (!menu) return menu;
+    NSMenuItem *item = fishDownloadMenuItemInMenu(menu, YES) ?: fishDownloadMenuItemInMenu(menu, NO);
+    if (item) {
+        self.contextMenuPoint = [self convertPoint:event.locationInWindow fromView:nil];
+        item.target = self;
+        item.action = @selector(downloadLinkedFileFromMenu:);
+    }
+    return menu;
+}
+
+- (void)downloadLinkedFileFromMenu:(id)sender {
+    (void)sender;
+    id<FishDownloadStarting> owner = self.downloadOwner;
+    if (!owner) return;
+    NSPoint pt = self.contextMenuPoint;
+    NSString *script = [NSString stringWithFormat:
+        @"(function(){var el=document.elementFromPoint(%f,%f);"
+        "var a=el&&el.closest?el.closest('a'):null;if(a&&a.href)return a.href;"
+        "var img=el&&el.closest?el.closest('img'):null;if(img&&img.src)return img.src;return '';})()",
+        pt.x, pt.y];
+    __weak id<FishDownloadStarting> weakOwner = owner;
+    [self evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        (void)error;
+        id<FishDownloadStarting> liveOwner = weakOwner;
+        if (!liveOwner || ![result isKindOfClass:NSString.class] || ![result length]) return;
+        NSURL *url = [NSURL URLWithString:result];
+        if (url) [liveOwner startDownloadForURL:url];
+    }];
+}
 @end
 
 // F13: one mirror of a WKDownload the host's pages started. The record keeps
@@ -633,8 +712,13 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, copy) NSString *suggestedFilename;
 @property(nonatomic, strong) NSURL *destinationURL;
 @property(nonatomic, strong) WKDownload *download;
-@property(nonatomic) NSUInteger state; // 0 running, 1 done, 2 failed
+@property(nonatomic) NSUInteger state; // 0 running, 1 done, 2 failed, 3 cancelled
 @property(nonatomic) BOOL isExtensionPackage;
+@property(nonatomic) int64_t expectedBytes; // response Content-Length, 0 when unknown
+@property(nonatomic) uint64_t receivedBytes; // polled from the destination file while running
+@property(nonatomic, strong) NSDate *startedAt;
+@property(nonatomic, copy) NSString *errorMessage;
+@property(nonatomic, strong) WKWebView *transientView; // hidden source view for explicit URL downloads
 @end
 @implementation FishDownloadRecord
 @end
@@ -688,6 +772,12 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *appMessages;
 @property(nonatomic, strong) NSMutableArray<NSString *> *portMessages;
 @end
+
+// DBG: sequence number for the downloads probe traces.
+static int fishDbgSeq(void) {
+    static int n = 0;
+    return ++n;
+}
 
 @interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate>
 @property(nonatomic) uint64_t host;
@@ -799,6 +889,11 @@ static void fishPerf(NSString *name) {
 // F13: every download the host's pages started, oldest first. The native
 // getters below mirror the counts into Blood's diagnostics.
 @property(nonatomic, strong) NSMutableArray<FishDownloadRecord *> *downloads;
+@property(nonatomic, strong) NSMutableArray<WKWebView *> *downloadTransients;
+@property(nonatomic, strong) NSMapTable<WKDownload *, WKWebView *> *downloadSourceViews;
+@property(nonatomic, strong) NSTimer *downloadTimer;
+@property(nonatomic, copy) NSString *downloadDirOverride;
+@property(nonatomic) BOOL clampingWindow;
 // F15: certificate challenges and media-capture permission prompts, mirrored
 // into Blood's diagnostics like the download ledger.
 @property(nonatomic) uint32_t challengeCount;
@@ -889,6 +984,7 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) NSRect edgeStartFrame;
 @property(nonatomic) NSInteger edgeSides; // bit0 right, bit1 bottom
 - (CGFloat)topbarRightStripWidth;
+- (NSURL *)effectiveURLForPage:(FishPage *)page;
 - (BOOL)isExtensionPinnedAtIndex:(NSUInteger)index;
 - (void)toggleInspector:(id)sender;
 - (NSData *)cachedFaviconForHost:(NSString *)host;
@@ -905,6 +1001,9 @@ static void fishPerf(NSString *name) {
 - (void)performExtensionFill:(id)sender;
 - (void)notifyExtensionTabChanged:(FishPage *)page;
 - (void)installEdgeResizeMonitors;
+- (BOOL)startDownloadForURL:(NSURL *)url;
+- (void)clampWindowToVisibleFrame:(BOOL)forceFull;
+- (NSString *)downloadsFolder;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
 - (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion;
@@ -1366,6 +1465,8 @@ static void fishPerf(NSString *name) {
     rail.target = self; rail.tag = FISH_CMD_TOGGLE_RAIL;
     NSMenuItem *shelf = [menu addItemWithTitle:@"Toggle Shelf" action:@selector(menuCmd:) keyEquivalent:@"d"];
     shelf.target = self; shelf.tag = FISH_CMD_TOGGLE_SHELF;
+    NSMenuItem *downloads = [menu addItemWithTitle:@"Downloads" action:@selector(menuCmd:) keyEquivalent:@"j"];
+    downloads.target = self; downloads.tag = FISH_CMD_OPEN_DOWNLOADS;
     NSMenuItem *zIn = [menu addItemWithTitle:@"Zoom In" action:@selector(menuCmd:) keyEquivalent:@"="];
     zIn.target = self; zIn.tag = FISH_CMD_ZOOM_IN;
     NSMenuItem *zOut = [menu addItemWithTitle:@"Zoom Out" action:@selector(menuCmd:) keyEquivalent:@"-"];
@@ -1782,14 +1883,32 @@ static void fishPerf(NSString *name) {
     _suggestSelectedIndex = -1;
 }
 
+- (NSURL *)effectiveURLForPage:(FishPage *)page {
+    if (!page) return nil;
+    // While a download owns the live URL, keep presenting whatever the
+    // page showed before the download: the held URL (urlBeforeDownload)
+    // when it exists, otherwise the pre-download snapshot (nil when the
+    // page never committed, e.g. a fresh tab whose first navigation is a
+    // download) rather than the download file URL.
+    if (page.heldDownloadURL && page.urlBeforeDownload) return page.urlBeforeDownload;
+    if (page.heldDownloadURL) {
+        // First navigation of a fresh tab is a download: the page never
+        // committed, so present nothing rather than the file URL.
+        NSURL *alt = page.retryURL;
+        if (alt && ![alt isEqual:page.heldDownloadURL]) return alt;
+        return nil;
+    }
+    return page.URL;
+}
+
 - (NSString *)displayURLStringForPage:(FishPage *)page {
-    NSURL *shown = page.retryURL ?: page.URL;
+    NSURL *shown = page.retryURL ?: [self effectiveURLForPage:page];
     if (fishIsInternalNewTabURL(shown)) return @"";
     return shown.absoluteString ?: @"";
 }
 
 - (void)updateSecurityBadgeForPage:(FishPage *)page {
-    NSURL *shown = page.retryURL ?: page.URL;
+    NSURL *shown = page.retryURL ?: [self effectiveURLForPage:page];
     BOOL insecure = shown && [shown.scheme.lowercaseString isEqualToString:@"http"] && shown.host.length > 0;
     _insecureBadge.hidden = !insecure;
     BOOL isPriv = [self isPagePrivate:page] || [_privateTabIDs containsObject:@(_selected)];
@@ -2106,6 +2225,9 @@ static void fishPerf(NSString *name) {
     _pages = [NSMutableDictionary dictionary];
     _orderList = [NSMutableArray array];
     _downloads = [NSMutableArray array];
+    _downloadTransients = [NSMutableArray array];
+    _downloadSourceViews = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsStrongMemory
+                                                  valueOptions:NSPointerFunctionsWeakMemory];
     _savedInteractionStates = [NSMutableDictionary dictionary];
     _savedSleepURLs = [NSMutableDictionary dictionary];
     _sleepSnapshots = [NSMutableDictionary dictionary];
@@ -2176,6 +2298,62 @@ static void fishPerf(NSString *name) {
         selector:@selector(refreshBackdrop:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(handleSystemWake:) name:NSWorkspaceDidWakeNotification object:nil];
+    NSWindow *window = root.window;
+    if (window) {
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(windowFrameChanged:) name:NSWindowDidResizeNotification object:window];
+        [center addObserver:self selector:@selector(windowLiveResizeEnded:) name:NSWindowDidEndLiveResizeNotification object:window];
+        [center addObserver:self selector:@selector(screenParametersChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    }
+    [self clampWindowToVisibleFrame:YES];
+}
+
+- (void)windowFrameChanged:(NSNotification *)note {
+    (void)note;
+    [self clampWindowToVisibleFrame:NO];
+}
+
+- (void)windowLiveResizeEnded:(NSNotification *)note {
+    (void)note;
+    [self clampWindowToVisibleFrame:NO];
+}
+
+- (void)screenParametersChanged:(NSNotification *)note {
+    (void)note;
+    [self clampWindowToVisibleFrame:YES];
+}
+
+// Zoom/maximize (and a frame restored from a larger display) must never
+// leave the window larger than its screen's visible frame: the overflow
+// strands the sidebar/shelf off-screen until a double-click zoom toggles
+// it back. Size-clamp on every resize; fully re-home the origin on attach
+// and screen changes. Fullscreen and miniaturized windows are untouched.
+- (void)clampWindowToVisibleFrame:(BOOL)forceFull {
+    if (_detached || _clampingWindow) return;
+    NSWindow *window = _clip.window;
+    if (!window || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    if (window.miniaturized) return;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    if (!screen) return;
+    NSRect visible = screen.visibleFrame;
+    if (NSIsEmptyRect(visible)) return;
+    NSRect frame = window.frame;
+    CGFloat width = MIN(frame.size.width, visible.size.width);
+    CGFloat height = MIN(frame.size.height, visible.size.height);
+    BOOL intersects = NSIntersectsRect(frame, visible);
+    BOOL sizeClamped = width < frame.size.width - 0.5 || height < frame.size.height - 0.5;
+    if (!forceFull && !sizeClamped && intersects) return;
+    NSRect next = frame;
+    next.size.width = width;
+    next.size.height = height;
+    if (forceFull || sizeClamped || !intersects) {
+        next.origin.x = MIN(MAX(next.origin.x, visible.origin.x), NSMaxX(visible) - width);
+        next.origin.y = MIN(MAX(next.origin.y, visible.origin.y), NSMaxY(visible) - height);
+    }
+    if (NSEqualRects(next, frame)) return;
+    _clampingWindow = YES;
+    [window setFrame:next display:NO];
+    _clampingWindow = NO;
 }
 
 - (void)removePage:(NSNumber *)key {
@@ -2549,6 +2727,7 @@ static NSString *fishStripNewlines(id val) {
     }
     page.extensionView = extension;
     page.isPrivateTab = isPrivate;
+    page.downloadOwner = (id<FishDownloadStarting>)self;
     page.allowsBackForwardNavigationGestures = YES;
     page.allowsMagnification = YES;
     page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -3315,6 +3494,17 @@ static NSString *fishStripNewlines(id val) {
         reply(WKNavigationActionPolicyCancel);
         return;
     }
+    // Download links (the `download` attribute, blob: URLs the page
+    // generates, and known downloadable extensions) become WKDownloads
+    // right here: the current page stays put instead of navigating to a
+    // file it cannot render and landing on the failure placeholder.
+    BOOL mainFrameAction = !action.targetFrame || action.targetFrame.isMainFrame;
+    if (mainFrameAction &&
+        (action.shouldPerformDownload || fishHasDownloadableExtension(url.path)) &&
+        (allowsHTTP(url) || [url.scheme isEqualToString:@"blob"] || [url.scheme isEqualToString:@"data"])) {
+        reply(WKNavigationActionPolicyDownload);
+        return;
+    }
     NSString *resPath = NSBundle.mainBundle.resourcePath;
     BOOL bundledFile = [url.scheme.lowercaseString isEqualToString:@"file"] && resPath.length && [url.path hasPrefix:resPath];
     // F12: webkit-extension URLs are the fixture's options page, loaded
@@ -3372,6 +3562,13 @@ static NSString *fishStripNewlines(id val) {
     (void)windowFeatures;
     BOOL srcPriv = [webView isKindOfClass:FishPage.class] && [self isPagePrivate:(FishPage *)webView];
     NSURL *url = navigationAction.request.URL;
+    // target=_blank / window.open download links download in place via a
+    // transient view instead of opening a tab that can only fail to render.
+    if (url && allowsHTTP(url) &&
+        (navigationAction.shouldPerformDownload || fishHasDownloadableExtension(url.path))) {
+        [self startDownloadForURL:url];
+        return nil;
+    }
     if (url && allowsHTTP(url)) {
         BOOL cmdHeld = (navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0;
         BOOL shiftHeld = (navigationAction.modifierFlags & NSEventModifierFlagShift) != 0;
@@ -3493,6 +3690,8 @@ static NSString *fishStripNewlines(id val) {
     if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.pending = navigation;
+    page.downloadTransition = NO;
+    page.urlBeforeProvisional = page.URL;
     page.failure = nil;
     page.retryURL = nil;
     page.faviconRGBA = nil;
@@ -3511,6 +3710,13 @@ static NSString *fishStripNewlines(id val) {
 
 - (void)finish:(FishPage *)page navigation:(WKNavigation *)navigation error:(NSError *)error {
     if (!navigation || page.pending != navigation) return;
+    if (page.downloadTransition) {
+        // The navigation became a download; its provisional failure is
+        // WebKit's "Frame load interrupted", not a page error.
+        page.downloadTransition = NO;
+        page.pending = nil;
+        return;
+    }
     page.pending = nil;
     if (error && !([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
         NSURL *failed = error.userInfo[NSURLErrorFailingURLErrorKey];
@@ -3553,6 +3759,10 @@ static NSString *fishStripNewlines(id val) {
     (void)navigation;
     if ([page isKindOfClass:FishPage.class]) {
         FishPage *fishPage = (FishPage *)page;
+        // A real commit supersedes any download hold on this page.
+        fishPage.heldDownloadURL = nil;
+        fishPage.urlBeforeDownload = nil;
+        fishPage.downloadTransition = NO;
         NSString *committedURL = fishPage.URL.absoluteString;
         if (committedURL.length) {
             __weak FishPages *weakSelf = self;
@@ -3917,11 +4127,24 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (page == self.current) [self updateStoreBannerForPage:(FishPage *)page];
     [self finish:(FishPage *)page navigation:navigation error:nil];
 }
+- (void)retireFailedDownloadTransient:(WKWebView *)page {
+    if (![_downloadTransients containsObject:page]) return;
+    // A transient whose download is already running stays alive until the
+    // download delegates settle it; only never-started loads retire here.
+    for (FishDownloadRecord *record in _downloads) {
+        if (record.transientView == page) return;
+    }
+    [_downloadTransients removeObject:page];
+    [page removeFromSuperview];
+}
+
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self retireFailedDownloadTransient:page];
     if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
 - (void)webView:(WKWebView *)page didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self retireFailedDownloadTransient:page];
     if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
@@ -3939,6 +4162,31 @@ static NSURLSession *fishFaviconURLSession(void) {
 // subframe downloads are a deferral; the records array is the mirror Blood
 // reads through the fish_download_* getters.
 
+// Extensions a browser normally downloads instead of rendering, whatever
+// MIME type the server labels them with (the inline octet-stream .exe is
+// the motivating case: WebKit cannot show it, and allowing the navigation
+// strands the tab on a failed page). Renderable types (.pdf, images,
+// media) are deliberately absent — canShowMIMEType keeps those inline.
+static BOOL fishHasDownloadableExtension(NSString *pathOrName) {
+    if (!pathOrName.length) return NO;
+    NSString *name = pathOrName;
+    NSRange cut = [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+    if (cut.location != NSNotFound) name = [name substringToIndex:cut.location];
+    NSString *lower = name.lastPathComponent.lowercaseString;
+    static NSArray<NSString *> *extensions;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        extensions = @[@".exe", @".msi", @".dmg", @".pkg", @".deb", @".rpm", @".apk",
+                       @".appimage", @".zip", @".tar", @".gz", @".tgz", @".bz2", @".xz",
+                       @".7z", @".rar", @".iso", @".img", @".jar", @".war", @".cab",
+                       @".crx", @".xpi"];
+    });
+    for (NSString *ext in extensions) {
+        if ([lower hasSuffix:ext]) return YES;
+    }
+    return NO;
+}
+
 static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     NSString *m = mime.lowercaseString ?: @"";
     if ([m containsString:@"application/x-xpinstall"] ||
@@ -3951,6 +4199,101 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     return [n hasSuffix:@".xpi"] || [n hasSuffix:@".crx"];
 }
 
+// Resolution order: probe env override, then the user's saved setting
+// (Blood pushes it via fish_download_set_dir at startup and on change),
+// then the platform default — ~/Downloads inside the app bundle, the temp
+// fishkit-downloads folder for bare probe binaries.
+- (NSString *)downloadsFolder {
+    NSString *folder = nil;
+    NSString *envDir = NSProcessInfo.processInfo.environment[@"FISHKIT_DOWNLOADS_DIR"];
+    if (envDir.length) {
+        folder = envDir.stringByExpandingTildeInPath;
+    } else if (_downloadDirOverride.length) {
+        folder = _downloadDirOverride.stringByExpandingTildeInPath;
+    } else if ([NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
+        folder = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject
+            ?: [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
+    } else {
+        folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    return folder;
+}
+
+// Explicit download of an arbitrary URL (context-menu "Download Linked
+// File", target=_blank download links): load it in a hidden transient web
+// view so the response policy turns it into a WKDownload without touching
+// any visible page. The transient is retired when its download settles.
+- (BOOL)startDownloadForURL:(NSURL *)url {
+    if (!url || _detached || !_clip) return NO;
+    NSString *scheme = url.scheme.lowercaseString ?: @"";
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"] &&
+        ![scheme isEqualToString:@"blob"] && ![scheme isEqualToString:@"data"]) {
+        return NO;
+    }
+    WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+    configuration.websiteDataStore = _store ?: WKWebsiteDataStore.defaultDataStore;
+    WKWebView *view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
+    view.navigationDelegate = self;
+    view.hidden = YES;
+    [_downloadTransients addObject:view];
+    [_clip addSubview:view];
+    [view loadRequest:[NSURLRequest requestWithURL:url]];
+    return YES;
+}
+
+- (void)cleanupDownloadTransientForRecord:(FishDownloadRecord *)record {
+    WKWebView *view = record.transientView;
+    if (!view) return;
+    record.transientView = nil;
+    [_downloadTransients removeObject:view];
+    [self silenceAndStopWebView:view];
+    [view removeFromSuperview];
+}
+
+- (void)startDownloadTimerIfNeeded {
+    if (_downloadTimer || _detached) return;
+    _downloadTimer = [NSTimer timerWithTimeInterval:0.25 target:self
+                                            selector:@selector(pollDownloadProgress)
+                                            userInfo:nil repeats:YES];
+    _downloadTimer.tolerance = 0.05;
+    [[NSRunLoop mainRunLoop] addTimer:_downloadTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopDownloadTimerIfIdle {
+    BOOL anyRunning = NO;
+    for (FishDownloadRecord *record in _downloads) {
+        if (record.state == 0) { anyRunning = YES; break; }
+    }
+    if (!anyRunning && _downloadTimer) {
+        [_downloadTimer invalidate];
+        _downloadTimer = nil;
+    }
+}
+
+// WKDownload exposes no progress; the destination file's size is the
+// received-byte count. Poll it while anything is running and bump the
+// revision mirror so Blood re-reads (and wakes) only on real movement.
+- (void)pollDownloadProgress {
+    BOOL changed = NO;
+    BOOL anyRunning = NO;
+    for (FishDownloadRecord *record in _downloads) {
+        if (record.state != 0) continue;
+        anyRunning = YES;
+        NSString *path = record.destinationURL.path;
+        if (!path.length) continue;
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+        uint64_t size = [attrs[NSFileSize] unsignedLongLongValue];
+        if (size != record.receivedBytes) {
+            record.receivedBytes = size;
+            self.downloadRevision += 1;
+            changed = YES;
+        }
+    }
+    if (changed && !_detached) [self wakeBlood];
+    if (!anyRunning) [self stopDownloadTimerIfIdle];
+}
+
 - (void)webView:(WKWebView *)page decidePolicyForNavigationResponse:(WKNavigationResponse *)response
         decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
     // Synthesized responses (loadHTMLString fixtures) carry no HTTP headers.
@@ -3960,21 +4303,75 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         : @"";
     BOOL isExtPkg = fishIsExtPackageMIMEOrName(received.MIMEType, received.URL.path) ||
                     fishIsExtPackageMIMEOrName(received.MIMEType, received.suggestedFilename);
-    reply(([disposition.lowercaseString containsString:@"attachment"] || isExtPkg)
-              ? WKNavigationResponsePolicyDownload
-              : WKNavigationResponsePolicyAllow);
+    // Main-frame downloads: explicit attachment, anything WebKit cannot
+    // render (covers inline application/octet-stream), or a known
+    // downloadable extension under a misleading label. Extension packages
+    // download from any frame, as before.
+    BOOL isDownload = isExtPkg;
+    if (response.forMainFrame) {
+        NSString *mime = received.MIMEType.lowercaseString ?: @"";
+        if ([disposition.lowercaseString containsString:@"attachment"] ||
+            !response.canShowMIMEType ||
+            [mime isEqualToString:@"application/octet-stream"] ||
+            fishHasDownloadableExtension(received.URL.path) ||
+            fishHasDownloadableExtension(received.suggestedFilename)) {
+            isDownload = YES;
+        }
+    }
+    if (isDownload && [page isKindOfClass:FishPage.class]) {
+        // Remember the transition so finish: can ignore the provisional
+        // failure WebKit emits when the navigation becomes a download, no
+        // matter which callback arrives first.
+        ((FishPage *)page).downloadTransition = YES;
+    }
+    NSLog(@"DBG policy %@ for %@ (canShow=%d mime=%@ disp=%@)",
+          isDownload ? @"download" : @"allow", received.URL.absoluteString ?: @"-",
+          response.canShowMIMEType, received.MIMEType ?: @"-", disposition ?: @"-");
+    reply(isDownload ? WKNavigationResponsePolicyDownload : WKNavigationResponsePolicyAllow);
+}
+
+- (void)noteDownloadBecame:(WKDownload *)download page:(WKWebView *)page {
+    download.delegate = self;
+    if (page) [_downloadSourceViews setObject:page forKey:download];
+    if ([page isKindOfClass:FishPage.class]) {
+        // Action-level download decisions skip the response policy; flag
+        // the transition there too so finish: recognises it either way.
+        ((FishPage *)page).downloadTransition = YES;
+    }
+    if ([page isKindOfClass:FishPage.class]) {
+        FishPage *fp = (FishPage *)page;
+        printf("DBG#%d became page state URL=%s held=%s before=%s provisional=%s intended=%s\n",
+               fishDbgSeq(), fp.URL.absoluteString.UTF8String ?: "-",
+               fp.heldDownloadURL.absoluteString.UTF8String ?: "-",
+               fp.urlBeforeDownload.absoluteString.UTF8String ?: "-",
+               fp.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
+               fp.intendedURL.absoluteString.UTF8String ?: "-");
+        fflush(stdout);
+    }
+    // The originating page keeps its committed content: drop the pending
+    // navigation so the cancelled provisional navigation is never recorded
+    // as a page failure ("Page unavailable").
+    if ([page isKindOfClass:FishPage.class]) {
+        FishPage *fp = (FishPage *)page;
+        BOOL wasCurrent = (fp == self.current);
+        printf("DBG#%d current=%p sel=%u page=%p match=%d\n", fishDbgSeq(),
+               (__bridge void *)self.current, _selected, (__bridge void *)fp, (int)wasCurrent);
+        fflush(stdout);
+        fp.pending = nil;
+        if (wasCurrent) [self refresh];
+    }
 }
 
 - (void)webView:(WKWebView *)page navigationAction:(WKNavigationAction *)action
         didBecomeDownload:(WKDownload *)download {
     (void)action;
-    download.delegate = self;
+    [self noteDownloadBecame:download page:page];
 }
 
 - (void)webView:(WKWebView *)page navigationResponse:(WKNavigationResponse *)response
         didBecomeDownload:(WKDownload *)download {
     (void)response;
-    download.delegate = self;
+    [self noteDownloadBecame:download page:page];
 }
 
 - (void)download:(WKDownload *)download
@@ -3987,37 +4384,57 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         : @"download";
     record.state = 0;
     record.download = download;
+    record.expectedBytes = response.expectedContentLength > 0 ? response.expectedContentLength : 0;
+    record.receivedBytes = 0;
+    record.startedAt = [NSDate date];
+    WKWebView *sourceView = [_downloadSourceViews objectForKey:download];
+    if (sourceView && [_downloadTransients containsObject:sourceView]) {
+        record.transientView = sourceView;
+    }
+    if ([sourceView isKindOfClass:FishPage.class] && response.URL) {
+        FishPage *fp = (FishPage *)sourceView;
+        // Hold what the page showed before the download. A download that
+        // follows the page's current hold keeps the existing hold: the
+        // user still sees the same page. Otherwise take the provisional
+        // snapshot, skipping anything that is itself the new download URL.
+        if ([fp.heldDownloadURL isEqual:response.URL]) {
+            // Re-download of the URL the page is already held on: keep it.
+        } else {
+            NSURL *before = fp.urlBeforeDownload;
+            // A prior download's hold is what the page still shows when the
+            // page never committed (download-chained navigations): keep it
+            // too, unless it is this download's own URL.
+            if (!before || [before isEqual:response.URL]) before = fp.heldDownloadURL;
+            if (!before || [before isEqual:response.URL]) before = fp.urlBeforeProvisional;
+            if (before && [before isEqual:response.URL]) before = nil;
+            fp.urlBeforeDownload = before;
+        }
+        fp.heldDownloadURL = response.URL;
+        printf("DBG#%d dest held=%s before=%s provisional=%s intended=%s live=%s\n", fishDbgSeq(),
+               fp.heldDownloadURL.absoluteString.UTF8String ?: "-",
+               fp.urlBeforeDownload.absoluteString.UTF8String ?: "-",
+               fp.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
+               fp.intendedURL.absoluteString.UTF8String ?: "-",
+               fp.URL.absoluteString.UTF8String ?: "-");
+        fflush(stdout);
+    }
     BOOL isExtPkg = fishIsExtPackageMIMEOrName(response.MIMEType, record.suggestedFilename) ||
                     fishIsExtPackageMIMEOrName(response.MIMEType, response.URL.path);
     record.isExtensionPackage = isExtPkg;
     [self.downloads addObject:record];
     self.downloadRevision += 1;
-    BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
-    NSString *overrideDir = NSProcessInfo.processInfo.environment[@"FISHKIT_DOWNLOADS_DIR"];
-    NSString *folder = nil;
     NSURL *destination = nil;
     if (isExtPkg) {
-        folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-ext-dl"];
+        NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-ext-dl"];
         [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
         destination = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:record.suggestedFilename]];
         [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
-    } else if (overrideDir.length) {
-        folder = overrideDir.stringByExpandingTildeInPath;
-        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-        destination = fishUniqueDestinationURL(folder, record.suggestedFilename);
-    } else if (inAppBundle) {
-        folder = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject
-            ?: [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-        destination = fishUniqueDestinationURL(folder, record.suggestedFilename);
     } else {
-        folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fishkit-downloads"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
-        destination = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:record.suggestedFilename]];
-        [[NSFileManager defaultManager] removeItemAtURL:destination error:nil];
+        destination = fishUniqueDestinationURL([self downloadsFolder], record.suggestedFilename);
     }
     record.destinationURL = destination;
     completion(destination);
+    [self startDownloadTimerIfNeeded];
     [self refresh];
 }
 
@@ -4026,10 +4443,17 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     for (FishDownloadRecord *record in self.downloads) {
         if (record.download == download) {
             record.state = 1;
+            NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:record.destinationURL.path error:nil];
+            record.receivedBytes = [attrs[NSFileSize] unsignedLongLongValue];
             matched = record;
             self.downloadRevision += 1;
         }
     }
+    if (matched) {
+        [_downloadSourceViews removeObjectForKey:download];
+        [self cleanupDownloadTransientForRecord:matched];
+    }
+    [self stopDownloadTimerIfIdle];
     if (matched.isExtensionPackage && matched.destinationURL.path.length) {
         NSString *dlPath = matched.destinationURL.path;
         NSString *rawName = matched.suggestedFilename.stringByDeletingPathExtension;
@@ -4056,14 +4480,22 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
 }
 
 - (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
-    (void)error;
     (void)resumeData;
+    BOOL cancelled = [error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled;
+    FishDownloadRecord *matched = nil;
     for (FishDownloadRecord *record in self.downloads) {
         if (record.download == download) {
-            record.state = 2;
+            record.state = cancelled ? 3 : 2;
+            record.errorMessage = cancelled ? nil : (error.localizedDescription ?: @"Download failed");
+            matched = record;
             self.downloadRevision += 1;
         }
     }
+    if (matched) {
+        [_downloadSourceViews removeObjectForKey:download];
+        [self cleanupDownloadTransientForRecord:matched];
+    }
+    [self stopDownloadTimerIfIdle];
     [self refresh];
 }
 
@@ -5804,6 +6236,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
                         if (dragOwner.edgeSides & 2) frame.origin.y = dragOwner.edgeStartFrame.origin.y + dragOwner.edgeStartFrame.size.height - frame.size.height;
                     }
                     [window setFrame:frame display:NO];
+                    [dragOwner clampWindowToVisibleFrame:NO];
                     return nil;
                 }];
             owner.edgeUpMon = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp
@@ -7115,6 +7548,15 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 
 - (void)detach {
     _detached = YES;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_downloadTimer invalidate];
+    _downloadTimer = nil;
+    for (WKWebView *t in _downloadTransients) {
+        [self silenceAndStopWebView:t];
+        [t removeFromSuperview];
+    }
+    [_downloadTransients removeAllObjects];
+    [_downloadSourceViews removeAllObjects];
     if (_edgeDownMon) [NSEvent removeMonitor:_edgeDownMon];
     if (_edgeDragMon) [NSEvent removeMonitor:_edgeDragMon];
     if (_edgeUpMon) [NSEvent removeMonitor:_edgeUpMon];
@@ -7958,11 +8400,29 @@ uint32_t fish_find_hit(uint64_t host) {
 }
 
 // F13: the download ledger mirror. Blood polls these every sync; the probe
-// reads the suggested filename to pin the WebKit handoff.
+// reads the suggested filename to pin the WebKit handoff. The manager list
+// hides extension-package records (they unpack into the registry, they are
+// not user files); indices are most-recent-first over the visible list.
+static NSArray<FishDownloadRecord *> *fishUserDownloads(void) {
+    NSMutableArray<FishDownloadRecord *> *out = [NSMutableArray array];
+    if (!active) return out;
+    for (FishDownloadRecord *record in active.downloads) {
+        if (!record.isExtensionPackage) [out addObject:record];
+    }
+    return out;
+}
+
+static FishDownloadRecord *fishUserDownloadAt(uint64_t host, uint32_t index) {
+    if (![NSThread isMainThread] || !active || active.host != host) return nil;
+    NSArray<FishDownloadRecord *> *list = fishUserDownloads();
+    if ((NSUInteger)index >= list.count) return nil;
+    return list[list.count - 1 - (NSUInteger)index];
+}
+
 static uint32_t fish_download_count(uint64_t host, NSUInteger state) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     uint32_t count = 0;
-    for (FishDownloadRecord *record in active.downloads) {
+    for (FishDownloadRecord *record in fishUserDownloads()) {
         if (state == NSUIntegerMax || record.state == state) count += 1;
     }
     return count;
@@ -7972,32 +8432,142 @@ uint32_t fish_download_total(uint64_t host) { return fish_download_count(host, N
 uint32_t fish_download_running(uint64_t host) { return fish_download_count(host, 0); }
 uint32_t fish_download_done(uint64_t host) { return fish_download_count(host, 1); }
 uint32_t fish_download_failed(uint64_t host) { return fish_download_count(host, 2); }
+uint32_t fish_download_cancelled(uint64_t host) { return fish_download_count(host, 3); }
 
 uint64_t fish_download_name(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
-    NSUInteger count = active.downloads.count;
-    if ((NSUInteger)index >= count) return 0;
-    // Most recent first for UI display.
-    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec) return 0;
     return fishCopyUTF8(rec.suggestedFilename ?: @"", dst, cap);
 }
 
 uint32_t fish_download_state(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
-    NSUInteger count = active.downloads.count;
-    if ((NSUInteger)index >= count) return 0;
-    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
-    return (uint32_t)rec.state;
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    return rec ? (uint32_t)rec.state : 0;
+}
+
+uint64_t fish_download_received(uint64_t host, uint32_t index) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    return rec ? rec.receivedBytes : 0;
+}
+
+uint64_t fish_download_expected(uint64_t host, uint32_t index) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    return (rec && rec.expectedBytes > 0) ? (uint64_t)rec.expectedBytes : 0;
+}
+
+uint64_t fish_download_error(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec) return 0;
+    return fishCopyUTF8(rec.errorMessage ?: @"", dst, cap);
 }
 
 uint32_t fish_download_reveal(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
-    NSUInteger count = active.downloads.count;
-    if ((NSUInteger)index >= count) return 0;
-    FishDownloadRecord *rec = active.downloads[count - 1 - (NSUInteger)index];
-    if (!rec.destinationURL) return 0;
-    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[rec.destinationURL]];
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec || !rec.destinationURL) return 0;
+    if ([NSFileManager.defaultManager fileExistsAtPath:rec.destinationURL.path]) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[rec.destinationURL]];
+    } else {
+        [NSWorkspace.sharedWorkspace openURL:[rec.destinationURL URLByDeletingLastPathComponent]];
+    }
     return 1;
+}
+
+// Opens a completed download with its default application.
+uint32_t fish_download_open(uint64_t host, uint32_t index) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec || rec.state != 1 || !rec.destinationURL) return 0;
+    if (![NSFileManager.defaultManager fileExistsAtPath:rec.destinationURL.path]) return 0;
+    return [NSWorkspace.sharedWorkspace openURL:rec.destinationURL] ? 1 : 0;
+}
+
+// Cancels the WKDownload and settles the record immediately: WebKit's
+// completion callback (and hence didFailWithError:) can lag or never fire,
+// so the mirror must not depend on it. The partial file stays on disk —
+// remove-from-list leaves files untouched everywhere.
+uint32_t fish_download_cancel(uint64_t host, uint32_t index) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec || rec.state != 0 || !rec.download) return 0;
+    [rec.download cancel:^(NSData *resumeData) { (void)resumeData; }];
+    if (rec.state == 0) {
+        rec.state = 3;
+        active.downloadRevision += 1;
+        [active stopDownloadTimerIfIdle];
+    }
+    return 1;
+}
+
+// Removes one finished/failed/cancelled entry from the manager list. The
+// downloaded file on disk is left untouched.
+uint32_t fish_download_remove(uint64_t host, uint32_t index) {
+    FishDownloadRecord *rec = fishUserDownloadAt(host, index);
+    if (!rec || rec.state == 0) return 0;
+    if (rec.download) [active.downloadSourceViews removeObjectForKey:rec.download];
+    [active.downloads removeObject:rec];
+    active.downloadRevision += 1;
+    return 1;
+}
+
+uint32_t fish_download_clear_finished(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    uint32_t removed = 0;
+    for (FishDownloadRecord *rec in [active.downloads reverseObjectEnumerator]) {
+        if (!rec.isExtensionPackage && rec.state != 0) {
+            if (rec.download) [active.downloadSourceViews removeObjectForKey:rec.download];
+            [active.downloads removeObject:rec];
+            removed += 1;
+        }
+    }
+    if (removed) active.downloadRevision += 1;
+    return removed;
+}
+
+uint32_t fish_download_open_folder(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    NSString *folder = [active downloadsFolder];
+    if (!folder.length) return 0;
+    return [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:folder]] ? 1 : 0;
+}
+
+void fish_download_set_dir(uint64_t host, const uint8_t *bytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    @autoreleasepool {
+        NSString *dir = (bytes && len)
+            ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
+            : nil;
+        active.downloadDirOverride = dir.length ? dir : nil;
+    }
+}
+
+uint64_t fish_pick_download_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.message = @"New downloads will save to the selected folder by default.";
+        panel.prompt = @"Choose";
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.directoryURL = [NSURL fileURLWithPath:[active downloadsFolder]];
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+        return fishCopyUTF8(panel.URL.path ?: @"", dst, cap);
+    }
+}
+
+// Probe seam (like fish_download_suggested): explicit URL download through
+// the transient path the context menu uses.
+uint32_t fish_download_url(uint64_t host, const uint8_t *bytes, uint64_t len) {
+    if (![NSThread isMainThread] || !active || active.host != host || !bytes || !len) return 0;
+    @autoreleasepool {
+        NSString *raw = [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        NSURL *url = [NSURL URLWithString:raw ?: @""];
+        return (url && [active startDownloadForURL:url]) ? 1 : 0;
+    }
+}
+
+// Probe seam for the oversized-window clamp.
+void fish_clamp_window(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return;
+    [active clampWindowToVisibleFrame:YES];
 }
 
 uint64_t fish_pending_new_tab_url(uint64_t host, uint8_t *dst, uint64_t cap) {
@@ -8212,12 +8782,19 @@ uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t
 uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     FishPage *page = active.pages[@(identity)];
+    NSLog(@"DBG fish_tab_url id=%u held=%s before=%s provisional=%s intended=%s live=%s",
+          identity,
+          page.heldDownloadURL.absoluteString.UTF8String ?: "-",
+          page.urlBeforeDownload.absoluteString.UTF8String ?: "-",
+          page.urlBeforeProvisional.absoluteString.UTF8String ?: "-",
+          page.intendedURL.absoluteString.UTF8String ?: "-",
+          page.URL.absoluteString.UTF8String ?: "-");
     if (!page) {
         NSURL *saved = active.savedSleepURLs[@(identity)] ?: active.pendingInitialURLs[@(identity)];
         if (!saved || fishIsInternalNewTabURL(saved)) return 0;
         return saved.absoluteString.length ? fishCopyUTF8(saved.absoluteString, dst, cap) : 0;
     }
-    NSURL *u = page.retryURL ?: page.URL;
+    NSURL *u = page.retryURL ?: [active effectiveURLForPage:page];
     if (fishIsInternalNewTabURL(u)) {
         if (page.intendedURL && !fishIsInternalNewTabURL(page.intendedURL)) {
             u = page.intendedURL;

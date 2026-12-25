@@ -344,9 +344,15 @@ pub fn TabStore.close(mut s: TabStore, id: u32) -> bool {
         if s.tabs.is_empty() {
             s.selected = 0u32
         } else if ix < s.tabs.len() {
+            // Promote the neighbour that slid into the closed slot and wake
+            // it, exactly like select_index, so Cmd+W never lands on a
+            // sleeping (blank) tab.
             s.selected = s.tabs[ix].id
+            s.tabs[ix].sleeping = false
         } else {
-            s.selected = s.tabs[s.tabs.len() - 1u64].id
+            let last = s.tabs.len() - 1u64
+            s.selected = s.tabs[last].id
+            s.tabs[last].sleeping = false
         }
     }
     true

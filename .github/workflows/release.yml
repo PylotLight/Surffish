@@ -78,7 +78,8 @@ jobs:
           REPO: ${{ github.repository }}
         # git goes through SURFFISH_GH_PROXY (runner .env, e.g. socks5h://127.0.0.1:1080) when it's set:
         # the Mac's direct route 403s token writes, and HTTP(S)_PROXY isn't always in the runner's env.
-        # Preserves poc/fishkit/out/blood and poc/fishkit/.blood across runs on the self-hosted Mac.
+        # Preserves poc/fishkit/out/blood (the local Blood toolchain) across runs on the
+        # self-hosted Mac; locked packages live in the user blood cache (Blood 0.0.23).
         run: |
           trap 'echo "::error title=Checkout main::git fetch from GitHub failed (route: $([ -n "${SURFFISH_GH_PROXY:-}" ] && echo SURFFISH_GH_PROXY || { [ -n "${HTTPS_PROXY:-}" ] && echo HTTPS_PROXY || echo direct; })), see the log above"' ERR
           url="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
@@ -97,7 +98,7 @@ jobs:
           # the work dir persists between runs; an old shallow checkout breaks --resume's ancestry check
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then git fetch -q --unshallow --tags origin main; fi
           git checkout -q --force -B main origin/main
-          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
+          git clean -qffdx -e poc/fishkit/out/blood
       - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
         run: |
           want="$(tr -d ' \nv' < .bun-version)"

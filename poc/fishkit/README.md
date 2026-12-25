@@ -31,7 +31,7 @@ and `lab.sh budget` enforces the Swift/Blood replacement budget. From
 `poc/fishkit/`:
 
 ```sh
-bash lab.sh bootstrap  # local, SHA-256 checked Blood 0.0.19; first use only
+bash lab.sh bootstrap  # local, SHA-256 checked Blood 0.0.23; first use only
 bash lab.sh verify     # tests, fixtures, three signed builds, audit and report; no GUI
 ```
 

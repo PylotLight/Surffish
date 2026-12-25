@@ -125,7 +125,8 @@ jobs:
 
   # Blood + WebKit macOS build, Blood unit tests, 13 headless probes, audit, Swift budget,
   # ad-hoc release zip packaging verification, and macOS CLI ditto unpack test.
-  # Preserves poc/fishkit/out/blood and poc/fishkit/.blood across runs on the self-hosted Mac.
+  # Preserves poc/fishkit/out/blood (the local Blood toolchain) across runs on the
+  # self-hosted Mac; locked packages live in the user blood cache (Blood 0.0.23).
   fishkit-macos:
     name: "Surffish · CI · blood macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -144,7 +145,7 @@ jobs:
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
+          git clean -qffdx -e poc/fishkit/out/blood
       - name: Bun (pinned to .bun-version, installed into ~/.bun if missing)
         run: |
           want="$(tr -d ' \nv' < .bun-version)"
@@ -194,7 +195,7 @@ jobs:
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx -e poc/fishkit/out/blood -e poc/fishkit/.blood
+          git clean -qffdx -e poc/fishkit/out/blood
       - name: Download latest release with the launcher (SOCKS proxy unset; Bun can't use one)
         env:
           GITHUB_TOKEN: ${{ github.token }}

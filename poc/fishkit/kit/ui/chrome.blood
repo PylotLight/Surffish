@@ -31,6 +31,12 @@ pub fn rail_hover_expanded(pinned: bool, expanded: bool, x_pt: i32, wide_w: f32)
     x_pt <= wide_w.to_i32() + 14i32
 }
 
+// Hover-reveal debounce: the rail only expands after the pointer has rested
+// inside the reveal zone this long, and only collapses after the pointer has
+// left it this long — incidental passes across the edge stay deliberate.
+pub const RAIL_HOVER_ENTER_DELAY_NS: u64 = 200_000_000u64
+pub const RAIL_HOVER_LEAVE_DELAY_NS: u64 = 300_000_000u64
+
 // Custom HostEvent kinds posted from native AppKit/WebKit adapters via
 // `blood_ui_post_event(host, kind, mods, a, b)` to wake Blood immediately
 // without polling timers.
@@ -78,6 +84,7 @@ pub const CMD_NEWTAB_PIN_REMOVE: i32 = 37i32
 pub const CMD_PIN_TAB_TO_NEWTAB: i32 = 38i32
 pub const CMD_TOGGLE_INSPECTOR: i32 = 39i32
 pub const CMD_RELOAD_EXTENSIONS: i32 = 40i32
+pub const CMD_OPEN_DOWNLOADS: i32 = 41i32
 
 // Smooth critically-damped width interpolation for sidebar & shelf transitions.
 pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {
