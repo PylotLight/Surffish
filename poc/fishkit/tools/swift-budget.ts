@@ -6,9 +6,9 @@
 //   native-glue   imports AppKit/WebKit/QuartzCore — windows, controls, WKWebView
 //   pure-logic    Foundation/CoreGraphics only — the backlog Blood could absorb
 //
-// Enforced invariants: exactly one blood-backed file, native-glue must really
-// import a UI framework, pure-logic files must be listed in the backlog and
-// nothing imports outside the allowed frameworks.
+// Enforced invariants: blood-backed files must match the declared set,
+// native-glue must really import a UI framework, pure-logic files must be
+// listed in the backlog and nothing imports outside the allowed frameworks.
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -30,14 +30,15 @@ const BACKLOG = new Set([
   "History.swift",
   "Session.swift",
   "Perf.swift",
-  "Downloads.swift",
   // F19: the Bramble key contract moved to window/BrambleKeys.m (ObjC) so
   // FishWindow links the same implementation; only the key storage,
   // validation and SFT1 contract remain pure logic, behind injected
   // authorizer and store seams.
   "Settings.swift",
 ]);
-const BLOOD_BACKED = new Set(["Model.swift"]);
+// Files that wrap the fishcore C ABI: the tab reducer and (F13) the
+// download ledger's fish_download_step export.
+const BLOOD_BACKED = new Set(["Model.swift", "Downloads.swift"]);
 
 type Verdict = "blood-backed" | "native-glue" | "pure-logic";
 
@@ -68,7 +69,10 @@ for (const file of sources) {
       process.exit(1);
     }
   }
-  const blood = /fish_step|blood_last_trap_code|blood_thread_enter/.test(text);
+  const blood =
+    /fish_step|fish_download_step|blood_last_trap_code|blood_thread_enter/.test(
+      text,
+    );
   const verdict: Verdict = blood
     ? "blood-backed"
     : imports.some((name) => UI.has(name))
@@ -80,7 +84,10 @@ for (const file of sources) {
 const byVerdict = (verdict: Verdict) =>
   rows.filter((row) => row.verdict === verdict).map((row) => row.file);
 const backed = byVerdict("blood-backed").map((file) => path.basename(file));
-if (backed.length !== 1 || !BLOOD_BACKED.has(backed[0] ?? "")) {
+if (
+  backed.length !== BLOOD_BACKED.size ||
+  !backed.every((file) => BLOOD_BACKED.has(file))
+) {
   console.error(
     `swift-budget: blood-backed set is ${JSON.stringify(backed)}, expected ${[...BLOOD_BACKED]}`,
   );

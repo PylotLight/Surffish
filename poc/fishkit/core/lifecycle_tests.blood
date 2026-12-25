@@ -133,3 +133,38 @@ test "concrete witness: open, begin, close, late completion" {
     let good = Harness {}
     assert good.step(s, late) == .Some(s)
 }
+
+test "download ledger transitions, guards, overflow and malformed snapshots" {
+    let words: [u32; 9] = [0u32; 9]
+    let first = download_step(mut words, 0, 0)
+    let second = download_step(mut words, 0, 0)
+    assert first == 1 && second == 2
+    assert words[0] == 2 && words[1] == DL_RUNNING && words[2] == DL_RUNNING
+    assert download_step(mut words, 1, 0) == 1
+    assert download_step(mut words, 2, 1) == 1
+    assert words[1] == DL_DONE && words[2] == DL_FAILED
+    // Out-of-range indices and unknown ops are ignored, never crash.
+    assert download_step(mut words, 1, 9) == 0
+    assert download_step(mut words, 2, 2) == 0
+    assert download_step(mut words, 3, 0) == 0
+    assert words[0] == 2 && words[1] == DL_DONE && words[2] == DL_FAILED
+    // Eight slots, then the overflow sentinel leaves the snapshot alone.
+    for expected in 3u32..(DL_CAPACITY + 1) {
+        assert download_step(mut words, 0, 0) == expected
+    }
+    assert download_step(mut words, 0, 0) == u32.MAX
+    assert words[0] == DL_CAPACITY
+    // Malformed snapshots are rejected untouched.
+    let short: [u32; 8] = [0u32; 8]
+    let long: [u32; 10] = [0u32; 10]
+    let over: [u32; 9] = [9, 0, 0, 0, 0, 0, 0, 0, 0]
+    let dirty: [u32; 9] = [1, 0, 1, 0, 0, 0, 0, 0, 0]
+    let wide: [u32; 9] = [1, 4, 0, 0, 0, 0, 0, 0, 0]
+    let huge: [u32; 9] = [u32.MAX, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert download_step(mut short, 0, 0) == 0
+    assert download_step(mut long, 0, 0) == 0
+    assert download_step(mut over, 1, 0) == 0
+    assert download_step(mut dirty, 1, 0) == 0
+    assert download_step(mut wide, 1, 0) == 0
+    assert download_step(mut huge, 0, 0) == 0
+}

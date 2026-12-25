@@ -1,6 +1,6 @@
 Package {
     name: "fishcore"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["fish_step"] }
+    ffi: Ffi { symbols: ["fish_step", "fish_download_step"] }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

@@ -327,16 +327,17 @@ timing or WebKit process failures.
 - **Downloads.** Both host families turn attachment responses into
   `WKDownload` objects through the navigation-response policy and mirror
   every record — suggested filename plus in flight, done or failed — into
-  the diagnostics shelf. The Swift hosts share a pure-logic ledger
-  (`lab/Downloads.swift`, budget backlog) refreshed live on each
-  transition; the line reads `Downloads N · M in flight · D done · F
-failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
+  the diagnostics shelf. The Swift hosts share a Blood-backed ledger
+  (`lab/Downloads.swift` over `fish_download_step`, budget blood-backed)
+  refreshed live on each transition; the line reads `Downloads N · M in
+flight · D done · F failed`. FishWindow mirrors natively (`FishDownloadRecord` plus
   `fish_download_*` getters polled on every Blood sync) and prints NSH's
   wording; because Blood rounds are message-driven, its line refreshes on
   the next message after a download settles — the recorded deferral until
   a native-to-Blood invalidate seam exists.
-- **Probes.** `bash lab.sh test-downloads` compiles the ledger probe
-  (transitions, out-of-range guards and the summary wording) and the real
+- **Probes.** `bash lab.sh test-downloads` compiles the ledger probe under
+  both the Swift mirror and the Blood bridge (transitions, out-of-range
+  guards, the eight-slot ceiling and the summary wording) and the real
   adapter probe: a session-restore-latch download and a page-navigation
   download, the `fishkit-catch.txt` suggested filename, the destination
   body in the temp folder and independent counts. The fixture server

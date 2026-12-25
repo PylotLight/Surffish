@@ -442,6 +442,15 @@ case "${1:-}" in
                 -o out/check-downloads
         fi
         out/check-downloads
+        core
+        if needs_build out/check-downloads-blood lab/Downloads.swift tests/DownloadLedger.swift \
+            out/FishCore.h out/libfishcore.a; then
+            "${swift[@]}" -parse-as-library -D BLOOD \
+                -import-objc-header out/FishCore.h \
+                lab/Downloads.swift tests/DownloadLedger.swift "${bridge[@]}" \
+                -o out/check-downloads-blood
+        fi
+        out/check-downloads-blood
         need_ui_pkg
         if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \

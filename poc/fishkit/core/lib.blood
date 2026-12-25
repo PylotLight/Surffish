@@ -176,3 +176,41 @@ pub fn step(mut words: [u32], op: u32, id: u32, request: u32) -> u32 {
         .Commit => 6
     }
 }
+
+// F13's lab download ledger: words[0] is the record count and words[1 + i]
+// is slot i's state code. Eight slots like the tab collection, and slots at
+// or beyond the count stay zeroed, so the host's word buffer stays
+// well-formed. Begin returns the new record's 1-based index, or u32.MAX once
+// the slots are full; finish and fail set a bounded slot's state and report
+// whether they applied. The state codes mirror kit/core's download ledger.
+pub const DL_CAPACITY: u32 = 8
+pub const DL_RUNNING: u32 = 0
+pub const DL_DONE: u32 = 1
+pub const DL_FAILED: u32 = 2
+pub const DL_CANCELLED: u32 = 3
+
+@export("fish_download_step")
+pub fn download_step(mut words: [u32], op: u32, index: u32) -> u32 {
+    if words.len() != DL_CAPACITY + 1 { return 0 }
+    let count = words[0]
+    if count > DL_CAPACITY { return 0 }
+    for i in 0..DL_CAPACITY {
+        if i >= count {
+            if words[1 + i] != DL_RUNNING { return 0 }
+        } else if words[1 + i] > DL_CANCELLED {
+            return 0
+        }
+    }
+    if op == 0 {
+        if count == DL_CAPACITY { return u32.MAX }
+        words[1 + count] = DL_RUNNING
+        words[0] = count + 1
+        return count + 1
+    }
+    if op == 1 || op == 2 {
+        if index >= count { return 0 }
+        words[1 + index] = if op == 1 { DL_DONE } else { DL_FAILED }
+        return 1
+    }
+    0
+}
