@@ -206,6 +206,13 @@ export function Sidebar(props: SidebarProps) {
     morphShapeRef.current = shape;
     const snapshot = morphSnapshotRef.current;
     const settleContentCollapse = surface === "content" && shape === "rail";
+    // Every shape change holds the incoming column at its final width and clips the body to the
+    // card's moving edge for the length of the card's width transition — not only the morphed
+    // ones. The first change after a surface appears, and a content-surface collapse whose morph
+    // is settled, transition the card's width just the same: there too the rows must stand still
+    // and be covered by the card's edge instead of re-flowing into the shrinking card.
+    card.dataset.reshaping = shape === "rail" ? "collapse" : "expand";
+    let reshapedMs = MORPH_RESHAPE_MS;
     if (
       snapshot &&
       previous &&
@@ -219,25 +226,20 @@ export function Sidebar(props: SidebarProps) {
       window.clearTimeout(morphTimerRef.current);
       morphTimerRef.current = undefined;
       settleSidebarMorph(host);
-      card.removeAttribute("data-reshaping");
     } else if (snapshot && previous) {
       // While the card grows or shrinks the incoming column holds its final width, so the marks'
       // measured destinations stay true and only the space beside them moves (Browser.css keys
       // the hold on the card's direction, not on the shape name).
-      card.dataset.reshaping = shape === "rail" ? "collapse" : "expand";
-      const total = playSidebarMorph(snapshot, host);
-      window.clearTimeout(morphTimerRef.current);
-      morphTimerRef.current = window.setTimeout(
-        () => {
-          morphTimerRef.current = undefined;
-          card.removeAttribute("data-reshaping");
-          // The marks have landed: take a clean at-rest snapshot.
-          if (card.isConnected && morphShapeRef.current === shape)
-            morphSnapshotRef.current = captureSidebarMorph(host);
-        },
-        Math.max(MORPH_RESHAPE_MS, total),
-      );
+      reshapedMs = Math.max(reshapedMs, playSidebarMorph(snapshot, host));
     }
+    window.clearTimeout(morphTimerRef.current);
+    morphTimerRef.current = window.setTimeout(() => {
+      morphTimerRef.current = undefined;
+      card.removeAttribute("data-reshaping");
+      // The marks have landed: take a clean at-rest snapshot.
+      if (card.isConnected && morphShapeRef.current === shape)
+        morphSnapshotRef.current = captureSidebarMorph(host);
+    }, reshapedMs);
     // The new shape is what the next change captures.
     morphSnapshotRef.current = captureSidebarMorph(host);
   });
