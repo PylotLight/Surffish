@@ -18,10 +18,8 @@ const COMPILER =
 const SHADERS =
   "e348cd821c67ee1b39348d9d9f7e7c8b97a42c8579a6ab5ef4dfc00a84da0274";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
-const APPLE = [
-  "/Library/Developer/CommandLineTools/",
-  "/Applications/Xcode.app/Contents/Developer/",
-];
+const APPLE_DEVELOPER =
+  /^(?:\/Library\/Developer\/CommandLineTools\/|\/Applications\/Xcode[^/]*\.app\/Contents\/Developer\/)/;
 const RUST =
   /rust_eh_personality|__rust_(alloc|dealloc|realloc)|_RN[vst]|rust_begin_unwind|\.rlib\b/;
 const PROJECT_SUFFIXES = [".rs", ".rlib", ".a", ".o", ".dylib"];
@@ -197,7 +195,7 @@ function linkInputs(target: string): LinkInputs {
   for (const object of objects) {
     if (object === "linker synthesized") continue;
     if (
-      APPLE.some((prefix) => object.startsWith(prefix)) &&
+      APPLE_DEVELOPER.test(object) &&
       (object.endsWith(".tbd") || object.includes("/libclang_rt.osx.a("))
     ) {
       continue;

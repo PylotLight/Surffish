@@ -208,33 +208,44 @@ EOF
 
 case "${1:-}" in
     bootstrap)
-        if [[ "${2:-}" != "--force" && -x "$blood" && "$("$blood" -V 2>/dev/null)" == "blood $version ("* ]]; then
-            "$blood" -V
-            exit 0
+        if [[ "${2:-}" == "--force" || ! -x "$blood" || "$("$blood" -V 2>/dev/null)" != "blood $version ("* ]]; then
+            tmp=$(mktemp -d "$out/toolchain.XXXXXX")
+            trap 'rm -rf "$tmp"' EXIT
+            downloaded=0
+            for i in 1 2 3 4 5; do
+                if curl -fLsS --max-time 180 \
+                    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
+                    -o "$tmp/blood.tgz"; then
+                    downloaded=1
+                    break
+                fi
+                echo "Blood download failed (try $i), retrying" >&2
+                sleep $((i * 5))
+            done
+            if [[ "$downloaded" -ne 1 ]]; then
+                echo "Failed to download Blood $version after 5 attempts." >&2
+                exit 1
+            fi
+            echo "$digest  $tmp/blood.tgz" | shasum -a 256 -c -
+            rm -rf "$out/blood"
+            mkdir -p "$out/blood"
+            tar -xzf "$tmp/blood.tgz" -C "$out/blood"
+            need_blood
         fi
-        tmp=$(mktemp -d "$out/toolchain.XXXXXX")
-        trap 'rm -rf "$tmp"' EXIT
-        downloaded=0
-        for i in 1 2 3 4 5; do
-            if curl -fLsS --max-time 180 \
-                "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
-                -o "$tmp/blood.tgz"; then
-                downloaded=1
+        "$blood" -V
+        fetched=0
+        for i in 1 2 3; do
+            if "$blood" pkg fetch; then
+                fetched=1
                 break
             fi
-            echo "Blood download failed (try $i), retrying" >&2
+            echo "Blood pkg fetch failed (try $i), retrying" >&2
             sleep $((i * 5))
         done
-        if [[ "$downloaded" -ne 1 ]]; then
-            echo "Failed to download Blood $version after 5 attempts." >&2
+        if [[ "$fetched" -ne 1 ]]; then
+            echo "Failed to fetch locked Blood packages after 3 attempts." >&2
             exit 1
         fi
-        echo "$digest  $tmp/blood.tgz" | shasum -a 256 -c -
-        rm -rf "$out/blood"
-        mkdir -p "$out/blood"
-        tar -xzf "$tmp/blood.tgz" -C "$out/blood"
-        need_blood
-        "$blood" -V
         ;;
     doctor)
         uname -m
