@@ -164,3 +164,13 @@ probing split-view feasibility (two native surfaces). Waited the full 3 minutes;
 the run continued. HEAD `edafdd37`, tree clean, level with `origin/main`. Next
 wake checks the run's result again; if it finished without FEATURE LOOP DONE and
 nothing is in flight, send the next-phase instruction.
+
+The 11:46 AEDT wake found stage 5's run (ordinal 2) still running ~50 minutes in.
+Progress since the last wake: the worker committed and pushed the **split-view**
+phase (`af89dca5` — companion page beside the selected one; 108 Blood tests green,
+full verify green) plus a docs renumbering follow-up (`90e5673e`), and is now
+starting **iteration 4: reader mode** — uncommitted edits span `core/lib.blood`,
+`core/package.blood`, `window/PageHost.m`. HEAD `90e5673e` is level with
+`origin/main`. Waited the full 3 minutes; the run continued. Next wake checks the
+run's result again; if it finished without FEATURE LOOP DONE and nothing is in
+flight, send the next-phase instruction.
