@@ -222,3 +222,35 @@ wait/send/settle possible this turn. Next wake (fresh bridge): check stage
 5's run result — if it finished without FEATURE LOOP DONE and nothing is in
 flight, send the next-phase instruction; when the queue drains, settle the
 re-activated stage-3 thread and finish the report.
+
+The ~12:25 AEDT wake got a fresh bridge (thread list, thread reads, log
+greps all worked), then **lost it mid-turn again — fifth occurrence**, this
+time dropping the `t3u-computer-use` namespace too. Before the drop: stage
+1's thread (run ord 10) was still running — post-queue migrations, with
+Settings committed (`a090c9f2`) and Policy next; stage 5's run (ord 2) was
+in "Verify green — the snapshot rasterises offscreen. Docs:". The 45 s waits
+on both workers never completed. Stages 2–4 remain settled.
+
+**Bridge-drop diagnosis** (user asked: "can we actually fix this bug?"):
+opencode.log shows 25 `Connection closed` events overall; each overnight
+drop follows a _newer_ t3-code bridge instance connecting seconds earlier
+(23:42:25 `bdbc71ce` → 23:42:33 drop; 01:15:57 `5576f9fe` → 01:17:03
+drop). t3-code is not in opencode.jsonc's `mcp` block (only ask + baku are
+local) — the T3 app injects it via the experimental MCP API (a
+`DELETE /api/experimental/mcp/t3-code-… → 404` was logged at 23:49).
+`experimental.mcp_timeout: 600000` is a per-call timeout, not the cause
+(drops land 8–70 s into a live call). Conclusion: the T3 app's bridge
+closes the older connection when newer sessions connect; opencode drops the
+95-tool namespace for the rest of the in-flight turn and re-adds it on the
+next session — so wakes self-heal and a drop costs at most one wake. No
+local config knob fixes the eviction; the real fix is T3-app-side (bridge
+keep-alive / no eviction) — worth a report to the T3 team.
+
+Codified workaround: on losing the namespace mid-turn, finish with shell/git
+only (this note), commit, push, end the turn.
+
+Next wake: (a) check stage 1 + stage 5 — if stage 5's run finished without
+FEATURE LOOP DONE and nothing is in flight, send the next-phase instruction;
+(b) update the task prompt with the bridge-resilience clause above (the
+original prompt text is in this thread's history); (c) when the queue
+drains: re-settle stage 3, write the full report, disable the task.
