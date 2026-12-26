@@ -249,8 +249,29 @@ keep-alive / no eviction) — worth a report to the T3 team.
 Codified workaround: on losing the namespace mid-turn, finish with shell/git
 only (this note), commit, push, end the turn.
 
-Next wake: (a) check stage 1 + stage 5 — if stage 5's run finished without
-FEATURE LOOP DONE and nothing is in flight, send the next-phase instruction;
-(b) update the task prompt with the bridge-resilience clause above (the
-original prompt text is in this thread's history); (c) when the queue
-drains: re-settle stage 3, write the full report, disable the task.
+The ~12:40 AEDT wake got a fresh bridge (thread list, reads of both worker
+threads), then lost it mid-turn again — sixth occurrence: the first
+`t3_thread_wait` returned "Connection closed" and the t3-code namespace never
+returned for the rest of the turn. Before the drop: stage 1's thread
+(`17fb381d`, run ordinal 10) was still running its post-queue migrations
+(Settings committed `a090c9f2`, Policy next); stage 5's thread (`19df00bf`,
+run ordinal 2) was still running, mid read-aloud (JS handler, reading strip,
+tests). Stage 3's thread shows settled again (settledAt 12:17 AEDT), so its
+re-settle is already done.
+
+After the drop, shell/git only (the workaround above): both workers landed
+everything that was in flight. Stage 1's migration work is finished —
+`792ea880` (lab navigation policy onto Blood) and `dcb974d7` (lab perf line
+onto Blood; "the backlog is empty": every Foundation-only lab file now wraps
+the fishcore C ABI). Stage 5 landed two more phases — `3892a4af` (read
+aloud, WebKit speechSynthesis) and `91f75568` (check for updates: GitHub
+latest release fetched on sync, Browser menu + About status pill). HEAD
+`91f75568` is level with `origin/main`, tree clean. No wait/send/settle was
+possible this turn; the queue task stays enabled.
+
+Next wake: (a) check stage 5's run — if it finished without FEATURE LOOP
+DONE and nothing is in flight, send the next-phase instruction; (b) stage
+1's migration backlog is empty, so its thread needs no queue sends — settle
+it with threads 2–5 at queue end if still unsettled; (c) the T3 bridge keeps
+evicting mid-turn, so the full report + task disable still need a wake that
+keeps its bridge (or finish shell/git-only as above).
