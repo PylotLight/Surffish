@@ -32,6 +32,8 @@ uint32_t fish_audio_count(uint64_t host);
 uint32_t fish_reader_toggle(uint64_t host);
 uint32_t fish_reader_active(uint64_t host);
 uint32_t fish_reader_ready(uint64_t host);
+uint32_t fish_screenshot(uint64_t host);
+uint32_t fish_screenshot_saved(uint64_t host);
 uint32_t fish_fullscreen_count(uint64_t host);
 uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch);
 uint32_t fish_ssh_phase(uint64_t host);
@@ -159,6 +161,9 @@ int main(void) {
                                 @"fishkit.history.ephemeral", @"fishkit.history.persistent"]) {
             [defaults removeObjectForKey:key];
         }
+        // F26: the screenshot save reveals in Finder; keep the probe quiet
+        // like the downloads probe so it never flashes the user's desktop.
+        setenv("FISHKIT_DOWNLOADS_QUIET", "1", 1);
 
         probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 800, 480)
                                                   styleMask:NSWindowStyleMaskBorderless
@@ -284,6 +289,15 @@ int main(void) {
         CHECK(settle(@"reader closed by navigation", 30, ^BOOL {
             return fish_reader_active(1) == 0 && [page.title isEqual:@"Reef"];
         }), 29);
+
+        // --- F26: the screenshot. The probe window is off-screen and
+        // alpha-zero, so this pins whether WebKit rasterises it at all: the
+        // saved counter advancing proves the PNG reached the quiet
+        // downloads folder; a park here is the manual W14 evidence.
+        CHECK(fish_screenshot(1) == 1, 31);
+        CHECK(settle(@"screenshot saved", 30, ^BOOL {
+            return fish_screenshot_saved(1) >= 1;
+        }), 32);
 
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "

@@ -75,6 +75,7 @@ static const int64_t FISH_CMD_GROUP_TAB = 44;
 static const int64_t FISH_CMD_UNGROUP_TAB = 45;
 static const int64_t FISH_CMD_TOGGLE_SPLIT = 46;
 static const int64_t FISH_CMD_READER_VIEW = 47;
+static const int64_t FISH_CMD_SCREENSHOT = 48;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -119,6 +120,10 @@ static NSString *const kFishReaderCSS =
     @"article a{color:#7ee8da;}"
     @"article pre{background:rgba(244,248,252,0.07);}"
     @"article blockquote{border-left-color:rgba(244,248,252,0.3);}}";
+
+// Forward: defined with the download ledger below; the screenshot save honours
+// the same FISHKIT_DOWNLOADS_QUIET probe guard.
+static BOOL fishDownloadsQuiet(void);
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -859,6 +864,8 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic) BOOL readerOpen;
 @property(nonatomic) BOOL readerDocReady;
 @property(nonatomic, strong) WKWebView *readerView;
+// F26: screenshot counter mirror — successful saves of the current page.
+@property(nonatomic) uint32_t screenshotCount;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -1584,6 +1591,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     shelf.target = self; shelf.tag = FISH_CMD_TOGGLE_SHELF;
     NSMenuItem *downloads = [menu addItemWithTitle:@"Downloads" action:@selector(menuCmd:) keyEquivalent:@"j"];
     downloads.target = self; downloads.tag = FISH_CMD_OPEN_DOWNLOADS;
+    NSMenuItem *screenshot = [menu addItemWithTitle:@"Save Screenshot" action:@selector(menuCmd:) keyEquivalent:@"4"];
+    screenshot.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    screenshot.target = self; screenshot.tag = FISH_CMD_SCREENSHOT;
     NSMenuItem *zIn = [menu addItemWithTitle:@"Zoom In" action:@selector(menuCmd:) keyEquivalent:@"="];
     zIn.target = self; zIn.tag = FISH_CMD_ZOOM_IN;
     NSMenuItem *zOut = [menu addItemWithTitle:@"Zoom Out" action:@selector(menuCmd:) keyEquivalent:@"-"];
@@ -2199,6 +2209,40 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
         rv.hidden = NO;
         [owner->_clip addSubview:rv];
         [rv loadHTMLString:doc baseURL:page.URL];
+    }];
+}
+
+// F26: capture the current page's visible content to a PNG in the
+// downloads folder and reveal it, honouring the probes' quiet guard.
+- (void)saveScreenshot {
+    FishPage *page = self.current;
+    if (!page) return;
+    __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = page;
+    [page takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+        (void)error;
+        FishPages *owner = weakSelf;
+        FishPage *shot = weakPage;
+        if (!owner || !shot || !image) return;
+        CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) return;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (!png.length) return;
+        NSString *dir = [owner downloadsFolder];
+        static NSDateFormatter *stampFormatter = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            stampFormatter = [[NSDateFormatter alloc] init];
+            stampFormatter.dateFormat = @"yyyyMMdd-HHmmss";
+        });
+        NSString *name = [NSString stringWithFormat:@"screenshot-%@.png", [stampFormatter stringFromDate:[NSDate date]]];
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if (![png writeToFile:path atomically:YES]) return;
+        owner.screenshotCount += 1;
+        if (!fishDownloadsQuiet()) {
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
+        }
     }];
 }
 
@@ -9640,6 +9684,20 @@ uint32_t fish_reader_active(uint64_t host) {
 uint32_t fish_reader_ready(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return (active.readerOpen && active.readerDocReady) ? 1 : 0;
+}
+
+// F26: capture the current page to a PNG in the downloads folder and reveal
+// it; the counter mirror lets probes wait for the async completion.
+uint32_t fish_screenshot(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if (!active.current) return 0;
+    [active saveScreenshot];
+    return 1;
+}
+
+uint32_t fish_screenshot_saved(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.screenshotCount;
 }
 
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {

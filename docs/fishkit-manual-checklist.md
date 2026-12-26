@@ -162,6 +162,15 @@ manual pending — none has been run in a real window yet.**
       reader closes. A page with no extractable article (a blank New Tab)
       stays in the normal pane.
 
+## F26 save screenshot
+
+- [ ] **W14** — Open a page and press ⇧⌘4 (or Browser → Save
+      Screenshot): a `screenshot-<timestamp>.png` lands in the downloads
+      folder (Settings' custom dir when set) and Finder reveals it. The
+      capture shows the page's visible viewport at retina resolution.
+      Two captures in the same second overwrite the first file without
+      erroring.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

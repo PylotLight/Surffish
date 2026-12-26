@@ -821,6 +821,26 @@ toggling back is instant.
   off, then navigates away and pins the navigation close.
   `bash lab.sh test` 109/109.
 
+## F26 — Save Screenshot: the page as a PNG in Downloads
+
+⇧⌘4 (or Browser → Save Screenshot) captures the current page's visible
+viewport with `WKWebView takeSnapshotWithConfiguration:` and writes
+`screenshot-<yyyyMMdd-HHmmss>.png` into the app's downloads folder —
+the same resolution order the download ledger uses (probe env override →
+saved setting → ~/Downloads) — then reveals it in Finder, honouring the
+`FISHKIT_DOWNLOADS_QUIET` probe guard.
+
+- **Native (`window/PageHost.m`)** — `saveScreenshot` snapshots the
+  current page, converts the image through `NSBitmapImageRep` to PNG and
+  writes it atomically; `screenshotCount` mirrors successful saves for
+  the probe wait. The capture is pure PageHost state like the reader, so
+  Blood only routes `CMD_SCREENSHOT = 48` through `Pages.screenshot`.
+- **Evidence** — the headless page probe captures after the reader
+  checks and pins `fish_screenshot_saved >= 1`: WebKit rasterises the
+  off-screen alpha-zero probe window, so the full save-and-reveal path
+  runs headlessly (the reveal itself stays quiet there).
+  `bash lab.sh verify` 111/111 Blood tests + 13 probes.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
