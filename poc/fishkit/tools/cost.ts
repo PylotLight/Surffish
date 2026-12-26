@@ -1,14 +1,17 @@
 // P02 idle cost: seed the F10 session per tab count, launch each browser
 // build with FISHKIT_PERF=1, wait for first-usable, settle, idle and
 // deep-idle, then sample the process tree with ps and write out/cost.json.
-// Each sample carries the tree's cumulative CPU seconds, so idleCpuMs /
+// Surffish restores the support-dir JSON session ahead of the legacy
+// defaults seed, so it runs against an isolated profile with a seeded
+// N-tab session; the Swift lab hosts keep the defaults seed. Each sample
+// carries the tree's cumulative CPU seconds, so idleCpuMs /
 // deepIdleCpuMs are the steady wake-up cost across each window, and
 // deepIdleDeltaKb exposes retained-state growth two samples would miss.
 // The PID method attributes the app, its ppid descendants and WebKit XPC
 // services born during the launch; a teardown pass keeps only processes
 // that exit with the app, so a concurrent WebKit app cannot leak in.
 import { spawn, spawnSync } from "node:child_process";
-import { statSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -16,6 +19,7 @@ const OUT = path.join(ROOT, "out");
 const TARGETS = ["Surffish", "FishKitLab", "FishKitControl"];
 const TAB_COUNTS = [0, 1, 5, 20];
 const SESSION_KEY = "fishkit.session.ephemeral";
+const SESSION_PERSISTENT_KEY = "fishkit.session.persistent";
 const TIMEOUT = 10;
 const SETTLE_MS = 2000;
 const IDLE_MS = 2000;
@@ -106,9 +110,14 @@ function seed(domain: string, target: string, tabs: number): void {
           return `<data>${Buffer.from(json).toString("hex")}</data>`;
         })();
   const file = path.join(OUT, "cost-seed.plist");
+  // Surffish's default profile is persistent and its empty-JSON fallback
+  // reads fishkit.session.persistent, while the Swift hosts read the
+  // ephemeral key. Seed both so a 0-tab run cannot leak a stale record.
   writeFileSync(
     file,
-    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>\n<key>${SESSION_KEY}</key>\n${record}\n</dict></plist>\n`,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>\n` +
+      `<key>${SESSION_PERSISTENT_KEY}</key>\n${record}\n` +
+      `<key>${SESSION_KEY}</key>\n${record}\n</dict></plist>\n`,
   );
   const result = defaults(["import", domain, file]);
   if (result.status !== 0) {
@@ -139,6 +148,28 @@ function parseCpuTimeSecs(value: string): number {
   if (parts.length === 3)
     return days * 86400 + parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
   return 0;
+}
+
+/**
+ * Surffish restores the JSON session in the support directory ahead of the
+ * legacy UserDefaults record, so the defaults seed alone never reached it.
+ * Write a fresh isolated profile with an N-tab empty-URL session instead:
+ * every launch then restores exactly `tabs` fixture tabs (selected tab awake,
+ * the rest asleep) with no favicons, history or settings carry-over.
+ */
+function seedProfile(dir: string, tabs: number): void {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const field = (value: string): string =>
+    Array.from({ length: tabs }, () => value).join(",");
+  const json =
+    `{"version":2,"selected":0,"active_space":0,` +
+    `"urls":[${field('""')}],"titles":[${field('"New Tab"')}],` +
+    `"pinned":[${field("false")}],"spaces":[${field("0")}],` +
+    `"tab_groups":[${field("0")}],` +
+    `"group_ids":[],"group_names":[],"group_colors":[],` +
+    `"group_collapsed":[],"group_clock":0}`;
+  writeFileSync(path.join(dir, "session-persistent.json"), json);
 }
 
 /** One ps table: pid, ppid, RSS kB, %cpu, cumulative CPU seconds, workqueue threads and comm. */
@@ -235,10 +266,15 @@ async function run(
   exe: string,
   tabs: number,
   before: Set<number>,
+  supportDir?: string,
 ): Promise<CostRow> {
   const started = Date.now();
   const child = spawn(exe, {
-    env: { ...process.env, FISHKIT_PERF: "1" },
+    env: {
+      ...process.env,
+      FISHKIT_PERF: "1",
+      ...(supportDir !== undefined ? { FISHKIT_SUPPORT_DIR: supportDir } : {}),
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let usable = false;
@@ -402,8 +438,13 @@ async function main(): Promise<void> {
     const prior = exportDomain(domain);
     for (const tabs of TAB_COUNTS) {
       seed(domain, name, tabs);
+      // Surffish prefers the support-dir JSON session over the legacy seed;
+      // give it an isolated profile so the tab count is what restores.
+      const supportDir =
+        name === "Surffish" ? path.join(OUT, "cost-profile") : undefined;
+      if (supportDir !== undefined) seedProfile(supportDir, tabs);
       const before = new Set(sample().map((row) => row.pid));
-      rows.push(await run(name, exe, tabs, before));
+      rows.push(await run(name, exe, tabs, before, supportDir));
     }
     restoreDomain(domain, prior);
   }
