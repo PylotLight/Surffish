@@ -118,7 +118,7 @@ manual pending — none has been run in a real window yet.**
 
 ## F22 tab overview
 
-- [ ] **W06** — Open five tabs across two Spaces, press Cmd+Shift+\ (or
+- [ ] **W10** — Open five tabs across two Spaces, press Cmd+Shift+\ (or
       Browser → Tab Overview): the grid shows every tab of the active
       Space grouped under its Space header, the page surface hides, and
       the selected tab's tile is outlined. Click a tile: the overview
@@ -130,7 +130,7 @@ manual pending — none has been run in a real window yet.**
 
 ## F23 tab groups
 
-- [ ] **W07** — Right-click a tab → Group → **New Group**: the tab leaves
+- [ ] **W11** — Right-click a tab → Group → **New Group**: the tab leaves
       the flat list and renders under a coloured "Group 1" header in the
       sidebar. Group two more tabs into it (Group → <name>), collapse the
       header (members hide, count stays), expand it again, then move one
@@ -143,7 +143,7 @@ manual pending — none has been run in a real window yet.**
 
 ## F24 split view
 
-- [ ] **W08** — With three tabs open, press ⌃⌘S (or Browser → Split
+- [ ] **W12** — With three tabs open, press ⌃⌘S (or Browser → Split
       View): the selected page renders left, a companion page right, with
       a hairline separator; both scroll and click independently and both
       survive a window resize and a sidebar drag. ⌃⌘S again returns to
