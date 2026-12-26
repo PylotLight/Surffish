@@ -388,3 +388,14 @@ level with `origin/main`; the tree still carries the six iteration-8 files
 check stage 5's run — if it finished with the FEATURE LOOP DONE summary, settle the
 thread, finalise this report and disable the queue task; otherwise keep the ≤3-min
 wait loop per the queue rules.
+
+The 13:27 AEDT wake (user: "once that final review item is done, close this
+automation") found stage 5's run still going — verify had flagged two errors
+(`block_expand` needing a provide layer, a `fails` line for `main`), the worker
+was fixing them before the verify → dist:mac → commit → push → FEATURE LOOP DONE
+sequence. Waited the full 3 minutes; the run continued. HEAD `8937620b` level
+with `origin/main`; the six iteration-8 files remain the worker's uncommitted
+WIP. Next wake: keep the ≤3-min wait loop — when FEATURE LOOP DONE lands,
+settle the thread, finalise this report (drop "partial", close the status
+section) and disable the "Surffish overnight queue" task (find its id via
+list_scheduled_tasks), per the user's instruction.
