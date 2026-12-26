@@ -39,6 +39,7 @@ extern service Pages {
     fn ext_revision(host: u64) -> u32 = "fish_ext_revision"
     fn download_revision(host: u64) -> u32 = "fish_download_revision"
     fn perf_mark(host: u64, name: [u8]) = "fish_perf_mark"
+    fn perf_mark_value(host: u64, name: [u8], value_micros: u64) = "fish_perf_mark_value"
     fn extension_load(host: u64, persistent: u32) -> u32 = "fish_extension_load"
     fn extension_state(host: u64) -> u32 = "fish_extension_state"
     fn extension_perform(host: u64) -> u32 = "fish_extension_perform"
@@ -369,6 +370,14 @@ pub struct State {
     rail_expanded: bool = true
     rail_anim_w: f32 = 0.0
     last_anim_ns: u64 = 0u64
+    // Animation frame-pacing accumulator: intervals between presented frames
+    // while a window animates, emitted as perf marks when the animation
+    // settles (step_window). Gaps >= 250ms are dropped as animation-boundary
+    // noise, so a long stall between two animations does not skew the mean.
+    frame_gap_sum_ns: u64 = 0u64
+    frame_gap_max_ns: u64 = 0u64
+    frame_gap_count: u64 = 0u64
+    last_frame_ns: u64 = 0u64
     hover_leave_ns: u64 = 0u64
     hover_enter_ns: u64 = 0u64
     last_stats_ns: u64 = 0u64
@@ -4132,6 +4141,44 @@ fn drain_route_msgs(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs, std.
     s.route_msgs.clear()
 }
 
+// Frame-pacing accumulator helpers, split out of step_window so the
+// arithmetic is unit-testable without a live ui.Window. record folds one
+// presented-frame interval into the running sum/max; a gap >= 250ms is the
+// stall between two animations (or a suspension), not a slow frame, so it is
+// dropped. settle turns the accumulator into mean/worst milliseconds, emits
+// them as perf marks (printed only under FISHKIT_PERF) once there are enough
+// samples, and resets for the next animation.
+fn record_anim_frame_gap(mut s: State, now_ns: u64) {
+    if s.last_frame_ns != 0u64 && now_ns > s.last_frame_ns {
+        let gap = now_ns - s.last_frame_ns
+        if gap < 250_000_000u64 {
+            s.frame_gap_sum_ns += gap
+            if gap > s.frame_gap_max_ns { s.frame_gap_max_ns = gap }
+            s.frame_gap_count += 1u64
+        }
+    }
+    s.last_frame_ns = now_ns
+}
+
+// Returns (mean_micros, worst_micros, samples) so a test can pin the
+// arithmetic; step_window ignores the result and relies on the emitted marks.
+fn settle_anim_frame_pacing(mut s: State, host: u64) -> (u64, u64, u64) needs { Pages } {
+    let count = s.frame_gap_count
+    let mean_micros = if count >= 1u64 { s.frame_gap_sum_ns / (count * 1000u64) } else { 0u64 }
+    let worst_micros = s.frame_gap_max_ns / 1000u64
+    if count >= 8u64 {
+        let mean_name = std.bytes.of_str("anim-frame-mean-ms")
+        Pages.perf_mark_value(host, mean_name.view_of(), mean_micros)
+        let worst_name = std.bytes.of_str("anim-frame-worst-ms")
+        Pages.perf_mark_value(host, worst_name.view_of(), worst_micros)
+    }
+    s.frame_gap_sum_ns = 0u64
+    s.frame_gap_max_ns = 0u64
+    s.frame_gap_count = 0u64
+    s.last_frame_ns = 0u64
+    return (mean_micros, worst_micros, count)
+}
+
 fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
     mut bramble_stage_dir: str, mut still_anim: bool, proxy_armed_early: bool,
     wait_ms: u64) -> (bool, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
@@ -4306,6 +4353,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         )
         need_redraw = true
     }
+    let was_anim = s.last_anim_ns != 0u64
     s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
     let proxy_panel_open = (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy)
     if proxy_panel_open
@@ -4339,7 +4387,15 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         let active = scene.wants_frame() || still_anim
         if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
             let _ = sh.present(mut scene, kind, active)
+            // Frame pacing: only animation frames count, so idle and
+            // interaction draws never pollute the pacing sample.
+            if still_anim { record_anim_frame_gap(mut s, ui.WindowHost.now_ns()) }
         }
+    }
+    // The animation just settled: emit the pacing summary and reset, so the
+    // next animation starts from a clean accumulator.
+    if was_anim && !still_anim {
+        let _ = settle_anim_frame_pacing(mut s, s.host)
     }
     // Keep PageHost's native notes view glued to the Blood surface slot.
     let notes_slot: Option<ui.engine.SurfacePlacement> = if s.shelf && s.shelf_tab == .Notes { scene.surface(2u32) } else { .None }
@@ -5528,4 +5584,44 @@ test "one window per loop carries the blocking wait; the rest poll without waiti
     assert shared_wait(false, 250u64) == 0u64
     assert shared_wait(true, 1u64) == 1u64
     assert shared_wait(false, 1u64) == 0u64
+}
+
+test "animation frame pacing folds gaps, drops boundary stalls and resets on settle" {
+    provide { Pages } {
+        let s = State { host: 0u64 }
+        // The first frame only seeds the timestamp; there is no interval yet.
+        record_anim_frame_gap(mut s, 1_000_000u64)
+        assert s.frame_gap_count == 0u64
+        assert s.last_frame_ns == 1_000_000u64
+        // Nine more 16ms frames fold in nine 16ms gaps.
+        for i in 1u64..10u64 {
+            record_anim_frame_gap(mut s, 1_000_000u64 + i * 16_000_000u64)
+        }
+        assert s.frame_gap_count == 9u64
+        assert s.frame_gap_sum_ns == 144_000_000u64
+        assert s.frame_gap_max_ns == 16_000_000u64
+        // A 500ms gap is an animation boundary (or a suspension), not a slow
+        // frame: it must not skew the mean, but still advances the timestamp.
+        let boundary = s.last_frame_ns + 500_000_000u64
+        record_anim_frame_gap(mut s, boundary)
+        assert s.frame_gap_count == 9u64
+        assert s.frame_gap_sum_ns == 144_000_000u64
+        assert s.last_frame_ns == boundary
+        // settle reports mean/worst in microseconds and resets the accumulator.
+        let (mean_us, worst_us, count) = settle_anim_frame_pacing(mut s, 0u64)
+        assert count == 9u64
+        assert mean_us == 16_000u64
+        assert worst_us == 16_000u64
+        assert s.frame_gap_count == 0u64
+        assert s.frame_gap_sum_ns == 0u64
+        assert s.frame_gap_max_ns == 0u64
+        assert s.last_frame_ns == 0u64
+        // A settle with too few samples emits nothing but still resets cleanly.
+        record_anim_frame_gap(mut s, 5_000_000u64)
+        record_anim_frame_gap(mut s, 21_000_000u64)
+        let (short_mean, _, short_count) = settle_anim_frame_pacing(mut s, 0u64)
+        assert short_count == 1u64
+        assert short_mean == 16_000u64
+        assert s.frame_gap_count == 0u64
+    }
 }

@@ -9359,6 +9359,20 @@ void fish_perf_mark(uint64_t host, const uint8_t *nameBytes, uint64_t len) {
     }
 }
 
+// Same gate, explicit value: Blood emits derived measurements (animation
+// frame pacing) whose value is the measurement, not the uptime since launch.
+// The value is fixed-point microseconds — u64 marshals without float doubt.
+void fish_perf_mark_value(uint64_t host, const uint8_t *nameBytes, uint64_t len, uint64_t value_micros) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !nameBytes || !len) return ;
+    if (!NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) return;
+    @autoreleasepool {
+        NSString *name = [[NSString alloc] initWithBytes:nameBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (name.length) printf("FISHKIT_PERF %s=%f\n", name.UTF8String, (double)value_micros / 1000000.0);
+        fflush(stdout);
+    }
+}
+
 // F13: the native find bar and page zoom. The probe helpers sit outside
 // ffi.symbols like the other PageHost test seams.
 uint32_t fish_find_toggle(uint64_t host) {

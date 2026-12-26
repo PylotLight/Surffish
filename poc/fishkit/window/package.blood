@@ -11,7 +11,7 @@ Package {
             "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_set_insets_anim", "fish_layout", "fish_navigate", "fish_detach",
             "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_rule_count",
             "fish_session_count", "fish_session_selected", "fish_session_url", "fish_save_session_urls",
-            "fish_ext_revision", "fish_download_revision", "fish_perf_mark",
+            "fish_ext_revision", "fish_download_revision", "fish_perf_mark", "fish_perf_mark_value",
             "fish_extension_load", "fish_extension_state", "fish_extension_perform", "fish_extension_options",
             "fish_extension_count", "fish_extension_name", "fish_extension_icon", "fish_extension_kind",
             "fish_extension_pinned", "fish_extension_toggle_pin", "fish_extension_removable", "fish_extension_remove",
