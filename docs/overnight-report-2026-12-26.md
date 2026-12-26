@@ -1,16 +1,14 @@
-# Overnight queue report — 2026-12-26 (partial)
+# Overnight queue report — 2026-12-26 (final)
 
-Partial report for the Surffish overnight queue (scheduled every 10 minutes, one worker at a
+Final report for the Surffish overnight queue (scheduled every 10 minutes, one worker at a
 time). First written 10:45 AEDT because an orchestrator turn lost its T3 bridge mid-run —
-see [Orchestrator note](#orchestrator-note); updated on later wakes. Stages 1–4 have
-landed and threads 1–4 are settled; stage 5 (missing-features loop) is being wrapped
-up and the queue task stays enabled. Repository state at the 10:56 AEDT wake: `main` clean and
-level with `origin/main`, HEAD `e1260078`.
+see [Orchestrator note](#orchestrator-note); updated on later wakes. **All five stages are
+done, every worker thread is settled, and the queue task is disabled.** Repository state at
+the 13:43 AEDT wake: `main` clean and level with `origin/main`, HEAD `25ca54ba`.
 
-## Current project status — wrap-up (13:15 AEDT)
+## Current project status — final (13:43 AEDT)
 
-**Queue: stages 1–4 closed and settled. Stage 5 (missing-features loop) steered to
-wrap up — iteration 8 in flight.**
+**Queue: all five stages closed, every worker thread settled, queue task disabled.**
 
 | Stage                                         | Thread     | State                                                                                   |
 | --------------------------------------------- | ---------- | --------------------------------------------------------------------------------------- |
@@ -18,29 +16,23 @@ wrap up — iteration 8 in flight.**
 | 2. Settings / NSH removal                     | `1aac9423` | ✅ settled — NSH excised; Swift lab island stripped; orphan dir removed                 |
 | 3. Adblock — F21 parity                       | `98d9a2f4` | ✅ settled — `df2edfb2`; 103/103 Blood tests, all gates green                           |
 | 4. Blood dep update 0.0.23                    | `f051787e` | ✅ settled — `406fb81a`; full gate set green; beta.7 dist built                         |
-| 5. Missing-features loop                      | `19df00bf` | 🔄 running — steered to finish iteration 8, then final summary + FEATURE LOOP DONE      |
+| 5. Missing-features loop                      | `19df00bf` | ✅ done — eight iterations landed; closing summary 13:33 AEDT; thread settled           |
 
-**What stage 5's loop has landed** (run ordinal 2, ~3 h): tab overview (`776b24fa`),
-tab groups (`edafdd37`), reader view (`f7804bca`), check for updates (`91f75568`),
-read aloud (`3892a4af`); plus the earlier review deliverable — `rewrite-comparison.md`
-restored (`b1ec7ef..b35259e`) with probe-harness fixes.
+**What stage 5's loop has landed** (run ordinal 2, 10:57–13:33 AEDT): tab overview
+(`776b24fa`), tab groups (`edafdd37`), split view (`af89dca5`), reader view (`f7804bca`),
+save screenshot (`4d96bc8c`), read aloud (`3892a4af`), check for updates (`91f75568`),
+multi-window (`25ca54ba`); plus the earlier review deliverable — `rewrite-comparison.md`
+restored (`b1ec7ef..b35259e`) with probe-harness fixes. Final gate: `lab.sh verify`
+118/118 Blood tests + 13 probes, 4 signed builds, audit + budget — zero failures;
+`dist:mac` built; everything committed and pushed.
 
-**WIP inventory — everything not yet closed:**
+**Remaining for the next cycle** (from stage 5's closing summary): mini windows,
+per-tab volume, browser import, dev tools, frame-time harness, notarisation.
 
-1. **Stage 5 iteration 8 (multi-window)** — `window/PageHost.m` (+308/−134) uncommitted;
-   the `active`-singleton refactor, ObjC side green 116/116, Blood `main()` restructure
-   mid-way (Vec/Map ownership semantics being settled). Steered: finish, green the
-   suite, commit + push, post the final summary (landed + outstanding) and mark
-   FEATURE LOOP DONE.
-2. **The missing-features tail** — stage 5's wrap-up summary will list what remains
-   outstanding from the §16 reservoir (its context holds the list).
-3. **Backlog** — Inkfish, Blobfish, Rowfish rewrites into Blood (below).
+**Backlog:** Inkfish, Blobfish, Rowfish rewrites into Blood (below).
 
-**Repo:** `main` level with `origin/main`; the tree carries stage 5's iteration-8
-in-flight edits (`window/PageHost.m` +308/−134, `window/main.blood`, `kit/ui/chrome.blood`,
-`tests/PageDiagnostics.m`, `RESULTS.md`, `fishkit-manual-checklist.md`).
-**Queue task:** stays enabled — the next wake settles stage 5, completes this report
-and disables it.
+**Repo:** `main` level with `origin/main`, tree clean, HEAD `25ca54ba`.
+**Queue task:** "Surffish overnight queue" — disabled on the 13:43 AEDT wake.
 
 ## Stage results
 
@@ -63,7 +55,7 @@ stack-review outcomes recorded (`3940f755`) and the audit taught about the
 Blood-backed shield object (`158d0216`). Final `fishkit:verify` exit 0; everything
 committed and pushed; thread settled.
 
-### 2. Settings cleanup — done (settle pending)
+### 2. Settings cleanup — done
 
 The cleanup instruction went out on an earlier wake and its run completed with a summary:
 
@@ -79,7 +71,7 @@ The cleanup instruction went out on an earlier wake and its run completed with a
 
 Settled at 10:41 AEDT on the following wake.
 
-### 3. Adblock implementation — landed (verify/settle pending)
+### 3. Adblock implementation — done
 
 `df2edfb2` — **feat(fishkit): F21 ad-blocking parity pass** (04:14), closing the gaps
 WebKit allows without Chromium's network stack:
@@ -129,7 +121,7 @@ current Blood-only main (beta.7): `lab.sh verify` 103/103 Blood tests, 13/13 pro
 4/4 signed builds, audit/budget/report; `bun run test`, `test:release`, `test:cli`,
 `typecheck`, `format:check` and ad-hoc `dist:mac` all green. Committed and pushed.
 
-### 5. Missing-features loop — in progress (next phase running)
+### 5. Missing-features loop — done (eight iterations)
 
 Thread `19df00bf`'s latest phase completed: `docs/rewrite-comparison.md` restored (743
 lines, linked from the README and stack-map) plus the probe-harness fixes (uncapped
@@ -152,8 +144,20 @@ is in **iteration 8 — multi-window** (the `active`-singleton refactor): ObjC s
 green 116/116, Blood `main()` restructure mid-way; `window/PageHost.m` (+308/−134) is
 its uncommitted WIP. The user asked to wrap up, so a steer went out at ~13:10 AEDT:
 finish iteration 8, green the suite, commit + push, post the final loop summary
-(landed + outstanding) and mark FEATURE LOOP DONE. Next wake: settle the thread,
-complete this report, disable the queue task.
+(landed + outstanding) and mark FEATURE LOOP DONE.
+
+The steer landed. Iteration 8 went through a verify-fix cycle (a `block_expand`
+provide layer and a `fails` line for `main`), then greened the full gate — `lab.sh
+verify` 118/118 Blood tests + 13 probes, 4 signed builds, audit + budget — and
+`dist:mac` built; multi-window committed as `25ca54ba` (13:32) and pushed. The run
+completed at 13:33 AEDT with the closing summary: the feature loop is complete, all
+eight iterations landed with tests, evidence docs and full gates, and the six
+remaining backlog items (mini windows, per-tab volume, browser import, dev tools,
+frame-time harness, notarisation) documented for the next cycle. The literal
+"FEATURE LOOP DONE" phrase was never posted; the closing summary was taken as the
+DONE reply (the close-on-DONE steer had been absorbed into the run, and the user's
+13:27 instruction was to close the automation once the final review item landed).
+Thread settled; report finalised; queue task disabled.
 
 ## Overnight commits (01:43–04:14 AEDT)
 
@@ -410,3 +414,13 @@ the worker's uncommitted WIP, and its close-on-DONE steer is queued. Next wake:
 keep the ≤3-min wait loop — when FEATURE LOOP DONE lands, settle the thread,
 finalise this report (drop "partial", close the status section) and disable
 the "Surffish overnight queue" task, per the user's instruction.
+
+The 13:43 AEDT wake (tenth) got a fresh bridge and **kept it for the whole turn**.
+Stage 5's run (ordinal 2) had completed at 13:33 AEDT — multi-window landed as
+`25ca54ba`, verify 118/118 + 13 probes green, `dist:mac` built, tree clean, `main`
+level with `origin/main` — and the worker posted its closing summary declaring the
+feature loop complete with six backlog items for the next cycle. The literal
+"FEATURE LOOP DONE" phrase never appeared (it exists only in this thread's own
+notes); the closing summary was taken as the DONE reply. This turn finalised the
+report (this section), settled threads 2–5, and disabled the "Surffish overnight
+queue" task. **Queue closed — no further wakes.**
