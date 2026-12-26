@@ -116,6 +116,18 @@ manual pending — none has been run in a real window yet.**
 - [ ] **A08 (app level)** — `$removeparam`: navigate to a URL carrying
       `utm_source=…`; the address bar and history record the cleaned URL.
 
+## F22 tab overview
+
+- [ ] **W06** — Open five tabs across two Spaces, press Cmd+Shift+\ (or
+      Browser → Tab Overview): the grid shows every tab of the active
+      Space grouped under its Space header, the page surface hides, and
+      the selected tab's tile is outlined. Click a tile: the overview
+      closes and that tab (and its Space) is active. Reopen, click a
+      tile's ×: the tab closes and the overview stays open with the grid
+      reflowed. New Tab in the header opens and keeps the overview open;
+      Esc, the header ×, and a second Cmd+Shift+\ all close it; opening
+      Settings or the command palette closes the overview and vice versa.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

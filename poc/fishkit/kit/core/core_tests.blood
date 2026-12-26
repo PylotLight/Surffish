@@ -203,6 +203,35 @@ test "spaces partition tabs and tab sleep spares active, pinned, and audio tabs"
     assert !ts.set_sleeping(t2, true)
 }
 
+test "overview helpers list space tabs in store order and size the grid" {
+    let ts = TabStore.new()
+    let t1 = ts.open("https://github.com", "GitHub", false, false)
+    let t2 = ts.open("https://duckduckgo.com", "DDG", true, false)
+    let t3 = ts.open("https://news.ycombinator.com", "HN", false, false)
+    // Store order clusters the pinned tab first: [t2, t1, t3].
+    let home = ts.overview_indices_in_space(0u32)
+    assert home.len() == 3u64
+    assert ts.tabs[home[0]].id == t2 && ts.tabs[home[1]].id == t1 && ts.tabs[home[2]].id == t3
+    // The space filter is modulo-3: space 3 is Home again.
+    assert ts.overview_indices_in_space(3u32).len() == 3u64
+    // Switching to an empty space auto-creates one clean tab there.
+    ts.switch_space(1u32)
+    let work = ts.overview_indices_in_space(1u32)
+    assert work.len() == 1u64 && ts.tabs[work[0]].space == 1u32
+    // Row sizing for a 4-per-row grid.
+    assert overview_row_count(0u64, 4u64) == 0u64
+    assert overview_row_count(1u64, 4u64) == 1u64
+    assert overview_row_count(4u64, 4u64) == 1u64
+    assert overview_row_count(5u64, 4u64) == 2u64
+    assert overview_row_count(8u64, 4u64) == 2u64
+    assert overview_row_count(9u64, 4u64) == 3u64
+    assert overview_row_count(7u64, 0u64) == 0u64
+    // Section titles pluralise and name the space.
+    assert overview_section_title(0u32, 1u64) == "Home · 1 tab"
+    assert overview_section_title(1u32, 3u64) == "Work · 3 tabs"
+    assert overview_section_title(2u32, 0u64) == "Play · 0 tabs"
+}
+
 test "favicon texture record uploads once per url and resets on navigation" {
     let ts = TabStore.new()
     let t1 = ts.open("https://www.github.com/", "GitHub", false, false)

@@ -141,6 +141,7 @@ pub enum Msg {
     SetMaterial { mode: u32 }
     FocusAddress
     Palette
+    ToggleOverview
     Open
     OpenPrivate
     OpenQuick { preset: u32 }
@@ -363,6 +364,7 @@ pub struct State {
     settings_open: bool = false
     settings_section: SettingsSection = .General
     palette: bool = false
+    overview: bool = false
     persistent: bool = true
     current_host: u64 = 0u64
     rule_ready: bool = false
@@ -830,7 +832,10 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         }
         .ToggleSettings => {
             s.settings_open = !s.settings_open
-            if s.settings_open { s.palette = false }
+            if s.settings_open {
+                s.palette = false
+                s.overview = false
+            }
             .None
         }
         .Quit => {
@@ -844,6 +849,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .SetSettingsSection { section } => {
             s.settings_open = true
             s.palette = false
+            s.overview = false
             s.settings_section = section
             .None
         }
@@ -860,19 +866,32 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         }
         .Palette => {
             s.palette = !s.palette
-            if s.palette { s.settings_open = false }
+            if s.palette {
+                s.settings_open = false
+                s.overview = false
+            }
+            .None
+        }
+        .ToggleOverview => {
+            s.overview = !s.overview
+            if s.overview {
+                s.settings_open = false
+                s.palette = false
+            }
             .None
         }
         .Open => {
             let _ = s.tabs.open("", "New Tab", false, false)
             s.settings_open = false
             s.palette = false
+            s.overview = false
             .Open
         }
         .OpenPrivate => {
             let _ = s.tabs.open("", "Private Tab", false, true)
             s.settings_open = false
             s.palette = false
+            s.overview = false
             .OpenPrivate
         }
         .OpenQuick { preset } => {
@@ -880,6 +899,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             let label = if url.is_empty() { "New Tab" } else { fishkit_core.url_host(url) }
             let _ = s.tabs.open(url, label, false, false)
             s.palette = false
+            s.overview = false
             s.settings_open = false
             .OpenQuick { preset }
         }
@@ -890,6 +910,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 let t = s.library.bookmarks[ix].title.clone()
                 let _ = s.tabs.open(u, t, false, false)
                 s.palette = false
+                s.overview = false
                 s.settings_open = false
             }
             .OpenActiveUrl
@@ -901,6 +922,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 let t = s.history.entries[ix].title.clone()
                 let _ = s.tabs.open(u, t, false, false)
                 s.palette = false
+                s.overview = false
                 s.settings_open = false
             }
             .OpenActiveUrl
@@ -945,6 +967,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             if s.tabs.reopen_closed() is .Some(_) {
                 s.settings_open = false
                 s.palette = false
+                s.overview = false
                 .OpenActiveUrl
             } else {
                 .None
@@ -965,6 +988,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 let _ = s.tabs.select_index(index.to_u64())
                 s.settings_open = false
                 s.palette = false
+                s.overview = false
             }
             .Select { index }
         }
@@ -1118,6 +1142,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.tabs.switch_space(space)
             s.settings_open = false
             s.palette = false
+            s.overview = false
             .SwitchSpace
         }
         .SleepTab { id } => {
@@ -1142,6 +1167,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         }
         .OpenGlancePreset { preset } => {
             s.palette = false
+            s.overview = false
             s.settings_open = false
             .OpenGlancePreset { preset }
         }
@@ -1187,6 +1213,7 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             let _ = s.tabs.open(url, title, false, false)
             s.settings_open = false
             s.palette = false
+            s.overview = false
             .OpenActiveUrl
         }
         .UpdateAdblockLists => .UpdateAdblockLists
@@ -1452,7 +1479,7 @@ fn layout(s: State) needs { Pages } {
             ids.push(s.tabs.tabs[i].id)
         }
     }
-    let shown_selected = if s.palette || s.settings_open { 0u32 } else { s.tabs.selected }
+    let shown_selected = if s.palette || s.settings_open || s.overview { 0u32 } else { s.tabs.selected }
     Pages.sync_tabs(
         s.host,
         left_w(s).to_u32(),
@@ -1877,6 +1904,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .Duplicate { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } })
     } else if cmd == fishkit_ui.CMD_TOGGLE_PALETTE {
         dispatch(mut s, .Palette)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_OVERVIEW {
+        dispatch(mut s, .ToggleOverview)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
         dispatch(mut s, .ToggleSettings)
     } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {
@@ -1886,6 +1915,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_NAVIGATE_INPUT {
         s.settings_open = false
         s.palette = false
+        s.overview = false
         let raw = read_pending_input(s.host)
         let resolved = fishkit_core.resolve_omnibox(raw, s.settings.search_engine, s.settings.https_only)
         if !resolved.is_empty() {
@@ -1929,6 +1959,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 } else {
                     s.settings_open = false
                     s.palette = false
+                    s.overview = false
                     let now = ui.WindowHost.now_ns()
                     s.tabs.mark_active(s.tabs.selected, now)
                     let new_id = s.tabs.open(url, lbl, false, true)
@@ -1949,6 +1980,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             } else {
                 s.settings_open = false
                 s.palette = false
+                s.overview = false
                 let now = ui.WindowHost.now_ns()
                 s.tabs.mark_active(s.tabs.selected, now)
                 let _ = s.tabs.open(url, lbl, false, false)
@@ -1969,6 +2001,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 let _ = s.tabs.select_index(ix)
                 s.settings_open = false
                 s.palette = false
+                s.overview = false
                 wake_selected_tab(mut s)
                 save_session_state(s)
                 sync(mut s)
@@ -1987,6 +2020,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         if !url.is_empty() {
             s.settings_open = false
             s.palette = false
+            s.overview = false
             let host_lbl = fishkit_core.url_host(url)
             let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
             let _ = s.tabs.open(url, lbl, false, false)
@@ -2335,6 +2369,95 @@ fn draw_download_row(ix: u32, item: DownloadViewItem, mut v: ui.View<Msg>, theme
                 pad: ui.Insets { top: 0.0, left: 30.0, right: 8.0, bottom: 2.0 }
             })
             v.text_box("dlerr$ix", fishkit_ui.truncate_label(item.error, 34u64), .Fill, .Hug, es)
+        }
+    }
+}
+
+// Tab overview (Cmd+Shift+\): every tab as a clickable tile, grouped by Space.
+// Selection jumps to the tab (and its Space) and closes the overlay; × closes
+// the tab and stays open, matching the native "show all tabs" surfaces.
+fn draw_overview_tile(tab: fishkit_core.Tab, index: u64, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let bg = if active { p.selected_bg } else { p.hover_bg }
+    let border: Option<ui.Color> = if active { .Some(p.accent) } else { .Some(p.hairline) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        border_w: 1.0
+        border: border
+        radius: 10.0
+        corners: .Rounded
+    })
+    let label = if tab.title.is_empty() { "New Tab" } else { tab.title }
+    let title_style = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+    })
+    let sub_style = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    v.col("ovt$index", ui.Box { style: st, w: .Fixed { pt: 262.0 }, h: .Fixed { pt: 118.0 }, gap: 8.0, pad: ui.Insets { top: 10.0, left: 12.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+        v.on_click(.Select { index: index.to_u32() })
+        v.describe(0u8, label)
+        v.row("ovt_h", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            draw_tab_icon(tab, active, mut v, theme)
+            v.text_box("ovt_t", fishkit_ui.truncate_label(label, 26u64), .Fill, .Hug, title_style)
+        }
+        let host = fishkit_core.url_host(tab.url)
+        let sub = if host.is_empty() { "New Tab" } else { host }
+        v.text_box("ovt_u", fishkit_ui.truncate_label(sub, 34u64), .Fill, .Hug, sub_style)
+        v.spacer("ovt_f", .Fill, .Fill)
+        v.row("ovt_a", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            fishkit_ui.mini_symbol_button(mut v, "ovt_x", "xmark", "Close tab", .Muted, theme, .CloseId { id: tab.id })
+        }
+    }
+}
+
+fn draw_overview_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let count = s.tabs.overview_indices_in_space(s.tabs.active_space).len()
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+        pad: ui.Insets { top: 2.0, left: 2.0, right: 10.0, bottom: 2.0 }
+    })
+    v.col("ov", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("ov_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("ov_title", "Tab overview", .Hug, .Hug, st)
+            let noun = if count == 1u64 { "tab" } else { "tabs" }
+            let cst = v.style(ui.Style {
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                color: .Some(p.subtle)
+            })
+            v.text_box("ov_count", "${count} $noun", .Hug, .Hug, cst)
+            v.spacer("ov_sp", .Fill, .Hug)
+            fishkit_ui.pill_button(mut v, "ov_new", "New Tab", .Primary, .Compact, true, theme, .Open)
+            fishkit_ui.symbol_button(mut v, "ov_x", "xmark", "Close overview", .Muted, false, theme, .ToggleOverview)
+        }
+        v.scroll("ov_grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let sp = s.tabs.active_space
+            let idxs = s.tabs.overview_indices_in_space(sp)
+            fishkit_ui.section_label(mut v, "ov_sec$sp", fishkit_core.overview_section_title(sp, idxs.len()), theme)
+            let row_ix: u64 = 0u64
+            let row_start: u64 = 0u64
+            while row_start < idxs.len() {
+                v.row("ov_row$row_ix", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    for k in 0u64..4u64 {
+                        let i = row_start + k
+                        if i < idxs.len() {
+                            let tab = s.tabs.tabs[idxs[i]]
+                            let active = !s.settings_open && s.tabs.selected == tab.id
+                            draw_overview_tile(tab, idxs[i], active, mut v, theme)
+                        } else {
+                            v.spacer("ov_fill${row_ix}_$k", ui.Sizing.Fixed { pt: 262.0 }, ui.Sizing.Fixed { pt: 118.0 })
+                        }
+                    }
+                }
+                row_start += 4u64
+                row_ix += 1u64
+            }
         }
     }
 }
@@ -3382,6 +3505,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("stage", ui.Box.fill().with_pad(stage_pad)) { mut v =>
                 if s.settings_open {
                     draw_settings_page(s, mut v, theme)
+                } else if s.overview {
+                    draw_overview_page(s, mut v, theme)
                 } else if s.tabs.selected != 0u32 && !s.palette {
                     v.surface("native", 1u32, .Fill, .Fill)
                 } else {
@@ -3740,9 +3865,10 @@ pub fn main() -> u8 {
                         need_redraw = true
                         continue
                     }
-                    if s.settings_open || s.palette {
+                    if s.settings_open || s.palette || s.overview {
                         s.settings_open = false
                         s.palette = false
+                        s.overview = false
                         sync(mut s)
                         layout(s)
                         need_redraw = true
@@ -3999,6 +4125,53 @@ test "full-page settings sections and collapsed rail render cleanly in FakeShell
     let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
     let expected = fishkit_ui.content_rect(1100.0, 760.0, fishkit_ui.RAIL_COLLAPSED_W, fishkit_ui.CONTENT_INSET)
     assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
+}
+
+test "tab overview renders per-Space tiles, hides the surface, and selects or closes in place" {
+    let s = State { host: 0u64 }
+    let ids: Vec<u32> = []
+    for i in 0u64..5u64 {
+        let id = s.tabs.open("https://t$i.example/", "T$i", false, false)
+        ids.push(id)
+    }
+    // Toggle opens (and clears the other overlays) and toggles back off.
+    assert update_with_effect(mut s, .ToggleOverview) == EffectTag.None
+    assert s.overview && !s.settings_open && !s.palette
+    assert update_with_effect(mut s, .ToggleOverview) == EffectTag.None
+    assert !s.overview
+
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    update(mut s, .ToggleOverview)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The overview replaces the native surface.
+    assert scene.surface(1u32) is .None
+    let ov = ui.Id.root().child("window_root").child("workspace").child("stage").child("ov")
+    assert scene.rect_of(ov.child("ov_head").child("ov_new")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_head").child("ov_x")) is .Some(_)
+    // 5 tabs → 4 tiles in row 0 and 1 tile in row 1, padded to the grid width.
+    assert scene.rect_of(ov.child("ov_grid")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_sec0")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row0")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row0").child("ovt0")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row0").child("ovt1")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row0").child("ovt2")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row0").child("ovt3")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row1").child("ovt4")) is .Some(_)
+    assert scene.rect_of(ov.child("ov_grid").child("ov_row1").child("ov_fill1_1")) is .Some(_)
+
+    // Selecting a tile closes the overview and jumps to that tab.
+    let eff = update_with_effect(mut s, .Select { index: 2u32 })
+    assert eff == EffectTag.Select { index: 2u32 }
+    assert !s.overview && s.tabs.selected == ids[2u64]
+
+    // The tile × closes just that tab; the overview stays open.
+    update(mut s, .ToggleOverview)
+    let before = s.tabs.count()
+    update_with_effect(mut s, .CloseId { id: ids[1u64] })
+    assert s.overview && s.tabs.count() == before - 1u64
 }
 
 test "pinned tabs render as an icon-only strip in the wide sidebar and as rail tiles when collapsed" {

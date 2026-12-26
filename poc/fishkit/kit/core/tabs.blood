@@ -57,6 +57,31 @@ pub fn space_symbol(space: u32) -> str {
     }
 }
 
+// Tab overview (Cmd+Shift+\): the indices of every tab in one Space, in
+// store order (pinned cluster first), plus the row count of a fixed-width
+// grid and the section title. Zero UI or Apple dependencies; the window
+// draws sections and tiles from these.
+pub fn TabStore.overview_indices_in_space(s: TabStore, space: u32) -> Vec<u64> {
+    let target = space % 3u32
+    let out: Vec<u64> = []
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].space == target {
+            out.push(i)
+        }
+    }
+    move out
+}
+
+pub fn overview_row_count(count: u64, per_row: u64) -> u64 {
+    if count == 0u64 || per_row == 0u64 { return 0u64 }
+    (count + per_row - 1u64) / per_row
+}
+
+pub fn overview_section_title(space: u32, count: u64) -> str {
+    let noun = if count == 1u64 { "tab" } else { "tabs" }
+    "${space_name(space)} · $count $noun"
+}
+
 @derive(std.Json)
 pub struct SessionSnapshot {
     pub version: u32 = 1u32

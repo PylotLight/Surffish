@@ -85,6 +85,7 @@ pub const CMD_PIN_TAB_TO_NEWTAB: i32 = 38i32
 pub const CMD_TOGGLE_INSPECTOR: i32 = 39i32
 pub const CMD_RELOAD_EXTENSIONS: i32 = 40i32
 pub const CMD_OPEN_DOWNLOADS: i32 = 41i32
+pub const CMD_TOGGLE_OVERVIEW: i32 = 42i32
 
 // Smooth critically-damped width interpolation for sidebar & shelf transitions.
 pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {

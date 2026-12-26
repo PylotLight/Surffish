@@ -69,6 +69,7 @@ static const int64_t FISH_CMD_NEWTAB_PIN_REMOVE = 37;
 static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
 static const int64_t FISH_CMD_RELOAD_EXTENSIONS = 40;
 static const int64_t FISH_CMD_OPEN_DOWNLOADS = 41;
+static const int64_t FISH_CMD_TOGGLE_OVERVIEW = 42;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -1496,6 +1497,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     settingsItem.target = self; settingsItem.tag = FISH_CMD_TOGGLE_SETTINGS;
     NSMenuItem *palette = [menu addItemWithTitle:@"Command Palette" action:@selector(menuCmd:) keyEquivalent:@"k"];
     palette.target = self; palette.tag = FISH_CMD_TOGGLE_PALETTE;
+    NSMenuItem *overview = [menu addItemWithTitle:@"Tab Overview" action:@selector(menuCmd:) keyEquivalent:@"\\"];
+    overview.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    overview.target = self; overview.tag = FISH_CMD_TOGGLE_OVERVIEW;
     NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
     find.target = self; find.tag = FISH_CMD_TOGGLE_FIND;
     [menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;

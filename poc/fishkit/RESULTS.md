@@ -697,6 +697,40 @@ picker, system-wide NEURLFilter) stay open and are recorded in MIGRATION §9.
   scriptlet v2 bundle, the three subset compilers, the cache round-trip of
   extras, legacy-slot migration and the exception toggle/remove/cap paths.
 
+## F22 — Tab overview: per-Space grid with select and close in place
+
+Cmd+Shift+\ opens the tab overview — the rewrite-comparison list's top
+windowing gap, since neither the Blood app nor (post-retirement) NSH had a
+"show all tabs" surface. The stage swaps the native surface for a grid of
+every tab in the active Space; clicking a tile selects that tab and closes
+the overlay, and the tile × closes just that tab while the overview stays
+open, matching the native surfaces' in-place behaviour.
+
+- **Pure helpers (`kit/core/tabs.blood`)** — `TabStore.overview_indices_in_space`
+  returns the store-order indices of one Space (pinned cluster first, space
+  ids modulo-3 like `switch_space`), `overview_row_count` sizes the
+  4-per-row grid, and `overview_section_title` pluralises ("Work · 3 tabs").
+  Zero UI or Apple dependencies.
+- **Window (`window/main.blood`)** — `State.overview` + `Msg.ToggleOverview`
+  (`.None` effect, like `.Palette`): opening closes Settings and the
+  command palette, and every overlay-close site (Select, SwitchSpace,
+  OpenQuick/Bookmark/History, ReopenClosed, Esc, native commands) now clears
+  the overview too. `layout` reports `shown_selected = 0` while the
+  overview is open so the Metal surface hides behind it. `draw_overview_page`
+  renders a header (title, count, New Tab pill, close button) and a scroll
+  grid of 262×118 pt tiles — `draw_tab_icon` favicon/monogram/private
+  visuals, title and host labels, a `mini_symbol_button` × — padded to the
+  grid width with fillers on partial rows.
+- **Native menu (`window/PageHost.m`)** — Browser ▸ "Tab Overview" with
+  `FISH_CMD_TOGGLE_OVERVIEW = 42` (⇧⌘\\), routed through the existing
+  `menuCmd:`/`postCmd` tag path.
+- **Evidence** — core tests pin the index order (pinned head), modulo
+  space filter, row-count bounds and title pluralisation; a FakeShell
+  contract test steps the real `draw`, asserts the surface hides, the
+  header/tiles/rows/fillers exist at their ids, tile selection closes the
+  overview and jumps to the tab, and `CloseId` shrinks the grid without
+  closing it. `bash lab.sh test` 105/105.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
