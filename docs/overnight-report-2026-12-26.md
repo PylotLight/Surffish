@@ -3,9 +3,42 @@
 Partial report for the Surffish overnight queue (scheduled every 10 minutes, one worker at a
 time). First written 10:45 AEDT because an orchestrator turn lost its T3 bridge mid-run —
 see [Orchestrator note](#orchestrator-note); updated on later wakes. Stages 1–4 have
-landed and threads 1–3 are settled; stage 5 (missing-features loop) is in progress and
-the queue task stays enabled. Repository state at the 10:56 AEDT wake: `main` clean and
+landed and threads 1–4 are settled; stage 5 (missing-features loop) is being wrapped
+up and the queue task stays enabled. Repository state at the 10:56 AEDT wake: `main` clean and
 level with `origin/main`, HEAD `e1260078`.
+
+## Current project status — wrap-up (13:15 AEDT)
+
+**Queue: stages 1–4 closed and settled. Stage 5 (missing-features loop) steered to
+wrap up — iteration 8 in flight.**
+
+| Stage                                         | Thread     | State                                                                                   |
+| --------------------------------------------- | ---------- | --------------------------------------------------------------------------------------- |
+| 1. Sidebar S-curve → lab sweep → stack review | `17fb381d` | ✅ settled — final `fishkit:verify` exit 0; six lab files on Blood; stack review closed |
+| 2. Settings / NSH removal                     | `1aac9423` | ✅ settled — NSH excised; Swift lab island stripped; orphan dir removed                 |
+| 3. Adblock — F21 parity                       | `98d9a2f4` | ✅ settled — `df2edfb2`; 103/103 Blood tests, all gates green                           |
+| 4. Blood dep update 0.0.23                    | `f051787e` | ✅ settled — `406fb81a`; full gate set green; beta.7 dist built                         |
+| 5. Missing-features loop                      | `19df00bf` | 🔄 running — steered to finish iteration 8, then final summary + FEATURE LOOP DONE      |
+
+**What stage 5's loop has landed** (run ordinal 2, ~3 h): tab overview (`776b24fa`),
+tab groups (`edafdd37`), reader view (`f7804bca`), check for updates (`91f75568`),
+read aloud (`3892a4af`); plus the earlier review deliverable — `rewrite-comparison.md`
+restored (`b1ec7ef..b35259e`) with probe-harness fixes.
+
+**WIP inventory — everything not yet closed:**
+
+1. **Stage 5 iteration 8 (multi-window)** — `window/PageHost.m` (+308/−134) uncommitted;
+   the `active`-singleton refactor, ObjC side green 116/116, Blood `main()` restructure
+   mid-way (Vec/Map ownership semantics being settled). Steered: finish, green the
+   suite, commit + push, post the final summary (landed + outstanding) and mark
+   FEATURE LOOP DONE.
+2. **The missing-features tail** — stage 5's wrap-up summary will list what remains
+   outstanding from the §16 reservoir (its context holds the list).
+3. **Backlog** — Inkfish, Blobfish, Rowfish rewrites into Blood (below).
+
+**Repo:** HEAD `158d0216` == `origin/main`; one dirty file (PageHost.m, stage 5's WIP).
+**Queue task:** stays enabled — the next wake settles stage 5, completes this report
+and disables it.
 
 ## Stage results
 
@@ -17,6 +50,16 @@ The smooth S-curve work completed before the queue reached it (stage 1 is wait-o
 - `5e9997e2` — cover, don't reflow, the tab rows while the card's width moves.
 
 Thread `17fb381d` finished on its 9th run; no further orchestration needed.
+
+After the queue started, the thread continued into a user-driven lab sweep and stack
+review, closing on its 12th run: all six Foundation-only lab files migrated to Blood
+(downloads ledger `81623234`, history records `3b893843`, session record `e43761c0`,
+settings coercion `a090c9f2`, navigation policy `792ea880`, perf line `dcb974d7` —
+"the backlog is empty"), the lab shield surface onto Blood (`a0aa304b`), PageHost
+persistence converged (Blood is the single writer of `history.json` / `library.json`),
+stack-review outcomes recorded (`3940f755`) and the audit taught about the
+Blood-backed shield object (`158d0216`). Final `fishkit:verify` exit 0; everything
+committed and pushed; thread settled.
 
 ### 2. Settings cleanup — done (settle pending)
 
@@ -98,6 +141,17 @@ list is exhausted). It started as run ordinal 2 and was still running after the 
 full ≤3-min wait — the run continues in the background. Next wake: check the run's
 result; if it finished without FEATURE LOOP DONE and nothing is in flight, send the
 next-phase instruction again and keep looping until the FEATURE LOOP DONE summary.
+
+Run ordinal 2 became one long multi-iteration run (~3 h). Landed from it: tab overview
+(`776b24fa` — per-Space grid, select/close in place), tab groups (`edafdd37` —
+collapsible sidebar sections with menu-driven membership), reader view (`f7804bca`),
+check for updates (`91f75568`) and read aloud (`3892a4af`). At 13:15 AEDT the worker
+is in **iteration 8 — multi-window** (the `active`-singleton refactor): ObjC side
+green 116/116, Blood `main()` restructure mid-way; `window/PageHost.m` (+308/−134) is
+its uncommitted WIP. The user asked to wrap up, so a steer went out at ~13:10 AEDT:
+finish iteration 8, green the suite, commit + push, post the final loop summary
+(landed + outstanding) and mark FEATURE LOOP DONE. Next wake: settle the thread,
+complete this report, disable the queue task.
 
 ## Overnight commits (01:43–04:14 AEDT)
 
@@ -308,3 +362,14 @@ sends needed. Stages 2–4 remain settled. HEAD `5f41fab4` is level with
 without FEATURE LOOP DONE and nothing is in flight, send the next-phase
 instruction; settle threads 1–5 and write the full report on a wake that
 keeps its bridge.
+
+The 13:15 AEDT wake (user: "wrap up all items so we can get a current project status,
+including all WIP items") found stage 1's thread closed on its 12th run — the stack
+review fully closed, `fishkit:verify` exit 0, everything pushed, settled — and stage
+5's run (ordinal 2, ~3 h in) still in iteration 8 (multi-window; `PageHost.m`
++308/−134 uncommitted, the other iteration-8 files since committed). Stages 2–4
+settled. A wrap-up steer was sent to stage 5 (mode auto — delivered): finish iteration
+8, green the suite, commit + push, post the final summary and mark FEATURE LOOP DONE.
+Two 45 s waits elapsed with the run still going. Added the "Current project status —
+wrap-up" section above, updated stages 1 and 5, and pushed. Queue task stays enabled;
+the next wake settles stage 5, finalises this report and disables it.
