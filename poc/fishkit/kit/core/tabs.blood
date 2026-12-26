@@ -331,13 +331,16 @@ pub fn TabStore.mark_active(mut s: TabStore, id: u32, now_ns: u64) {
     s.tabs[ix].last_active_ns = now_ns
 }
 
-pub fn TabStore.sleep_idle(mut s: TabStore, now_ns: u64, threshold_ns: u64) -> Vec<u32> {
+// Sleeps idle background tabs past the threshold. `protect` is a tab id that
+// must stay awake even when eligible (the visible split-view companion);
+// 0 protects nothing.
+pub fn TabStore.sleep_idle(mut s: TabStore, now_ns: u64, threshold_ns: u64, protect: u32) -> Vec<u32> {
     let slept: Vec<u32> = []
     if threshold_ns == 0u64 { return move slept }
     for i in 0u64..s.tabs.len() {
         let id = s.tabs[i].id
         let last = s.tabs[i].last_active_ns
-        if id == s.selected || s.tabs[i].sleeping || s.tabs[i].pinned || s.tabs[i].private_tab || s.tabs[i].audio || s.tabs[i].fullscreen || last == 0u64 || !s.tabs[i].url.starts_with("http") {
+        if id == s.selected || id == protect || s.tabs[i].sleeping || s.tabs[i].pinned || s.tabs[i].private_tab || s.tabs[i].audio || s.tabs[i].fullscreen || last == 0u64 || !s.tabs[i].url.starts_with("http") {
             continue
         }
         if now_ns > last && (now_ns - last) >= threshold_ns {
@@ -637,9 +640,12 @@ pub fn TabStore.duplicate(mut s: TabStore, id: u32) -> Option<u32> {
     if new_id == 0u32 { .None } else { .Some(new_id) }
 }
 
-pub fn TabStore.update_meta(
+// Same as update_meta but addressed by store index. The sync loop already
+// knows each tab's index, so this skips the linear id lookup that made a
+// full sync round quadratic in the awake-tab count.
+pub fn TabStore.update_meta_at(
     mut s: TabStore,
-    id: u32,
+    ix: u64,
     title: str,
     url: str,
     loading: bool,
@@ -648,7 +654,7 @@ pub fn TabStore.update_meta(
     can_go_back: bool,
     can_go_forward: bool,
 ) -> bool {
-    let .Some(ix) = s.index_of(id) else { return false }
+    if ix >= s.tabs.len() { return false }
     let changed = false
     if !title.is_empty() && s.tabs[ix].title != title {
         s.tabs[ix].title = title.clone()
@@ -683,6 +689,21 @@ pub fn TabStore.update_meta(
         changed = true
     }
     changed
+}
+
+pub fn TabStore.update_meta(
+    mut s: TabStore,
+    id: u32,
+    title: str,
+    url: str,
+    loading: bool,
+    audio: bool,
+    fullscreen: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
+) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    return s.update_meta_at(ix, title, url, loading, audio, fullscreen, can_go_back, can_go_forward)
 }
 
 // Records the favicon texture uploaded for `url` (0 = capture attempted,

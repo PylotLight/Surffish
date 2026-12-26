@@ -2,7 +2,7 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64], split: u32, companion: u32) = "fish_sync_tabs"
+    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64], split: u32, companion: u32, all: [u32]) = "fish_sync_tabs"
     fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
     fn set_insets_anim(host: u64, left: u32, right: u32, target_left: u32, target_right: u32, animating: u32) = "fish_set_insets_anim"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
@@ -375,6 +375,9 @@ pub struct State {
     last_sleep_sweep_ns: u64 = 0u64
     history_dirty: bool = false
     last_history_flush_ns: u64 = 0u64
+    // Last persisted native session record ("sel\nurls"); unchanged records
+    // skip the payload rebuild and FFI round-trip on every layout.
+    last_session_payload: str = ""
     startup_deferred_done: bool = false
     shelf: bool = false
     shelf_anim_w: f32 = 0.0
@@ -731,9 +734,14 @@ fn flush_history_if_dirty(mut s: State, now_ns: u64, force: bool) needs { std.sy
 
 pub fn has_sleepable_background_tab(s: State) -> bool {
     if s.settings.sleep_after_secs == 0u32 { return false }
+    let companion = if s.split { s.split_companion } else { 0u32 }
     for i in 0u64..s.tabs.count() {
         let t = s.tabs.tabs[i]
-        if t.id != s.tabs.selected && !t.sleeping && !t.pinned && !t.audio && !t.fullscreen && t.url.starts_with("http") {
+        // Mirror sleep_idle's eligibility exactly: private tabs and the
+        // visible split companion never sleep, so they must not keep the
+        // 5-second sweep alive on their own.
+        if t.id != s.tabs.selected && t.id != companion && !t.sleeping && !t.pinned
+            && !t.audio && !t.fullscreen && !t.private_tab && t.url.starts_with("http") {
             return true
         }
     }
@@ -1518,8 +1526,8 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
             let live_url = read_tab_url(s.host, id)
             let prev_url = s.tabs.tabs[i].url.clone()
             let prev_title = s.tabs.tabs[i].title.clone()
-            let changed = s.tabs.update_meta(
-                id,
+            let changed = s.tabs.update_meta_at(
+                i,
                 title,
                 live_url,
                 (flags & 1u32) != 0u32,
@@ -1529,10 +1537,12 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                 (flags & 16u32) != 0u32,
             )
             if s.tabs.tabs[i].url != prev_url { url_changed = true }
-            if changed && !s.tabs.tabs[i].private_tab && (s.tabs.tabs[i].url != prev_url || s.tabs.tabs[i].title != prev_title) {
-                any_tab_changed = true
-            }
-            if changed && !live_url.is_empty() && !s.tabs.tabs[i].private_tab {
+            let meta_moved = changed && !s.tabs.tabs[i].private_tab
+                && (s.tabs.tabs[i].url != prev_url || s.tabs.tabs[i].title != prev_title)
+            if meta_moved { any_tab_changed = true }
+            // History moves with navigation and titles only: loading, audio
+            // and nav-button flag flips must not rebuild the entry list.
+            if meta_moved && !live_url.is_empty() {
                 s.history.record(live_url, title)
                 s.history_dirty = true
             }
@@ -1565,11 +1575,11 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
             }
         }
     }
-    if url_changed { persist_session(s) }
+    if url_changed { persist_session(mut s) }
     if any_tab_changed { save_session_state(s) }
 }
 
-fn persist_session(s: State) needs { Pages } {
+fn persist_session(mut s: State) needs { Pages } {
     if s.host == 0u64 { return }
     let urls: Vec<str> = []
     let sel: u32 = 0u32
@@ -1581,6 +1591,12 @@ fn persist_session(s: State) needs { Pages } {
         out_ix += 1u32
     }
     let joined = std.text.join(urls, "\n")
+    // Layout runs after every effect. The native side dedupes equal records,
+    // but the payload rebuild and FFI copy still cost — skip them when the
+    // session record is unchanged.
+    let payload = "${sel}\n${joined}"
+    if payload == s.last_session_payload { return }
+    s.last_session_payload = payload.clone()
     let bytes = std.bytes.of_str(joined)
     Pages.save_session_urls(s.host, if s.persistent { 1u32 } else { 0u32 }, bytes.view_of(), sel)
 }
@@ -1595,10 +1611,12 @@ fn persist_settings(s: State) needs { Pages, std.sys.Fs } {
     }
 }
 
-fn layout(s: State) needs { Pages } {
+fn layout(mut s: State) needs { Pages } {
     if s.host == 0u64 { return }
     let ids: Vec<u32> = []
+    let all_ids: Vec<u32> = []
     for i in 0u64..s.tabs.count() {
+        all_ids.push(s.tabs.tabs[i].id)
         if !s.tabs.tabs[i].sleeping {
             ids.push(s.tabs.tabs[i].id)
         }
@@ -1616,8 +1634,9 @@ fn layout(s: State) needs { Pages } {
         s.settings.exceptions.view_of(),
         if s.split { 1u32 } else { 0u32 },
         s.split_companion,
+        all_ids.view_of(),
     )
-    persist_session(s)
+    persist_session(mut s)
 }
 
 fn read_session_url(host: u64, persistent: u32, index: u32) -> str needs { Pages } {
@@ -1685,7 +1704,7 @@ fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
             open_url_in_host(s.host, s.tabs.selected, url)
         }
     }
-    layout(s)
+    layout(mut s)
 }
 
 fn effect_skips_session_save(eff: EffectTag) -> bool {
@@ -1701,13 +1720,13 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .None => {}
         .Profile => {
             restore(mut s)
-            layout(s)
+            layout(mut s)
             let _ = prepare_and_register_bramble_stage(s.host, s.support_dir)
             let _ = Pages.extension_load(s.host, if s.persistent { 1u32 } else { 0u32 })
         }
         .FocusAddress => {
             persist_settings(s)
-            layout(s)
+            layout(mut s)
             Pages.focus_address(s.host)
         }
         .PersistSettings => {
@@ -1778,14 +1797,14 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             let _ = fishkit_core.save_library(s.support_dir, s.library)
         }
         .Open => {
-            layout(s)
+            layout(mut s)
             Pages.focus_address(s.host)
         }
         .OpenPrivate => {
             if s.host != 0u64 && s.tabs.selected != 0u32 {
                 Pages.mark_private(s.host, s.tabs.selected)
             }
-            layout(s)
+            layout(mut s)
             Pages.focus_address(s.host)
         }
         .RevealDownload { index } => {
@@ -1839,7 +1858,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             if !url.is_empty() && s.tabs.selected != 0u32 {
                 open_url_in_host(s.host, s.tabs.selected, url)
             }
-            layout(s)
+            layout(mut s)
         }
         .OpenActiveUrl => {
             s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
@@ -1847,7 +1866,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             if !url.is_empty() && s.tabs.selected != 0u32 {
                 open_url_in_host(s.host, s.tabs.selected, url)
             }
-            layout(s)
+            layout(mut s)
         }
         .CopyCleanLink => {
             let cleaned = fishkit_core.clean_link(active_tab_url(s))
@@ -1928,17 +1947,17 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         }
         .ExtensionOptions => {
             s.settings_open = false
-            layout(s)
+            layout(mut s)
             let _ = Pages.extension_options(s.host)
         }
         .ExtensionPerformAt { index } => {
             s.settings_open = false
-            layout(s)
+            layout(mut s)
             let _ = Pages.extension_perform_index(s.host, index)
         }
         .ExtensionOptionsAt { index } => {
             s.settings_open = false
-            layout(s)
+            layout(mut s)
             let _ = Pages.extension_options_index(s.host, index)
         }
         .ToggleExtPin { index } => {
@@ -1973,7 +1992,7 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         save_session_state(s)
     }
     sync(mut s)
-    layout(s)
+    layout(mut s)
 }
 
 fn dispatch(mut s: State, move msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
@@ -2029,14 +2048,14 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         wake_selected_tab(mut s)
         save_session_state(s)
         sync(mut s)
-        layout(s)
+        layout(mut s)
     } else if cmd == fishkit_ui.CMD_PREV_TAB {
         s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_prev()
         wake_selected_tab(mut s)
         save_session_state(s)
         sync(mut s)
-        layout(s)
+        layout(mut s)
     } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
         dispatch(mut s, .TogglePin { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } })
     } else if cmd == fishkit_ui.CMD_DUPLICATE_TAB {
@@ -2086,7 +2105,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 let _ = s.tabs.open(resolved, fishkit_core.url_host(resolved), false, false)
             }
             open_url_in_host(s.host, s.tabs.selected, resolved)
-            layout(s)
+            layout(mut s)
             if !active_tab_is_private(s) {
                 s.history.record(resolved, fishkit_core.url_host(resolved))
                 if !s.support_dir.is_empty() {
@@ -2116,7 +2135,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                     }
                     if was_empty {
                         open_url_in_host(s.host, new_id, url)
-                        layout(s)
+                        layout(mut s)
                     }
                     sync(mut s)
                 } else {
@@ -2131,7 +2150,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                         Pages.mark_private(s.host, new_id)
                     }
                     open_url_in_host(s.host, new_id, url)
-                    layout(s)
+                    layout(mut s)
                     sync(mut s)
                 }
             } else if open_bg {
@@ -2149,7 +2168,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 let _ = s.tabs.open(url, lbl, false, false)
                 s.tabs.mark_active(s.tabs.selected, now)
                 open_url_in_host(s.host, s.tabs.selected, url)
-                layout(s)
+                layout(mut s)
                 s.history.record(url, fishkit_core.url_host(url))
                 s.history_dirty = true
                 save_session_state(s)
@@ -2168,7 +2187,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 wake_selected_tab(mut s)
                 save_session_state(s)
                 sync(mut s)
-                layout(s)
+                layout(mut s)
             }
         }
     } else if cmd == fishkit_ui.CMD_ADBLOCK_READY {
@@ -2188,7 +2207,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
             let _ = s.tabs.open(url, lbl, false, false)
             open_url_in_host(s.host, s.tabs.selected, url)
-            layout(s)
+            layout(mut s)
             s.history.record(url, fishkit_core.url_host(url))
             let _ = fishkit_core.save_history(s.support_dir, s.history)
             save_session_state(s)
@@ -2266,7 +2285,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_ABORT_SLEEP_AUDIO {
         if arg > 0i32 {
             let _ = s.tabs.abort_sleep_audio(arg.to_u32(), ui.WindowHost.now_ns())
-            layout(s)
+            layout(mut s)
         }
     } else if cmd == fishkit_ui.CMD_NEWTAB_PIN_ADD {
         let payload = read_pending_newtab_pin(s.host)
@@ -4048,7 +4067,7 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
         apply_proxy_policy(s)
     }
     restore(mut s)
-    layout(s)
+    layout(mut s)
 
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     // Present the first Metal frame immediately before deferred startup work.
@@ -4063,7 +4082,7 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
 // stage, detach the native pages and close the window. Runs once per window,
 // either when it closes or when the app quits with it still open.
 fn window_tail(mut w: WinCtx) needs { Pages, ui.WindowHost, std.sys.Fs } {
-    persist_session(w.s)
+    persist_session(mut w.s)
     save_session_state(w.s)
     flush_history_if_dirty(mut w.s, ui.WindowHost.now_ns(), true)
     cleanup_bramble_stage(w.bramble_stage_dir)
@@ -4071,13 +4090,16 @@ fn window_tail(mut w: WinCtx) needs { Pages, ui.WindowHost, std.sys.Fs } {
     w.sh.close()
 }
 
-// Poll-budget sharing: each window gets ideal/n of its ideal wait, clamped
-// to the most impatient window's cadence so an idle window can never stall
-// an animating one.
-fn shared_wait(ideal: u64, n_windows: u64, min_ideal: u64) -> u64 {
-    let wait = if ideal > n_windows { ideal / n_windows } else { 1u64 }
-    if wait > min_ideal { return min_ideal }
-    return wait
+// Poll-budget sharing: exactly one window per loop carries the blocking
+// wait — the loop period is the most impatient window's deadline — and every
+// other window polls without blocking. blood_ui_wait already checks every
+// live window's inbox before it blocks (and drains queued events even at
+// wait 0), so an event destined for a quiet window wakes the carrier and that
+// window is polled on the next loop. Dividing the budget by window count
+// instead made the loop period the sum of all windows' shares, which starved
+// an animating window down to a fraction of its intended frame rate.
+fn shared_wait(carries_block: bool, min_ideal: u64) -> u64 {
+    if carries_block { min_ideal } else { 0u64 }
 }
 
 fn window_ideal_wait(w: WinCtx) -> u64 {
@@ -4124,6 +4146,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
     }
     let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
     let need_redraw = false
+    let wake_sync = false
     if !s.startup_deferred_done {
         s.startup_deferred_done = true
         if !s.support_dir.is_empty() {
@@ -4148,7 +4171,10 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
     for i in 0u64..n {
         let ev = evs[i]
         if ev.kind == fishkit_ui.FISH_EV_WAKE {
-            sync(mut s)
+            // Coalesce: one page load fires several wakes (title, URL,
+            // loading, nav-button flips). A single full sync after the batch
+            // covers them all; CMD events sync through their own effects.
+            wake_sync = true
             need_redraw = true
             continue
         }
@@ -4176,7 +4202,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         }
         if ev.kind == ui.engine.EV_MOVE && s.pin_drag_id != 0u32 {
             if handle_pin_drag_move(mut s, scene, ev) {
-                layout(s)
+                layout(mut s)
                 need_redraw = true
             }
             continue
@@ -4212,10 +4238,10 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
                     let _ = s.tabs.select(dragged)
                     wake_selected_tab(mut s)
                     sync(mut s)
-                    layout(s)
+                    layout(mut s)
                 } else {
                     save_session_state(s)
-                    layout(s)
+                    layout(mut s)
                 }
                 need_redraw = true
                 continue
@@ -4232,7 +4258,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
                 s.palette = false
                 s.overview = false
                 sync(mut s)
-                layout(s)
+                layout(mut s)
                 need_redraw = true
                 continue
             }
@@ -4244,6 +4270,9 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
             scene.quit = true
             break
         }
+    }
+    if wake_sync && !scene.quit {
+        sync(mut s)
     }
     if s.quit_requested || scene.quit || !sh.is_open() {
         let quit_flag = s.quit_requested
@@ -4293,10 +4322,12 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         if s.tabs.selected != 0u32 { s.tabs.mark_active(s.tabs.selected, now_ns) }
         if !first_sweep && now_ns > 0u64 && s.settings.sleep_after_secs > 0u32 {
             sync(mut s)
-            let slept = s.tabs.sleep_idle(now_ns, s.settings.sleep_after_secs.to_u64() * 1_000_000_000u64)
+            // The visible split companion stays awake even when idle.
+            let protect = if s.split { s.split_companion } else { 0u32 }
+            let slept = s.tabs.sleep_idle(now_ns, s.settings.sleep_after_secs.to_u64() * 1_000_000_000u64, protect)
             if !slept.is_empty() {
                 for si in 0u64..slept.len() { Pages.sleep_tab(s.host, slept[si]) }
-                layout(s)
+                layout(mut s)
                 need_redraw = true
             }
         }
@@ -4328,9 +4359,9 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
 
 fn step_all(move wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } fails { std.NotFound } {
     let kept: Vec<WinCtx> = Vec.new<WinCtx>()
-    let n = wins.len()
     // Pass one finds the frame budget (the most impatient window); pass two
-    // steps every window with its clamped share of the poll budget.
+    // steps every window, with one window carrying the blocking wait so the
+    // loop period stays at that budget regardless of window count.
     let min_wait = 0u64
     for w in wins {
         let ideal = window_ideal_wait(w)
@@ -4338,12 +4369,14 @@ fn step_all(move wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, 
     }
     let quit_app = false
     let want_new = false
+    let carried = false
     // Take ownership in window order. A copy from get() shares scene buffers,
     // forcing a copy-on-write allocation during UI's zero-allocation commit.
     wins.reverse()
     while !wins.is_empty() {
         let w = wins.pop()?
-        let wait = shared_wait(window_ideal_wait(w), n, min_wait)
+        let wait = shared_wait(!carried, min_wait)
+        carried = true
         let (closed, quit, nw) = step_window(mut w.sh, mut w.scene, mut w.s,
             mut w.bramble_stage_dir, mut w.still_anim, w.proxy_armed_early, wait)
         if quit { quit_app = true }
@@ -5029,7 +5062,7 @@ test "playing audio tab in another Space never sleeps and audio_strip is removed
     s.tabs.switch_space(0u32)
     assert s.tabs.active_space == 0u32
 
-    let slept_idle = s.tabs.sleep_idle(999_000_000_000u64, 60_000_000_000u64)
+    let slept_idle = s.tabs.sleep_idle(999_000_000_000u64, 60_000_000_000u64, 0u32)
     assert slept_idle.is_empty()
     // switch_space(1) creates one silent New Tab in Space 1, which may sleep;
     // the playing Music tab must never sleep.
@@ -5261,6 +5294,22 @@ test "adaptive poll wait and sleepable background tab detection minimize idle wa
     assert s.tabs.set_sleeping(bg, false)
     assert s.tabs.toggle_pin(bg)
     assert !has_sleepable_background_tab(s)
+    // Unpinning makes the background tab sleepable again
+    assert s.tabs.toggle_pin(bg)
+    assert has_sleepable_background_tab(s)
+    // A private background tab never keeps the 5s sweep alive (sleep_idle parity)
+    assert s.tabs.toggle_pin(bg)
+    let _ = s.tabs.open("https://priv.example/", "Priv", false, true)
+    let _ = s.tabs.open("https://other.example/", "Other", false, false)
+    assert !has_sleepable_background_tab(s)
+    // The visible split companion stays awake too
+    assert s.tabs.toggle_pin(bg)
+    s.split = true
+    s.split_companion = bg
+    assert !has_sleepable_background_tab(s)
+    s.split = false
+    s.split_companion = 0u32
+    assert has_sleepable_background_tab(s)
 }
 
 test "session persistence keeps pinned order and spaces while excluding private tabs" {
@@ -5467,11 +5516,16 @@ test "new window menu command flags a pending window for the multiplexer" {
     }
 }
 
-test "shared poll wait divides by window count and clamps to the most impatient window" {
-    assert shared_wait(30_000u64, 1u64, 30_000u64) == 30_000u64
-    assert shared_wait(16u64, 1u64, 16u64) == 16u64
-    assert shared_wait(16u64, 2u64, 16u64) == 8u64
-    assert shared_wait(30_000u64, 2u64, 16u64) == 16u64
-    assert shared_wait(1u64, 4u64, 1u64) == 1u64
-    assert shared_wait(250u64, 3u64, 250u64) == 83u64
+test "one window per loop carries the blocking wait; the rest poll without waiting" {
+    // The carrier absorbs the whole loop period (the most impatient window's
+    // deadline); every other window polls non-blocking so the period stays at
+    // min_ideal instead of growing with the window count.
+    assert shared_wait(true, 30_000u64) == 30_000u64
+    assert shared_wait(false, 30_000u64) == 0u64
+    assert shared_wait(true, 16u64) == 16u64
+    assert shared_wait(false, 16u64) == 0u64
+    assert shared_wait(true, 250u64) == 250u64
+    assert shared_wait(false, 250u64) == 0u64
+    assert shared_wait(true, 1u64) == 1u64
+    assert shared_wait(false, 1u64) == 0u64
 }

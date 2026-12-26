@@ -497,17 +497,17 @@ test "mark_active and sleep_idle sleep only eligible idle http(s) background tab
     // t_zero keeps last_active_ns == 0u64
 
     // threshold_ns == 0 sleeps nothing
-    assert ts.sleep_idle(now, 0u64).is_empty()
+    assert ts.sleep_idle(now, 0u64, 0u32).is_empty()
     assert ts.sleeping_count() == 0u32
 
     // Eligible: t_http and t_https only
-    let slept = ts.sleep_idle(now, threshold)
+    let slept = ts.sleep_idle(now, threshold, 0u32)
     assert slept.len() == 2u64
     assert slept[0u64] == t_http && slept[1u64] == t_https
     assert ts.sleeping_count() == 2u32
 
     // Running again at the same time does not re-sleep already sleeping tabs
-    assert ts.sleep_idle(now, threshold).is_empty()
+    assert ts.sleep_idle(now, threshold, 0u32).is_empty()
 
     // Non-eligible tabs remain awake
     let .Some(ix_recent) = ts.index_of(t_recent) else { assert false }
@@ -916,10 +916,26 @@ test "TabStore.sleep_idle never sleeps private tabs" {
     ts.mark_active(priv_tab, 100u64)
     ts.mark_active(pub_tab, 100u64)
 
-    let slept = ts.sleep_idle(1000u64, 300u64)
+    let slept = ts.sleep_idle(1000u64, 300u64, 0u32)
     assert slept.len() == 1u64 && slept[0u64] == pub_tab
     let .Some(pix) = ts.index_of(priv_tab) else { assert false }
     assert !ts.tabs[pix].sleeping
+}
+
+test "TabStore.sleep_idle protects the visible split companion" {
+    let ts = TabStore.new()
+    let keep = ts.open("https://keep.example/", "Keep", false, false)
+    let protect = ts.open("https://protect.example/", "Protect", false, false)
+    let _ = ts.open("https://active.example/", "Active", false, false)
+
+    ts.mark_active(keep, 100u64)
+    ts.mark_active(protect, 100u64)
+
+    // protect id stays awake even though it is otherwise eligible.
+    let slept = ts.sleep_idle(1000u64, 300u64, protect)
+    assert slept.len() == 1u64 && slept[0u64] == keep
+    let .Some(px) = ts.index_of(protect) else { assert false }
+    assert !ts.tabs[px].sleeping
 }
 
 test "normalize_newtab_pin handles bare hosts, www stripping, localhost, paths, maps, and rejections" {

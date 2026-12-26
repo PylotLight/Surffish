@@ -330,6 +330,26 @@ static BOOL fishIsDevProfile(void) {
     return [bp hasSuffix:@".app"] && ([bp containsString:@"/poc/fishkit/out/"] || [bp containsString:@"/out/Surffish.app"]);
 }
 
+// Sleep-preview accounting: NSImages carry no declared byte size, so derive
+// it from the bitmap backing (RGBA). A vector-only representation falls back
+// to a 2x-backing estimate.
+static NSUInteger fishSleepSnapshotBytes(NSImage *img) {
+    if (!img) return 0;
+    for (NSImageRep *rep in img.representations) {
+        if ([rep isKindOfClass:[NSBitmapImageRep class]]) {
+            NSBitmapImageRep *bmp = (NSBitmapImageRep *)rep;
+            return (NSUInteger)bmp.pixelsWide * (NSUInteger)bmp.pixelsHigh * 4u;
+        }
+    }
+    NSSize sz = img.size;
+    return (NSUInteger)(sz.width * sz.height * 16.0);
+}
+
+// The preview cache is bounded by decoded bytes, not just image count: a 24
+// snapshot cap still allowed hundreds of MiB at retina sizes.
+static const NSUInteger fishSleepSnapshotBudgetBytes = 64u * 1024u * 1024u;
+static const NSUInteger fishSleepSnapshotHardCap = 24u;
+
 static NSString *fishSupportDirPath(void) {
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_SUPPORT_DIR"];
     if (override.length > 0) return override.stringByExpandingTildeInPath;
@@ -1007,6 +1027,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskBookmarks;
 @property(nonatomic, strong) NSDate *cachedDiskBookmarksMtime;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSData *> *faviconHostCache;
+// Hosts probed for a cached favicon without finding one (negative cache).
+@property(nonatomic, strong) NSMutableSet<NSString *> *faviconHostMisses;
 @property(nonatomic, strong) NSMutableSet<NSString *> *faviconInFlightHosts;
 @property(nonatomic, strong) dispatch_queue_t faviconIOQueue;
 @property(nonatomic, copy) NSString *webAuthnBridgeToken;
@@ -1062,6 +1084,9 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic) uint32_t audioCount;
 @property(nonatomic) uint32_t fullscreenCount;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *audioPlaying;
+// Keys with a JS audibility eval in flight; the playback timer skips them so
+// a slow eval cannot stack a second WebKit request for the same page.
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *playbackInFlight;
 @property(nonatomic) NSUInteger playbackTick;
 @property(nonatomic, strong) NSTimer *playbackTimer;
 // F19: the Bramble ceremony — the shared ObjC key store answers the
@@ -1097,6 +1122,10 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *savedSleepURLs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *sleepSnapshots;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *sleepSnapshotOrder;
+// Running decoded-byte total of the preview cache (see fishSleepSnapshotBytes).
+@property(nonatomic) NSUInteger sleepSnapshotBytes;
+// System memory-pressure source; critical warnings drop every sleep preview.
+@property(nonatomic, strong) dispatch_source_t memorySource;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *sleepingTabIDs;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *pendingSleepSnapshotIDs;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *audioSleepAbortIDs;
@@ -1164,7 +1193,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (NSString *)downloadsFolder;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
-- (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion;
+- (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
 - (BOOL)isPagePrivate:(FishPage *)page;
 - (void)handleNewTabScriptMessage:(WKScriptMessage *)message;
@@ -1252,6 +1281,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
     _faviconHostCache = [NSMutableDictionary dictionary];
+    _faviconHostMisses = [NSMutableSet set];
     _faviconInFlightHosts = [NSMutableSet set];
     _faviconIOQueue = dispatch_queue_create("com.pylotlight.surffish.favicon.io", DISPATCH_QUEUE_SERIAL);
     _suggestRowButtons = [NSMutableArray array];
@@ -1751,7 +1781,8 @@ static FishPages *fishPagesFor(uint64_t host) {
         NSUInteger n = owner.orderList.count;
         uint32_t *buf = n ? malloc(sizeof(uint32_t) * n) : NULL;
         for (NSUInteger i = 0; i < n; i++) buf[i] = owner.orderList[i].unsignedIntValue;
-        [owner syncOrder:buf count:(uint32_t)n selected:owner.selected persistent:owner.store.isPersistent];
+        [owner syncOrder:buf count:(uint32_t)n selected:owner.selected persistent:owner.store.isPersistent
+                   known:nil knownCount:0];
         free(buf);
     }];
 }
@@ -1959,18 +1990,12 @@ static FishPages *fishPagesFor(uint64_t host) {
     [web loadHTMLString:@"" baseURL:nil];
 }
 
-- (void)checkPageAudible:(FishPage *)page completion:(void (^)(BOOL audible))completion {
+- (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion {
     if (!page || !completion) {
         if (completion) completion(NO);
         return;
     }
-    BOOL wasPlaying = NO;
-    for (NSNumber *k in _pages.allKeys) {
-        if (_pages[k] == page) {
-            wasPlaying = [_audioPlaying containsObject:k];
-            break;
-        }
-    }
+    BOOL wasPlaying = key != nil && [_audioPlaying containsObject:key];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
     [page requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
@@ -2067,7 +2092,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     [_sleepingTabIDs addObject:key];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
-    [self checkPageAudible:page completion:^(BOOL audible) {
+    [self checkPageAudible:key page:page completion:^(BOOL audible) {
         void (^checkAndSleep)(void) = ^{
             FishPages *owner = weakSelf;
             FishPage *snapPage = weakPage;
@@ -2101,14 +2126,12 @@ static FishPages *fishPagesFor(uint64_t host) {
                         FishPage *sPage = weakPage;
                         if (!sOwner || sOwner.detached) return;
                         if (img && !err) {
+                            [sOwner forgetSleepSnapshot:key];
                             sOwner.sleepSnapshots[key] = img;
                             [sOwner.sleepSnapshotOrder removeObject:key];
                             [sOwner.sleepSnapshotOrder addObject:key];
-                            while (sOwner.sleepSnapshotOrder.count > 24) {
-                                NSNumber *old = sOwner.sleepSnapshotOrder.firstObject;
-                                [sOwner.sleepSnapshotOrder removeObjectAtIndex:0];
-                                if (old) [sOwner.sleepSnapshots removeObjectForKey:old];
-                            }
+                            sOwner.sleepSnapshotBytes += fishSleepSnapshotBytes(img);
+                            [sOwner evictSleepSnapshotsOverBudget];
                         }
                         [sOwner.pendingSleepSnapshotIDs removeObject:key];
                         if (sPage && [sOwner.sleepingTabIDs containsObject:key] && sOwner.selected != identity && sOwner.pages[key] == sPage) {
@@ -2808,6 +2831,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     // pages already playing, and a full sweep every sixth tick so a
     // background tab starting audio is noticed.
     _audioPlaying = [NSMutableSet set];
+    _playbackInFlight = [NSMutableSet set];
     _playbackTimer = [NSTimer timerWithTimeInterval:2 target:self
                                            selector:@selector(pollPlayback)
                                            userInfo:nil repeats:YES];
@@ -2828,6 +2852,30 @@ static FishPages *fishPagesFor(uint64_t host) {
         selector:@selector(refreshBackdrop:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(handleSystemWake:) name:NSWorkspaceDidWakeNotification object:nil];
+    // Preview-cache pressure valve: a critical memory warning drops every
+    // sleep preview. Previews are optional eye-candy; a woken tab only
+    // recaptures one when it sleeps again. The mask must be non-zero or
+    // dispatch_source_create returns NULL.
+    if (!_memorySource) {
+        _memorySource = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+            DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            dispatch_get_main_queue());
+        if (_memorySource) {
+            __weak FishPages *weakSelf = self;
+            dispatch_source_t src = _memorySource;
+            dispatch_source_set_event_handler(src, ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                dispatch_source_memorypressure_flags_t flags = dispatch_source_get_data(src);
+                if ((flags & DISPATCH_MEMORYPRESSURE_CRITICAL) && owner.sleepSnapshots.count) {
+                    [owner.sleepSnapshots removeAllObjects];
+                    [owner.sleepSnapshotOrder removeAllObjects];
+                    owner.sleepSnapshotBytes = 0;
+                }
+            });
+            dispatch_resume(src);
+        }
+    }
     NSWindow *window = root.window;
     if (window) {
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -2908,6 +2956,26 @@ static FishPages *fishPagesFor(uint64_t host) {
     _clampingWindow = NO;
 }
 
+- (void)forgetSleepSnapshot:(NSNumber *)key {
+    NSImage *img = _sleepSnapshots[key];
+    if (img) {
+        _sleepSnapshotBytes -= MIN(_sleepSnapshotBytes, fishSleepSnapshotBytes(img));
+        [_sleepSnapshots removeObjectForKey:key];
+    }
+    [_sleepSnapshotOrder removeObject:key];
+}
+
+- (void)evictSleepSnapshotsOverBudget {
+    while (_sleepSnapshots.count > 0 &&
+           (_sleepSnapshotBytes > fishSleepSnapshotBudgetBytes ||
+            _sleepSnapshotOrder.count > (NSUInteger)fishSleepSnapshotHardCap)) {
+        NSNumber *old = _sleepSnapshotOrder.firstObject;
+        if (!old) break;
+        [_sleepSnapshotOrder removeObjectAtIndex:0];
+        [self forgetSleepSnapshot:old];
+    }
+}
+
 - (void)removePage:(NSNumber *)key {
     FishPage *page = _pages[key];
     [_pages removeObjectForKey:key];
@@ -2927,8 +2995,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     if (![_sleepingTabIDs containsObject:key]) {
         [_savedInteractionStates removeObjectForKey:key];
         [_savedSleepURLs removeObjectForKey:key];
-        [_sleepSnapshots removeObjectForKey:key];
-        [_sleepSnapshotOrder removeObject:key];
+        [self forgetSleepSnapshot:key];
         [_pendingSleepSnapshotIDs removeObject:key];
         [_pendingInitialURLs removeObjectForKey:key];
     }
@@ -2983,11 +3050,16 @@ static const void *fishMetaContext = &fishMetaContext;
 - (void)pollPlaybackForKey:(NSNumber *)key {
     FishPage *page = _pages[key];
     if (!page) return;
+    // A slow JS audibility eval must not overlap the next timer tick: skip
+    // keys already in flight instead of stacking WebKit requests.
+    if ([_playbackInFlight containsObject:key]) return;
+    [_playbackInFlight addObject:key];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
-    [self checkPageAudible:page completion:^(BOOL playing) {
+    [self checkPageAudible:key page:page completion:^(BOOL playing) {
         void (^apply)(void) = ^{
             FishPages *owner = weakSelf;
+            if (owner) [owner.playbackInFlight removeObject:key];
             if (!owner || owner.detached) return;
             if (owner.pages[key] != weakPage) return;
             const BOOL was = [owner.audioPlaying containsObject:key];
@@ -3337,6 +3409,9 @@ static NSString *fishStripNewlines(id val) {
         [_savedInteractionStates removeObjectForKey:@(identity)];
         NSURL *savedURL = _savedSleepURLs[@(identity)];
         [_savedSleepURLs removeObjectForKey:@(identity)];
+        // The wake overlay holds its own reference to the preview image; the
+        // cache entry stops being needed the moment the page is re-ensured.
+        [self forgetSleepSnapshot:@(identity)];
         if (savedURL) page.intendedURL = savedURL;
         page.interactionState = savedState;
         return;
@@ -3403,7 +3478,8 @@ static NSString *fishStripNewlines(id val) {
     [page loadHTMLString:page.fixture baseURL:nil];
 }
 
-- (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent {
+- (void)syncOrder:(const uint32_t *)order count:(uint32_t)count selected:(uint32_t)selected persistent:(BOOL)persistent
+            known:(const uint32_t *)known knownCount:(uint32_t)knownCount {
     BOOL hadStore = _store != nil;
     BOOL switching = !_store || _store.isPersistent != persistent;
     // The outgoing profile's record must survive the wipe and store swap.
@@ -3418,6 +3494,26 @@ static NSString *fishStripNewlines(id val) {
         NSNumber *key = @(order[i]);
         [_orderList addObject:key];
         [live addObject:key];
+    }
+    // Closed-tab sweep: Blood passes the full tab list (sleeping included),
+    // so a saved-sleep identity missing from it has left the store for good.
+    // Drop the retained state instead of leaking previews, interaction states
+    // and URLs for tabs that will never wake again. Layout runs after every
+    // effect, so the sweep bails before building the known set when nothing
+    // is sleeping.
+    if (known && knownCount && _sleepingTabIDs.count) {
+        NSMutableSet<NSNumber *> *knownSet = [NSMutableSet setWithCapacity:knownCount];
+        for (uint32_t i = 0; i < knownCount; i++) [knownSet addObject:@(known[i])];
+        for (NSNumber *key in [_sleepingTabIDs allObjects]) {
+            if ([knownSet containsObject:key] || _pages[key]) continue;
+            [_sleepingTabIDs removeObject:key];
+            [_savedInteractionStates removeObjectForKey:key];
+            [_savedSleepURLs removeObjectForKey:key];
+            [self forgetSleepSnapshot:key];
+            [_pendingSleepSnapshotIDs removeObject:key];
+            [_audioSleepAbortIDs removeObject:key];
+            [_pendingInitialURLs removeObjectForKey:key];
+        }
     }
     BOOL changed = _selected != selected || (selected && !self.current);
     if (changed) {
@@ -4535,6 +4631,9 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (!norm.length) return nil;
     NSData *mem = _faviconHostCache[norm];
     if (mem.length == 32 * 32 * 4) return mem;
+    // Negative cache: a host already probed without an icon skips the
+    // synchronous disk read on every sync round until a fetch stores one.
+    if ([_faviconHostMisses containsObject:norm]) return nil;
     NSString *dir = fishFaviconCacheDirPath();
     if (!dir.length) return nil;
     NSString *path = [dir stringByAppendingPathComponent:
@@ -4544,6 +4643,8 @@ static NSURLSession *fishFaviconURLSession(void) {
         _faviconHostCache[norm] = disk;
         return disk;
     }
+    if (_faviconHostMisses.count > 512) [_faviconHostMisses removeAllObjects];
+    [_faviconHostMisses addObject:norm];
     return nil;
 }
 
@@ -4553,9 +4654,11 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (!norm.length) return;
     if ([NSThread isMainThread]) {
         _faviconHostCache[norm] = rgba;
+        [_faviconHostMisses removeObject:norm];
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.faviconHostCache[norm] = rgba;
+            [self.faviconHostMisses removeObject:norm];
         });
     }
     NSString *dir = fishFaviconCacheDirPath();
@@ -7458,7 +7561,10 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     while (self.brokerGeneration == expectedGen && !self.detached) {
         pfds[0].revents = 0;
         pfds[1].revents = 0;
-        int pr = poll(pfds, 2, 500);
+        // Block indefinitely: every teardown path (broker close, kill-switch
+        // re-arm, detach) shuts the pair down, which wakes poll via POLLHUP.
+        // A finite timeout made N idle connections cost 2N wakeups/second.
+        int pr = poll(pfds, 2, -1);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
@@ -8356,6 +8462,10 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _adblockRefreshTimer = nil;
     [self retireExtension];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    if (_memorySource) {
+        dispatch_source_cancel(_memorySource);
+        _memorySource = nil;
+    }
     [_details close];
     [self closeSuggestions];
     [_browserMenu.menu removeItem:_browserMenu];
@@ -8370,9 +8480,11 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_savedSleepURLs removeAllObjects];
     [_sleepSnapshots removeAllObjects];
     [_sleepSnapshotOrder removeAllObjects];
+    _sleepSnapshotBytes = 0;
     [_sleepingTabIDs removeAllObjects];
     [_pendingSleepSnapshotIDs removeAllObjects];
     [_audioSleepAbortIDs removeAllObjects];
+    [_playbackInFlight removeAllObjects];
     [_storeBanner removeFromSuperview];
     _storeBanner = nil;
     [_railGrip removeFromSuperview];
@@ -9646,7 +9758,8 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                     const uint64_t *excs, uint64_t exc_count,
-                    uint32_t split, uint32_t companion) {
+                    uint32_t split, uint32_t companion,
+                    const uint32_t *all_ids, uint64_t all_count) {
     FishPages *active = fishPagesFor(host);
     if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
@@ -9663,7 +9776,8 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
             if (excs[i]) [exceptions addObject:@(excs[i])];
         }
         [active setShield:shield != 0 exceptions:exceptions];
-        [active syncOrder:ids count:(uint32_t)count selected:selected persistent:profile != 0];
+        [active syncOrder:ids count:(uint32_t)count selected:selected persistent:profile != 0
+                    known:all_ids knownCount:(uint32_t)all_count];
         if (material != active.material) {
             active.material = material;
             [active refreshBackdrop:nil];
@@ -9686,7 +9800,9 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t split, uint32_t companion) {
     const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
     if (count > 8) count = 8;
-    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, excs, exc_count, split, companion);
+    // Probe-only path: its id list is the full store, so it doubles as the
+    // known-identity set for the closed-tab sweep.
+    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, excs, exc_count, split, companion, ids, count);
 }
 
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len) {
