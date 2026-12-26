@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { seedProfile } from "./cost.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const OUT = path.join(ROOT, "out");
@@ -154,7 +155,7 @@ function dumpRows(rows: PerfRow[]): string {
 }
 
 async function main(): Promise<void> {
-  const env: NodeJS.ProcessEnv = { ...process.env, FISHKIT_PERF: "1" };
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, FISHKIT_PERF: "1" };
   const rows: PerfRow[] = [];
   for (const name of TARGETS) {
     const target = path.join(OUT, `${name}.app`, "Contents", "MacOS", name);
@@ -164,6 +165,15 @@ async function main(): Promise<void> {
     }
     const samples: Array<Record<string, number[]>> = [];
     for (let index = 0; index < SAMPLES; index += 1) {
+      // Surffish restores the support-dir JSON session ahead of the legacy
+      // defaults, so launch it against a fresh isolated 1-tab profile: the
+      // selected fixture tab loads, which is what first-usable measures.
+      let env = baseEnv;
+      if (name === "Surffish") {
+        const dir = path.join(OUT, "perf-profile");
+        seedProfile(dir, 1);
+        env = { ...baseEnv, FISHKIT_SUPPORT_DIR: dir };
+      }
       samples.push(await run(target, env));
     }
     rows.push(collect(name, samples));

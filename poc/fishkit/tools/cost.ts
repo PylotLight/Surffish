@@ -157,7 +157,7 @@ function parseCpuTimeSecs(value: string): number {
  * every launch then restores exactly `tabs` fixture tabs (selected tab awake,
  * the rest asleep) with no favicons, history or settings carry-over.
  */
-function seedProfile(dir: string, tabs: number): void {
+export function seedProfile(dir: string, tabs: number): void {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const field = (value: string): string =>
