@@ -1,6 +1,14 @@
 #import "ShieldRules.h"
+#if BLOOD
+#import "FishCore.h"
+#endif
 
 static NSString *fishContentHash(NSString *text) {
+#if BLOOD
+    const uint8_t *bytes = (const uint8_t *)text.UTF8String;
+    uint64_t hash = fish_content_hash(bytes, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    return [NSString stringWithFormat:@"%016llx", (unsigned long long)hash];
+#else
     const uint8_t *bytes = (const uint8_t *)text.UTF8String;
     NSUInteger length = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     uint64_t hash = UINT64_C(1469598103934665603);
@@ -9,9 +17,18 @@ static NSString *fishContentHash(NSString *text) {
         hash *= UINT64_C(1099511628211);
     }
     return [NSString stringWithFormat:@"%016llx", (unsigned long long)hash];
+#endif
 }
 
 NSString *FishDefaultShieldJSON(void) {
+#if BLOOD
+    // The rules are Blood's fixed-order JSON; the identifier hashes the
+    // text, so only stability — not the serializer's byte shape — matters.
+    uint8_t buffer[512];
+    uint64_t length = fish_shield_default_json(buffer, sizeof(buffer));
+    if (!length) return @"[]";
+    return [[NSString alloc] initWithBytes:buffer length:length encoding:NSUTF8StringEncoding];
+#else
     NSArray *rules = @[
         // WebKit's content-rule regex rejects alternation, so block each
         // candidate resource with its own rule.
@@ -36,6 +53,7 @@ NSString *FishDefaultShieldJSON(void) {
     ];
     NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+#endif
 }
 
 NSString *FishCuratedAdblockJSON(void) {
@@ -56,6 +74,19 @@ NSString *FishCuratedAdblockVersion(void) {
 }
 
 NSString *FishCombinedShieldJSON(NSString *curatedJSON) {
+#if BLOOD
+    // Splice the curated array body into the default rules; an empty or
+    // malformed curated list degrades to the default, as the parse-then-
+    // append did.
+    uint8_t buffer[8192];
+    const uint8_t *curated = curatedJSON.length
+        ? (const uint8_t *)curatedJSON.UTF8String : (const uint8_t *)"";
+    uint64_t curatedLength = curatedJSON.length
+        ? [curatedJSON lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+    uint64_t length = fish_shield_combined_json(curated, curatedLength, buffer, sizeof(buffer));
+    if (!length) return FishDefaultShieldJSON();
+    return [[NSString alloc] initWithBytes:buffer length:length encoding:NSUTF8StringEncoding];
+#else
     NSArray *fixture = [NSJSONSerialization
         JSONObjectWithData:[FishDefaultShieldJSON() dataUsingEncoding:NSUTF8StringEncoding]
                    options:0 error:nil];
@@ -68,9 +99,15 @@ NSString *FishCombinedShieldJSON(NSString *curatedJSON) {
     for (id rule in curated ?: @[]) [rules addObject:rule];
     NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+#endif
 }
 
 uint64_t FishHostID(NSString *host) {
+#if BLOOD
+    if (!host.length) return 0;
+    const uint8_t *bytes = (const uint8_t *)host.UTF8String;
+    return fish_host_id(bytes, [host lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+#else
     if (!host.length) return 0;
     NSString *normalized = host.lowercaseString;
     while ([normalized hasSuffix:@"."]) normalized = [normalized substringToIndex:normalized.length - 1];
@@ -82,9 +119,15 @@ uint64_t FishHostID(NSString *host) {
         hash *= UINT64_C(1099511628211);
     }
     return hash ?: 1;
+#endif
 }
 
 static NSUInteger fishCountRulesInJSON(NSString *json) {
+#if BLOOD
+    if (!json.length) return 0;
+    return (NSUInteger)fish_shield_rule_count((const uint8_t *)json.UTF8String,
+        [json lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+#else
     if (!json.length) return 0;
     const char *p = json.UTF8String;
     if (!p) return 0;
@@ -96,6 +139,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
         p += nlen;
     }
     return count;
+#endif
 }
 
 @interface FishRuleManager ()

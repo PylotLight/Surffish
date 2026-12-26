@@ -304,3 +304,33 @@ test "the perf line formats the F6 contract" {
     assert test_text(out[0..usable]) == "FISHKIT_PERF first-usable=12.5"
     assert perf_line(test_blob(""), 1.0, mut out) == 0
 }
+
+test "the shield surface hashes, counts and splices rule JSON" {
+    // The content hash is raw FNV-1a; the host hash lowercases, strips
+    // trailing dots and never returns 0 for a real host.
+    assert content_hash(test_blob("")) == 1469598103934665603
+    let h1 = content_hash(test_blob("a"))
+    let h2 = content_hash(test_blob("b"))
+    assert h1 != h2 && h1 != 0
+    assert host_id(test_blob("")) == 0
+    assert host_id(test_blob("Example.COM.")) == host_id(test_blob("example.com"))
+    assert host_id(test_blob("Example.COM.")) != 0
+    // The rule count is the quoted "trigger" occurrences.
+    assert shield_rule_count(test_blob("")) == 0
+    assert shield_rule_count(test_blob("{\"trigger\":1} {\"trigger\":2}")) == 2
+    assert shield_rule_count(test_blob("trigger trigger")) == 0
+    // The default JSON is a three-rule array; the combined JSON splices
+    // the curated body in and degrades to the default when the curated
+    // list is empty or malformed.
+    let def = [0u8; 512]
+    let def_len = shield_default_json(mut def)
+    assert def_len > 300 && shield_rule_count(def[0..def_len]) == 3
+    assert test_text(def[0..def_len]).starts_with("[{\"action\"")
+    let combined = [0u8; 8192]
+    let empty = shield_combined_json(test_blob("  "), mut combined)
+    assert empty == def_len && test_text(combined[0..empty]) == test_text(def[0..def_len])
+    let spliced = shield_combined_json(test_blob("[{\"rule\":1}]"), mut combined)
+    assert test_text(combined[0..spliced]).ends_with(",{\"rule\":1}]")
+    let malformed = shield_combined_json(test_blob("nope"), mut combined)
+    assert malformed == def_len
+}

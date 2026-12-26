@@ -584,3 +584,100 @@ pub fn perf_line(name: [u8], elapsed: f64, mut out: [u8]) -> u64 {
     n
 }
 
+// F16/F21's lab shield surface: the FNV-1a content hash behind rule-list
+// identifiers, the FishHostID host hash (mirroring kit/core/omnibox.blood's
+// fnv1a_host_id and ShieldRules.m bit-for-bit), the quoted-"trigger" rule
+// count and the default/combined shield JSON builders. The combined JSON
+// splices the curated array body into the default rules without reparsing
+// either, so an empty or malformed curated list degrades to the default
+// exactly as the parse-then-append did.
+pub fn fnv1a_str(text: str) -> u64 {
+    let hash: u64 = 1469598103934665603
+    for i in 0u64..text.len() {
+        hash = std.u64.wrapping_mul(hash ^ text.byte(i).to_u64(), 1099511628211)
+    }
+    hash
+}
+
+@export("fish_content_hash")
+pub fn content_hash(text: [u8]) -> u64 {
+    let s = std.bytes.to_str(text) catch { _ => "" }
+    fnv1a_str(s)
+}
+
+@export("fish_host_id")
+pub fn host_id(host: [u8]) -> u64 {
+    let text = std.bytes.to_str(host) catch { _ => "" }
+    if text.is_empty() { return 0 }
+    let lo = history_lower(text)
+    let end: u64 = lo.len()
+    let trimmed: u64 = end
+    while trimmed > 0 && lo.byte(trimmed - 1) == 46 {
+        trimmed -= 1
+    }
+    let norm = if trimmed == lo.len() { lo } else { lo[0..trimmed].clone() }
+    if norm.is_empty() { return 0 }
+    let hash = fnv1a_str(norm)
+    if hash == 0 { 1 } else { hash }
+}
+
+@export("fish_shield_rule_count")
+pub fn shield_rule_count(json: [u8]) -> u64 {
+    // The needle is the quoted "trigger", matching the Obj-C scanner.
+    let needle: [u8] = [34, 116, 114, 105, 103, 103, 101, 114, 34]
+    let count: u64 = 0
+    let at: u64 = 0
+    while at + needle.len() <= json.len() {
+        let hit: bool = true
+        let i: u64 = 0
+        while i < needle.len() {
+            if json[at + i] != needle[i] {
+                hit = false
+                break
+            }
+            i += 1
+        }
+        if hit {
+            count += 1
+            at += needle.len()
+        } else {
+            at += 1
+        }
+    }
+    count
+}
+
+// The three default shield rules as WebKit content-rule JSON. The key
+// order is fixed here — NSJSONSerialization's order is arbitrary — because
+// the compiled rule and the identifier hash only need stability, not the
+// Obj-C serializer's byte shape.
+const SHIELD_DEFAULT_RULES: str = "[{\"action\":{\"type\":\"block\"},\"trigger\":{\"resource-type\":[\"script\"],\"url-filter\":\"^https?://[^/]+/guard/ad\\\\.js\"}},{\"action\":{\"type\":\"block\"},\"trigger\":{\"resource-type\":[\"image\"],\"url-filter\":\"^https?://[^/]+/guard/pixel\\\\.png\"}},{\"action\":{\"type\":\"css-display-none\",\"selector\":\".cosmetic-ad\"},\"trigger\":{\"url-filter\":\"^https?://[^/]+\"}}]"
+
+@export("fish_shield_default_json")
+pub fn shield_default_json(mut out: [u8]) -> u64 {
+    let rules = SHIELD_DEFAULT_RULES
+    if out.len() < rules.len() { return 0 }
+    for i in 0..rules.len() { out[i] = rules.byte(i) }
+    rules.len()
+}
+
+@export("fish_shield_combined_json")
+pub fn shield_combined_json(curated: [u8], mut out: [u8]) -> u64 {
+    let default_rules = SHIELD_DEFAULT_RULES
+    let inner = default_rules[1..default_rules.len() - 1].clone()
+    let curated_text = std.bytes.to_str(curated) catch { _ => "" }
+    let trimmed = curated_text.trim()
+    let body = inner
+    if trimmed.len() > 1 && trimmed.starts_with("[") && trimmed.ends_with("]") {
+        let curated_inner = trimmed[1..trimmed.len() - 1].clone()
+        let cleaned = curated_inner.trim()
+        if !cleaned.is_empty() {
+            body = "$inner,$cleaned"
+        }
+    }
+    let combined = "[$body]"
+    if out.len() < combined.len() { return 0 }
+    for i in 0..combined.len() { out[i] = combined.byte(i) }
+    combined.len()
+}
+

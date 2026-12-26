@@ -106,6 +106,18 @@ shield_headers() {
     fi
 }
 
+# The Blood-backed ShieldRules variant delegates the pure shield surface
+# (content/host hashes, rule count, default/combined JSON) to fishcore; the
+# plain object keeps the Obj-C implementations for the control app. Callers
+# pass one of the two to bundle().
+shield_blood_obj() {
+    [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/ShieldRules-blood.o" ]] && return 0
+    if needs_build out/ShieldRules-blood.o window/ShieldRules.m out/FishCore.h; then
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            -D BLOOD -I"$out" -c window/ShieldRules.m -o out/ShieldRules-blood.o
+    fi
+}
+
 pagehost_obj() {
     shield_headers
     [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/PageHost.o" ]] && return 0
@@ -183,7 +195,7 @@ bundle() {
     shift 2
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
-    "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift out/ShieldRules.o \
+    "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift \
         out/BrambleKeys.o -framework LocalAuthentication -framework Security \
         -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
     finish_bundle "$target"
@@ -338,19 +350,23 @@ case "${1:-}" in
     build)
         core
         shield_headers
-        bundle FishKitLab out/FishKitBridge.h "${bridge[@]}"
+        shield_blood_obj
+        bundle FishKitLab out/FishKitBridge.h "${bridge[@]}" out/ShieldRules-blood.o
         ;;
     control)
         shield_headers
-        bundle FishKitControl out/Shield.h
+        bundle FishKitControl out/Shield.h out/ShieldRules.o
         ;;
     fixtures) bun tools/fixtures.ts ;;
     test-fixtures) bun tools/fixtures.ts --test ;;
     test-blocking)
+        core
         shield_headers
-        if needs_build out/check-blocking tests/Blocking.swift window/ShieldRules.h out/ShieldRules.o; then
-            "${swift[@]}" -parse-as-library -import-objc-header window/ShieldRules.h \
-                tests/Blocking.swift out/ShieldRules.o -o out/check-blocking
+        shield_blood_obj
+        if needs_build out/check-blocking tests/Blocking.swift out/FishKitBridge.h \
+            out/ShieldRules-blood.o out/libfishcore.a; then
+            "${swift[@]}" -parse-as-library -import-objc-header out/FishKitBridge.h \
+                tests/Blocking.swift out/ShieldRules-blood.o "${bridge[@]}" -o out/check-blocking
         fi
         bun tools/blocking.ts
         ;;
