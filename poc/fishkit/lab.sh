@@ -525,11 +525,20 @@ case "${1:-}" in
         out/check-bramble "$project/fixtures"
         ;;
     test-settings)
+        core
         if needs_build out/check-settings lab/Settings.swift tests/SettingsProbe.swift; then
             "${swift[@]}" -parse-as-library lab/Settings.swift tests/SettingsProbe.swift \
                 -o out/check-settings
         fi
         out/check-settings
+        if needs_build out/check-settings-blood lab/Settings.swift tests/SettingsProbe.swift \
+            out/FishCore.h out/libfishcore.a; then
+            "${swift[@]}" -parse-as-library -D BLOOD \
+                -import-objc-header out/FishCore.h \
+                lab/Settings.swift tests/SettingsProbe.swift "${bridge[@]}" \
+                -o out/check-settings-blood
+        fi
+        out/check-settings-blood
         ;;
     test-stores)
         if needs_build out/check-stores tests/Stores.swift tests/Stores.plist; then

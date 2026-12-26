@@ -29,6 +29,10 @@ struct Settings {
 
     @MainActor
     static func run() async throws {
+        #if BLOOD
+        precondition(blood_thread_enter() == 0)
+        defer { blood_thread_leave() }
+        #endif
         // Legacy-shape coercion matches NSH's decodeFlag/decodeNumber.
         try expect(FishSettings.decodeFlag(true, false), "true decodes")
         try expect(FishSettings.decodeFlag("true", false),

@@ -232,3 +232,26 @@ test "lab session wire round-trips and rejects corrupt records" {
     assert session_decode([120u8, 0u8, 0u8, 1u8], mut decoded) == u64.MAX
     assert session_decode([120u8, 1u8, 0u8, 2u8], mut decoded) == u64.MAX
 }
+
+test "settings coercion decodes NSH's legacy shapes and the rail window" {
+    // Flags: number shapes, the legacy strings, garbage and absence.
+    assert settings_decode_flag(2, [], 1.0, 0) == 1
+    assert settings_decode_flag(2, [], 0.0, 1) == 0
+    assert settings_decode_flag(1, test_blob("true"), 0.0, 0) == 1
+    assert settings_decode_flag(1, test_blob("0"), 0.0, 1) == 0
+    assert settings_decode_flag(1, test_blob("false"), 0.0, 1) == 0
+    assert settings_decode_flag(1, test_blob("nonsense"), 0.0, 1) == 1
+    assert settings_decode_flag(0, [], 0.0, 1) == 1
+    // Numbers: the NSNumber shape passes through, strings parse, garbage falls back.
+    assert settings_decode_number(2, [], 210.0, 0.0) == 210.0
+    assert settings_decode_number(1, test_blob("249"), 0.0, 7.0) == 249.0
+    assert settings_decode_number(1, test_blob("-5.5"), 0.0, 7.0) == -5.5
+    assert settings_decode_number(1, test_blob("210x"), 0.0, 7.0) == 7.0
+    assert settings_decode_number(1, test_blob(""), 0.0, 7.0) == 7.0
+    assert settings_decode_number(0, [], 0.0, 7.0) == 7.0
+    // The rail window is 164–350 pt inclusive.
+    assert settings_rail_in_range(164.0) == 1
+    assert settings_rail_in_range(350.0) == 1
+    assert settings_rail_in_range(163.9) == 0
+    assert settings_rail_in_range(350.1) == 0
+}

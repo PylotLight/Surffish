@@ -369,3 +369,79 @@ pub fn session_decode(wire: [u8], mut urls_out: [u8]) -> u64 {
     wire[sep + 1].to_u64() * 2 + wire[wire.len() - 1].to_u64()
 }
 
+// F17's legacy coercion: NSH's decodeFlag/decodeNumber shapes and the grip's
+// rail-width window (the same 164–350 pt bounds kit/core's settings store
+// enforces). The shape tag mirrors the Swift decomposition of a stored
+// UserDefaults value: 0 absent, 1 string, 2 number. Booleans are NSNumber
+// on the Objective-C side, so a stored flag crosses as kind 2 with 0/1.
+pub const RAIL_WIDTH_MIN: f64 = 164.0
+pub const RAIL_WIDTH_MAX: f64 = 350.0
+
+// NSH's numeric strings: an optional sign, digits and one optional
+// fraction. Anything else keeps the fallback, matching Double(text)'s
+// common shapes without its exponent and hex forms.
+fn settings_parse_decimal(t: str) -> Option<f64> {
+    let len = t.len()
+    let negative = false
+    let i: u64 = 0
+    if len > 0 && (t.byte(0) == 45 || t.byte(0) == 43) {
+        negative = t.byte(0) == 45
+        i = 1
+    }
+    let integer: u64 = 0
+    let fraction: u64 = 0
+    let scale: u64 = 1
+    let seen_dot: bool = false
+    let digits: u64 = 0
+    while i < len {
+        let b = t.byte(i)
+        if b >= 48 && b <= 57 {
+            digits += 1
+            if seen_dot {
+                fraction = fraction * 10 + (b - 48).to_u64()
+                scale *= 10
+            } else {
+                integer = integer * 10 + (b - 48).to_u64()
+            }
+            i += 1
+        } else if b == 46 && !seen_dot {
+            seen_dot = true
+            i += 1
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 { return .None }
+    let value = integer.to_f64() + fraction.to_f64() / scale.to_f64()
+    .Some(if negative { -value } else { value })
+}
+
+@export("fish_settings_decode_flag")
+pub fn settings_decode_flag(kind: u32, text: [u8], number: f64, fallback: u32) -> u32 {
+    if kind == 1 {
+        let t = std.bytes.to_str(text) catch { _ => "" }
+        if t == "true" || t == "1" { return 1 }
+        if t == "false" || t == "0" { return 0 }
+        return fallback
+    }
+    if kind == 2 {
+        if number != 0.0 { return 1 } else { return 0 }
+    }
+    fallback
+}
+
+@export("fish_settings_decode_number")
+pub fn settings_decode_number(kind: u32, text: [u8], number: f64, fallback: f64) -> f64 {
+    if kind == 2 { return number }
+    if kind == 1 {
+        let t = std.bytes.to_str(text) catch { _ => "" }
+        return settings_parse_decimal(t) ?? fallback
+    }
+    fallback
+}
+
+@export("fish_settings_rail_in_range")
+pub fn settings_rail_in_range(stored: f64) -> u32 {
+    if stored >= RAIL_WIDTH_MIN && stored <= RAIL_WIDTH_MAX { 1 } else { 0 }
+}
+
