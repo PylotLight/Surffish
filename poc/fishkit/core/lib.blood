@@ -570,3 +570,17 @@ pub fn frame_metrics(width: f64, height: f64, preferred_rail: f64,
     1
 }
 
+// F6's instrumentation line: "FISHKIT_PERF name=elapsed" — the format
+// tools/perf.ts parses and PageHost's fishPerf mirrors. Blood formats the
+// line; the host keeps the env gate, the clock and the one-shot latch.
+@export("fish_perf_line")
+pub fn perf_line(name: [u8], elapsed: f64, mut out: [u8]) -> u64 {
+    let text = std.bytes.to_str(name) catch { _ => "" }
+    if text.is_empty() { return 0 }
+    let line = "FISHKIT_PERF $text=$elapsed"
+    let n = line.len()
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = line.byte(i) }
+    n
+}
+

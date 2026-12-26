@@ -295,3 +295,12 @@ test "navigation candidates, permits and frame layouts" {
     let tiny: [f64; 5] = [0.0; 5]
     assert frame_metrics(800.0, 480.0, 190.0, 0, 0, 0, mut tiny) == 0
 }
+
+test "the perf line formats the F6 contract" {
+    let out = [0u8; 64]
+    let written = perf_line(test_blob("start"), 0.0001, mut out)
+    assert test_text(out[0..written]) == "FISHKIT_PERF start=0.0001"
+    let usable = perf_line(test_blob("first-usable"), 12.5, mut out)
+    assert test_text(out[0..usable]) == "FISHKIT_PERF first-usable=12.5"
+    assert perf_line(test_blob(""), 1.0, mut out) == 0
+}

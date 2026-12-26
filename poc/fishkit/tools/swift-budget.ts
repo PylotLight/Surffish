@@ -25,13 +25,14 @@ const ALLOWED = new Set([
   "Security",
 ]);
 const UI = new Set(["AppKit", "WebKit", "QuartzCore"]);
-const BACKLOG = new Set(["Perf.swift"]);
+const BACKLOG = new Set([]);
 // Files that wrap the fishcore C ABI: the tab reducer, (F13) the download
 // ledger's fish_download_step export, (F10) the omnibox history's
 // fish_history_step export, the session record's fish_session_*
 // encode/decode pair, (F17) the settings store's fish_settings_*
-// coercion and rail-window exports and (F10) the navigation policy's
-// fish_navigation_* and fish_frame_metrics exports.
+// coercion and rail-window exports, (F10) the navigation policy's
+// fish_navigation_* and fish_frame_metrics exports and (F6) the perf
+// line's fish_perf_line export.
 const BLOOD_BACKED = new Set([
   "Model.swift",
   "Downloads.swift",
@@ -39,6 +40,7 @@ const BLOOD_BACKED = new Set([
   "Session.swift",
   "Settings.swift",
   "Policy.swift",
+  "Perf.swift",
 ]);
 
 type Verdict = "blood-backed" | "native-glue" | "pure-logic";
