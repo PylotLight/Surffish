@@ -8,7 +8,7 @@ project="$PWD"
 blood="$out/blood/blood"
 version=0.0.23
 digest=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
-swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.4)
+swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx26.0)
 bridge=(-D BLOOD out/libfishcore.a)
 
 need_blood() {
@@ -69,7 +69,7 @@ compile_objc() {
     local inc=()
     [[ -n "$ui_dir" ]] && inc+=("-I$ui_dir")
     if needs_build "$obj" "$src" "$@"; then
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
             ${inc[@]+"${inc[@]}"} -c "$src" -o "$obj"
     fi
 }
@@ -113,7 +113,7 @@ shield_headers() {
 shield_blood_obj() {
     [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/ShieldRules-blood.o" ]] && return 0
     if needs_build out/ShieldRules-blood.o window/ShieldRules.m out/FishCore.h; then
-        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+        xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
             -D BLOOD -I"$out" -c window/ShieldRules.m -o out/ShieldRules-blood.o
     fi
 }
@@ -131,12 +131,12 @@ quickjs_objs() {
     for source in quickjs cutils libregexp libunicode dtoa; do
         if needs_build "out/$source.o" "kit/js/vendor/$source.c"; then
             xcrun clang -Wall -Werror -std=c11 -O2 -DCONFIG_VERSION='"2025-04-26"' \
-                -mmacosx-version-min=15.4 -Ikit/js/vendor \
+                -mmacosx-version-min=26.0 -Ikit/js/vendor \
                 -c "kit/js/vendor/$source.c" -o "out/$source.o"
         fi
     done
     if needs_build out/FishJS.o kit/js/FishJS.c kit/js/FishJS.h; then
-        xcrun clang -Wall -Werror -std=c11 -O2 -mmacosx-version-min=15.4 -Ikit/js \
+        xcrun clang -Wall -Werror -std=c11 -O2 -mmacosx-version-min=26.0 -Ikit/js \
             -c kit/js/FishJS.c -o out/FishJS.o
     fi
 }
@@ -263,7 +263,7 @@ finish_bundle() {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$app_version</string>
 <key>CFBundleVersion</key><string>$bundle_version</string>
-<key>LSMinimumSystemVersion</key><string>15.4</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>
 $extra_plist
 </dict></plist>
@@ -393,7 +393,7 @@ case "${1:-}" in
         pagehost_obj
         need_ui_pkg
         if needs_build out/check-window-extensions tests/PageExtensions.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
-            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
                 -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
@@ -445,7 +445,7 @@ case "${1:-}" in
         pagehost_obj
         need_ui_pkg
         if needs_build out/check-session tests/PageSession.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
-            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=15.4 \
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
                 -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
@@ -472,7 +472,7 @@ case "${1:-}" in
         out/check-downloads-blood
         need_ui_pkg
         if needs_build out/check-page-downloads tests/PageDownloads.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
-            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
                 -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \
@@ -505,7 +505,7 @@ case "${1:-}" in
         pagehost_obj
         need_ui_pkg
         if needs_build out/check-page-diagnostics tests/PageDiagnostics.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
-            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=15.4 \
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
                 -I"$ui_dir" \
                 -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
                 -framework LocalAuthentication -framework Security \

@@ -39,7 +39,7 @@ export default {
   },
   // Printed after launching from a fresh download.
   firstRunNote:
-    "Surffish is signed with a local identity and not notarized (requires macOS 15.4+ on Apple silicon).\n" +
+    "Surffish is signed with a local identity and not notarized (requires macOS 26+ on Apple silicon).\n" +
     "If macOS says it is damaged, see https://github.com/PylotLight/Surffish#faq",
   // --uninstall: what the app itself writes outside the launcher cache. Listed (and with --all
   // deleted) only when it exists. Paths come from the app (userData = Application Support/<name>,

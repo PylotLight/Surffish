@@ -25,7 +25,7 @@ before claiming equivalence. Keep Lab evidence in [RESULTS.md](RESULTS.md).
 
 ## Build the three probes
 
-Apple Silicon, macOS 15.4+, Swift 6 and a macOS 26+ SDK. The full check uses
+Apple Silicon, macOS 26+, Swift 6 and a macOS 26+ SDK. The full check uses
 Bun for every local tool — the proof-of-concept carries no Python files —
 and `lab.sh budget` enforces the Swift/Blood replacement budget. From
 `poc/fishkit/`:

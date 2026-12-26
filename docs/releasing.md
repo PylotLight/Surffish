@@ -1,6 +1,6 @@
 # macOS builds and releases
 
-Surffish's macOS release runs `bun run release` on an Apple-silicon Mac (macOS 15.4+ with Swift 6 / Xcode Command Line Tools), either locally or through the manual `release` workflow (Actions → release → Run workflow), which runs the same script on the self-hosted Mac runner and defaults to a dry run. When no self-hosted ARM64 Mac is online, the workflow falls back to GitHub-hosted `macos-26` (ARM64), where git and GitHub API calls go direct and `release.ts` uses plain `gh` (`SURFFISH_GH=gh`). Release notes for each version go in `docs/releases/vX.Y.Z.md`. Releases ship a native Blood + WebKit arm64 zip (`Surffish-<version>-mac-arm64.zip`, ~5 MB), not a DMG. The archived Electron v0.2.7 release flow lives on the `electron-archive` branch.
+Surffish's macOS release runs `bun run release` on an Apple-silicon Mac (macOS 26+ with Swift 6 / Xcode Command Line Tools), either locally or through the manual `release` workflow (Actions → release → Run workflow), which runs the same script on the self-hosted Mac runner and defaults to a dry run. When no self-hosted ARM64 Mac is online, the workflow falls back to GitHub-hosted `macos-26` (ARM64), where git and GitHub API calls go direct and `release.ts` uses plain `gh` (`SURFFISH_GH=gh`). Release notes for each version go in `docs/releases/vX.Y.Z.md`. Releases ship a native Blood + WebKit arm64 zip (`Surffish-<version>-mac-arm64.zip`, ~5 MB), not a DMG. The archived Electron v0.2.7 release flow lives on the `electron-archive` branch.
 
 ## TL;DR: `bun run release`
 
@@ -79,7 +79,7 @@ set -x SURFFISH_GH_PROXY socks5h://127.0.0.1:1080   # optional: API calls throug
 
 ## Builds: ARM64 zip only
 
-Build on an Apple-silicon Mac with Xcode Command Line Tools installed (macOS 15.4+ Sequoia). Blood (`poc/fishkit/lab.sh bootstrap`) is fetched locally and SHA-256 verified into `poc/fishkit/out/blood/`.
+Build on an Apple-silicon Mac with Xcode Command Line Tools installed (macOS 26+ Tahoe). Blood (`poc/fishkit/lab.sh bootstrap`) is fetched locally and SHA-256 verified into `poc/fishkit/out/blood/`.
 
 To test a packaging change without cutting a release, run `bun run dist:mac` on the branch (or `SURFFISH_ADHOC_SIGN=1 bun run dist:mac` without the local signing cert). It builds `poc/fishkit/out/Surffish.app`, signs it with `"Fish Apps Release Signing"`, stages the unpacked app at `release/mac-arm64/Surffish.app`, and writes `release/Surffish-<version>-mac-arm64.zip`.
 

@@ -2,7 +2,7 @@
 
 ## 1. Baseline and constraints
 
-Target Apple Silicon, macOS 15.4+ for the WebExtension cohort, including
+Target Apple Silicon, macOS 26+ for the WebExtension cohort, including
 macOS 26 for native glass. Verify actual SDK availability per selector and
 runtime; record unsupported configurations. No Intel promise. Pin an
 installable Blood compiler and matching packages. The skeleton uses

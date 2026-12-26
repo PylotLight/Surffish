@@ -45,7 +45,7 @@ Package {
         ]
         macos: Link {
             c_sources: ["PageHost.m", "ShieldRules.m", "BrambleKeys.m"]
-            // The extension APIs need 15.4; the app minimum is 15.4 but the
+            // The extension APIs need 15.4; the app minimum is 26 but the
             // workspace target triple says 15.0, so silence the false alarm.
             c_flags: ["-std=c23", "-fobjc-arc", "-Wno-unguarded-availability-new"]
             frameworks: ["AppKit", "Network", "QuartzCore", "WebKit", "LocalAuthentication", "Security"]

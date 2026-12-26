@@ -163,7 +163,7 @@ export function draftReleaseNotes(version: string, subjects: string[]): string {
         !/^docs: release notes for v/i.test(subject),
     )
     .map((subject) => `- ${subject}`);
-  return `# Surffish v${version}\n\n## Changes\n${lines.length ? lines.join("\n") : "- "}\n\n## Packaging\n- Apple silicon macOS 15.4+ zip, signed with a stable local identity and not notarized. If macOS reports the app is damaged, run \`xattr -cr /Applications/Surffish.app\` on a copy downloaded from the official release.\n`;
+  return `# Surffish v${version}\n\n## Changes\n${lines.length ? lines.join("\n") : "- "}\n\n## Packaging\n- Apple silicon macOS 26+ zip, signed with a stable local identity and not notarized. If macOS reports the app is damaged, run \`xattr -cr /Applications/Surffish.app\` on a copy downloaded from the official release.\n`;
 }
 
 /** `--from-tag` takes the version to rebuild explicitly (X.Y.Z[-prerelease] or v...); it must already be tagged. */
