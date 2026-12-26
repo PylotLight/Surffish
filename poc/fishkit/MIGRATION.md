@@ -20,8 +20,9 @@ checks live in [the tracked checklist](../../docs/fishkit-manual-checklist.md).
 
 `bash lab.sh budget` enforces the replacement verdict headlessly.
 `lab/Model.swift`, `lab/Downloads.swift`, `lab/History.swift`,
-`lab/Session.swift` and `lab/Settings.swift` are the blood-backed files:
-they wrap the fishcore C ABI the Blood UI shares — the tab reducer, F13's
+`lab/Session.swift`, `lab/Settings.swift` and `lab/Policy.swift` are the
+blood-backed files: they wrap the fishcore C ABI the Blood UI shares — the
+tab reducer, F13's
 ledger (`fish_download_step`, which owns the record count and the eight
 state codes while Swift keeps the filenames and the summary wording), F10's
 omnibox history (`fish_history_step`, which owns the record ordering,
@@ -29,19 +30,23 @@ dedupe and prefix-suggestion rules over newline-joined URL blobs), F10's
 session record (`fish_session_encode`/`fish_session_decode`, which own the
 wire format and the corrupt-record fallback) and F17's settings coercion
 (`fish_settings_*`, which own the legacy-shape decision table and the
-rail-width window). Swift keeps the UserDefaults storage, the profile keys
-and, in every case, the facade's public API; in each file the BLOOD path
-delegates to the exports while the bridge-less build keeps its Swift
+rail-width window), F10's navigation policy and frame layout
+(`fish_navigation_candidate`/`fish_navigation_permits` and
+`fish_frame_metrics`, which own the text rules, the scheme/host policy and
+the rail/page geometry while Swift keeps the Foundation URL parsing and
+the CGRect assembly). Swift keeps the UserDefaults storage, the profile
+keys and, in every case, the facade's public API; in each file the BLOOD
+path delegates to the exports while the bridge-less build keeps its Swift
 mirror. `examples/status/main.swift`, `lab/Chrome.swift`,
 `lab/ExtensionHost.swift`, `lab/SiteIcon.swift` and `lab/main.swift` are
 native-glue because they import AppKit/WebKit controls Blood does not own
 (menubars, text fields, popovers, `WKWebView`, extension controllers).
-`lab/Perf.swift` and `lab/Policy.swift` are the pure-logic backlog:
-Foundation (plus CoreGraphics for the frame policy) only, replaceable by
-Blood once a store or clock service lands. A new pure-logic file fails the
-check until it is added to the backlog, so growth is a decision rather than
-drift, and the same check rejects imports outside AppKit, WebKit,
-QuartzCore, CoreGraphics, Foundation, LocalAuthentication and Security.
+`lab/Perf.swift` is the last pure-logic backlog file: Foundation only,
+replaceable by Blood once a store or clock service lands. A new
+pure-logic file fails the check until it is added to the backlog, so
+growth is a decision rather than drift, and the same check rejects imports
+outside AppKit, WebKit, QuartzCore, CoreGraphics, Foundation,
+LocalAuthentication and Security.
 
 ## NSH checklist mapping
 

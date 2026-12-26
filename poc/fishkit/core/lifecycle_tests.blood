@@ -255,3 +255,43 @@ test "settings coercion decodes NSH's legacy shapes and the rail window" {
     assert settings_rail_in_range(163.9) == 0
     assert settings_rail_in_range(350.1) == 0
 }
+
+test "navigation candidates, permits and frame layouts" {
+    let out = [0u8; 64]
+    // Text rules: trim, prepend the scheme, reject slashes, backslashes and controls.
+    assert navigation_candidate(test_blob(" example.org "), mut out) == 19
+    assert test_text(out[0..19]) == "https://example.org"
+    assert navigation_candidate(test_blob("http://x.test"), mut out) == 13
+    assert test_text(out[0..13]) == "http://x.test"
+    assert navigation_candidate(test_blob("/tmp/page.html"), mut out) == 0
+    assert navigation_candidate(test_blob("https://a\nb"), mut out) == 0
+    let backslash: Vec<u8> = []
+    backslash.push(97)
+    backslash.push(92)
+    backslash.push(98)
+    assert navigation_candidate(backslash, mut out) == 0
+    // Permits: scheme, host, userinfo and port policy, plus about:blank.
+    let blank = test_blob("about:blank\n\n\n\nabout:blank")
+    assert navigation_permits(blank, -1) == 1
+    let ok = test_blob("https\nexample.test\n\n\nhttps://example.test")
+    assert navigation_permits(ok, -1) == 1
+    assert navigation_permits(ok, 65535) == 1
+    assert navigation_permits(ok, 70000) == 0
+    let userinfo = test_blob("https\nexample.test\nname\n\nhttps://example.test")
+    assert navigation_permits(userinfo, -1) == 0
+    let nohost = test_blob("https\n\n\n\nhttps://x.test")
+    assert navigation_permits(nohost, -1) == 0
+    let other = test_blob("file\n\n\n\nfile:///x")
+    assert navigation_permits(other, -1) == 0
+    // Frame layouts: the expanded-shelf cap and the collapsed clamp.
+    let layout: [f64; 6] = [0.0; 6]
+    let applied = frame_metrics(800.0, 480.0, 900.0, 1, 1, 0, mut layout)
+    assert applied == 1
+    assert layout[0] == 222.0 && layout[1] == 222.0 && layout[2] == 8.0
+    assert layout[3] == 360.0 && layout[4] == 435.0 && layout[5] == 320.0
+    let collapsed = frame_metrics(800.0, 480.0, 190.0, 0, 0, 1, mut layout)
+    assert collapsed == 1
+    assert layout[0] == 58.0 && layout[3] == 734.0 && layout[5] == 320.0
+    let tiny: [f64; 5] = [0.0; 5]
+    assert frame_metrics(800.0, 480.0, 190.0, 0, 0, 0, mut tiny) == 0
+}

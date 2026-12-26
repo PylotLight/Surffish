@@ -445,3 +445,128 @@ pub fn settings_rail_in_range(stored: f64) -> u32 {
     if stored >= RAIL_WIDTH_MIN && stored <= RAIL_WIDTH_MAX { 1 } else { 0 }
 }
 
+// F10's lab navigation: the text rules that decide whether typed input can
+// become a URL, and the scheme/host/userinfo/port policy that decides
+// whether a parsed URL is allowed. Candidates cross as byte blobs; the
+// 0x0A-joined parts blob mirrors the history transport (URLs never carry a
+// raw newline). The frame layout is the lab's rail/page/address geometry
+// in points, pinned by the 36-layout probe.
+fn navigation_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+@export("fish_navigation_candidate")
+pub fn navigation_candidate(input: [u8], mut out: [u8]) -> u64 {
+    let end: u64 = input.len()
+    let start: u64 = 0
+    let trimmed_end: u64 = end
+    let trimmed_start: u64 = start
+    while trimmed_start < trimmed_end && navigation_is_space(input[trimmed_start]) {
+        trimmed_start += 1
+    }
+    while trimmed_end > trimmed_start && navigation_is_space(input[trimmed_end - 1]) {
+        trimmed_end -= 1
+    }
+    if trimmed_start >= trimmed_end { return 0 }
+    // Reject a leading slash, backslashes and control characters.
+    if input[trimmed_start] == 47 { return 0 }
+    for i in trimmed_start..trimmed_end {
+        let b = input[i]
+        if b == 92 || b < 32 || b == 127 { return 0 }
+    }
+    let found: bool = false
+    let i: u64 = trimmed_start
+    while i + 2 < trimmed_end {
+        if input[i] == 58 && input[i + 1] == 47 && input[i + 2] == 47 {
+            found = true
+            break
+        }
+        i += 1
+    }
+    let prefix_len: u64 = if found { 0 } else { 8 }
+    let total = trimmed_end - trimmed_start + prefix_len
+    if out.len() < total { return 0 }
+    if !found {
+        // "https://"
+        out[0] = 104
+        out[1] = 116
+        out[2] = 116
+        out[3] = 112
+        out[4] = 115
+        out[5] = 58
+        out[6] = 47
+        out[7] = 47
+    }
+    for k in 0..(trimmed_end - trimmed_start) {
+        out[prefix_len + k] = input[trimmed_start + k]
+    }
+    total
+}
+
+fn navigation_piece(parts: [u8], at: u64, end: u64) -> str {
+    std.bytes.to_str(parts[at..end]) catch { _ => "" }
+}
+
+@export("fish_navigation_permits")
+pub fn navigation_permits(parts: [u8], port: i64) -> u32 {
+    // parts = scheme \n host \n user \n password \n absolute
+    let bounds: Vec<u64> = []
+    let cursor: u64 = 0
+    let count: u64 = 0
+    while cursor < parts.len() && count < 4 {
+        if parts[cursor] == 10 {
+            bounds.push(cursor)
+            count += 1
+        }
+        cursor += 1
+    }
+    if count < 4 { return 0 }
+    let absolute = navigation_piece(parts, bounds[3] + 1, parts.len())
+    if absolute == "about:blank" || absolute.starts_with("about:blank#") { return 1 }
+    let scheme = history_lower(navigation_piece(parts, 0, bounds[0]))
+    if scheme != "https" && scheme != "http" { return 0 }
+    let host = navigation_piece(parts, bounds[0] + 1, bounds[1])
+    if host.is_empty() { return 0 }
+    let user = navigation_piece(parts, bounds[1] + 1, bounds[2])
+    let password = navigation_piece(parts, bounds[2] + 1, bounds[3])
+    if !user.is_empty() || !password.is_empty() { return 0 }
+    if port >= 0 && (port < 1 || port > 65535) { return 0 }
+    1
+}
+
+pub const FRAME_SHELF: f64 = 218.0
+pub const FRAME_COLLAPSED_RAIL: f64 = 58.0
+pub const FRAME_TOOLBAR: f64 = 37.0
+pub const FRAME_PAGE_INSET: f64 = 8.0
+pub const FRAME_MINIMUM_PAGE: f64 = 360.0
+pub const FRAME_RAIL_MIN: f64 = 164.0
+pub const FRAME_RAIL_MAX: f64 = 350.0
+pub const FRAME_ADDRESS_FOCUSED: f64 = 620.0
+pub const FRAME_ADDRESS_RESTING: f64 = 380.0
+pub const FRAME_ADDRESS_INSET: f64 = 480.0
+
+@export("fish_frame_metrics")
+pub fn frame_metrics(width: f64, height: f64, preferred_rail: f64,
+                     expanded: u32, shelf_open: u32, focused: u32,
+                     mut out: [f64]) -> u32 {
+    if out.len() < 6 { return 0 }
+    let right = if shelf_open != 0 { FRAME_SHELF } else { FRAME_PAGE_INSET }
+    let maximum = std.f64.min(FRAME_RAIL_MAX, std.f64.max(FRAME_COLLAPSED_RAIL, width - right - FRAME_MINIMUM_PAGE))
+    let rail_width = if expanded != 0 {
+        std.f64.min(std.f64.max(FRAME_RAIL_MIN, preferred_rail), maximum)
+    } else {
+        FRAME_COLLAPSED_RAIL
+    }
+    let page_width = std.f64.max(0.0, width - rail_width - right)
+    let page_height = std.f64.max(0.0, height - FRAME_TOOLBAR - FRAME_PAGE_INSET)
+    let resting = if focused != 0 { FRAME_ADDRESS_FOCUSED } else { FRAME_ADDRESS_RESTING }
+    let address_width = std.f64.min(resting, std.f64.max(0.0, width - FRAME_ADDRESS_INSET))
+    out[0] = rail_width
+    out[1] = rail_width
+    out[2] = FRAME_PAGE_INSET
+    out[3] = page_width
+    out[4] = page_height
+    out[5] = address_width
+    1
+}
+
