@@ -181,6 +181,15 @@ manual pending — none has been run in a real window yet.**
       the page. Starting read aloud twice in a row restarts cleanly
       instead of doubling up.
 
+## F28 check for updates
+
+- [ ] **W16** — Open Settings → About: the update line reads
+      "Checking for updates…", then settles on "Up to date." (matching
+      build) or "Update available: v…." with an **Open Release Page**
+      pill (older build). The pill opens the GitHub releases page in a
+      new tab. **Check Now** re-runs the check; with the network off it
+      settles on "Update check failed." and retrying recovers.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

@@ -94,6 +94,7 @@ pub const CMD_READER_VIEW: i32 = 47i32
 pub const CMD_SCREENSHOT: i32 = 48i32
 pub const CMD_READ_ALOUD: i32 = 49i32
 pub const CMD_READ_EVENT: i32 = 50i32
+pub const CMD_CHECK_UPDATES: i32 = 51i32
 
 // Smooth critically-damped width interpolation for sidebar & shelf transitions.
 pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {

@@ -79,6 +79,8 @@ extern service Pages {
     fn read_aloud_stop(host: u64) -> u32 = "fish_read_aloud_stop"
     fn read_aloud_active(host: u64) -> u32 = "fish_read_aloud_active"
     fn read_aloud_progress(host: u64) -> u64 = "fish_read_aloud_progress"
+    fn check_updates(host: u64) -> u32 = "fish_check_updates"
+    fn update_status(host: u64, mut dst: [u8]) -> u64 = "fish_update_status"
     fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
     fn broker_configure(host: u64, port: u32, direct_fallback: u32, kill_switch: u32) -> u32 = "fish_broker_configure"
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
@@ -152,6 +154,8 @@ pub enum Msg {
     ToggleOverview
     ToggleSplit
     ToggleReadAloud
+    CheckUpdates
+    OpenUpdatePage
     Open
     OpenPrivate
     OpenQuick { preset: u32 }
@@ -251,6 +255,7 @@ enum EffectTag {
     ToggleGlanceShift
     ReadAloudStart
     ReadAloudStop
+    CheckUpdates
     SleepTab { id: u32 }
     SleepInactiveTabs
     Select { index: u32 }
@@ -391,6 +396,9 @@ pub struct State {
     reading: bool = false
     read_progress: u32 = 0u32
     read_total: u32 = 0u32
+    // F28: update check — pulled from PageHost on every sync; the About
+    // section renders it and the menu/About buttons re-check.
+    update_status: str = ""
     persistent: bool = true
     current_host: u64 = 0u64
     rule_ready: bool = false
@@ -658,6 +666,12 @@ fn read_adblock_feed_status(host: u64) -> str needs { Pages } {
     let n = Pages.adblock_feed_status(host, mut scratch)
     let text = read_utf8_buf(n, scratch)
     if text.is_empty() { "Curated v1" } else { move text }
+}
+
+fn read_update_status(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 128] = [0u8; 128]
+    let n = Pages.update_status(host, mut scratch)
+    read_utf8_buf(n, scratch)
 }
 
 fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
@@ -949,6 +963,15 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 s.reading = true
                 .ReadAloudStart
             }
+        }
+        .CheckUpdates => {
+            s.update_status = "checking"
+            .CheckUpdates
+        }
+        .OpenUpdatePage => {
+            let url = "https://github.com/PylotLight/Surffish/releases"
+            let _ = s.tabs.open(url, "Surffish Releases", false, false)
+            .OpenActiveUrl
         }
         .Open => {
             let _ = s.tabs.open("", "New Tab", false, false)
@@ -1429,6 +1452,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     }
     s.ext_status = read_extension_status(s.host)
     s.adblock_feed = read_adblock_feed_status(s.host)
+    s.update_status = read_update_status(s.host)
     let zp = Pages.zoom_percent(s.host)
     if zp > 0u32 { s.zoom_percent = zp }
     let cur_dl_rev = Pages.download_revision(s.host)
@@ -1722,6 +1746,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         }
         .ReadAloudStop => {
             let _ = Pages.read_aloud_stop(s.host)
+        }
+        .CheckUpdates => {
+            let _ = Pages.check_updates(s.host)
         }
         .OpenGlancePreset { preset } => {
             let url = quick_preset_url(preset)
@@ -2022,6 +2049,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         let _ = Pages.screenshot(s.host)
     } else if cmd == fishkit_ui.CMD_READ_ALOUD {
         dispatch(mut s, .ToggleReadAloud)
+    } else if cmd == fishkit_ui.CMD_CHECK_UPDATES {
+        dispatch(mut s, .CheckUpdates)
     } else if cmd == fishkit_ui.CMD_READ_EVENT {
         // kind 0 = nothing to speak, 1 = finished, 2 = stopped, 3 = progress.
         let kind = ((arg >> 24i32) & 255i32).to_u32()
@@ -3314,6 +3343,31 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_abt", "A calm, private macOS browser built on Blood UI, Metal and native WebKit.", theme)
                     let profile_suffix = if s.dev_profile { " · Dev Profile" } else { "" }
                     fishkit_ui.body_label(mut v, "sd_ver", "Version ${s.app_version}${profile_suffix} · Ad Shield ${s.rule_count} rules · ${s.loaded_ext_names.len()} extensions · ${s.tabs.count()} tabs open", theme)
+                    // F28: update check — the status text mirrors the pulled
+                    // PageHost state; the pill re-checks or opens the release.
+                    let upd = s.update_status
+                    let upd_available = upd.starts_with("available:")
+                    let upd_line = if upd.is_empty() || upd == "checking" {
+                        "Checking for updates…"
+                    } else if upd == "up-to-date" {
+                        "Up to date."
+                    } else if upd_available {
+                        "Update available: ${upd[10u64..]}."
+                    } else {
+                        "Update check failed."
+                    }
+                    let upd_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(p.muted)
+                    })
+                    v.row("upd_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 2.0, left: 2.0, right: 2.0, bottom: 6.0 } }) { mut v =>
+                        v.text_box("upd_status", upd_line, .Fill, .Hug, upd_st)
+                        if upd_available {
+                            fishkit_ui.pill_button(mut v, "upd_open", "Open Release Page", .Primary, .Compact, true, theme, .OpenUpdatePage)
+                        } else {
+                            fishkit_ui.pill_button(mut v, "upd_check", "Check Now", .Secondary, .Compact, false, theme, .CheckUpdates)
+                        }
+                    }
                     fishkit_ui.hairline(mut v, "bhr1", theme)
 
                     fishkit_ui.section_label(mut v, "sh_keys", "KEYBOARD SHORTCUTS", theme)
@@ -4481,6 +4535,35 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         assert scene.rect_of(rail.child("row1")) is .Some(_)
         assert scene.rect_of(rail.child("row2")) is .Some(_)
     }
+}
+
+test "update check mirrors the pulled status and routes the release page" {
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let s = State { host: 0u64 }
+        // The check arms "checking" and its effect fetches.
+        assert update_with_effect(mut s, .CheckUpdates) == EffectTag.CheckUpdates
+        assert s.update_status == "checking"
+        // The release page opens in a new tab.
+        let eff = update_with_effect(mut s, .OpenUpdatePage)
+        assert eff == EffectTag.OpenActiveUrl
+        assert s.tabs.count() == 1u64
+        assert active_tab_url(s) == "https://github.com/PylotLight/Surffish/releases"
+    }
+    // The About section renders the status line and the release pill.
+    let s2 = State { host: 0u64, settings_open: true, settings_section: .About, update_status: "available:v9.9.9" }
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let set = ui.Id.root().child("window_root").child("workspace").child("stage").child("settings_page").child("set_body")
+    assert scene.rect_of(set.child("upd_row").child("upd_status")) is .Some(_)
+    assert scene.rect_of(set.child("upd_row").child("upd_open")) is .Some(_)
+    // An up-to-date status swaps the pill back to "Check Now".
+    s2.update_status = "up-to-date"
+    scene.invalidate()
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(set.child("upd_row").child("upd_check")) is .Some(_)
+    assert scene.rect_of(set.child("upd_row").child("upd_open")) is .None
 }
 
 test "read aloud toggles speech effects, tracks progress and shows the strip" {

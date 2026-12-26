@@ -38,6 +38,8 @@ uint32_t fish_read_aloud_start(uint64_t host);
 uint32_t fish_read_aloud_stop(uint64_t host);
 uint32_t fish_read_aloud_active(uint64_t host);
 uint64_t fish_read_aloud_progress(uint64_t host);
+uint32_t fish_check_updates(uint64_t host);
+uint64_t fish_update_status(uint64_t host, uint8_t *dst, uint64_t cap);
 uint32_t fish_fullscreen_count(uint64_t host);
 uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch);
 uint32_t fish_ssh_phase(uint64_t host);
@@ -315,6 +317,19 @@ int main(void) {
         CHECK(settle(@"read aloud stopped", 30, ^BOOL {
             return fish_read_aloud_active(1) == 0;
         }), 36);
+
+        // --- F28: the update check. The probe machine may or may not reach
+        // api.github.com; any terminal status (up-to-date / available /
+        // error) proves the fetch-and-parse path ran to completion.
+        CHECK(fish_check_updates(1) == 1, 37);
+        CHECK(settle(@"update status terminal", 30, ^BOOL {
+            char buf[128] = {0};
+            uint64_t n = fish_update_status(1, (uint8_t *)buf, 127);
+            if (!n) return NO;
+            NSString *status = [NSString stringWithUTF8String:buf];
+            return [status isEqual:@"up-to-date"] || [status hasPrefix:@"available:"] ||
+                   [status hasPrefix:@"error:"];
+        }), 38);
 
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "

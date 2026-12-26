@@ -78,6 +78,7 @@ static const int64_t FISH_CMD_READER_VIEW = 47;
 static const int64_t FISH_CMD_SCREENSHOT = 48;
 static const int64_t FISH_CMD_READ_ALOUD = 49;
 static const int64_t FISH_CMD_READ_EVENT = 50;
+static const int64_t FISH_CMD_CHECK_UPDATES = 51;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -914,6 +915,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic) uint32_t readAloudSentence;
 @property(nonatomic) uint32_t readAloudTotal;
 @property(nonatomic, strong) FishReadAloudBridge *readAloudBridge;
+// F28: update check — "" / "checking" / "up-to-date" / "available:<tag>" /
+// "error:<what>", pulled by Blood on sync.
+@property(nonatomic, copy) NSString *updateStatus;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -1221,6 +1225,7 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     _newTabBridge.owner = self;
     _readAloudBridge = [FishReadAloudBridge new];
     _readAloudBridge.owner = self;
+    _updateStatus = @"";
     _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
@@ -1668,7 +1673,10 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     NSMenuItem *insp = [menu addItemWithTitle:@"Web Inspector" action:@selector(toggleInspector:) keyEquivalent:@"i"];
     insp.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
     insp.target = self;
-    [menu addItemWithTitle:@"Clear Test Site Data (close all tabs first)" action:@selector(clearData:) keyEquivalent:@""].target = self;
+    NSMenuItem *clearData = [menu addItemWithTitle:@"Clear Test Site Data (close all tabs first)" action:@selector(clearData:) keyEquivalent:@""];
+    clearData.target = self;
+    NSMenuItem *checkUpdates = [menu addItemWithTitle:@"Check for Updates" action:@selector(menuCmd:) keyEquivalent:@""];
+    checkUpdates.target = self; checkUpdates.tag = FISH_CMD_CHECK_UPDATES;
 }
 
 - (void)toggleInspector:(id)sender {
@@ -2337,6 +2345,53 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     if (!page) return;
     _readAloudActive = NO;
     [page evaluateJavaScript:kFishReadAloudStopScript completionHandler:nil];
+}
+
+// F28: check GitHub's latest release against the bundle version. Dev builds
+// are "up to date" by definition; an unavailable network settles as
+// "error:fetch" so Blood's pull stays terminal either way.
+- (void)checkUpdates {
+    _updateStatus = @"checking";
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/PylotLight/Surffish/releases/latest"];
+    if (!url) {
+        _updateStatus = @"error:url";
+        return;
+    }
+    NSURLRequest *req = [NSURLRequest requestWithURL:url
+                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                     timeoutInterval:12.0];
+    __weak FishPages *weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+                                                                  completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+        (void)resp;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner) return;
+            if (error || !data) {
+                owner.updateStatus = @"error:fetch";
+                return;
+            }
+            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            NSString *tag = nil;
+            if ([json isKindOfClass:NSDictionary.class]) {
+                id rawTag = ((NSDictionary *)json)[@"tag_name"];
+                if ([rawTag isKindOfClass:NSString.class] && [(NSString *)rawTag length]) tag = rawTag;
+            }
+            if (!tag) {
+                owner.updateStatus = @"error:parse";
+                return;
+            }
+            NSString *mine = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+            if (![mine isKindOfClass:NSString.class]) mine = @"dev";
+            if ([mine isEqual:@"dev"]) {
+                owner.updateStatus = @"up-to-date";
+                return;
+            }
+            NSString *bare = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+            owner.updateStatus = [bare isEqual:mine] ? @"up-to-date" : [@"available:" stringByAppendingString:tag];
+        });
+    }];
+    [task resume];
 }
 
 - (void)updateAddressFocusRing:(BOOL)focused {
@@ -8913,6 +8968,7 @@ uint32_t fish_attach(uint64_t host) {
         active.material = UINT32_MAX;
         [active attach:window.contentView];
         [active installEdgeResizeMonitors];
+        [active checkUpdates];
         // Probe seam: journal one synthetic exception so crash-log.jsonl can
         // be verified without waiting for a real uncaught throw.
         if (getenv("FISHKIT_JOURNAL_SMOKE")) {
@@ -9837,6 +9893,21 @@ uint32_t fish_read_aloud_active(uint64_t host) {
 uint64_t fish_read_aloud_progress(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return ((uint64_t)active.readAloudSentence << 32) | (uint64_t)active.readAloudTotal;
+}
+
+// F28: update check — start the GitHub latest-release fetch and pull the
+// status string ("", "checking", "up-to-date", "available:<tag>", "error:*").
+uint32_t fish_check_updates(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active checkUpdates];
+    return 1;
+}
+
+uint64_t fish_update_status(uint64_t host, uint8_t *dst, uint64_t cap) {
+    if (!active || active.host != host || !dst || !cap) return 0;
+    NSString *status = active.updateStatus;
+    if (!status.length) return 0;
+    return fishCopyUTF8(status, dst, cap);
 }
 
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {

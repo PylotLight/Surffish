@@ -870,6 +870,31 @@ read_total` + `Msg.ToggleReadAloud` (`.ReadAloudStart`/`.ReadAloudStop`
   pins the start/stop path, not full playback). `bash lab.sh verify`
   114/114 Blood tests + 13 probes.
 
+## F28 — Check for updates: the GitHub latest release, pulled on sync
+
+The app ships as an ad-hoc zip + Homebrew cask, so update discovery now
+lives in-app: `PageHost` fetches `api.github.com/repos/PylotLight/Surffish/
+releases/latest` at attach and on demand, compares the tag (minus a `v`
+prefix) with `CFBundleShortVersionString`, and mirrors the result as
+`""`/`checking`/`up-to-date`/`available:<tag>`/`error:*`. Dev builds are
+up to date by definition and an unreachable network settles as
+`error:fetch`, so Blood's pull always terminates.
+
+- **Native (`window/PageHost.m`)** — `checkUpdates` runs one
+  `NSURLSession` task with a 12 s timeout and hops to the main queue
+  before touching the mirror; `fish_check_updates`/`fish_update_status`
+  expose it. The Browser menu gains **Check for Updates**.
+- **Window (`window/main.blood`)** — `State.update_status` is pulled next
+  to the adblock feed status on every sync; `.CheckUpdates` arms
+  "checking" and its effect fetches; `.OpenUpdatePage` opens the releases
+  page in a new tab. The About section renders the status line plus a
+  **Check Now** / **Open Release Page** pill depending on the state.
+- **Evidence** — a contract test pins the checking arm, the release-page
+  routing and the About row's pill swap; the headless probe starts a
+  check and settles on any terminal status (up-to-date, available or
+  error), so the fetch-and-parse path runs even when the probe machine
+  cannot reach GitHub. `bash lab.sh verify` 115/115 + 13 probes.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
