@@ -375,3 +375,16 @@ settled. A wrap-up steer was sent to stage 5 (mode auto — delivered): finish i
 Two 45 s waits elapsed with the run still going. Added the "Current project status —
 wrap-up" section above, updated stages 1 and 5, and pushed. Queue task stays enabled;
 the next wake settles stage 5, finalises this report and disables it.
+
+The 13:17 AEDT wake got a fresh bridge; one 45 s wait on stage 5's run completed
+(still running — the wrap-up steer is being executed: the worker reported 118/118
+Blood tests green, the multi-window refactor and PageHost host registry done, F29/W17
+evidence docs written, and `lab.sh verify` running in the background before `dist:mac`,
+commit and push). The second wait hit the **eighth bridge drop** and the namespace
+never returned for the rest of the turn. Shell/git only afterwards: HEAD `ee953ec3`
+level with `origin/main`; the tree still carries the six iteration-8 files
+(`window/PageHost.m`, `window/main.blood`, `kit/ui/chrome.blood`,
+`tests/PageDiagnostics.m`, `RESULTS.md`, `fishkit-manual-checklist.md`). Next wake:
+check stage 5's run — if it finished with the FEATURE LOOP DONE summary, settle the
+thread, finalise this report and disable the queue task; otherwise keep the ≤3-min
+wait loop per the queue rules.
