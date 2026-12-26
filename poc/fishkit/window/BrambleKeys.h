@@ -56,8 +56,12 @@ FOUNDATION_EXPORT NSString *FishBrambleChannel(void);
 @end
 
 /// The ported `SurffishBrambleTouchID` handler: validates the message, then
-/// enrolls (fresh SFT1 key + secret) or opens (first entry whose secret is
-/// stored), each behind the injected authorizer. Replies are the
+/// enrolls (fresh SFT1 key + secret) or opens, each behind the injected
+/// authorizer. Open walks the supplied slots in read order (0600-file keys
+/// first) and answers the first secret that actually reads: a slot that
+/// contains but cannot read — a legacy login Keychain item whose ACL names
+/// an older build — is skipped instead of shadowing a readable one or
+/// failing the whole ceremony. Replies are the
 /// {id, value} / {error} dicts bramble_touch_id.js expects. Main-thread like
 /// the hosts that call it: the Touch ID sheet is a main-thread ceremony.
 @interface FishBrambleKeys : NSObject

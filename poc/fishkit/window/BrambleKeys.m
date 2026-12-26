@@ -416,6 +416,11 @@ static void fishAuthorizeWithBiometrics(NSString *reason, void (^done)(BOOL allo
                     }];
 }
 
+static NSString *const kFishBrambleCancelled =
+    @"Touch ID was cancelled or unavailable. Use your master password.";
+static NSString *const kFishBrambleUnreadable =
+    @"Unable to read the local key. Use your master password.";
+
 static void fishOpenRight(LAPersistedRight *right,
                           NSString *keyID,
                           BOOL enrolling,
@@ -431,7 +436,7 @@ static void fishOpenRight(LAPersistedRight *right,
                     (void)ignored;
                 }];
             }
-            finish(@{@"error": @"Touch ID was cancelled or unavailable. Use your master password."});
+            finish(@{@"error": kFishBrambleCancelled});
             return;
         }
         [right.secret loadDataWithCompletion:^(NSData *value, NSError *readError) {
@@ -448,7 +453,7 @@ static void fishOpenRight(LAPersistedRight *right,
                         (void)ignored;
                     }];
                 }
-                finish(@{@"error": @"Unable to read the local key. Use your master password."});
+                finish(@{@"error": kFishBrambleUnreadable});
                 return;
             }
             finish(@{@"id": keyID, @"value": [value base64EncodedStringWithOptions:0]});
@@ -456,36 +461,25 @@ static void fishOpenRight(LAPersistedRight *right,
     }];
 }
 
-static void fishOpenSecretStoreFallback(id<FishBrambleSecretStore> store,
-                                        NSString *account,
-                                        NSString *keyID,
-                                        NSData *newSecret,
-                                        void (^finish)(NSDictionary *reply)) {
-    const BOOL enrolling = newSecret != nil;
-    NSString *reason = enrolling
-        ? @"Add a local Touch ID key for Bramble in Surffish"
-        : @"Unlock Bramble in Surffish";
-    fishAuthorizeWithBiometrics(reason, ^(BOOL allowed) {
+/// Enroll behind LAContext + the app secret store (no Data Protection
+/// entitlement for LARightStore to persist a right).
+static void fishEnrollSecretStoreFallback(id<FishBrambleSecretStore> store,
+                                          NSString *account,
+                                          NSString *keyID,
+                                          NSData *newSecret,
+                                          void (^finish)(NSDictionary *reply)) {
+    fishAuthorizeWithBiometrics(@"Add a local Touch ID key for Bramble in Surffish",
+                                ^(BOOL allowed) {
         if (!allowed) {
-            finish(@{@"error": @"Touch ID was cancelled or unavailable. Use your master password."});
+            finish(@{@"error": kFishBrambleCancelled});
             return;
         }
-        NSData *value = nil;
-        if (enrolling) {
-            NSError *saveError = nil;
-            if (![store saveId:account secret:newSecret error:&saveError]) {
-                finish(@{@"error": @"macOS could not save a local key. Use your master password."});
-                return;
-            }
-            value = newSecret;
-        } else {
-            value = [store loadId:account];
-            if (value.length != 32) {
-                finish(@{@"error": @"Unable to read the local key. Use your master password."});
-                return;
-            }
+        NSError *saveError = nil;
+        if (![store saveId:account secret:newSecret error:&saveError]) {
+            finish(@{@"error": @"macOS could not save a local key. Use your master password."});
+            return;
         }
-        finish(@{@"id": keyID, @"value": [value base64EncodedStringWithOptions:0]});
+        finish(@{@"id": keyID, @"value": [newSecret base64EncodedStringWithOptions:0]});
     });
 }
 
@@ -518,40 +512,65 @@ static void fishOpenSecretStoreFallback(id<FishBrambleSecretStore> store,
     fishAuthorizeWithBiometrics(reason, done);
 }
 
-static FishBrambleKeyEntry *fishSelectEntryForStore(NSArray<FishBrambleKeyEntry *> *entries,
-                                                    id<FishBrambleSecretStore> store) {
-    if ([store isKindOfClass:FishBrambleFileStore.class]) {
-        FishBrambleFileStore *fileStore = (FishBrambleFileStore *)store;
-        for (FishBrambleKeyEntry *entry in entries) {
-            NSString *account = [FishBrambleKeys accountId:entry.identifier salt:entry.salt];
-            if ([fileStore containsLocalId:account]) {
-                return entry;
-            }
-        }
-    }
+/// Every supplied slot whose key exists, in read order: 0600-file keys first
+/// (no Keychain ACL in the way), then legacy Keychain keys in Bramble's order.
+/// Contains-based so a missing key never raises the sheet; the secrets are
+/// loaded after the gate, and an entry that contains but cannot read (a
+/// legacy item whose ACL names an older build) is skipped there instead of
+/// shadowing a readable one behind it.
+static NSArray<FishBrambleKeyEntry *> *fishCandidateEntries(
+    NSArray<FishBrambleKeyEntry *> *entries, id<FishBrambleSecretStore> store) {
+    NSMutableArray<FishBrambleKeyEntry *> *local = [NSMutableArray array];
+    NSMutableArray<FishBrambleKeyEntry *> *legacy = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    FishBrambleFileStore *fileStore =
+        [store isKindOfClass:FishBrambleFileStore.class] ? (FishBrambleFileStore *)store : nil;
     for (FishBrambleKeyEntry *entry in entries) {
         NSString *account = [FishBrambleKeys accountId:entry.identifier salt:entry.salt];
-        if ([store containsId:account]) {
-            return entry;
+        if ([seen containsObject:account]) continue;
+        [seen addObject:account];
+        if (fileStore && [fileStore containsLocalId:account]) {
+            [local addObject:entry];
+        } else if ([store containsId:account]) {
+            [legacy addObject:entry];
         }
     }
-    return nil;
+    NSMutableArray<FishBrambleKeyEntry *> *candidates = [NSMutableArray array];
+    [candidates addObjectsFromArray:local];
+    [candidates addObjectsFromArray:legacy];
+    return candidates;
 }
 
-static void fishFindSecretStoreFallback(NSArray<FishBrambleKeyEntry *> *entries,
-                                        id<FishBrambleSecretStore> store,
-                                        BOOL fallbackLogged,
-                                        void (^finish)(NSDictionary *reply)) {
-    FishBrambleKeyEntry *match = fishSelectEntryForStore(entries, store);
-    if (match) {
-        if (!fallbackLogged) {
-            fprintf(stderr, "[bramble-touch-id] falling back to LAContext + app secret store\n");
-        }
-        NSString *account = [FishBrambleKeys accountId:match.identifier salt:match.salt];
-        fishOpenSecretStoreFallback(store, account, match.identifier, nil, finish);
+/// Open behind LAContext + the app secret store: the gate first, then the
+/// first candidate whose secret actually reads wins.
+static void fishOpenEveryCandidate(NSArray<FishBrambleKeyEntry *> *entries,
+                                   id<FishBrambleSecretStore> store,
+                                   BOOL fallbackLogged,
+                                   void (^finish)(NSDictionary *reply)) {
+    NSArray<FishBrambleKeyEntry *> *candidates = fishCandidateEntries(entries, store);
+    if (!candidates.count) {
+        finish(@{@"error": @"No matching local key available. Use your master password."});
         return;
     }
-    finish(@{@"error": @"No matching local key available. Use your master password."});
+    if (!fallbackLogged) {
+        fprintf(stderr, "[bramble-touch-id] falling back to LAContext + app secret store\n");
+    }
+    fishAuthorizeWithBiometrics(@"Unlock Bramble in Surffish", ^(BOOL allowed) {
+        if (!allowed) {
+            finish(@{@"error": kFishBrambleCancelled});
+            return;
+        }
+        for (FishBrambleKeyEntry *entry in candidates) {
+            NSString *account = [FishBrambleKeys accountId:entry.identifier salt:entry.salt];
+            NSData *value = [store loadId:account];
+            if (value.length == 32) {
+                finish(@{@"id": entry.identifier,
+                         @"value": [value base64EncodedStringWithOptions:0]});
+                return;
+            }
+        }
+        finish(@{@"error": kFishBrambleUnreadable});
+    });
 }
 
 static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
@@ -559,7 +578,7 @@ static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
                           id<FishBrambleSecretStore> store,
                           void (^finish)(NSDictionary *reply)) {
     if (index == entries.count) {
-        fishFindSecretStoreFallback(entries, store, NO, finish);
+        fishOpenEveryCandidate(entries, store, NO, finish);
         return;
     }
     FishBrambleKeyEntry *entry = entries[index];
@@ -567,13 +586,22 @@ static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
     [LARightStore.sharedStore rightForIdentifier:account
                                       completion:^(LAPersistedRight *right, NSError *error) {
         if (right && !error) {
-            fishOpenRight(right, entry.identifier, NO, finish);
+            fishOpenRight(right, entry.identifier, NO, ^(NSDictionary *reply) {
+                if ([reply[@"error"] isEqual:kFishBrambleUnreadable]) {
+                    // This right's secret is unreadable (an ACL left behind
+                    // by an older build): try the next slot, then the app
+                    // secret store, before giving up.
+                    fishFindRight(entries, index + 1, store, finish);
+                    return;
+                }
+                finish(reply);
+            });
             return;
         }
         if (error && fishIsMissingEntitlement(error)) {
             fishLogError(@"rightForIdentifier", error);
             fprintf(stderr, "[bramble-touch-id] falling back to LAContext + app secret store\n");
-            fishFindSecretStoreFallback(entries, store, YES, finish);
+            fishOpenEveryCandidate(entries, store, YES, finish);
             return;
         }
         if (error && error.code != errSecItemNotFound) {
@@ -666,7 +694,7 @@ static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
                                               salt:entries[0].salt];
                     NSError *saveError = nil;
                     if (!allowed || ![owner.store saveId:account secret:secret error:&saveError]) {
-                        completion(@{@"error": @"Touch ID was cancelled or unavailable. Use your master password."});
+                        completion(@{@"error": kFishBrambleCancelled});
                         return;
                     }
                     completion(@{@"id": [keyID base64EncodedStringWithOptions:0],
@@ -675,30 +703,35 @@ static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
             }];
             return;
         }
-        // Open: find a matching stored slot before spending the gate so a
+        // Open: collect the stored slots before spending the gate so a
         // missing key never raises the sheet, and defer loadId: (and any
-        // legacy Keychain migration) until after the biometric gate succeeds.
-        FishBrambleKeyEntry *match = fishSelectEntryForStore(entries, self.store);
-        if (!match) {
+        // legacy Keychain migration) until after the gate succeeds. An
+        // unreadable slot is skipped post-gate, never fatal on its own.
+        NSArray<FishBrambleKeyEntry *> *candidates =
+            fishCandidateEntries(entries, self.store);
+        if (!candidates.count) {
             finish(@{@"error": @"No matching local key available. Use your master password."});
             return;
         }
-        NSString *account = [FishBrambleKeys accountId:match.identifier salt:match.salt];
         [self gate:reason done:^(BOOL allowed) {
             FishBrambleKeys *owner = weakSelf;
             if (!owner) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!allowed) {
-                    completion(@{@"error": @"Touch ID was cancelled or unavailable. Use your master password."});
+                    completion(@{@"error": kFishBrambleCancelled});
                     return;
                 }
-                NSData *secret = [owner.store loadId:account];
-                if (secret.length != 32) {
-                    completion(@{@"error": @"Unable to read the local key. Use your master password."});
-                    return;
+                for (FishBrambleKeyEntry *entry in candidates) {
+                    NSString *account =
+                        [FishBrambleKeys accountId:entry.identifier salt:entry.salt];
+                    NSData *secret = [owner.store loadId:account];
+                    if (secret.length == 32) {
+                        completion(@{@"id": entry.identifier,
+                                     @"value": [secret base64EncodedStringWithOptions:0]});
+                        return;
+                    }
                 }
-                completion(@{@"id": match.identifier,
-                             @"value": [secret base64EncodedStringWithOptions:0]});
+                completion(@{@"error": kFishBrambleUnreadable});
             });
         }];
         return;
@@ -740,13 +773,27 @@ static void fishFindRight(NSArray<FishBrambleKeyEntry *> *entries,
             fishLogError(@"saveRight", error);
             if (fishIsMissingEntitlement(error)) {
                 fprintf(stderr, "[bramble-touch-id] falling back to LAContext + app secret store\n");
-                fishOpenSecretStoreFallback(store, account, keyIDString, secret, finish);
+                fishEnrollSecretStoreFallback(store, account, keyIDString, secret, finish);
                 return;
             }
             finish(@{@"error": @"macOS could not save a biometric key for this build. Use your master password."});
             return;
         }
-        fishOpenRight(saved, keyIDString, YES, finish);
+        fishOpenRight(saved, keyIDString, YES, ^(NSDictionary *reply) {
+            if ([reply[@"error"] isEqual:kFishBrambleUnreadable]) {
+                // The right saved but its secret did not read back: keep the
+                // new key in the app-owned file so open never depends on the
+                // right again.
+                NSError *saveError = nil;
+                if ([store saveId:account secret:secret error:&saveError]) {
+                    finish(@{@"id": keyIDString,
+                             @"value": [secret base64EncodedStringWithOptions:0]});
+                    return;
+                }
+                fishLogError(@"secret store save", saveError);
+            }
+            finish(reply);
+        });
     }];
 }
 

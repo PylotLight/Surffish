@@ -37,6 +37,10 @@ func hostUntil(_ what: String, timeout: TimeInterval = 30,
 /// A dictionary-backed secret store: enroll persists, open reads.
 final class ScriptStore: NSObject, FishBrambleSecretStore {
     var saved: [String: Data] = [:]
+    /// Accounts `containsId` reports but `loadId` cannot read: the legacy
+    /// Keychain case where an item's ACL names an older build, so the secret
+    /// is there but unreadable.
+    var unreadable: Set<String> = []
     var loadCount = 0
     var saveCount = 0
     func saveId(_ identifier: String, secret: Data) throws {
@@ -47,7 +51,9 @@ final class ScriptStore: NSObject, FishBrambleSecretStore {
         loadCount += 1
         return saved[identifier]
     }
-    func containsId(_ identifier: String) -> Bool { saved[identifier] != nil }
+    func containsId(_ identifier: String) -> Bool {
+        saved[identifier] != nil || unreadable.contains(identifier)
+    }
 }
 
 /// A Sendable box for the reply: the ObjC block answers on the main queue
@@ -164,6 +170,25 @@ func run(fixtures: URL) async throws {
                                                        .base64EncodedString()]]])
     try expect((missing["error"] as? String)?.hasPrefix("No matching local key") == true,
                "an unstored slot must answer the no-match error")
+
+    // --- a contained-but-unreadable slot (legacy Keychain ACL naming an
+    // older build) must not shadow a readable slot behind it.
+    let second = await handle(keys, ["operation": "enroll",
+                                     "entries": [["id": "", "salt": salt]]])
+    guard let secondId = second["id"] as? String else {
+        throw BrambleProbeFailure.unexpected("a second enroll must reply an id")
+    }
+    let stuckAccount = "com.pylotlight.surffish.bramble.v1.\(id).\(salt)"
+    let stuckSecret = store.saved[stuckAccount]
+    store.saved.removeValue(forKey: stuckAccount)
+    store.unreadable = [stuckAccount]
+    let shadowed = await handle(keys, ["operation": "open",
+                                       "entries": [["id": id, "salt": salt],
+                                                   ["id": secondId, "salt": salt]]])
+    try expect((shadowed["id"] as? String) == secondId,
+               "an unreadable slot must not shadow a readable one behind it")
+    store.unreadable = []
+    store.saved[stuckAccount] = stuckSecret
 
     // --- app-owned 0600 file store: enroll, permissions, open, and one-time
     // migration from legacy login Keychain store.
