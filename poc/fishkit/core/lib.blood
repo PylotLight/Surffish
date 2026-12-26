@@ -214,3 +214,131 @@ pub fn download_step(mut words: [u32], op: u32, index: u32) -> u32 {
     }
     0
 }
+
+// F10 mirrors: kit/core/omnibox.blood's ASCII lowercasing and URL host
+// extraction, duplicated here because fishcore cannot depend on
+// fishkit_core. The lab history's host matching must agree with the app's.
+fn history_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn history_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push_byte(history_lower_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn history_strip_dots(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 46u8 {
+        end -= 1u64
+    }
+    if end == s.len() { s.clone() } else { s[0u64..end].clone() }
+}
+
+// Extracts the lowercase hostname (without port, brackets or userinfo).
+fn history_host(url: str) -> str {
+    let scheme_end = url.find("://") catch { std.NotFound {} => return "" }
+    let rest_start = scheme_end + 3u64
+    if rest_start >= url.len() { return "" }
+    let rest = url[rest_start..url.len()]
+    let end = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            end = i
+            break
+        }
+    }
+    let auth = rest[0u64..end]
+    // Drop optional userinfo@
+    let host_start: u64 = 0u64
+    for i in 0u64..auth.len() {
+        if auth.byte(i) == 64u8 { host_start = i + 1u64 }
+    }
+    let hostport = auth[host_start..auth.len()]
+    if hostport.is_empty() { return "" }
+    // IPv6 bracketed host [::1]:8080
+    if hostport.byte(0u64) == 91u8 {
+        let close = hostport.find("]") catch { std.NotFound {} => return "" }
+        return history_lower(hostport[1u64..close].clone())
+    }
+    // Strip :port
+    let colon = hostport.find(":") catch { std.NotFound {} => hostport.len() }
+    history_strip_dots(history_lower(hostport[0u64..colon].clone()))
+}
+
+// F10's lab omnibox history: entries cross the ABI as 0x0A-joined URL
+// blobs. Op 0 records one URL most-recent-first (deduped, capped at 200);
+// op 1 suggests up to eight stored entries whose URL or host starts with
+// the trimmed, lowercased query. The rules mirror the Swift ledger and
+// kit/core's HistoryStore minus titles. Both ops write the new blob into
+// `out` and return its length (0 means "nothing matched").
+pub const HISTORY_LIMIT: u64 = 200
+pub const HISTORY_SUGGESTIONS: u64 = 8
+
+@export("fish_history_step")
+pub fn history_step(op: u32, entries: [u8], arg: [u8], mut out: [u8]) -> u64 {
+    if op == 0 {
+        let url = std.bytes.to_str(arg) catch { _ => "" }
+        let at: u64 = 0
+        for i in 0..url.len() {
+            if at >= out.len() { return at }
+            out[at] = url.byte(i)
+            at += 1
+        }
+        let count: u64 = 1
+        let cursor: u64 = 0
+        while cursor < entries.len() {
+            if count >= HISTORY_LIMIT { break }
+            let entry_end = cursor
+            while entry_end < entries.len() && entries[entry_end] != 10u8 {
+                entry_end += 1
+            }
+            let entry = entries[cursor..entry_end]
+            let text = std.bytes.to_str(entry) catch { _ => "" }
+            cursor = entry_end + 1
+            if text == url { continue }
+            if at + entry.len() + 1 > out.len() { break }
+            out[at] = 10u8
+            at += 1
+            for i in 0..entry.len() { out[at + i] = entry[i] }
+            at += entry.len()
+            count += 1
+        }
+        return at
+    }
+    if op == 1 {
+        let query = std.bytes.to_str(arg) catch { _ => "" }
+        let q = history_lower(query.trim())
+        if q.is_empty() { return 0 }
+        let at: u64 = 0
+        let count: u64 = 0
+        let cursor: u64 = 0
+        while cursor < entries.len() {
+            if count >= HISTORY_SUGGESTIONS { break }
+            let entry_end = cursor
+            while entry_end < entries.len() && entries[entry_end] != 10u8 {
+                entry_end += 1
+            }
+            let entry = entries[cursor..entry_end]
+            let text = std.bytes.to_str(entry) catch { _ => "" }
+            cursor = entry_end + 1
+            let hit = history_lower(text).starts_with(q) || history_host(text).starts_with(q)
+            if !hit { continue }
+            if at + entry.len() + 1 > out.len() { break }
+            if count > 0 {
+                out[at] = 10u8
+                at += 1
+            }
+            for i in 0..entry.len() { out[at + i] = entry[i] }
+            at += entry.len()
+            count += 1
+        }
+        return at
+    }
+    0
+}
+

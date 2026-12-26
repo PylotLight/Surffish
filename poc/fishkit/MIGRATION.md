@@ -19,22 +19,23 @@ checks live in [the tracked checklist](../../docs/fishkit-manual-checklist.md).
 ## Swift budget
 
 `bash lab.sh budget` enforces the replacement verdict headlessly.
-`lab/Model.swift` and `lab/Downloads.swift` are the blood-backed files:
-they wrap the fishcore C ABI the Blood UI shares — the tab reducer and
-F13's ledger, whose `fish_download_step` export owns the record count and
-the eight state codes while Swift keeps the filenames and the summary
-wording. `examples/status/main.swift`, `lab/Chrome.swift`,
+`lab/Model.swift`, `lab/Downloads.swift` and `lab/History.swift` are the
+blood-backed files: they wrap the fishcore C ABI the Blood UI shares — the
+tab reducer, F13's ledger (`fish_download_step`, which owns the record
+count and the eight state codes while Swift keeps the filenames and the
+summary wording) and F10's omnibox history (`fish_history_step`, which owns
+the record ordering, dedupe and prefix-suggestion rules over
+newline-joined URL blobs while Swift keeps the UserDefaults storage and the
+profile keys). `examples/status/main.swift`, `lab/Chrome.swift`,
 `lab/ExtensionHost.swift`, `lab/SiteIcon.swift` and `lab/main.swift` are
 native-glue because they import AppKit/WebKit controls Blood does not own
 (menubars, text fields, popovers, `WKWebView`, extension controllers).
-`lab/BrambleKeys.swift`, `lab/History.swift`,
 `lab/Perf.swift`, `lab/Policy.swift`, `lab/Session.swift` and
 `lab/Settings.swift` are the pure-logic backlog: Foundation (plus
-LocalAuthentication/Security for the ported key contract, CoreGraphics for
-the frame policy) only, replaceable by Blood once a store or clock service
-lands. A new pure-logic file fails the check until it is added to the
-backlog, so growth is a decision rather than drift, and the same check
-rejects imports outside AppKit, WebKit, QuartzCore, CoreGraphics,
+CoreGraphics for the frame policy) only, replaceable by Blood once a store
+or clock service lands. A new pure-logic file fails the check until it is
+added to the backlog, so growth is a decision rather than drift, and the
+same check rejects imports outside AppKit, WebKit, QuartzCore, CoreGraphics,
 Foundation, LocalAuthentication and Security.
 
 ## NSH checklist mapping

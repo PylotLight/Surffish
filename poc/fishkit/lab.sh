@@ -321,18 +321,18 @@ case "${1:-}" in
     test)
         core
         "$blood" test
-        "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        "${swift[@]}" lab/Model.swift lab/History.swift lab/Policy.swift tests/main.swift -o out/check-swift
         out/check-swift
         shield_headers
-        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
     test-swift-reducer)
         core
         shield_headers
-        "${swift[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        "${swift[@]}" lab/Model.swift lab/History.swift lab/Policy.swift tests/main.swift -o out/check-swift
         out/check-swift
-        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
     build)

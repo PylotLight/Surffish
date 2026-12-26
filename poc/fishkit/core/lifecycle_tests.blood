@@ -168,3 +168,47 @@ test "download ledger transitions, guards, overflow and malformed snapshots" {
     assert download_step(mut wide, 1, 0) == 0
     assert download_step(mut huge, 0, 0) == 0
 }
+
+fn test_blob(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+fn test_text(blob: [u8]) -> str {
+    std.bytes.to_str(blob) catch { _ => "" }
+}
+
+test "lab history records most-recent-first, dedupes and suggests by URL or host" {
+    let empty: [u8] = []
+    let out = [0u8; 512]
+    let scratch = [0u8; 512]
+    let one = test_blob("https://one.test")
+    let first = history_step(0, empty, one, mut out)
+    assert first == 16 && test_text(out[0..first]) == "https://one.test"
+    // MRU: a new record lands in front; re-recording moves it up and dedupes.
+    let two = test_blob("https://two.test/x")
+    let second = history_step(0, out[0..first], two, mut scratch)
+    assert test_text(scratch[0..second]) == "https://two.test/x\nhttps://one.test"
+    let third = history_step(0, scratch[0..second], one, mut out)
+    assert test_text(out[0..third]) == "https://one.test\nhttps://two.test/x"
+    // Suggestions match the URL or the host, case-insensitively.
+    let hits = history_step(1, out[0..third], test_blob("HTTPS://TWO"), mut scratch)
+    assert test_text(scratch[0..hits]) == "https://two.test/x"
+    let host_hits = history_step(1, out[0..third], test_blob("ONE.TEST"), mut scratch)
+    assert test_text(scratch[0..host_hits]) == "https://one.test"
+    // A blank query suggests nothing; an unknown op is ignored.
+    assert history_step(1, out[0..third], test_blob("  "), mut scratch) == 0
+    assert history_step(2, out[0..third], one, mut scratch) == 0
+    // Eight suggestions is the cap, even with ten matching entries.
+    let many = std.bytes.Bytes.with_capacity(64)
+    for i in 0u64..10 {
+        if i > 0u64 { many.push_byte(10u8) }
+        many.push_byte(120u8)
+        many.push_byte(48u8 + i.to_u8())
+    }
+    let capped = history_step(1, many.view_of(), test_blob("x"), mut scratch)
+    assert test_text(scratch[0..capped]) == "x0\nx1\nx2\nx3\nx4\nx5\nx6\nx7"
+}

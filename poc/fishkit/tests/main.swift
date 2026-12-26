@@ -163,6 +163,32 @@ for size in [CGSize(width: 800, height: 480), CGSize(width: 1100, height: 760), 
 }
 print("Passed navigation, profile isolation policy and 36 frame layouts")
 
+// F10: the lab history ledger — record order, dedupe, the caps and the
+// prefix suggestions, pinned on both the Swift mirror and the Blood export.
+do {
+    UserDefaults.standard.removeObject(forKey: "fishkit.history.ephemeral")
+    let historyProfile = Profile.ephemeral
+    precondition(History.load(historyProfile).isEmpty)
+    History.record(URL(string: "https://one.test")!, profile: historyProfile)
+    History.record(URL(string: "https://two.test/x")!, profile: historyProfile)
+    precondition(History.load(historyProfile) == ["https://two.test/x", "https://one.test"])
+    // Re-recording moves the URL up and dedupes it.
+    History.record(URL(string: "https://one.test")!, profile: historyProfile)
+    precondition(History.load(historyProfile) == ["https://one.test", "https://two.test/x"])
+    precondition(History.suggestions("HTTPS://TWO", profile: historyProfile) == ["https://two.test/x"])
+    precondition(History.suggestions("one.test", profile: historyProfile) == ["https://one.test"])
+    precondition(History.suggestions("   ", profile: historyProfile).isEmpty)
+    // The 200-entry cap and the eight-suggestion cap hold.
+    for index in 0..<210 {
+        History.record(URL(string: "https://cap.test/\(index)")!, profile: historyProfile)
+    }
+    precondition(History.load(historyProfile).count == 200)
+    precondition(History.load(historyProfile).first == "https://cap.test/209")
+    let capped = History.suggestions("cap.test", profile: historyProfile)
+    precondition(capped.count == 8 && capped.first == "https://cap.test/209")
+    print("Passed history ordering, dedupe, caps and prefix suggestions")
+}
+
 var icons = DocumentRequests()
 icons.begin(1, token: 2)
 icons.begin(1, token: 3)
