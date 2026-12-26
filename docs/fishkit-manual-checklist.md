@@ -141,6 +141,17 @@ manual pending — none has been run in a real window yet.**
       and membership all restore; switch Spaces and confirm a group only
       shows the members of the active Space.
 
+## F24 split view
+
+- [ ] **W08** — With three tabs open, press ⌃⌘S (or Browser → Split
+      View): the selected page renders left, a companion page right, with
+      a hairline separator; both scroll and click independently and both
+      survive a window resize and a sidebar drag. ⌃⌘S again returns to
+      the single pane. Close the companion's tab: the window degrades to
+      one pane, and reopening that tab restores the pair. Switch Spaces:
+      the split reverts. Split a single-tab Space: the missing pair
+      member opens as the companion.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

@@ -73,6 +73,7 @@ static const int64_t FISH_CMD_TOGGLE_OVERVIEW = 42;
 static const int64_t FISH_CMD_NEW_GROUP = 43;
 static const int64_t FISH_CMD_GROUP_TAB = 44;
 static const int64_t FISH_CMD_UNGROUP_TAB = 45;
+static const int64_t FISH_CMD_TOGGLE_SPLIT = 46;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -803,6 +804,11 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabPinActions;
 @property(nonatomic, strong) FishNewTabBridge *newTabBridge;
 @property(nonatomic) uint32_t contextTabID;
+// F24: split view — with splitActive the companion page renders in the
+// right half of the clip and the divider separates the two pages.
+@property(nonatomic) BOOL splitActive;
+@property(nonatomic) uint32_t splitCompanion;
+@property(nonatomic, strong) NSBox *splitDivider;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -1509,6 +1515,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     NSMenuItem *overview = [menu addItemWithTitle:@"Tab Overview" action:@selector(menuCmd:) keyEquivalent:@"\\"];
     overview.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     overview.target = self; overview.tag = FISH_CMD_TOGGLE_OVERVIEW;
+    NSMenuItem *splitView = [menu addItemWithTitle:@"Split View" action:@selector(menuCmd:) keyEquivalent:@"s"];
+    splitView.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    splitView.target = self; splitView.tag = FISH_CMD_TOGGLE_SPLIT;
     NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
     find.target = self; find.tag = FISH_CMD_TOGGLE_FIND;
     [menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;
@@ -2023,10 +2032,52 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     [self updateNavButtons];
     _retry.hidden = !page.failure;
     _retry.toolTip = page.failure;
-    for (FishPage *item in _pages.allValues) item.hidden = item != page || item.failure != nil;
+    // F24: split view shows the companion page in the right half next to
+    // the selected page; a missing, failed or sleeping companion (or one
+    // that is the selected tab itself) falls back to the single pane.
+    FishPage *companion = nil;
+    if (_splitActive && _splitCompanion && _splitCompanion != _selected
+        && ![_sleepingTabIDs containsObject:@(_splitCompanion)]) {
+        companion = _pages[@(_splitCompanion)];
+        if (!companion || companion.failure || (page && page.failure)) companion = nil;
+    }
+    for (FishPage *item in _pages.allValues) item.hidden = (item != page && item != companion) || item.failure != nil;
+    if (companion && page) {
+        [self layoutSplitPrimary:page companion:companion];
+    } else {
+        [self hideSplitDivider];
+        if (page) {
+            page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            page.frame = _clip.bounds;
+        }
+    }
     [self updateStoreBannerForPage:page];
     [self raiseOverlays];
     [self wakeBlood];
+}
+
+// Positions the selected page in the left half and the companion in the
+// right half of the clip, with a 1 pt separator box between them. Both
+// halves resize with the clip (the companion's left margin flexes).
+- (void)layoutSplitPrimary:(FishPage *)primary companion:(FishPage *)companion {
+    NSRect b = _clip.bounds;
+    CGFloat half = floor(b.size.width * 0.5);
+    primary.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    primary.frame = NSMakeRect(b.origin.x, b.origin.y, MAX(0.0, half), b.size.height);
+    companion.autoresizingMask = NSViewMinXMargin | NSViewWidthSizable | NSViewHeightSizable;
+    companion.frame = NSMakeRect(b.origin.x + half + 1.0, b.origin.y, MAX(0.0, b.size.width - half - 1.0), b.size.height);
+    if (!_splitDivider) {
+        _splitDivider = [[NSBox alloc] initWithFrame:NSZeroRect];
+        _splitDivider.boxType = NSBoxSeparator;
+        _splitDivider.autoresizingMask = NSViewMinXMargin | NSViewHeightSizable;
+    }
+    _splitDivider.hidden = NO;
+    _splitDivider.frame = NSMakeRect(b.origin.x + half, b.origin.y, 1.0, b.size.height);
+    if (_splitDivider.superview != _clip) [_clip addSubview:_splitDivider];
+}
+
+- (void)hideSplitDivider {
+    _splitDivider.hidden = YES;
 }
 
 - (void)updateAddressFocusRing:(BOOL)focused {
@@ -9052,10 +9103,9 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
         active.railGrip.hidden = left < 140;
         [active.clip.superview layoutSubtreeIfNeeded];
         if (wasAnimating) {
-            for (FishPage *page in active.pages.allValues) {
-                page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                page.frame = active.clip.bounds;
-            }
+            // refresh re-snaps every page frame (and re-applies the split
+            // halves) against the post-animation clip bounds.
+            [active refresh];
         }
     }
 }
@@ -9063,7 +9113,8 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     const uint32_t *ids, uint64_t count,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                    const uint64_t *excs, uint64_t exc_count) {
+                    const uint64_t *excs, uint64_t exc_count,
+                    uint32_t split, uint32_t companion) {
     if (![NSThread isMainThread] || !active || active.host != host) return;
     @autoreleasepool {
         BOOL wasAnimating = active.insetAnimating;
@@ -9072,6 +9123,8 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         active.right.constant = -(CGFloat)right;
         active.addressBox.hidden = NO;
         active.railGrip.hidden = left < 140;
+        active.splitActive = split != 0;
+        active.splitCompanion = companion;
         NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
         for (uint64_t i = 0; i < exc_count; i++) {
             if (excs[i]) [exceptions addObject:@(excs[i])];
@@ -9084,10 +9137,9 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         }
         [active.clip.superview layoutSubtreeIfNeeded];
         if (wasAnimating) {
-            for (FishPage *page in active.pages.allValues) {
-                page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                page.frame = active.clip.bounds;
-            }
+            // refresh re-snaps every page frame (and re-applies the split
+            // halves) against the post-animation clip bounds.
+            [active refresh];
         }
         if (!fishLayoutMarked) { fishLayoutMarked = YES; fishPerf(@"first-layout"); }
     }
@@ -9097,10 +9149,11 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
                  uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 const uint64_t *excs, uint64_t exc_count) {
+                 const uint64_t *excs, uint64_t exc_count,
+                 uint32_t split, uint32_t companion) {
     const uint32_t ids[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
     if (count > 8) count = 8;
-    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, excs, exc_count);
+    fish_sync_tabs(host, left, right, ids, count, selected, material, profile, shield, excs, exc_count, split, companion);
 }
 
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len) {

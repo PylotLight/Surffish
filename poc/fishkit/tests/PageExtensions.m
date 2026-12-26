@@ -15,7 +15,8 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
                  uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
                  uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
-                 const uint64_t *excs, uint64_t exc_count);
+                 const uint64_t *excs, uint64_t exc_count,
+                 uint32_t split, uint32_t companion);
 uint32_t fish_session_count(uint64_t host, uint32_t persistent);
 uint32_t fish_find_toggle(uint64_t host);
 void fish_find_set(uint64_t host, const char *query);
@@ -157,7 +158,7 @@ int main(void) {
             @"selected": @0,
         } forKey:@"fishkit.session.ephemeral"];
         CHECK(fish_session_count(1, 0) == 2, 8);
-        fish_layout(1, 58, 8, 2, 11, 22, 0, 0, 0, 0, 0, 0, 11, 0, 0, 1, 0, 0);
+        fish_layout(1, 58, 8, 2, 11, 22, 0, 0, 0, 0, 0, 0, 11, 0, 0, 1, 0, 0, 0, 0);
         CHECK(fish_extension_tabs(1) == 2, 9);
         WKWebView *first = fish_extension_page(1, 0);
         WKWebView *second = fish_extension_page(1, 1);
@@ -203,9 +204,9 @@ int main(void) {
         CHECK([optionsText hasPrefix:[@"options:" stringByAppendingString:
                                         [NSString stringWithUTF8String:fish_extension_identifier(1)]]], 28);
         CHECK([optionsText containsString:@"1.0.0"], 29);
-        fish_layout(1, 58, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0);
+        fish_layout(1, 58, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
         CHECK(fish_extension_options(1) == 0, 30);
-        fish_layout(1, 58, 8, 1, 33, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 1, 0, 0);
+        fish_layout(1, 58, 8, 1, 33, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 1, 0, 0, 0, 0);
         WKWebView *latched = fish_extension_page(1, 0);
         CHECK(latched != nil, 31);
         NSString *latchText = waitText(latched, statusText, 30, ^BOOL(NSString *v) {
@@ -222,7 +223,7 @@ int main(void) {
             @"selected": @0,
         } forKey:@"fishkit.session.persistent"];
         CHECK(fish_session_count(1, 1) == 2, 33);
-        fish_layout(1, 58, 8, 2, 44, 55, 0, 0, 0, 0, 0, 0, 44, 0, 1, 1, 0, 0);
+        fish_layout(1, 58, 8, 2, 44, 55, 0, 0, 0, 0, 0, 0, 44, 0, 1, 1, 0, 0, 0, 0);
         CHECK(fish_extension_loads(1) == loads + 1, 34);
         NSString *freshIdentifier = [NSString stringWithUTF8String:fish_extension_identifier(1)];
         CHECK(freshIdentifier.length && ![freshIdentifier isEqual:oldIdentifier], 35);

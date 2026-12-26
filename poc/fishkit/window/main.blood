@@ -2,7 +2,7 @@ namespace fishwindow
 
 extern service Pages {
     fn attach(host: u64) -> u32 = "fish_attach"
-    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64]) = "fish_sync_tabs"
+    fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64], split: u32, companion: u32) = "fish_sync_tabs"
     fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
     fn set_insets_anim(host: u64, left: u32, right: u32, target_left: u32, target_right: u32, animating: u32) = "fish_set_insets_anim"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
@@ -142,6 +142,7 @@ pub enum Msg {
     FocusAddress
     Palette
     ToggleOverview
+    ToggleSplit
     Open
     OpenPrivate
     OpenQuick { preset: u32 }
@@ -370,6 +371,10 @@ pub struct State {
     settings_section: SettingsSection = .General
     palette: bool = false
     overview: bool = false
+    // F24: split view — the companion tab id renders in the right half of
+    // the native clip (PageHost applies it; 0 = single pane).
+    split: bool = false
+    split_companion: u32 = 0u32
     persistent: bool = true
     current_host: u64 = 0u64
     rule_ready: bool = false
@@ -885,6 +890,39 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             }
             .None
         }
+        .ToggleSplit => {
+            if s.split {
+                s.split = false
+                s.split_companion = 0u32
+                .None
+            } else {
+                // Companion: the most recently active other unpinned tab in
+                // the active Space; ties fall back to the first candidate,
+                // and an empty Space opens one New Tab as the pair.
+                let best: u32 = 0u32
+                let best_ns: u64 = 0u64
+                let first_alt: u32 = 0u32
+                for i in 0u64..s.tabs.count() {
+                    let tab = s.tabs.tabs[i]
+                    if tab.pinned || tab.space != s.tabs.active_space || tab.id == s.tabs.selected { continue }
+                    if first_alt == 0u32 { first_alt = tab.id }
+                    if tab.last_active_ns > best_ns {
+                        best = tab.id
+                        best_ns = tab.last_active_ns
+                    }
+                }
+                let comp = if best != 0u32 { best } else { first_alt }
+                if comp == 0u32 {
+                    let prev = s.tabs.selected
+                    let _ = s.tabs.open("", "New Tab", false, false)
+                    s.split_companion = prev
+                } else {
+                    s.split_companion = comp
+                }
+                s.split = true
+                .None
+            }
+        }
         .Open => {
             let _ = s.tabs.open("", "New Tab", false, false)
             s.settings_open = false
@@ -1170,6 +1208,8 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.settings_open = false
             s.palette = false
             s.overview = false
+            s.split = false
+            s.split_companion = 0u32
             .SwitchSpace
         }
         .SleepTab { id } => {
@@ -1517,6 +1557,8 @@ fn layout(s: State) needs { Pages } {
         if s.persistent { 1u32 } else { 0u32 },
         if s.settings.shield_enabled { 1u32 } else { 0u32 },
         s.settings.exceptions.view_of(),
+        if s.split { 1u32 } else { 0u32 },
+        s.split_companion,
     )
     persist_session(s)
 }
@@ -1937,6 +1979,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .Palette)
     } else if cmd == fishkit_ui.CMD_TOGGLE_OVERVIEW {
         dispatch(mut s, .ToggleOverview)
+    } else if cmd == fishkit_ui.CMD_TOGGLE_SPLIT {
+        dispatch(mut s, .ToggleSplit)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
         dispatch(mut s, .ToggleSettings)
     } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {
@@ -4361,6 +4405,35 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         assert scene.rect_of(rail.child("row1")) is .Some(_)
         assert scene.rect_of(rail.child("row2")) is .Some(_)
     }
+}
+
+test "split view pairs the selected tab with a companion and reverts cleanly" {
+    let s = State { host: 0u64 }
+    let a = s.tabs.open("https://a.example/", "A", false, false)
+    let _ = s.tabs.open("https://b.example/", "B", false, false)
+    let c = s.tabs.open("https://c.example/", "C", false, false)
+    assert s.tabs.selected == c
+    // Toggling split on pairs the selection with another unpinned tab of
+    // the Space; with no activity timestamps it falls back to the first
+    // candidate in store order.
+    assert update_with_effect(mut s, .ToggleSplit) == EffectTag.None
+    assert s.split && s.split_companion == a && s.split_companion != s.tabs.selected
+    // Toggling again reverts to the single pane.
+    assert update_with_effect(mut s, .ToggleSplit) == EffectTag.None
+    assert !s.split && s.split_companion == 0u32
+    // A single-tab Space opens the missing pair member as the companion.
+    let s2 = State { host: 0u64 }
+    let only = s2.tabs.open("https://only.example/", "Only", false, false)
+    assert update_with_effect(mut s2, .ToggleSplit) == EffectTag.None
+    assert s2.split && s2.split_companion == only && s2.tabs.count() == 2u64
+    assert s2.tabs.selected != only
+    // Switching Spaces reverts the split.
+    assert update_with_effect(mut s2, .ToggleSplit) == EffectTag.None
+    assert !s2.split
+    update(mut s2, .ToggleSplit)
+    assert s2.split
+    update(mut s2, .SwitchSpace { space: 1u32 })
+    assert !s2.split && s2.split_companion == 0u32
 }
 
 test "pinned tabs render as an icon-only strip in the wide sidebar and as rail tiles when collapsed" {

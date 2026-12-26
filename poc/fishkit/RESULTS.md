@@ -765,6 +765,35 @@ color, collapsed }` with `TabStore.groups`/`group_clock` (ids never
   header/member row ids, collapse hiding members, the native tag-packed
   move, and ungroup flattening. `bash lab.sh test` 107/107.
 
+## F24 — Split view: the companion page beside the selected one
+
+⌃⌘S (or Browser → Split View) pairs the selected tab with a companion in
+the right half of the window: `PageHost` positions both WKWebViews inside
+the existing clip container — selected page left, companion right, 1 pt
+separator — so split view needs no second Blood surface slot and no new
+page plumbing.
+
+- **Native (`window/PageHost.m`)** — `splitActive`/`splitCompanion` ride
+  `fish_sync_tabs`/`fish_layout` (two trailing u32s; the four probe
+  harnesses' `fish_layout` declarations and calls follow). `refresh`
+  resolves the companion — missing, failed, sleeping, or the selected tab
+  itself all fall back to the single pane — and `layoutSplitPrimary:
+companion:` sets the half frames with autoresizing masks (the
+  companion's left margin flexes, so both halves track clip resizes); the
+  lazy `NSBoxSeparator` divider follows the same mask. The inset-animation
+  resnap paths now call `refresh` so the split survives a rail drag.
+- **Window (`window/main.blood`)** — `State.split`/`split_companion` +
+  `Msg.ToggleSplit`: the companion is the most recently active other
+  unpinned tab of the Space (ties fall back to the first store-order
+  candidate), and a single-tab Space opens the missing pair member.
+  Switching Spaces reverts the split; closing or sleeping the companion
+  degrades to one pane until it returns. `CMD_TOGGLE_SPLIT = 46`.
+- **Evidence** — a contract test pins companion selection (most recent /
+  first-candidate fallback), the revert-to-zero on toggle-off, the
+  single-tab pair-open, and the Space-switch revert; the four headless
+  page probes rebuild against the widened `fish_layout` ABI.
+  `bash lab.sh test` 108/108.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
