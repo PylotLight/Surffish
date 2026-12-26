@@ -206,3 +206,19 @@ HEAD `e43761c0` level with `origin/main`, tree dirty with 4 files
 check stage 5's run result — if it finished without FEATURE LOOP DONE and
 nothing is in flight, send the next-phase instruction; also check stage 1's
 thread state.
+
+The 12:17 AEDT wake got a fresh bridge at turn start (thread list + one 45 s
+wait on stage 1's thread), then **lost it again mid-turn (~12:16 AEDT — fourth
+occurrence)**. Before the drop: stage 1's thread (`17fb381d`, run ordinal 10)
+was still running — its post-queue migrations, not queue work; stages 2–4
+settled; stage 5's run (ordinal 2) still going. Repo state: HEAD `3973f83b`
+level with `origin/main`; tree dirty with 13 files (+279/−28) spanning the
+stage-1 thread's migration edits (`MIGRATION.md`, `lab/Settings.swift`,
+`tests/SettingsProbe.swift`, `lab.sh`, `tools/swift-budget.ts`) and the
+stage-5 worker's remaining feature edits (`core/lib.blood`,
+`core/lifecycle_tests.blood`, `kit/ui/chrome.blood`, `window/PageHost.m`,
+`window/main.blood`, `window/package.blood`, `core/package.blood`). No
+wait/send/settle possible this turn. Next wake (fresh bridge): check stage
+5's run result — if it finished without FEATURE LOOP DONE and nothing is in
+flight, send the next-phase instruction; when the queue drains, settle the
+re-activated stage-3 thread and finish the report.
