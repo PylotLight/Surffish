@@ -1450,3 +1450,43 @@ comparison host. This is a route decision, not a pass of W01–W05: real
 window checks in [COMPARE.md](COMPARE.md) remain open. If they expose
 focus, IME, overlay-order, clipping or resize failures that need a renderer
 fork or competing event loop, switch to FishKitLab and record why.
+
+## Stack review — persistence, shield, status and the F8 verdict
+
+The post-wipe stack review ranked five migrations. Item 1 (the six
+Foundation-only lab files) landed in [MIGRATION](MIGRATION.md); items 2–5
+close here.
+
+- **PageHost persistence — converged, not migrated.** `history.json` and
+  `library.json` already have a single writer: Blood
+  (`fishkit_core.save_history`/`save_library` called from
+  `window/main.blood`), one schema each. `PageHost.m` never wrote them;
+  its `refreshOmniboxDiskCaches` is an mtime-cached reader feeding the
+  native omnibox completion, and its per-store UserDefaults URL array is
+  the native host's own history feed for the same menu. Reader versus
+  writer, not two writers — the review's premise predated the Blood
+  writers taking over the files.
+- **ShieldRules selection — migrated.** The pure shield surface delegates
+  to fishcore under BLOOD: `fish_content_hash` and `fish_host_id` (the
+  FNV-1a pair; the host hash mirrors `kit/core/omnibox.blood`'s
+  `fnv1a_host_id` and the Obj-C `FishHostID` bit-for-bit),
+  `fish_shield_rule_count` (the quoted-`"trigger"` scan) and the
+  default/combined JSON builders — the combined JSON splices the curated
+  array body into the fixed-order default rules without reparsing either.
+  A dual-variant compile keeps both stories honest: `out/ShieldRules.o`
+  still backs the control app and the PageHost probes, while
+  `out/ShieldRules-blood.o` backs FishKitLab and `test-blocking`, which
+  now links the bridge and confirms the spliced JSON compiles (26 rules:
+  3 fixture + 23 curated v1). The WKContentRuleList pipeline and the
+  bundle lookup stay Obj-C, as planned.
+- **examples/status — kept.** The F7 menu-bar companion is a shipped
+  surface (verify builds it; it shares the persisted settings keys), not
+  a demo. It stays native-glue in the budget.
+- **F8 QuickJS bridge — parked, with a reason.** The bridge's emit
+  callback must invoke a Swift-owned function pointer from inside
+  QuickJS's CFunction. Blood's `std.ffi.CFn` carries function pointers,
+  but std exposes no invoke surface for them — every ui-package use
+  forwards C→Blood→C — so a Blood bridge would rework emission into a
+  deferred queue. Feasible, but a semantic change to a probe-only
+  optional bridge; the 221-line C bridge and the pinned QuickJS stay,
+  gated by `test-js`. Revisit when the app itself needs the bridge.
