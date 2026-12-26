@@ -399,3 +399,14 @@ WIP. Next wake: keep the ≤3-min wait loop — when FEATURE LOOP DONE lands,
 settle the thread, finalise this report (drop "partial", close the status
 section) and disable the "Surffish overnight queue" task (find its id via
 list_scheduled_tasks), per the user's instruction.
+
+The 13:29 AEDT wake got a fresh bridge; the first 45 s wait on stage 5's run
+completed (still running — the wrap-up verify-fix is in progress), then the
+**ninth bridge drop** ended the namespace for the rest of the turn. HEAD
+`0c056e75` level with `origin/main`; the six iteration-8 files
+(`window/PageHost.m`, `window/main.blood`, `kit/ui/chrome.blood`,
+`tests/PageDiagnostics.m`, `RESULTS.md`, `fishkit-manual-checklist.md`) remain
+the worker's uncommitted WIP, and its close-on-DONE steer is queued. Next wake:
+keep the ≤3-min wait loop — when FEATURE LOOP DONE lands, settle the thread,
+finalise this report (drop "partial", close the status section) and disable
+the "Surffish overnight queue" task, per the user's instruction.
