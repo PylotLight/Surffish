@@ -1,9 +1,12 @@
 // P02 idle cost: seed the F10 session per tab count, launch each browser
-// build with FISHKIT_PERF=1, wait for first-usable, settle and idle, then
-// sample the process tree with ps and write out/cost.json. The PID method
-// attributes the app, its ppid descendants and WebKit XPC services born
-// during the launch; a teardown pass keeps only processes that exit with
-// the app, so a concurrent WebKit app on the machine cannot leak in.
+// build with FISHKIT_PERF=1, wait for first-usable, settle, idle and
+// deep-idle, then sample the process tree with ps and write out/cost.json.
+// Each sample carries the tree's cumulative CPU seconds, so idleCpuMs /
+// deepIdleCpuMs are the steady wake-up cost across each window, and
+// deepIdleDeltaKb exposes retained-state growth two samples would miss.
+// The PID method attributes the app, its ppid descendants and WebKit XPC
+// services born during the launch; a teardown pass keeps only processes
+// that exit with the app, so a concurrent WebKit app cannot leak in.
 import { spawn, spawnSync } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +19,10 @@ const SESSION_KEY = "fishkit.session.ephemeral";
 const TIMEOUT = 10;
 const SETTLE_MS = 2000;
 const IDLE_MS = 2000;
+// A third sample after a further idle window: growth between the idle and
+// deep-idle snapshots is the retained-state / snapshot-cache signal that two
+// samples cannot show.
+const DEEP_IDLE_MS = 3000;
 const KILL_GRACE_MS = 5000;
 const TEARDOWN_MS = 2000;
 const PATTERN = /^FISHKIT_PERF ([a-z-]+)=([0-9.]+)$/;
@@ -25,6 +32,7 @@ interface PsRow {
   ppid: number;
   rss: number;
   cpu: number;
+  cpuTimeS: number;
   wq: number;
   comm: string;
 }
@@ -35,6 +43,7 @@ interface CostSample {
   rssKb: number;
   webkitProcesses: number;
   cpuPct: number;
+  cpuTimeS: number;
   workqueueThreads: number;
   comms: string[];
   usable: boolean;
@@ -47,6 +56,9 @@ interface CostRow {
   rssKb: number;
   webkitProcesses: number;
   idleDeltaKb: number;
+  deepIdleDeltaKb: number;
+  idleCpuMs: number;
+  deepIdleCpuMs: number;
   samples: CostSample[];
 }
 
@@ -104,28 +116,59 @@ function seed(domain: string, target: string, tabs: number): void {
   }
 }
 
-/** One ps table: pid, ppid, RSS kB, %cpu, workqueue threads and comm. */
+/**
+ * Parse a ps `time=` cumulative CPU-time field into seconds. macOS prints
+ * "mm:ss.cc", and for long-running processes "hh:mm:ss" or "[dd-]hh:mm:ss".
+ * Unparseable values collapse to 0 so one odd row cannot poison a sample.
+ */
+function parseCpuTimeSecs(value: string): number {
+  const clean = value.trim();
+  if (!clean) return 0;
+  let body = clean;
+  let days = 0;
+  const dash = body.indexOf("-");
+  if (dash >= 0) {
+    const dayPart = Number(body.slice(0, dash));
+    if (Number.isFinite(dayPart)) days = dayPart;
+    body = body.slice(dash + 1);
+  }
+  const parts = body.split(":").map((part) => Number(part));
+  if (parts.length === 0 || parts.some((part) => !Number.isFinite(part)))
+    return 0;
+  if (parts.length === 2) return days * 86400 + parts[0]! * 60 + parts[1]!;
+  if (parts.length === 3)
+    return days * 86400 + parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+  return 0;
+}
+
+/** One ps table: pid, ppid, RSS kB, %cpu, cumulative CPU seconds, workqueue threads and comm. */
 function sample(): PsRow[] {
-  const result = spawnSync("ps", ["-axo", "pid=,ppid=,rss=,%cpu=,wq=,comm="], {
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    "ps",
+    ["-axo", "pid=,ppid=,rss=,%cpu=,time=,wq=,comm="],
+    {
+      encoding: "utf8",
+    },
+  );
   const rows: PsRow[] = [];
   for (const line of (result.stdout ?? "").split("\n")) {
     const fields = line.trim().split(/\s+/);
-    if (fields.length < 6) continue;
+    if (fields.length < 7) continue;
     const pid = Number(fields[0]);
     const ppid = Number(fields[1]);
     const rss = Number(fields[2]);
     const cpu = Number(fields[3]);
-    const wq = Number(fields[4]);
+    const cpuTimeS = parseCpuTimeSecs(fields[4]!);
+    const wq = Number(fields[5]);
     if (!Number.isFinite(pid) || !Number.isFinite(ppid)) continue;
     rows.push({
       pid,
       ppid,
       rss: Number.isFinite(rss) ? rss : 0,
       cpu: Number.isFinite(cpu) ? cpu : 0,
+      cpuTimeS,
       wq: Number.isFinite(wq) ? wq : 0,
-      comm: fields.slice(5).join(" "),
+      comm: fields.slice(6).join(" "),
     });
   }
   return rows;
@@ -178,6 +221,9 @@ function metrics(rows: PsRow[], usable: boolean, atMs: number): CostSample {
     webkitProcesses: rows.filter((row) => row.comm.includes("WebKit")).length,
     cpuPct:
       Math.round(rows.reduce((total, row) => total + row.cpu, 0) * 100) / 100,
+    cpuTimeS:
+      Math.round(rows.reduce((total, row) => total + row.cpuTimeS, 0) * 1000) /
+      1000,
     workqueueThreads: rows.reduce((total, row) => total + row.wq, 0),
     comms: rows.map((row) => path.basename(row.comm)).sort(),
     usable,
@@ -223,8 +269,13 @@ async function run(
   await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
   const root = child.pid ?? -1;
   const firstTree = tree(root, sample(), before);
+  const firstAtMs = Date.now() - started;
   await new Promise((resolve) => setTimeout(resolve, IDLE_MS));
   const secondTree = tree(root, sample(), before);
+  const secondAtMs = Date.now() - started;
+  await new Promise((resolve) => setTimeout(resolve, DEEP_IDLE_MS));
+  const deepTree = tree(root, sample(), before);
+  const deepAtMs = Date.now() - started;
   child.kill();
   const closed = child.exitCode !== null || child.signalCode !== null;
   if (!closed) {
@@ -240,17 +291,14 @@ async function run(
   // Attribution needs a teardown pass: WebKit XPC helpers reparent to
   // launchd, so processes born during the window are only ours when they
   // exit with the app. A concurrent WebKit app elsewhere on the machine
-  // stays alive and drops out of both samples.
+  // stays alive and drops out of every sample.
   await new Promise((resolve) => setTimeout(resolve, TEARDOWN_MS));
   const alive = new Set(sample().map((row) => row.pid));
   const owned = (row: PsRow): boolean =>
     row.pid === root || !alive.has(row.pid);
-  const first = metrics(firstTree.filter(owned), usable, Date.now() - started);
-  const second = metrics(
-    secondTree.filter(owned),
-    usable,
-    Date.now() - started,
-  );
+  const first = metrics(firstTree.filter(owned), usable, firstAtMs);
+  const second = metrics(secondTree.filter(owned), usable, secondAtMs);
+  const deep = metrics(deepTree.filter(owned), usable, deepAtMs);
   return {
     target,
     tabs,
@@ -258,7 +306,12 @@ async function run(
     rssKb: first.rssKb,
     webkitProcesses: first.webkitProcesses,
     idleDeltaKb: second.rssKb - first.rssKb,
-    samples: [first, second],
+    deepIdleDeltaKb: deep.rssKb - second.rssKb,
+    // Cumulative CPU seconds consumed across the idle window — the steady
+    // wake-up cost that a lifetime-average %cpu cannot show.
+    idleCpuMs: Math.round((second.cpuTimeS - first.cpuTimeS) * 1000),
+    deepIdleCpuMs: Math.round((deep.cpuTimeS - second.cpuTimeS) * 1000),
+    samples: [first, second, deep],
   };
 }
 
@@ -274,6 +327,9 @@ function dumpCost(rows: CostRow[]): string {
     lines.push(`    "rssKb": ${row.rssKb},`);
     lines.push(`    "webkitProcesses": ${row.webkitProcesses},`);
     lines.push(`    "idleDeltaKb": ${row.idleDeltaKb},`);
+    lines.push(`    "deepIdleDeltaKb": ${row.deepIdleDeltaKb},`);
+    lines.push(`    "idleCpuMs": ${row.idleCpuMs},`);
+    lines.push(`    "deepIdleCpuMs": ${row.deepIdleCpuMs},`);
     lines.push(`    "samples": [`);
     row.samples.forEach((sampleRow, sampleIndex) => {
       const last = sampleIndex === row.samples.length - 1;
@@ -283,6 +339,7 @@ function dumpCost(rows: CostRow[]): string {
       lines.push(`        "rssKb": ${sampleRow.rssKb},`);
       lines.push(`        "webkitProcesses": ${sampleRow.webkitProcesses},`);
       lines.push(`        "cpuPct": ${JSON.stringify(sampleRow.cpuPct)},`);
+      lines.push(`        "cpuTimeS": ${JSON.stringify(sampleRow.cpuTimeS)},`);
       lines.push(`        "workqueueThreads": ${sampleRow.workqueueThreads},`);
       lines.push(
         `        "comms": [${sampleRow.comms.map((comm) => JSON.stringify(comm)).join(", ")}],`,
@@ -307,6 +364,9 @@ function printTable(rows: CostRow[]): void {
         String(row.webkitProcesses),
         String(row.rssKb),
         String(row.idleDeltaKb),
+        String(row.deepIdleDeltaKb),
+        String(row.idleCpuMs),
+        String(row.deepIdleCpuMs),
       ].map((value) => value.length),
     ),
   );
@@ -319,6 +379,9 @@ function printTable(rows: CostRow[]): void {
         `webkit=${String(row.webkitProcesses).padStart(numberWidth)}`,
         `rss=${String(row.rssKb).padStart(numberWidth)}kb`,
         `delta=${String(row.idleDeltaKb).padStart(numberWidth)}kb`,
+        `deep=${String(row.deepIdleDeltaKb).padStart(numberWidth)}kb`,
+        `idleCpu=${String(row.idleCpuMs).padStart(numberWidth)}ms`,
+        `deepCpu=${String(row.deepIdleCpuMs).padStart(numberWidth)}ms`,
       ].join("  "),
     );
   }
