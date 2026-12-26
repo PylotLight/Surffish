@@ -133,3 +133,8 @@ had no instruction in flight (runCount was still 1), sent the stage-5 next-phase
 instruction (run ordinal 2, started ~10:57 AEDT), and waited the full 3 minutes — the
 run was still working at hand-back. Stage 5 is now the only open stage; threads 1–3 are
 settled and the queue task stays enabled until the FEATURE LOOP DONE summary lands.
+
+The 11:06 AEDT wake found stage 5's run (ordinal 2) still running ~9 minutes in; it
+waited the full 3 minutes and the run continued (worker has an in-flight uncommitted
+edit to `kit/core/tabs.blood`). HEAD `a90ec99c` is level with `origin/main`. Nothing
+else to do — the next wake checks the run's result again.
