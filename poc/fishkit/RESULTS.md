@@ -895,6 +895,43 @@ up to date by definition and an unreachable network settles as
   error), so the fetch-and-parse path runs even when the probe machine
   cannot reach GitHub. `bash lab.sh verify` 115/115 + 13 probes.
 
+## F29 — Multi-window: ⌘N opens a second browser window
+
+The app was single-window by construction: one `active` `FishPages`, one
+`State`, one event loop. Now every window owns its `FishPages` (a host
+registry in `PageHost.m`), its `State`/`Scene` and its slice of the poll
+loop, and the Browser menu re-targets at the key window. ⌘N (or Browser →
+New Window) opens another window that loads its own settings, proxy, pins
+and session; closing the last window exits the app, and Cmd+Q tails every
+open window (persist session, flush history, free the Bramble stage,
+detach, close) before quitting.
+
+- **Native (`window/PageHost.m`)** — `g_fishHosts` + `fishPagesFor`;
+  `fish_attach` accepts multiple hosts and registers a per-window key
+  observer; every FFI entry point (~125 guards) shadows a per-host
+  `active` lookup so the same bodies serve any window; `windowBecameKey:`
+  re-points `active` and re-targets the Browser menu (the tracked menu item
+  is replaced); `fish_detach` frees the slot and falls back to a surviving
+  window so menus keep routing. New **New Window** menu item and
+  `FISH_CMD_NEW_WINDOW = 52`.
+- **Window (`window/main.blood`)** — `WinCtx { sh, scene, s, … }` per
+  window; `open_window_ctx` loads settings/proxy/pins/notes per window and
+  presents the first Metal frame before that window's deferred startup;
+  `step_window` runs the former single-window loop body (deferred startup,
+  event routing, anim/proxy/sleep sweeps, notes-rect gluing) and reports
+  `(closed, quit, new_window)`; `step_all` multiplexes with a two-pass
+  poll budget — each window polls `ideal/n` of its ideal wait, clamped to
+  the most impatient window's cadence, so an idle window never stalls an
+  animating one. The ⌘N menu command sets `pending_new_window`, which the
+  multiplexer consumes to open another window.
+- **Evidence** — contract tests pin the ⌘N flag path and the shared-wait
+  math (divide by window count, clamp to the minimum ideal, floor at 1 ms);
+  the headless probe attaches a second host while the first is live (39:
+  co-existence, 40–41: an independent update check), detaches and
+  re-attaches host 1 (42: the slot frees), refuses a double attach of
+  host 2 (43) and keeps host 2 serving FFI as the fallback window (44).
+  `bash lab.sh verify` 118/118 Blood tests + 13 probes.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window

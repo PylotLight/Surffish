@@ -420,6 +420,12 @@ pub struct State {
     audio: u32 = 0u32
     fullscreen: u32 = 0u32
     quit_requested: bool = false
+    // F29: set by the ⌘N menu command; step_window reports it so main() can
+    // open another window, then clears it.
+    pending_new_window: bool = false
+    // Routed-msg queue: ui.App<Msg> for State.on pushes here (pure), and
+    // drain_route_msgs applies sync/dispatch after route_event returns.
+    route_msgs: Vec<Msg> = Vec.new<Msg>()
 }
 
 fn target_left_w(s: State) -> f32 {
@@ -2051,6 +2057,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .ToggleReadAloud)
     } else if cmd == fishkit_ui.CMD_CHECK_UPDATES {
         dispatch(mut s, .CheckUpdates)
+    } else if cmd == fishkit_ui.CMD_NEW_WINDOW {
+        s.pending_new_window = true
     } else if cmd == fishkit_ui.CMD_READ_EVENT {
         // kind 0 = nothing to speak, 1 = finished, 2 = stopped, 3 = progress.
         let kind = ((arg >> 24i32) & 255i32).to_u32()
@@ -3793,7 +3801,20 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
+// F29: State is the ui.App — route_event (non-inline) takes it by value, so
+// the per-window step helper needs no closure expansion at its call sites.
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) {
+        window_draw(s, mut v)
+    }
+    fn on(mut s: State, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        // Trait methods are strictly pure: queue the msg instead, and let
+        // drain_route_msgs apply sync/dispatch after route_event returns.
+        s.route_msgs.push(msg.clone())
+    }
+}
+
+fn window_draw(s: State, mut v: ui.View<Msg>) {
     let theme = ui.tokens.Theme.Dark
     v.col("window_root", ui.Box.fill()) { mut v =>
         draw_topbar(s, mut v, theme)
@@ -3950,7 +3971,390 @@ fn handle_pin_drag_up(mut s: State, _ev: ui.engine.HostEvent) -> (bool, u32, boo
     (true, dragged, moved)
 }
 
-pub fn main() -> u8 {
+// F29: multi-window — one WinCtx per open window. main() multiplexes them:
+// every window keeps its own FishPages (host registry in PageHost.m), State
+// and scene; the ⌘N menu command appends a window, closing the last one
+// exits the app, and Cmd+Q tails every open window before quitting.
+pub struct WinCtx {
+    sh: ui.Window
+    scene: ui.Scene<Msg>
+    s: State
+    bramble_stage_dir: str = ""
+    still_anim: bool = false
+    // True when the Kill Switch / auto-connect armed the proxy before the
+    // first frame; the deferred startup pass re-applies it otherwise.
+    proxy_armed_early: bool = false
+}
+
+fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> Option<WinCtx> needs { Pages, ui.WindowHost, std.sys.Fs } {
+    // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
+    // History, library, SSH config, adblock lists, and extensions defer
+    // until immediately after the first Metal frame is on screen.
+    let loaded_settings = if support.is_empty() {
+        fishkit_core.FishSettings.defaults()
+    } else {
+        fishkit_core.load_settings(support)
+    }
+    let initial_proxy = fishkit_core.load_proxy_config(support)
+    let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
+    let loaded_notes = fishkit_core.load_notes(support)
+    let init_notes_text = loaded_notes.text.clone()
+    let init_host_field = ui.TextField {}
+    init_host_field.set(initial_proxy.target.clone())
+    let init_port_field = ui.TextField {}
+    init_port_field.set("${initial_proxy.port}")
+
+    let sh = ui.Window.open(1100.0, 760.0, win_title, ui.tokens.Theme.Dark, .Standard { tabbed: true })
+    if !sh.is_open() { return .None }
+    let host = sh.host_handle()
+    if Pages.attach(host) == 0u32 {
+        sh.close()
+        return .None
+    }
+    let _ = sh.set_min_size(800.0, 480.0)
+
+    let init_left = fishkit_ui.rail_width(loaded_settings.rail_pinned, loaded_settings.rail_width)
+    let init_right = fishkit_ui.shelf_width(false)
+
+    let s = State {
+        host
+        support_dir: support.clone()
+        dev_profile: is_dev
+        app_version: app_ver.clone()
+        rail_expanded: loaded_settings.rail_pinned
+        rail_anim_w: init_left
+        shelf_anim_w: init_right
+        settings: move loaded_settings
+        newtab_pins: move loaded_newtab_pins
+        notes_text: move init_notes_text
+        proxy: move initial_proxy
+        proxy_host_field: move init_host_field
+        proxy_port_field: move init_port_field
+    }
+    sync_newtab_pins(s)
+    // Seed the native multiline notes view with the persisted buffer.
+    if !s.notes_text.is_empty() {
+        let notes_bytes = std.bytes.of_str(s.notes_text)
+        Pages.notes_set_text(s.host, notes_bytes.view_of())
+    }
+    Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
+        s.settings.exceptions.view_of())
+    Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
+    push_download_dir(s)
+
+    // Arm fail-closed Kill Switch before the active tab loads any URL.
+    let proxy_armed_early = s.proxy.kill_switch || (s.proxy.auto_connect && !s.proxy.target.is_empty())
+    if proxy_armed_early {
+        apply_proxy_policy(s)
+    }
+    restore(mut s)
+    layout(s)
+
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    // Present the first Metal frame immediately before deferred startup work.
+    let first_kind = scene.step_host_with(s, mut sh, window_draw)
+    let _ = sh.present(mut scene, first_kind, scene.wants_frame())
+    let fp_mark = std.bytes.of_str("first-present")
+    Pages.perf_mark(host, fp_mark.view_of())
+    return .Some(WinCtx { sh, scene, s, bramble_stage_dir: "", still_anim: false, proxy_armed_early })
+}
+
+// Per-window tail: persist the session, flush history, free the Bramble
+// stage, detach the native pages and close the window. Runs once per window,
+// either when it closes or when the app quits with it still open.
+fn window_tail(mut w: WinCtx) needs { Pages, ui.WindowHost, std.sys.Fs } {
+    persist_session(w.s)
+    save_session_state(w.s)
+    flush_history_if_dirty(mut w.s, ui.WindowHost.now_ns(), true)
+    cleanup_bramble_stage(w.bramble_stage_dir)
+    Pages.detach(w.s.host)
+    w.sh.close()
+}
+
+// Poll-budget sharing: each window gets ideal/n of its ideal wait, clamped
+// to the most impatient window's cadence so an idle window can never stall
+// an animating one.
+fn shared_wait(ideal: u64, n_windows: u64, min_ideal: u64) -> u64 {
+    let wait = if ideal > n_windows { ideal / n_windows } else { 1u64 }
+    if wait > min_ideal { return min_ideal }
+    return wait
+}
+
+fn window_ideal_wait(w: WinCtx) -> u64 {
+    let s = w.s
+    let live_proxy_visible = ((s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy))
+        && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
+    let hover_pending = !s.settings.rail_pinned && s.pin_drag_id == 0u32
+        && ((s.rail_expanded && s.hover_leave_ns != 0u64) || (!s.rail_expanded && s.hover_enter_ns != 0u64))
+    let wait = compute_poll_wait_ms(
+        w.still_anim,
+        w.scene.wants_frame(),
+        hover_pending,
+        !s.startup_deferred_done,
+        live_proxy_visible,
+        has_sleepable_background_tab(s),
+    )
+    // Download progress ticks ride on the native wake event, but poll at a
+    // steady cadence while anything is in flight too.
+    if s.dl_running > 0u32 && wait > 250u64 { 250u64 } else { wait }
+}
+
+// Applies the msgs a route_event call queued (ui.App methods are pure):
+// sync before each dispatch, exactly as the old in-closure routing did.
+fn drain_route_msgs(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let nmsg = s.route_msgs.len()
+    for mi in 0u64..nmsg {
+        sync(mut s)
+        dispatch(mut s, s.route_msgs[mi].clone())
+    }
+    s.route_msgs.clear()
+}
+
+fn step_window(move w: WinCtx, wait_ms: u64) -> (WinCtx, bool, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let sh = w.sh
+    let scene = w.scene
+    let s = w.s
+    let bramble_stage_dir = w.bramble_stage_dir
+    let still_anim = w.still_anim
+    let proxy_armed_early = w.proxy_armed_early
+    let host = s.host
+    let text = ui.OutlineText {}
+    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let evs: [ui.engine.HostEvent; 32] = [empty_ev; 32]
+    if scene.quit || !sh.is_open() {
+        let quit_flag = s.quit_requested
+        let new_flag = s.pending_new_window
+        return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, true, quit_flag, new_flag)
+    }
+    let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
+    let need_redraw = false
+    if !s.startup_deferred_done {
+        s.startup_deferred_done = true
+        if !s.support_dir.is_empty() {
+            s.library = fishkit_core.load_library(s.support_dir)
+            s.history = fishkit_core.load_history(s.support_dir)
+        }
+        if !proxy_armed_early {
+            apply_proxy_policy(s)
+        }
+        if s.proxy.auto_connect && !s.proxy.target.is_empty() {
+            let t_bytes = std.bytes.of_str(s.proxy.target)
+            let _ = Pages.ssh_start(host, t_bytes.view_of(), s.proxy.port)
+            sync_proxy(mut s)
+            apply_proxy_policy(s)
+        }
+        compile_cached_adblock_lists(mut s)
+        bramble_stage_dir = prepare_and_register_bramble_stage(host, s.support_dir)
+        let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+        sync(mut s)
+        need_redraw = true
+    }
+    for i in 0u64..n {
+        let ev = evs[i]
+        if ev.kind == fishkit_ui.FISH_EV_WAKE {
+            sync(mut s)
+            need_redraw = true
+            continue
+        }
+        if ev.kind == fishkit_ui.FISH_EV_CMD {
+            handle_native_cmd(mut s, ev.a, ev.b)
+            need_redraw = true
+            continue
+        }
+        if ev.kind == ui.engine.EV_MODS {
+            let next_cmd = (ev.mods & 1u32) != 0u32
+            if next_cmd != s.cmd_held {
+                s.cmd_held = next_cmd
+                if s.tabs.pinned_ids_in_space(s.tabs.active_space).len() >= 2u64 || s.pin_drag_id != 0u32 {
+                    need_redraw = true
+                }
+            }
+        }
+        if ev.kind == ui.engine.EV_BLUR {
+            if s.cmd_held || s.pin_drag_id != 0u32 {
+                s.cmd_held = false
+                s.pin_drag_id = 0u32
+                s.pin_drag_moved = false
+                need_redraw = true
+            }
+        }
+        if ev.kind == ui.engine.EV_MOVE && s.pin_drag_id != 0u32 {
+            if handle_pin_drag_move(mut s, scene, ev) {
+                layout(s)
+                need_redraw = true
+            }
+            continue
+        }
+        if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
+            apply_rail_hover(mut s, ev.a / 16i32, ui.WindowHost.now_ns())
+        }
+        if ev.kind == ui.engine.EV_DOWN {
+            if handle_pin_drag_down(mut s, scene, ev) {
+                need_redraw = true
+                continue
+            }
+            let x_pt = ev.a / 16i32
+            let is_ctx = is_context_click_mods(ev.mods)
+            if is_ctx && x_pt >= 0i32 && x_pt <= left_w(s).to_i32() {
+                s.alt_context_click = true
+                let ldown = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns }
+                let lup = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns + 1u64 }
+                let _ = sh.route_event(ldown, mut scene, mut s)
+                drain_route_msgs(mut s)
+                let _ = sh.route_event(lup, mut scene, mut s)
+                drain_route_msgs(mut s)
+                s.alt_context_click = false
+                need_redraw = true
+                continue
+            }
+        }
+        if ev.kind == ui.engine.EV_UP {
+            let (handled, dragged, moved) = handle_pin_drag_up(mut s, ev)
+            if handled {
+                if !moved {
+                    s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
+                    let _ = s.tabs.select(dragged)
+                    wake_selected_tab(mut s)
+                    sync(mut s)
+                    layout(s)
+                } else {
+                    save_session_state(s)
+                    layout(s)
+                }
+                need_redraw = true
+                continue
+            }
+        }
+        if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 {
+            if Pages.glance_active(s.host) != 0u32 {
+                Pages.glance_close(s.host)
+                need_redraw = true
+                continue
+            }
+            if s.settings_open || s.palette || s.overview {
+                s.settings_open = false
+                s.palette = false
+                s.overview = false
+                sync(mut s)
+                layout(s)
+                need_redraw = true
+                continue
+            }
+        }
+        let alive = sh.route_event(ev, mut scene, mut s)
+        drain_route_msgs(mut s)
+        if ev.kind == ui.engine.EV_UP { s.alt_context_click = false }
+        if !alive || s.quit_requested {
+            scene.quit = true
+            break
+        }
+    }
+    if s.quit_requested || scene.quit || !sh.is_open() {
+        let quit_flag = s.quit_requested
+        let new_flag = s.pending_new_window
+        return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, true, quit_flag, new_flag)
+    }
+    let now_ns = ui.WindowHost.now_ns()
+    if tick_rail_hover(mut s, now_ns) {
+        need_redraw = true
+    }
+    let dt_s: f32 = if s.last_anim_ns != 0u64 && now_ns > s.last_anim_ns {
+        (now_ns - s.last_anim_ns).to_f32() / 1_000_000_000.0
+    } else {
+        0.016
+    }
+    let t_left_now = target_left_w(s)
+    let t_right_now = target_right_w(s)
+    let next_left = fishkit_ui.step_width_anim_dt(s.rail_anim_w, t_left_now, dt_s, 18.0)
+    let next_right = fishkit_ui.step_width_anim_dt(s.shelf_anim_w, t_right_now, dt_s, 18.0)
+    still_anim = next_left != t_left_now || next_right != t_right_now
+    if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
+        s.rail_anim_w = next_left
+        s.shelf_anim_w = next_right
+        Pages.set_insets_anim(
+            s.host,
+            s.rail_anim_w.to_u32(),
+            s.shelf_anim_w.to_u32(),
+            t_left_now.to_u32(),
+            t_right_now.to_u32(),
+            if still_anim { 1u32 } else { 0u32 },
+        )
+        need_redraw = true
+    }
+    s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
+    let proxy_panel_open = (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy)
+    if proxy_panel_open
+        && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
+        && (s.last_stats_ns == 0u64 || (now_ns >= s.last_stats_ns && now_ns - s.last_stats_ns >= 1_000_000_000u64)) {
+        sync_proxy(mut s)
+        s.last_stats_ns = now_ns
+        need_redraw = true
+    }
+    if has_sleepable_background_tab(s)
+        && (s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64)) {
+        let first_sweep = s.last_sleep_sweep_ns == 0u64
+        s.last_sleep_sweep_ns = now_ns
+        if s.tabs.selected != 0u32 { s.tabs.mark_active(s.tabs.selected, now_ns) }
+        if !first_sweep && now_ns > 0u64 && s.settings.sleep_after_secs > 0u32 {
+            sync(mut s)
+            let slept = s.tabs.sleep_idle(now_ns, s.settings.sleep_after_secs.to_u64() * 1_000_000_000u64)
+            if !slept.is_empty() {
+                for si in 0u64..slept.len() { Pages.sleep_tab(s.host, slept[si]) }
+                layout(s)
+                need_redraw = true
+            }
+        }
+    }
+    flush_history_if_dirty(mut s, now_ns, false)
+    if n > 0u64 || need_redraw || scene.wants_frame() || still_anim {
+        if need_redraw { scene.invalidate() }
+        let kind = scene.step_host_with(s, mut sh, window_draw)
+        let active = scene.wants_frame() || still_anim
+        if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
+            let _ = sh.present(mut scene, kind, active)
+        }
+    }
+    // Keep PageHost's native notes view glued to the Blood surface slot.
+    let notes_slot: Option<ui.engine.SurfacePlacement> = if s.shelf && s.shelf_tab == .Notes { scene.surface(2u32) } else { .None }
+    let notes_want: Option<ui.Rect> = if notes_slot is .Some(sl) && sl.visible { .Some(sl.rect) } else { .None }
+    if notes_want != s.last_notes_rect {
+        s.last_notes_rect = notes_want
+        if notes_want is .Some(r) {
+            Pages.notes_rect(s.host, r.x.to_u32(), r.y.to_u32(), r.w.to_u32(), r.h.to_u32())
+        } else {
+            Pages.notes_rect(s.host, 0u32, 0u32, 0u32, 0u32)
+        }
+    }
+    let new_window = s.pending_new_window
+    s.pending_new_window = false
+    return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, false, false, new_window)
+}
+
+fn step_all(wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } fails { std.NotFound } {
+    let kept: Vec<WinCtx> = Vec.new<WinCtx>()
+    let n = wins.len()
+    // Pass one finds the frame budget (the most impatient window); pass two
+    // steps every window with its clamped share of the poll budget.
+    let min_wait = 0u64
+    for i in 0u64..n {
+        let w: WinCtx = wins.get(i)?
+        let ideal = window_ideal_wait(w)
+        if ideal < min_wait || min_wait == 0u64 { min_wait = ideal }
+    }
+    let quit_app = false
+    let want_new = false
+    for i in 0u64..n {
+        let w: WinCtx = wins.get(i)?
+        let wait = shared_wait(window_ideal_wait(w), n, min_wait)
+        let (w2, closed, quit, nw) = step_window(move w, wait)
+        if quit { quit_app = true }
+        if nw { want_new = true }
+        if closed { window_tail(mut w2) } else { kept.push(w2) }
+    }
+    return (kept, quit_app, want_new)
+}
+
+pub fn main() -> u8 fails { std.NotFound } {
     provide { ui.WindowHost, Pages, std.sys.Host } {
         let sup_buf: [u8; 1024] = [0u8; 1024]
         let sup_n = Pages.support_dir(mut sup_buf)
@@ -3966,312 +4370,29 @@ pub fn main() -> u8 {
                 let _ = fishkit_core.migrate_legacy_support_dir(legacy, support)
             }
         }
-        // Pre-window I/O stays minimal: only tiny settings.json + proxy.json.
-        // History, library, SSH config, adblock lists, and extensions defer
-        // until immediately after the first Metal frame is on screen.
-        let loaded_settings = if support.is_empty() {
-            fishkit_core.FishSettings.defaults()
-        } else {
-            fishkit_core.load_settings(support)
-        }
-        let initial_proxy = fishkit_core.load_proxy_config(support)
-        let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
-        let loaded_notes = fishkit_core.load_notes(support)
-        let init_notes_text = loaded_notes.text.clone()
-        let init_host_field = ui.TextField {}
-        init_host_field.set(initial_proxy.target.clone())
-        let init_port_field = ui.TextField {}
-        init_port_field.set("${initial_proxy.port}")
-
-        let sh = ui.Window.open(1100.0, 760.0, win_title, ui.tokens.Theme.Dark, .Standard { tabbed: true })
-        if !sh.is_open() { return 2u8 }
-        defer sh.close()
-        let host = sh.host_handle()
-        if Pages.attach(host) == 0u32 { return 3u8 }
-        defer Pages.detach(host)
-        let _ = sh.set_min_size(800.0, 480.0)
-
-        let init_left = fishkit_ui.rail_width(loaded_settings.rail_pinned, loaded_settings.rail_width)
-        let init_right = fishkit_ui.shelf_width(false)
         let ver_buf: [u8; 64] = [0u8; 64]
         let ver_n = Pages.app_version(mut ver_buf)
         let loaded_version = read_utf8_buf(ver_n, ver_buf)
         let app_ver = if loaded_version.is_empty() { "dev" } else { move loaded_version }
 
-        let s = State {
-            host
-            support_dir: move support
-            dev_profile: is_dev
-            app_version: move app_ver
-            rail_expanded: loaded_settings.rail_pinned
-            rail_anim_w: init_left
-            shelf_anim_w: init_right
-            settings: move loaded_settings
-            newtab_pins: move loaded_newtab_pins
-            notes_text: move init_notes_text
-            proxy: move initial_proxy
-            proxy_host_field: move init_host_field
-            proxy_port_field: move init_port_field
+        let wins: Vec<WinCtx> = Vec.new<WinCtx>()
+        if open_window_ctx(support, is_dev, win_title, app_ver) is .Some(first) {
+            wins.push(first)
+        } else {
+            return 2u8
         }
-        sync_newtab_pins(s)
-        // Seed the native multiline notes view with the persisted buffer.
-        if !s.notes_text.is_empty() {
-            let notes_bytes = std.bytes.of_str(s.notes_text)
-            Pages.notes_set_text(s.host, notes_bytes.view_of())
-        }
-        Pages.save(host, if s.settings.shield_enabled { 1u32 } else { 0u32 },
-            s.settings.exceptions.view_of())
-        Pages.set_glance_shift(host, if s.settings.glance_shift_click { 1u32 } else { 0u32 })
-        push_download_dir(s)
-
-        // Arm fail-closed Kill Switch before the active tab loads any URL.
-        let proxy_armed_early = s.proxy.kill_switch || (s.proxy.auto_connect && !s.proxy.target.is_empty())
-        if proxy_armed_early {
-            apply_proxy_policy(s)
-        }
-        restore(mut s)
-        layout(s)
-
-        let scene = ui.Scene.new<Msg>(1100.0, 760.0)
-        let text = ui.OutlineText {}
-        let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-        let evs: [ui.engine.HostEvent; 32] = [empty_ev; 32]
-
-        // Present the first Metal frame immediately before deferred startup work.
-        let first_kind = scene.step_host_with(s, mut sh, draw)
-        let _ = sh.present(mut scene, first_kind, scene.wants_frame())
-        let fp_mark = std.bytes.of_str("first-present")
-        Pages.perf_mark(host, fp_mark.view_of())
-
-        let bramble_stage_dir = ""
-        let still_anim = false
-
         loop {
-            if scene.quit || !sh.is_open() { break }
-            let live_proxy_visible = ((s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy))
-                && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
-            let hover_pending = !s.settings.rail_pinned && s.pin_drag_id == 0u32
-                && ((s.rail_expanded && s.hover_leave_ns != 0u64) || (!s.rail_expanded && s.hover_enter_ns != 0u64))
-            let wait_ms = compute_poll_wait_ms(
-                still_anim,
-                scene.wants_frame(),
-                hover_pending,
-                !s.startup_deferred_done,
-                live_proxy_visible,
-                has_sleepable_background_tab(s),
-            )
-            // Download progress ticks ride on the native wake event, but
-            // poll at a steady cadence while anything is in flight too.
-            let wait_ms = if s.dl_running > 0u32 && wait_ms > 250u64 { 250u64 } else { wait_ms }
-            let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
-            let need_redraw = false
-            if !s.startup_deferred_done {
-                s.startup_deferred_done = true
-                if !s.support_dir.is_empty() {
-                    s.library = fishkit_core.load_library(s.support_dir)
-                    s.history = fishkit_core.load_history(s.support_dir)
-                }
-                if !proxy_armed_early {
-                    apply_proxy_policy(s)
-                }
-                if s.proxy.auto_connect && !s.proxy.target.is_empty() {
-                    let t_bytes = std.bytes.of_str(s.proxy.target)
-                    let _ = Pages.ssh_start(host, t_bytes.view_of(), s.proxy.port)
-                    sync_proxy(mut s)
-                    apply_proxy_policy(s)
-                }
-                compile_cached_adblock_lists(mut s)
-                bramble_stage_dir = prepare_and_register_bramble_stage(host, s.support_dir)
-                let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
-                sync(mut s)
-                need_redraw = true
+            if wins.is_empty() { break }
+            let (next, quit_app, want_new) = step_all(wins)?
+            wins = next
+            if want_new && (open_window_ctx(support, is_dev, win_title, app_ver) is .Some(nw)) {
+                wins.push(nw)
             }
-            for i in 0u64..n {
-                let ev = evs[i]
-                if ev.kind == fishkit_ui.FISH_EV_WAKE {
-                    sync(mut s)
-                    need_redraw = true
-                    continue
-                }
-                if ev.kind == fishkit_ui.FISH_EV_CMD {
-                    handle_native_cmd(mut s, ev.a, ev.b)
-                    need_redraw = true
-                    continue
-                }
-                if ev.kind == ui.engine.EV_MODS {
-                    let next_cmd = (ev.mods & 1u32) != 0u32
-                    if next_cmd != s.cmd_held {
-                        s.cmd_held = next_cmd
-                        if s.tabs.pinned_ids_in_space(s.tabs.active_space).len() >= 2u64 || s.pin_drag_id != 0u32 {
-                            need_redraw = true
-                        }
-                    }
-                }
-                if ev.kind == ui.engine.EV_BLUR {
-                    if s.cmd_held || s.pin_drag_id != 0u32 {
-                        s.cmd_held = false
-                        s.pin_drag_id = 0u32
-                        s.pin_drag_moved = false
-                        need_redraw = true
-                    }
-                }
-                if ev.kind == ui.engine.EV_MOVE && s.pin_drag_id != 0u32 {
-                    if handle_pin_drag_move(mut s, scene, ev) {
-                        layout(s)
-                        need_redraw = true
-                    }
-                    continue
-                }
-                if ev.kind == ui.engine.EV_MOVE && !s.settings.rail_pinned {
-                    apply_rail_hover(mut s, ev.a / 16i32, ui.WindowHost.now_ns())
-                }
-                if ev.kind == ui.engine.EV_DOWN {
-                    if handle_pin_drag_down(mut s, scene, ev) {
-                        need_redraw = true
-                        continue
-                    }
-                    let x_pt = ev.a / 16i32
-                    let is_ctx = is_context_click_mods(ev.mods)
-                    if is_ctx && x_pt >= 0i32 && x_pt <= left_w(s).to_i32() {
-                        s.alt_context_click = true
-                        let ldown = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns }
-                        let lup = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: ev.a, b: ev.b, t_ns: ev.t_ns + 1u64 }
-                        let _ = sh.route_event_with(ldown, mut scene, mut s, draw) { mut state, move msg, move cmds =>
-                            sync(mut state)
-                            dispatch(mut state, move msg)
-                            move cmds
-                        }
-                        let _ = sh.route_event_with(lup, mut scene, mut s, draw) { mut state, move msg, move cmds =>
-                            sync(mut state)
-                            dispatch(mut state, move msg)
-                            move cmds
-                        }
-                        s.alt_context_click = false
-                        need_redraw = true
-                        continue
-                    }
-                }
-                if ev.kind == ui.engine.EV_UP {
-                    let (handled, dragged, moved) = handle_pin_drag_up(mut s, ev)
-                    if handled {
-                        if !moved {
-                            s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
-                            let _ = s.tabs.select(dragged)
-                            wake_selected_tab(mut s)
-                            sync(mut s)
-                            layout(s)
-                        } else {
-                            save_session_state(s)
-                            layout(s)
-                        }
-                        need_redraw = true
-                        continue
-                    }
-                }
-                if ev.kind == ui.engine.EV_KEY && ev.a == 27i32 {
-                    if Pages.glance_active(s.host) != 0u32 {
-                        Pages.glance_close(s.host)
-                        need_redraw = true
-                        continue
-                    }
-                    if s.settings_open || s.palette || s.overview {
-                        s.settings_open = false
-                        s.palette = false
-                        s.overview = false
-                        sync(mut s)
-                        layout(s)
-                        need_redraw = true
-                        continue
-                    }
-                }
-                let alive = sh.route_event_with(ev, mut scene, mut s, draw) { mut state, move msg, move cmds =>
-                    sync(mut state)
-                    dispatch(mut state, move msg)
-                    move cmds
-                }
-                if ev.kind == ui.engine.EV_UP { s.alt_context_click = false }
-                if !alive || s.quit_requested {
-                    scene.quit = true
-                    break
-                }
-            }
-            if s.quit_requested || scene.quit || !sh.is_open() { break }
-            let now_ns = ui.WindowHost.now_ns()
-            if tick_rail_hover(mut s, now_ns) {
-                need_redraw = true
-            }
-            let dt_s: f32 = if s.last_anim_ns != 0u64 && now_ns > s.last_anim_ns {
-                (now_ns - s.last_anim_ns).to_f32() / 1_000_000_000.0
-            } else {
-                0.016
-            }
-            let t_left_now = target_left_w(s)
-            let t_right_now = target_right_w(s)
-            let next_left = fishkit_ui.step_width_anim_dt(s.rail_anim_w, t_left_now, dt_s, 18.0)
-            let next_right = fishkit_ui.step_width_anim_dt(s.shelf_anim_w, t_right_now, dt_s, 18.0)
-            still_anim = next_left != t_left_now || next_right != t_right_now
-            if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
-                s.rail_anim_w = next_left
-                s.shelf_anim_w = next_right
-                Pages.set_insets_anim(
-                    s.host,
-                    s.rail_anim_w.to_u32(),
-                    s.shelf_anim_w.to_u32(),
-                    t_left_now.to_u32(),
-                    t_right_now.to_u32(),
-                    if still_anim { 1u32 } else { 0u32 },
-                )
-                need_redraw = true
-            }
-            s.last_anim_ns = if still_anim { now_ns } else { 0u64 }
-            let proxy_panel_open = (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy)
-            if proxy_panel_open
-                && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
-                && (s.last_stats_ns == 0u64 || (now_ns >= s.last_stats_ns && now_ns - s.last_stats_ns >= 1_000_000_000u64)) {
-                sync_proxy(mut s)
-                s.last_stats_ns = now_ns
-                need_redraw = true
-            }
-            if has_sleepable_background_tab(s)
-                && (s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64)) {
-                let first_sweep = s.last_sleep_sweep_ns == 0u64
-                s.last_sleep_sweep_ns = now_ns
-                if s.tabs.selected != 0u32 { s.tabs.mark_active(s.tabs.selected, now_ns) }
-                if !first_sweep && now_ns > 0u64 && s.settings.sleep_after_secs > 0u32 {
-                    sync(mut s)
-                    let slept = s.tabs.sleep_idle(now_ns, s.settings.sleep_after_secs.to_u64() * 1_000_000_000u64)
-                    if !slept.is_empty() {
-                        for si in 0u64..slept.len() { Pages.sleep_tab(s.host, slept[si]) }
-                        layout(s)
-                        need_redraw = true
-                    }
-                }
-            }
-            flush_history_if_dirty(mut s, now_ns, false)
-            if n > 0u64 || need_redraw || scene.wants_frame() || still_anim {
-                if need_redraw { scene.invalidate() }
-                let kind = scene.step_host_with(s, mut sh, draw)
-                let active = scene.wants_frame() || still_anim
-                if !(kind is ui.engine.FrameKind.Idle) || need_redraw {
-                    let _ = sh.present(mut scene, kind, active)
-                }
-            }
-            // Keep PageHost's native notes view glued to the Blood surface slot.
-            let notes_slot: Option<ui.engine.SurfacePlacement> = if s.shelf && s.shelf_tab == .Notes { scene.surface(2u32) } else { .None }
-            let notes_want: Option<ui.Rect> = if notes_slot is .Some(sl) && sl.visible { .Some(sl.rect) } else { .None }
-            if notes_want != s.last_notes_rect {
-                s.last_notes_rect = notes_want
-                if notes_want is .Some(r) {
-                    Pages.notes_rect(s.host, r.x.to_u32(), r.y.to_u32(), r.w.to_u32(), r.h.to_u32())
-                } else {
-                    Pages.notes_rect(s.host, 0u32, 0u32, 0u32, 0u32)
-                }
-            }
+            if quit_app { break }
         }
-        persist_session(s)
-        save_session_state(s)
-        flush_history_if_dirty(mut s, ui.WindowHost.now_ns(), true)
-        cleanup_bramble_stage(bramble_stage_dir)
+        for w in mut wins {
+            window_tail(mut w)
+        }
         0u8
     }
 }
@@ -4313,7 +4434,7 @@ test "shelf tabs render Notes, Proxy, Library, Downloads, and Settings panels cl
         let sh = ui.FakeShell {}
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         scene.prefer(.Instant)
-        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
         let expected = fishkit_ui.content_rect(1100.0, 760.0, left_w(state), right_w(state))
         assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
     }
@@ -4359,7 +4480,7 @@ test "downloads tab opens from the topbar command, renders manager rows, and fol
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.surface(1u32) is .Some(slot) && slot.visible
 }
 
@@ -4424,14 +4545,14 @@ test "full-page settings sections and collapsed rail render cleanly in FakeShell
     ] {
         update(mut state, .SetSettingsSection { section: sec })
         scene.invalidate()
-        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
         assert scene.surface(1u32) is .None
     }
     update(mut state, .CloseSettings)
     assert !state.settings_open
     update(mut state, .ToggleRail)
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     let expected = fishkit_ui.content_rect(1100.0, 760.0, fishkit_ui.RAIL_COLLAPSED_W, fishkit_ui.CONTENT_INSET)
     assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
 }
@@ -4454,7 +4575,7 @@ test "tab overview renders per-Space tiles, hides the surface, and selects or cl
     scene.prefer(.Instant)
     update(mut s, .ToggleOverview)
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     // The overview replaces the native surface.
     assert scene.surface(1u32) is .None
     let ov = ui.Id.root().child("window_root").child("workspace").child("stage").child("ov")
@@ -4499,7 +4620,7 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         let sh = ui.FakeShell {}
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         scene.prefer(.Instant)
-        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
         let rail = ui.Id.root().child("window_root").child("workspace").child("rail_outer").child("rail")
         // The grouped tab renders under its header; the free tab stays flat.
         assert scene.rect_of(rail.child("grp$g1")) is .Some(_)
@@ -4510,7 +4631,7 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         assert update_with_effect(mut s, .ToggleGroupCollapse { group: g1 }) == EffectTag.None
         assert s.tabs.groups[0].collapsed
         scene.invalidate()
-        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
         assert scene.rect_of(rail.child("grp$g1")) is .Some(_)
         assert scene.rect_of(rail.child("row$ia")) is .None
         assert update_with_effect(mut s, .ToggleGroupCollapse { group: g1 }) == EffectTag.None
@@ -4521,7 +4642,7 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         let .Some(ifree) = s.tabs.index_of(free) else { assert false }
         assert s.tabs.tabs[ifree].group == g1
         scene.invalidate()
-        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
         assert scene.rect_of(rail.child("row2")) is .Some(_)
 
         // Ungrouping the group empties it and flattens the rows again.
@@ -4529,7 +4650,7 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         assert s.tabs.groups.is_empty()
         assert update_with_effect(mut s, .UngroupTab { id: b }) == EffectTag.None
         scene.invalidate()
-        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
         assert scene.rect_of(rail.child("grp$g1")) is .None
         assert scene.rect_of(rail.child("row0")) is .Some(_)
         assert scene.rect_of(rail.child("row1")) is .Some(_)
@@ -4554,14 +4675,14 @@ test "update check mirrors the pulled status and routes the release page" {
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
     let set = ui.Id.root().child("window_root").child("workspace").child("stage").child("settings_page").child("set_body")
     assert scene.rect_of(set.child("upd_row").child("upd_status")) is .Some(_)
     assert scene.rect_of(set.child("upd_row").child("upd_open")) is .Some(_)
     // An up-to-date status swaps the pill back to "Check Now".
     s2.update_status = "up-to-date"
     scene.invalidate()
-    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(set.child("upd_row").child("upd_check")) is .Some(_)
     assert scene.rect_of(set.child("upd_row").child("upd_open")) is .None
 }
@@ -4592,12 +4713,12 @@ test "read aloud toggles speech effects, tracks progress and shows the strip" {
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
     let root = ui.Id.root().child("window_root")
     assert scene.rect_of(root.child("read_strip").child("read_stop")) is .Some(_)
     s2.reading = false
     scene.invalidate()
-    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(root.child("read_strip")) is .None
 }
 
@@ -4642,12 +4763,12 @@ test "pinned tabs render as an icon-only strip in the wide sidebar and as rail t
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
     // Wide (pinned-open) rail: strip + vertical list.
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
     // Collapsed rail: icon tiles only.
     update(mut state, .ToggleRail)
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 10u64
 }
 
@@ -4660,7 +4781,7 @@ test "committed Metal surface agrees with the AppKit page constraints across siz
                 let sh = ui.FakeShell {}
                 let scene = ui.Scene.new<Msg>(size.0, size.1)
                 scene.prefer(.Instant)
-                let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+                let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
                 let expected = fishkit_ui.content_rect(size.0, size.1, left_w(state), right_w(state))
                 assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
             }
@@ -4721,12 +4842,12 @@ test "topbar, bottom-left sidebar toggle, and dirty/clean Connection render clea
     // Expanded and collapsed states
     let state = State { host: 0u64, rail_expanded: true }
     update(mut state, .Open)
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
 
     update(mut state, .ToggleRail)
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 10u64
 
     // Connection settings: running && !dirty
@@ -4738,13 +4859,13 @@ test "topbar, bottom-left sidebar toggle, and dirty/clean Connection render clea
     state.proxy_host_field.set("home-box")
     state.proxy_port_field.set("1088")
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
 
     // Connection settings: running && dirty
     state.proxy_port_field.set("1080")
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
 }
 
@@ -4762,7 +4883,7 @@ test "sidebar removes fav_grid and renders pinned-tab drag states in expanded an
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
 
     // Expanded rail: normal, Cmd-armed, and actively dragging.
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("fav_grid")) is .None
     assert scene.rect_of(rail_id.child("pin_strip")) is .Some(_)
     assert scene.rect_of(rail_id.child("space_sep_wrap")) is .Some(_)
@@ -4770,13 +4891,13 @@ test "sidebar removes fav_grid and renders pinned-tab drag states in expanded an
 
     state.cmd_held = true
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
 
     state.pin_drag_id = gh
     state.pin_drag_moved = true
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 20u64
 
     // Collapsed rail: Cmd-armed and actively dragging.
@@ -4785,12 +4906,12 @@ test "sidebar removes fav_grid and renders pinned-tab drag states in expanded an
     state.pin_drag_moved = false
     state.cmd_held = true
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 10u64
 
     state.pin_drag_id = ddg
     scene.invalidate()
-    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
     assert scene.node_count() > 10u64
 }
 
@@ -4813,7 +4934,7 @@ test "CycleAutoSleep cycles threshold, persists settings, and General renders cl
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.surface(1u32) is .None
     assert scene.node_count() > 20u64
 }
@@ -4896,13 +5017,13 @@ test "playing audio tab in another Space never sleeps and audio_strip is removed
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
     assert scene.rect_of(rail_id.child("audio_strip")) is .None
 
     s.rail_expanded = false
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("c_audio_strip")) is .None
 }
 
@@ -4916,7 +5037,7 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
 
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
     let .Some(r0) = scene.rect_of(rail_id.child("pin_strip").child("pin0")) else { assert false }
@@ -4944,7 +5065,7 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     // Collapsed drag p1 (pd_r0/pin0) -> p0 (pd_r1/pin2) gives [p2, p0, p1]
     s.rail_expanded = false
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
     let .Some(cr0) = scene.rect_of(deck_id.child("pd_r0").child("pin0")) else { assert false }
     let .Some(cr2) = scene.rect_of(deck_id.child("pd_r1").child("pin2")) else { assert false }
@@ -4963,7 +5084,7 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
 
     // Cmd-tap without move returns moved == false so caller selects the tab.
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let .Some(cr1) = scene.rect_of(deck_id.child("pd_r0").child("pin1")) else { assert false }
     let x1 = ((cr1.x + cr1.w * 0.5) * 16.0).to_i32()
     let y1 = ((cr1.y + cr1.h * 0.5) * 16.0).to_i32()
@@ -4989,7 +5110,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     let shelf_diag = ws.child("shelf_outer").child("diagnostics")
 
     // Expanded sidebar + topbar contract (no fav_grid, no reopen row, toggle only in footer)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("fav_grid")) is .None
     assert scene.rect_of(rail_id.child("audio_strip")) is .None
     assert scene.rect_of(rail_id.child("rail").child("reopen")) is .None
@@ -5015,7 +5136,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     // Collapsed sidebar: no c_prefs_row / c_prefs / c_audio_strip; toggle aligns within 1pt in x & y
     s.rail_expanded = false
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("c_audio_strip")) is .None
     assert scene.rect_of(rail_id.child("c_prefs_row")) is .None
     assert scene.rect_of(rail_id.child("c_prefs_row").child("c_prefs")) is .None
@@ -5032,7 +5153,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     s.shelf = true
     s.shelf_tab = .Tools
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(shelf_diag.child("ext_btn")) is .None
     assert scene.rect_of(shelf_diag.child("extension-options")) is .None
     assert scene.rect_of(shelf_diag.child("switch")) is .None
@@ -5040,7 +5161,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     // Shelf .Proxy: side-by-side host & port fields, Direct Fallback toggle, Test button
     s.shelf_tab = .Proxy
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let host_r = scene.rect_of(shelf_diag.child("sh_px_fields").child("sh_px_host_col").child("sh_px_host_in"))
     let port_r = scene.rect_of(shelf_diag.child("sh_px_fields").child("sh_px_port_col").child("sh_px_port_in"))
     assert host_r is .Some(_) && port_r is .Some(_)
@@ -5057,7 +5178,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     // Shelf .Settings: no baked catalog
     s.shelf_tab = .Settings
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(shelf_diag.child("pext_0")) is .None
 
     // Settings -> General: no sr_reopen button even with closed tabs
@@ -5065,14 +5186,14 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     s.settings_open = true
     s.settings_section = .General
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let set_body = ws.child("stage").child("settings_page").child("set_body")
     assert scene.rect_of(set_body.child("sr_reopen")) is .None
 
     // Settings -> Extensions: no baked catalog, direct store & install rows present
     s.settings_section = .Extensions
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(set_body.child("amo_0")) is .None
     assert scene.rect_of(set_body.child("sr_ext_cws")) is .Some(_)
     assert scene.rect_of(set_body.child("sr_ext_amo")) is .Some(_)
@@ -5155,14 +5276,14 @@ test "private view UI contract renders open_priv in both rails and excludes priv
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
 
     // Expanded rail renders open_priv and private tab row cleanly.
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("rail").child("new_tab_row").child("open_priv")) is .Some(_)
     assert scene.node_count() > 20u64
 
     // Collapsed rail renders c_priv_row/open_priv and private tile cleanly.
     s.rail_expanded = false
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("rail").child("c_priv_row").child("open_priv")) is .Some(_)
     assert scene.node_count() > 10u64
 
@@ -5193,13 +5314,13 @@ test "collapsed pin deck keeps regular tabs at exact same Y as expanded sidebar"
     scene.prefer(.Instant)
     let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
 
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let .Some(er4) = scene.rect_of(rail_id.child("rail").child("row4")) else { assert false }
     let .Some(er5) = scene.rect_of(rail_id.child("rail").child("row5")) else { assert false }
 
     s.rail_expanded = false
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("pin_deck_wrap").child("pin_deck")) is .Some(_)
     let .Some(cr4) = scene.rect_of(rail_id.child("rail").child("cr4")) else { assert false }
     let .Some(cr5) = scene.rect_of(rail_id.child("rail").child("cr5")) else { assert false }
@@ -5248,7 +5369,7 @@ test "notes shelf panel hosts the multiline notes surface slot inside the shelf"
     let sh = ui.FakeShell {}
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let slot = scene.surface(2u32)
     assert slot is .Some(sl) && sl.visible
     if slot is .Some(sl) {
@@ -5267,7 +5388,7 @@ test "notes shelf panel hosts the multiline notes surface slot inside the shelf"
     // Switching shelf tabs removes the slot.
     s.shelf_tab = .Tools
     scene.invalidate()
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.surface(2u32) is .None
 }
 
@@ -5311,4 +5432,22 @@ test "sidebar hover reveal debounces expansion and collapse" {
     apply_rail_hover(mut p, 400i32, 5_000_000_000u64)
     assert p.rail_expanded && p.hover_leave_ns == 0u64
     assert !tick_rail_hover(mut p, 9_000_000_000u64)
+}
+test "new window menu command flags a pending window for the multiplexer" {
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let s = State { host: 0u64 }
+        assert !s.pending_new_window
+        handle_native_cmd(mut s, fishkit_ui.CMD_NEW_WINDOW, 0)
+        assert s.pending_new_window
+        assert !s.quit_requested
+    }
+}
+
+test "shared poll wait divides by window count and clamps to the most impatient window" {
+    assert shared_wait(30_000u64, 1u64, 30_000u64) == 30_000u64
+    assert shared_wait(16u64, 1u64, 16u64) == 16u64
+    assert shared_wait(16u64, 2u64, 16u64) == 8u64
+    assert shared_wait(30_000u64, 2u64, 16u64) == 16u64
+    assert shared_wait(1u64, 4u64, 1u64) == 1u64
+    assert shared_wait(250u64, 3u64, 250u64) == 83u64
 }

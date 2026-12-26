@@ -106,10 +106,11 @@ static int socks5_connect_loopback(uint32_t proxyPort, uint16_t dstPort, uint8_t
 }
 
 static NSWindow *probeWindow;
+static NSWindow *probeWindow2;
 
 // Stubbed seams: the probe never draws a scene, only reconciles tabs.
 void *blood_mac_nswindow(uint64_t host) {
-    (void)host;
+    if (host == 2 && probeWindow2) return (__bridge void *)probeWindow2;
     return (__bridge void *)probeWindow;
 }
 
@@ -331,9 +332,39 @@ int main(void) {
                    [status hasPrefix:@"error:"];
         }), 38);
 
+        // --- F29: multi-window. The host registry replaces the old
+        // single-`active` slot: host 2 attaches while host 1 is live and runs
+        // its own update check independently; detaching host 1 frees its slot
+        // so it can re-attach, a double attach of host 2 is refused, and
+        // host 2 keeps serving FFI as the fallback active window.
+        probeWindow2 = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10800, 800, 480)
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:YES];
+        probeWindow2.alphaValue = 0.0;
+        probeWindow2.ignoresMouseEvents = YES;
+        [probeWindow2 orderBack:nil];
+        CHECK(fish_attach(2) == 1, 39);
+        CHECK(fish_check_updates(2) == 1, 40);
+        CHECK(settle(@"second window update status", 30, ^BOOL {
+            char buf[128] = {0};
+            uint64_t n = fish_update_status(2, (uint8_t *)buf, 127);
+            if (!n) return NO;
+            NSString *status = [NSString stringWithUTF8String:buf];
+            return [status isEqual:@"up-to-date"] || [status hasPrefix:@"available:"] ||
+                   [status hasPrefix:@"error:"];
+        }), 41);
+        fish_detach(1);
+        CHECK(fish_attach(1) == 1, 42);
+        CHECK(fish_attach(2) == 0, 43);
+        char status_buf[128] = {0};
+        CHECK(fish_update_status(2, (uint8_t *)status_buf, 127) > 0, 44);
+        fish_detach(2);
+
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "
-               "geolocation/fullscreen parked, and dynamic SOCKS5 direct passthrough + Kill Switch\n");
+               "geolocation/fullscreen parked, dynamic SOCKS5 direct passthrough + Kill "
+               "Switch, and the multi-window host registry\n");
         return 0;
     }
 }

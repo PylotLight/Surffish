@@ -79,6 +79,7 @@ static const int64_t FISH_CMD_SCREENSHOT = 48;
 static const int64_t FISH_CMD_READ_ALOUD = 49;
 static const int64_t FISH_CMD_READ_EVENT = 50;
 static const int64_t FISH_CMD_CHECK_UPDATES = 51;
+static const int64_t FISH_CMD_NEW_WINDOW = 52;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -878,7 +879,22 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 
 
 
+@class FishPages;
+
+// F29: multi-window — every attached host keeps its own FishPages in the
+// registry; `active` tracks the key window for menu routing, and each FFI
+// entry point shadows a local `active` with the looked-up pages so the
+// same bodies serve every window.
+static FishPages *active;
+static NSMutableDictionary<NSNumber *, FishPages *> *g_fishHosts = nil;
+
+static FishPages *fishPagesFor(uint64_t host) {
+    if (!g_fishHosts) return nil;
+    return g_fishHosts[@(host)];
+}
+
 @interface FishPages : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, NSTextFieldDelegate, NSTextViewDelegate>
+
 @property(nonatomic) uint64_t host;
 @property(nonatomic) uint32_t material;
 @property(nonatomic) uint32_t selected;
@@ -1591,12 +1607,22 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 }
 
 - (void)installMenu {
+    // F29: one Browser menu app-wide; re-targeted at the key window's
+    // pages on every attach and key change (the old item is replaced).
+    static NSMenuItem *g_browser_menu_item = nil;
+    if (g_browser_menu_item) {
+        [NSApp.mainMenu removeItem:g_browser_menu_item];
+        g_browser_menu_item = nil;
+    }
     _browserMenu = [NSApp.mainMenu addItemWithTitle:@"Browser" action:nil keyEquivalent:@""];
+    g_browser_menu_item = _browserMenu;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Browser"];
     _browserMenu.submenu = menu;
 
     NSMenuItem *newTab = [menu addItemWithTitle:@"New Tab" action:@selector(menuCmd:) keyEquivalent:@"t"];
     newTab.target = self; newTab.tag = FISH_CMD_NEW_TAB;
+    NSMenuItem *newWindow = [menu addItemWithTitle:@"New Window" action:@selector(menuCmd:) keyEquivalent:@"n"];
+    newWindow.target = self; newWindow.tag = FISH_CMD_NEW_WINDOW;
     NSMenuItem *newPriv = [menu addItemWithTitle:@"New Private Tab" action:@selector(menuCmd:) keyEquivalent:@"N"];
     newPriv.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     newPriv.target = self; newPriv.tag = FISH_CMD_NEW_PRIVATE_TAB;
@@ -2392,6 +2418,16 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
         });
     }];
     [task resume];
+}
+
+// F29: the key window owns `active` (menu routing) and re-targets the
+// Browser menu at its own pages, so every menuCmd: and chrome action
+// lands on the window the user is typing in.
+- (void)windowBecameKey:(NSNotification *)note {
+    (void)note;
+    if (_detached) return;
+    active = self;
+    [self installMenu];
 }
 
 - (void)updateAddressFocusRing:(BOOL)focused {
@@ -8883,8 +8919,6 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
 @end
 
 // Deliberately one host in this probe. No window lookup by title or key status.
-static FishPages *active;
-
 // Crash journal for AppKit exceptions. Apple's .ips redacts the exception
 // reason and the unified log rotates, so this process — the one place that
 // knows the real reason — appends every uncaught exception to
@@ -8958,17 +8992,24 @@ __attribute__((constructor)) static void fishInstallCrashJournal(void) {
 }
 
 uint32_t fish_attach(uint64_t host) {
-    if (![NSThread isMainThread] || !host || active) return 0;
+    if (![NSThread isMainThread] || !host || fishPagesFor(host)) return 0;
     @autoreleasepool {
         if (!fishStart) fishStart = NSProcessInfo.processInfo.systemUptime;
         NSWindow *window = (__bridge NSWindow *)blood_mac_nswindow(host);
         if (!window.contentView) return 0;
-        active = [FishPages new];
-        active.host = host;
-        active.material = UINT32_MAX;
-        [active attach:window.contentView];
-        [active installEdgeResizeMonitors];
-        [active checkUpdates];
+        if (!g_fishHosts) g_fishHosts = [NSMutableDictionary dictionary];
+        FishPages *pages = [FishPages new];
+        pages.host = host;
+        pages.material = UINT32_MAX;
+        g_fishHosts[@(host)] = pages;
+        active = pages;
+        [[NSNotificationCenter defaultCenter] addObserver:pages
+                                                 selector:@selector(windowBecameKey:)
+                                                     name:NSWindowDidBecomeKeyNotification
+                                                   object:window];
+        [pages attach:window.contentView];
+        [pages installEdgeResizeMonitors];
+        [pages checkUpdates];
         // Probe seam: journal one synthetic exception so crash-log.jsonl can
         // be verified without waiting for a real uncaught throw.
         if (getenv("FISHKIT_JOURNAL_SMOKE")) {
@@ -8982,7 +9023,8 @@ uint32_t fish_attach(uint64_t host) {
 }
 
 void fish_navigate(uint64_t host, uint32_t identity, uint32_t action) {
-    if (![NSThread isMainThread] || !identity || active.host != host || active.selected != identity) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !identity || !active || active.selected != identity) return;
     switch (action) {
         case 1: [active back:nil]; break;
         case 2: [active forward:nil]; break;
@@ -8992,17 +9034,20 @@ void fish_navigate(uint64_t host, uint32_t identity, uint32_t action) {
 }
 
 uint32_t fish_enabled(uint64_t host) {
-    return ![NSThread isMainThread] || !active || active.host != host ? 0 : (active.settings.enabled ? 1 : 0);
+    FishPages *active = fishPagesFor(host);
+    return ![NSThread isMainThread] || !active ? 0 : (active.settings.enabled ? 1 : 0);
 }
 
 uint64_t fish_exception(uint64_t host, uint32_t slot) {
-    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.settings.exceptions.count) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || slot >= active.settings.exceptions.count) return 0;
     return active.settings.exceptions[slot].unsignedLongLongValue;
 }
 
 // F21: variable-length exception slots replace the fixed e0..e3 ABI.
 void fish_save(uint64_t host, uint32_t enabled, const uint64_t *excs, uint64_t exc_count) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
     for (uint64_t i = 0; i < exc_count; i++) {
         if (excs[i]) [exceptions addObject:@(excs[i])];
@@ -9014,13 +9059,15 @@ void fish_save(uint64_t host, uint32_t enabled, const uint64_t *excs, uint64_t e
 }
 
 uint64_t fish_host_id(uint64_t host, uint32_t identity) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     FishPage *page = active.pages[@(identity)];
     return page.URL.host.length ? FishHostID(page.URL.host) : 0;
 }
 
 uint32_t fish_rule_state(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (active.rules.ruleList ? 1 : 0) | (active.rules.diagnostic ? 2 : 0);
 }
 
@@ -9028,7 +9075,8 @@ uint32_t fish_rule_state(uint64_t host) {
 // rail order and reports how many tabs Blood must replay; a missing record
 // clears the latch so the default launch stays intact.
 uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     NSArray<NSString *> *urls = [active sessionURLs:persistent != 0];
     if (!urls) {
         active.restoreQueue = nil;
@@ -9040,12 +9088,14 @@ uint32_t fish_session_count(uint64_t host, uint32_t persistent) {
 }
 
 uint32_t fish_session_selected(uint64_t host, uint32_t persistent) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active sessionSelected:persistent != 0];
 }
 
 uint64_t fish_session_url(uint64_t host, uint32_t persistent, uint32_t index, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || !cap) return 0;
     // Blood manages URL-by-URL lazy restore once it queries fish_session_url,
     // so clear the legacy sequential restoreQueue to avoid double-consuming.
     active.restoreQueue = nil;
@@ -9056,7 +9106,8 @@ uint64_t fish_session_url(uint64_t host, uint32_t persistent, uint32_t index, ui
 }
 
 void fish_save_session_urls(uint64_t host, uint32_t persistent, const uint8_t *payload, uint64_t len, uint32_t selected) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         NSMutableArray<NSString *> *urls = [NSMutableArray array];
         if (payload && len > 0) {
@@ -9073,17 +9124,20 @@ void fish_save_session_urls(uint64_t host, uint32_t persistent, const uint8_t *p
 }
 
 uint32_t fish_ext_revision(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.extRevision;
 }
 
 uint32_t fish_download_revision(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.downloadRevision;
 }
 
 void fish_perf_mark(uint64_t host, const uint8_t *nameBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !nameBytes || !len) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !nameBytes || !len) return ;
     if (!NSProcessInfo.processInfo.environment[@"FISHKIT_PERF"]) return;
     @autoreleasepool {
         NSString *name = [[NSString alloc] initWithBytes:nameBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
@@ -9094,43 +9148,50 @@ void fish_perf_mark(uint64_t host, const uint8_t *nameBytes, uint64_t len) {
 // F13: the native find bar and page zoom. The probe helpers sit outside
 // ffi.symbols like the other PageHost test seams.
 uint32_t fish_find_toggle(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active toggleFind];
     return active.findOpen ? 1 : 0;
 }
 
 uint32_t fish_zoom_percent(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     WKWebView *page = active.current;
     return page ? (uint32_t)llround(page.pageZoom * 100) : 0;
 }
 
 uint32_t fish_zoom(uint64_t host, uint32_t direction) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active changeZoom:direction == 1 ? 1.2 : (1 / 1.2)];
     return fish_zoom_percent(host);
 }
 
 void fish_find_set(uint64_t host, const char *query) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     active.findQuery = [NSString stringWithUTF8String:query];
     active.findField.stringValue = active.findQuery;
 }
 
 uint32_t fish_find_run(uint64_t host, uint32_t backwards) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     active.findCount.stringValue = @"";
     [active runFind:backwards != 0];
     return 1;
 }
 
 uint32_t fish_find_settled(uint64_t host) {
-    if (!active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (!active) return 0;
     return active.findCount.stringValue.length ? 1 : 0;
 }
 
 uint32_t fish_find_hit(uint64_t host) {
-    if (!active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (!active) return 0;
     return [active.findCount.stringValue isEqual:@"match"] ? 1 : 0;
 }
 
@@ -9148,14 +9209,16 @@ static NSArray<FishDownloadRecord *> *fishUserDownloads(void) {
 }
 
 static FishDownloadRecord *fishUserDownloadAt(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return nil;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return nil;
     NSArray<FishDownloadRecord *> *list = fishUserDownloads();
     if ((NSUInteger)index >= list.count) return nil;
     return list[list.count - 1 - (NSUInteger)index];
 }
 
 static uint32_t fish_download_count(uint64_t host, NSUInteger state) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     uint32_t count = 0;
     for (FishDownloadRecord *record in fishUserDownloads()) {
         if (state == NSUIntegerMax || record.state == state) count += 1;
@@ -9253,7 +9316,8 @@ uint32_t fish_download_remove(uint64_t host, uint32_t index) {
 }
 
 uint32_t fish_download_clear_finished(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     uint32_t removed = 0;
     for (FishDownloadRecord *rec in [active.downloads reverseObjectEnumerator]) {
         if (!rec.isExtensionPackage && rec.state != 0) {
@@ -9267,7 +9331,8 @@ uint32_t fish_download_clear_finished(uint64_t host) {
 }
 
 uint32_t fish_download_open_folder(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     NSString *folder = [active downloadsFolder];
     if (!folder.length) return 0;
     if (fishDownloadsQuiet()) return 1;
@@ -9275,7 +9340,8 @@ uint32_t fish_download_open_folder(uint64_t host) {
 }
 
 void fish_download_set_dir(uint64_t host, const uint8_t *bytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         NSString *dir = (bytes && len)
             ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
@@ -9285,7 +9351,8 @@ void fish_download_set_dir(uint64_t host, const uint8_t *bytes, uint64_t len) {
 }
 
 uint64_t fish_pick_download_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || !cap) return 0;
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.message = @"New downloads will save to the selected folder by default.";
@@ -9303,7 +9370,8 @@ uint64_t fish_pick_download_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
 // editing; Blood mirrors it through fish_notes_text and seeds it once with
 // fish_notes_set_text, then glues its frame to the Blood surface slot.
 void fish_notes_set_text(uint64_t host, const uint8_t *bytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         NSString *raw = (bytes && len)
             ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
@@ -9313,12 +9381,14 @@ void fish_notes_set_text(uint64_t host, const uint8_t *bytes, uint64_t len) {
 }
 
 uint64_t fish_notes_text(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || !cap) return 0;
     return fishCopyUTF8(active.notesView.string ?: @"", dst, cap);
 }
 
 void fish_notes_rect(uint64_t host, int32_t x, int32_t y, int32_t w, int32_t h) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         [active notesRectX:x y:y width:w height:h];
     }
@@ -9327,7 +9397,8 @@ void fish_notes_rect(uint64_t host, int32_t x, int32_t y, int32_t w, int32_t h) 
 // Probe seam (like fish_download_suggested): explicit URL download through
 // the transient path the context menu uses.
 uint32_t fish_download_url(uint64_t host, const uint8_t *bytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !bytes || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !bytes || !len) return 0;
     @autoreleasepool {
         NSString *raw = [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSURL *url = [NSURL URLWithString:raw ?: @""];
@@ -9337,26 +9408,30 @@ uint32_t fish_download_url(uint64_t host, const uint8_t *bytes, uint64_t len) {
 
 // Probe seam for the oversized-window clamp.
 void fish_clamp_window(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active clampWindowToVisibleFrame:YES];
 }
 
 uint64_t fish_pending_new_tab_url(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingNewTabURLs.count) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.pendingNewTabURLs.count) return 0;
     NSString *first = active.pendingNewTabURLs.firstObject;
     [active.pendingNewTabURLs removeObjectAtIndex:0];
     return fishCopyUTF8(first ?: @"", dst, cap);
 }
 
 void fish_mark_private(uint64_t host, uint32_t identity) {
-    if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !identity) return ;
     [active.privateTabIDs addObject:@(identity)];
     FishPage *page = active.pages[@(identity)];
     if (page) page.isPrivateTab = YES;
 }
 
 void fish_set_newtab_pins(uint64_t host, const uint8_t *jsonBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         NSString *json = (jsonBytes && len)
             ? [[NSString alloc] initWithBytes:jsonBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
@@ -9367,7 +9442,8 @@ void fish_set_newtab_pins(uint64_t host, const uint8_t *jsonBytes, uint64_t len)
 }
 
 uint64_t fish_pending_newtab_pin(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingNewTabPinActions.count) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.pendingNewTabPinActions.count) return 0;
     NSString *first = active.pendingNewTabPinActions.firstObject;
     [active.pendingNewTabPinActions removeObjectAtIndex:0];
     return fishCopyUTF8(first ?: @"", dst, cap);
@@ -9375,7 +9451,8 @@ uint64_t fish_pending_newtab_pin(uint64_t host, uint8_t *dst, uint64_t cap) {
 
 const char *fish_download_suggested(uint64_t host) {
     static char buffer[256];
-    if (![NSThread isMainThread] || !active || active.host != host) return "";
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return "";
     FishDownloadRecord *record = active.downloads.lastObject;
     if (!record) return "";
     snprintf(buffer, sizeof(buffer), "%s", record.suggestedFilename.UTF8String ?: "");
@@ -9384,33 +9461,39 @@ const char *fish_download_suggested(uint64_t host) {
 
 // F15: the certificate and permission mirrors Blood polls every sync.
 uint32_t fish_challenge_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.challengeCount;
 }
 
 uint32_t fish_permission_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.permissionCount;
 }
 
 uint32_t fish_geolocation_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.geolocationCount;
 }
 
 // F18: the playback and fullscreen mirrors Blood polls every sync.
 uint32_t fish_audio_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.audioCount;
 }
 
 uint32_t fish_fullscreen_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.fullscreenCount;
 }
 
 void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     active.left.constant = (CGFloat)left;
     active.right.constant = -(CGFloat)right;
     active.railGrip.hidden = left < 140;
@@ -9419,7 +9502,8 @@ void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
 
 void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
                           uint32_t target_left, uint32_t target_right, uint32_t animating) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     if (animating != 0) {
         if (!active.insetAnimating) {
             active.insetAnimating = YES;
@@ -9461,7 +9545,8 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
                     uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
                     const uint64_t *excs, uint64_t exc_count,
                     uint32_t split, uint32_t companion) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         BOOL wasAnimating = active.insetAnimating;
         if (wasAnimating) active.insetAnimating = NO;
@@ -9503,7 +9588,8 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
 }
 
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !urlBytes || !len) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !urlBytes || !len) return ;
     @autoreleasepool {
         NSString *raw = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSURL *url = raw.length ? [NSURL URLWithString:raw] : nil;
@@ -9545,7 +9631,8 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
 }
 
 uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) return 0;
     if (fishIsInternalNewTabURL(page.URL)) {
@@ -9557,7 +9644,8 @@ uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t
 }
 
 uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) {
         NSURL *saved = active.savedSleepURLs[@(identity)] ?: active.pendingInitialURLs[@(identity)];
@@ -9577,7 +9665,8 @@ uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t c
 }
 
 uint32_t fish_tab_flags(uint64_t host, uint32_t identity) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     FishPage *page = active.pages[@(identity)];
     if (!page) return 0;
     uint32_t flags = 0;
@@ -9591,7 +9680,8 @@ uint32_t fish_tab_flags(uint64_t host, uint32_t identity) {
 }
 
 uint64_t fish_tab_favicon(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst) return 0;
     FishPage *page = active.pages[@(identity)];
     NSData *fav = page.faviconRGBA;
     if (!fav.length && [page.URL.scheme.lowercaseString isEqualToString:@"webkit-extension"]) {
@@ -9609,7 +9699,8 @@ uint64_t fish_tab_favicon(uint64_t host, uint32_t identity, uint8_t *dst, uint64
 }
 
 uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !active.pendingInput.length) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.pendingInput.length) return 0;
     uint64_t written = fishCopyUTF8(active.pendingInput, dst, cap);
     active.pendingInput = nil;
     return written;
@@ -9626,7 +9717,8 @@ void fish_copy_text(const uint8_t *src, uint64_t len) {
 }
 
 void fish_zoom_reset(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     if (active.current) {
         active.current.pageZoom = 1.0;
         active.current.magnification = 1.0;
@@ -9635,17 +9727,20 @@ void fish_zoom_reset(uint64_t host) {
 }
 
 void fish_focus_address(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active focus:nil];
 }
 
 uint32_t fish_rule_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (uint32_t)active.rules.ruleCount;
 }
 
 uint64_t fish_bramble_status(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.brambleNote ?: @"off", dst, cap);
 }
 
@@ -9675,7 +9770,8 @@ static BOOL fishIsBrambleExtensionDir(NSString *dir) {
 }
 
 uint64_t fish_bramble_source_dir(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || !cap) return 0;
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
         BOOL hasInstalledExts = NO;
@@ -9756,7 +9852,8 @@ uint64_t fish_resource_path(const uint8_t *name, uint64_t nlen, uint8_t *dst, ui
 }
 
 void fish_set_bramble_stage(uint64_t host, const uint8_t *src, uint64_t slen, const uint8_t *staged, uint64_t stlen) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         active.brambleSourcePath = (src && slen)
             ? [[NSString alloc] initWithBytes:src length:(NSUInteger)slen encoding:NSUTF8StringEncoding]
@@ -9768,7 +9865,8 @@ void fish_set_bramble_stage(uint64_t host, const uint8_t *src, uint64_t slen, co
 }
 
 void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned, const uint8_t *groups, uint64_t groups_len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !identity) return ;
     @autoreleasepool {
         active.contextTabID = identity;
         NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Tab"];
@@ -9839,32 +9937,37 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned, const uint
 // F25: reader view — toggle the extracted-article overlay over the clip and
 // mirror its state for probes and the Blood side.
 uint32_t fish_reader_toggle(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active toggleReader];
     return active.readerOpen ? 1 : 0;
 }
 
 uint32_t fish_reader_active(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.readerOpen ? 1 : 0;
 }
 
 uint32_t fish_reader_ready(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (active.readerOpen && active.readerDocReady) ? 1 : 0;
 }
 
 // F26: capture the current page to a PNG in the downloads folder and reveal
 // it; the counter mirror lets probes wait for the async completion.
 uint32_t fish_screenshot(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if (!active.current) return 0;
     [active saveScreenshot];
     return 1;
 }
 
 uint32_t fish_screenshot_saved(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.screenshotCount;
 }
 
@@ -9872,46 +9975,53 @@ uint32_t fish_screenshot_saved(uint64_t host) {
 // mirrors let probes and Blood watch the active flag and the sentence
 // progress (sentence << 32 | total).
 uint32_t fish_read_aloud_start(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if (!active.current) return 0;
     [active startReadAloud];
     return 1;
 }
 
 uint32_t fish_read_aloud_stop(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if (!active.current) return 0;
     [active stopReadAloud];
     return 1;
 }
 
 uint32_t fish_read_aloud_active(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.readAloudActive ? 1 : 0;
 }
 
 uint64_t fish_read_aloud_progress(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return ((uint64_t)active.readAloudSentence << 32) | (uint64_t)active.readAloudTotal;
 }
 
 // F28: update check — start the GitHub latest-release fetch and pull the
 // status string ("", "checking", "up-to-date", "available:<tag>", "error:*").
 uint32_t fish_check_updates(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active checkUpdates];
     return 1;
 }
 
 uint64_t fish_update_status(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (!active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (!active || !dst || !cap) return 0;
     NSString *status = active.updateStatus;
     if (!status.length) return 0;
     return fishCopyUTF8(status, dst, cap);
 }
 
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         if (port != active.proxyPort) active.sshTestResult = @"";
         active.proxyActive = enabled != 0;
@@ -9925,14 +10035,16 @@ void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint
 }
 
 uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     @autoreleasepool {
         return [active configureBrokerOnPort:port directFallback:(direct_fallback != 0) killSwitch:(kill_switch != 0)];
     }
 }
 
 uint32_t fish_ssh_start(uint64_t host, const uint8_t *target, uint64_t tlen, uint32_t port) {
-    if (![NSThread isMainThread] || !active || active.host != host || !target || !tlen) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !target || !tlen) return 0;
     @autoreleasepool {
         NSString *t = [[NSString alloc] initWithBytes:target length:(NSUInteger)tlen encoding:NSUTF8StringEncoding];
         return [active startSSH:t port:port];
@@ -9940,47 +10052,56 @@ uint32_t fish_ssh_start(uint64_t host, const uint8_t *target, uint64_t tlen, uin
 }
 
 void fish_ssh_stop(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active stopSSH];
 }
 
 uint32_t fish_ssh_phase(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.sshPhase;
 }
 
 uint64_t fish_ssh_last_error(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.sshLastError ?: @"", dst, cap);
 }
 
 uint64_t fish_ssh_log_tail(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8([active sshLogTailText], dst, cap);
 }
 
 uint32_t fish_ssh_stats(uint64_t host, uint64_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active fillSSHStats:dst cap:cap];
 }
 
 uint32_t fish_ssh_test(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active startSSHTest];
 }
 
 uint64_t fish_ssh_test_result(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.sshTestResult ?: @"", dst, cap);
 }
 
 uint32_t fish_ssh_reveal_log(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active revealSSHLog];
 }
 
 uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !json || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !json || !len) return 0;
     @autoreleasepool {
         NSString *custom = [[NSString alloc] initWithBytes:json length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         if (!custom.length) return 0;
@@ -9998,7 +10119,8 @@ uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t 
 }
 
 uint32_t fish_compile_rule_shards(uint64_t host, const uint8_t *payload, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !payload || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !payload || !len) return 0;
     @autoreleasepool {
         NSString *raw = [[NSString alloc] initWithBytes:payload length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         if (!raw.length) return 0;
@@ -10024,7 +10146,8 @@ uint32_t fish_compile_rule_shards(uint64_t host, const uint8_t *payload, uint64_
 }
 
 void fish_set_shield_script(uint64_t host, const uint8_t *jsBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         active.rules.scriptletJS = (jsBytes && len)
             ? [[NSString alloc] initWithBytes:jsBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding]
@@ -10034,14 +10157,16 @@ void fish_set_shield_script(uint64_t host, const uint8_t *jsBytes, uint64_t len)
 }
 
 void fish_sleep_tab(uint64_t host, uint32_t identity) {
-    if (![NSThread isMainThread] || !active || active.host != host || !identity || identity == active.selected) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !identity || identity == active.selected) return ;
     @autoreleasepool {
         [active sleepTabWithIdentity:identity];
     }
 }
 
 uint32_t fish_glance_open(uint64_t host, const uint8_t *urlBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !urlBytes || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !urlBytes || !len) return 0;
     @autoreleasepool {
         NSString *raw = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         NSURL *url = raw.length ? [NSURL URLWithString:raw] : nil;
@@ -10052,31 +10177,36 @@ uint32_t fish_glance_open(uint64_t host, const uint8_t *urlBytes, uint64_t len) 
 }
 
 void fish_glance_close(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         [active closeGlance];
     }
 }
 
 uint32_t fish_glance_active(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.glanceBackdrop != nil ? 1 : 0;
 }
 
 uint64_t fish_glance_promote_url(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !active.glancePromoteURL.length) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.glancePromoteURL.length) return 0;
     uint64_t n = fishCopyUTF8(active.glancePromoteURL, dst, cap);
     active.glancePromoteURL = nil;
     return n;
 }
 
 void fish_set_glance_shift(uint64_t host, uint32_t enabled) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     active.glanceShiftClick = enabled != 0;
 }
 
 uint64_t fish_pick_bookmark_file(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || !cap) return 0;
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.message = @"Select a Netscape HTML bookmarks export (.html) from Chrome, Safari, or Surffish.";
@@ -10089,10 +10219,23 @@ uint64_t fish_pick_bookmark_file(uint64_t host, uint8_t *dst, uint64_t cap) {
 }
 
 void fish_detach(uint64_t host) {
-    if (![NSThread isMainThread] || active.host != host) return;
+    // NB: the local must NOT shadow `active` — the fallback reassigns the
+    // global so menu routing follows a surviving window.
+    FishPages *pages = fishPagesFor(host);
+    if (![NSThread isMainThread] || !pages) return;
     @autoreleasepool {
-        [active detach];
-        active = nil;
+        [pages detach];
+        if (g_fishHosts) [g_fishHosts removeObjectForKey:@(host)];
+        // Fall back to any surviving window so menus keep routing.
+        if (active == pages) {
+            active = nil;
+            if (g_fishHosts) {
+                for (NSNumber *key in g_fishHosts.allKeys) {
+                    active = g_fishHosts[key];
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -10103,14 +10246,16 @@ void fish_detach(uint64_t host) {
 
 // 0 = load started, 1 = no host, 2 = no fixture.
 uint32_t fish_extension_load(uint64_t host, uint32_t persistent) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 1;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 1;
     active.extPersistent = persistent != 0;
     return [active loadExtensionFixture] ? 0 : 2;
 }
 
 // Bit 0 loaded, bit 1 popup requested, bit 2 action updated.
 uint32_t fish_extension_state(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (active.extContext.loaded ? 1u : 0u) | (active.extDelegate.popupRequests ? 2u : 0u) |
            (active.extDelegate.actionUpdated ? 4u : 0u);
 }
@@ -10118,7 +10263,8 @@ uint32_t fish_extension_state(uint64_t host) {
 // Performs the selected tab's action; returns whether a popup was requested
 // (WebKit may deliver the request asynchronously, so poll the state bit).
 uint32_t fish_extension_perform(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     FishExtensionTab *tab = active.extTabs[@(active.selected)];
     if (!tab || !active.extContext.loaded) return 0;
     [active.extContext performActionForTab:tab];
@@ -10128,23 +10274,27 @@ uint32_t fish_extension_perform(uint64_t host) {
 // 1 = navigated the selected page, 0 = latched for the next ensured page,
 // 2 = nothing loaded to navigate.
 uint32_t fish_extension_options(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 2;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 2;
     return [active openExtensionOptions];
 }
 
 uint32_t fish_extension_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (uint32_t)active.extContexts.count;
 }
 
 uint64_t fish_extension_name(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if ((NSUInteger)index >= active.extNames.count) return 0;
     return fishCopyUTF8(active.extNames[(NSUInteger)index] ?: @"", dst, cap);
 }
 
 uint64_t fish_extension_icon(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !dst || cap < 32 * 32 * 4) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !dst || cap < 32 * 32 * 4) return 0;
     if ((NSUInteger)index >= active.extIcons.count) return 0;
     NSData *rgba = active.extIcons[(NSUInteger)index];
     if (rgba.length != 32 * 32 * 4) return 0;
@@ -10153,40 +10303,47 @@ uint64_t fish_extension_icon(uint64_t host, uint32_t index, uint8_t *dst, uint64
 }
 
 uint64_t fish_extension_kind(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if ((NSUInteger)index >= active.extKinds.count) return 0;
     return fishCopyUTF8(active.extKinds[(NSUInteger)index] ?: @"Extension", dst, cap);
 }
 
 uint32_t fish_extension_pinned(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active isExtensionPinnedAtIndex:(NSUInteger)index] ? 1 : 0;
 }
 
 void fish_extension_toggle_pin(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active toggleExtensionPinAtIndex:(NSUInteger)index];
 }
 
 uint32_t fish_extension_removable(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active isExtensionRemovableAtIndex:(NSUInteger)index] ? 1 : 0;
 }
 
 uint32_t fish_extension_remove(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     BOOL ok = [active removeExtensionAtIndex:(NSUInteger)index];
     if (ok) active.extRevision += 1;
     return ok ? 1 : 0;
 }
 
 uint64_t fish_extension_status(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.extDiagnostic ?: @"", dst, cap);
 }
 
 uint32_t fish_extension_install_chrome(uint64_t host, const uint8_t *idBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !idBytes || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !idBytes || !len) return 0;
     @autoreleasepool {
         NSString *eid = [[NSString alloc] initWithBytes:idBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         return [active installExtensionFromChrome:eid] ? 1 : 0;
@@ -10194,12 +10351,14 @@ uint32_t fish_extension_install_chrome(uint64_t host, const uint8_t *idBytes, ui
 }
 
 void fish_extension_install_store_prompt(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active installExtensionFromStorePrompt];
 }
 
 uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     if ((NSUInteger)index >= active.extContexts.count) return 0;
     FishExtensionTab *tab = active.extTabs[@(active.selected)];
     WKWebExtensionContext *ctx = active.extContexts[(NSUInteger)index];
@@ -10213,7 +10372,8 @@ uint32_t fish_extension_perform_index(uint64_t host, uint32_t index) {
 }
 
 uint32_t fish_extension_options_index(uint64_t host, uint32_t index) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 2;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 2;
     if ((NSUInteger)index >= active.extContexts.count) return 2;
     WKWebExtensionContext *ctx = active.extContexts[(NSUInteger)index];
     NSURL *options = ctx.optionsPageURL;
@@ -10233,18 +10393,21 @@ uint32_t fish_extension_options_index(uint64_t host, uint32_t index) {
 }
 
 void fish_extension_menu(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active showExtensionMenu];
 }
 
 uint32_t fish_extension_install_folder(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active installExtensionFromPanel];
     return 1;
 }
 
 uint32_t fish_extension_install_amo(uint64_t host, const uint8_t *guidBytes, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host || !guidBytes || !len) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !guidBytes || !len) return 0;
     @autoreleasepool {
         NSString *guid = [[NSString alloc] initWithBytes:guidBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         return [active installExtensionFromAMO:guid] ? 1 : 0;
@@ -10252,18 +10415,21 @@ uint32_t fish_extension_install_amo(uint64_t host, const uint8_t *guidBytes, uin
 }
 
 uint32_t fish_adblock_fetch_lists(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return [active fetchAdblockLists] ? 1 : 0;
 }
 
 uint64_t fish_adblock_feed_status(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.adblockFeedStatus ?: @"Curated v1", dst, cap);
 }
 
 // F21: installs the compiled $removeparam navigation rules.
 void fish_set_nav_rules(uint64_t host, const uint8_t *json, uint64_t len) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         NSString *raw = (json && len)
             ? [[NSString alloc] initWithBytes:json length:(NSUInteger)len encoding:NSUTF8StringEncoding]
@@ -10274,23 +10440,27 @@ void fish_set_nav_rules(uint64_t host, const uint8_t *json, uint64_t len) {
 
 // F21: the last rule-compile diagnostic, for the settings readout.
 uint64_t fish_rule_diagnostic(uint64_t host, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return fishCopyUTF8(active.rules.diagnostic ?: @"", dst, cap);
 }
 
 uint32_t fish_userscript_count(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (uint32_t)active.userscripts.count;
 }
 
 uint32_t fish_userscript_reload(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     [active loadUserscripts];
     return (uint32_t)active.userscripts.count;
 }
 
 uint64_t fish_host_favicon(uint64_t host, const uint8_t *hostBytes, uint64_t len, uint8_t *dst, uint64_t cap) {
-    if (![NSThread isMainThread] || !active || active.host != host || !hostBytes || !len || !dst || !cap) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !hostBytes || !len || !dst || !cap) return 0;
     @autoreleasepool {
         NSString *h = [[NSString alloc] initWithBytes:hostBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         if (!h.length) return 0;
@@ -10303,7 +10473,8 @@ uint64_t fish_host_favicon(uint64_t host, const uint8_t *hostBytes, uint64_t len
 }
 
 void fish_toggle_inspector(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     [active toggleInspector:nil];
 }
 
@@ -10323,41 +10494,48 @@ uint32_t fish_is_dev_profile(void) {
 // --- probe helpers (not part of the Blood extern service) ---------------
 
 uint32_t fish_extension_tabs(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (uint32_t)active.extTabs.count;
 }
 
 uint32_t fish_extension_loads(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return active.extLoads;
 }
 
 uint32_t fish_extension_opened_tabs(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
     return (uint32_t)active.extDelegate.openedTabs.count;
 }
 
 const char *fish_extension_identifier(uint64_t host) {
     static char buffer[96];
-    if (![NSThread isMainThread] || !active || active.host != host || !active.extIdentifier.length) return "";
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.extIdentifier.length) return "";
     snprintf(buffer, sizeof(buffer), "%s", active.extIdentifier.UTF8String ?: "");
     return buffer;
 }
 
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot) {
-    if (![NSThread isMainThread] || !active || active.host != host || slot >= active.orderList.count) return nil;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || slot >= active.orderList.count) return nil;
     return active.pages[@([active identityAtSlot:slot])];
 }
 
 WKWebView *fish_extension_popup(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return nil;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return nil;
     FishExtensionTab *tab = active.extTabs[@(active.selected)];
     if (!tab) return nil;
     return [active.extContext actionForTab:tab].popupWebView;
 }
 
 void fish_extension_unload(uint64_t host) {
-    if (![NSThread isMainThread] || !active || active.host != host) return;
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
     @autoreleasepool {
         [active retireExtension];
     }

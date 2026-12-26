@@ -189,6 +189,13 @@ manual pending — none has been run in a real window yet.**
       pill (older build). The pill opens the GitHub releases page in a
       new tab. **Check Now** re-runs the check; with the network off it
       settles on "Update check failed." and retrying recovers.
+- [ ] **W17** — Press ⌘N (or Browser → New Window): a second window opens
+      with its own tabs. Browser-menu items and ⌘T/⌘W act on the **key**
+      window — click into the first window and ⌘T opens a tab there, not
+      in the newer one. Closing one window keeps the app alive with the
+      other; closing the last window quits. Cmd+Q tails every open window
+      (each persists its session; the last one to persist wins the shared
+      session file).
 
 ## F4 owned extension (app integration)
 
