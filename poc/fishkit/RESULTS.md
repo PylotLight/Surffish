@@ -794,6 +794,33 @@ companion:` sets the half frames with autoresizing masks (the
   page probes rebuild against the widened `fish_layout` ABI.
   `bash lab.sh test` 108/108.
 
+## F25 — Reader view: the extracted article in one readable column
+
+⇧⌘R (or Browser → Reader View) swaps the current page for its extracted
+article: a readability-lite pass prefers `<article>`/`<main>`/`[role=main]`,
+otherwise scores block containers by text length minus link weight, strips
+chrome, resolves relative URLs, and loads the result into an overlay
+`WKWebView` above the clip — the live page stays intact underneath, so
+toggling back is instant.
+
+- **Native (`window/PageHost.m`)** — `kFishReaderScript` extracts
+  `{title, html}` JSON; `readerDocumentFromJSON` wraps it in a styled
+  document (680 px column, system serif body, `color-scheme: light dark`
+  with a dark palette that follows the window's appearance). The reader
+  view is created lazily, re-raised in `refresh` (a rail reorder re-adds
+  pages to the clip), and closed by a fresh navigation or a tab switch.
+  `fish_reader_toggle`/`fish_reader_active`/`fish_reader_ready` mirror the
+  state; `readerDocReady` sets on the overlay's own
+  `didFinishNavigation`, which is the probe's proof the extraction
+  produced a loadable article.
+- **Window (`window/main.blood`)** — the reader is pure PageHost state;
+  Blood only routes `CMD_READER_VIEW = 47` through `Pages.reader_toggle`,
+  like the other pure-native surfaces.
+- **Evidence** — the headless page probe loads `/lagoon` (a `<main>`
+  page), toggles the reader on, waits for `fish_reader_ready`, toggles
+  off, then navigates away and pins the navigation close.
+  `bash lab.sh test` 109/109.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window

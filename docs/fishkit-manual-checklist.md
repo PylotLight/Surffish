@@ -152,6 +152,16 @@ manual pending — none has been run in a real window yet.**
       the split reverts. Split a single-tab Space: the missing pair
       member opens as the companion.
 
+## F25 reader view
+
+- [ ] **W13** — Open an article-heavy page and press ⇧⌘R (or Browser →
+      Reader View): the article reflows into one centred column with a
+      readable title, images intact, in the window's light or dark
+      appearance. Toggle again: the original page returns instantly with
+      its scroll position. Navigate or switch tabs while reading: the
+      reader closes. A page with no extractable article (a blank New Tab)
+      stays in the normal pane.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

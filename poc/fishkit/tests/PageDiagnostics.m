@@ -29,6 +29,9 @@ uint32_t fish_challenge_count(uint64_t host);
 uint32_t fish_permission_count(uint64_t host);
 uint32_t fish_geolocation_count(uint64_t host);
 uint32_t fish_audio_count(uint64_t host);
+uint32_t fish_reader_toggle(uint64_t host);
+uint32_t fish_reader_active(uint64_t host);
+uint32_t fish_reader_ready(uint64_t host);
 uint32_t fish_fullscreen_count(uint64_t host);
 uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch);
 uint32_t fish_ssh_phase(uint64_t host);
@@ -256,6 +259,31 @@ int main(void) {
 
         // Disabling fallback closes the broker socket cleanly.
         CHECK(fish_broker_configure(1, brokerPort, 0, 0) == 0, 22);
+
+        // --- F25: the reader view. /lagoon carries a <main> article: the
+        // toggle opens the extracted-article overlay (ready mirrors the
+        // reader document's own didFinishNavigation), a second toggle and
+        // a fresh navigation both close it.
+        [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
+                                                          [base stringByAppendingString:@"/lagoon"]]
+                completionHandler:nil];
+        CHECK(settle(@"lagoon commits", 30, ^BOOL {
+            return [page.title isEqual:@"Lagoon"];
+        }), 23);
+        CHECK(fish_reader_toggle(1) == 1, 24);
+        CHECK(settle(@"reader document ready", 30, ^BOOL {
+            return fish_reader_ready(1) == 1;
+        }), 25);
+        CHECK(fish_reader_active(1) == 1, 26);
+        CHECK(fish_reader_toggle(1) == 0 && fish_reader_active(1) == 0, 27);
+        // Navigation away from the page closes the reader too.
+        CHECK(fish_reader_toggle(1) == 1, 28);
+        [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
+                                                          [base stringByAppendingString:@"/reef"]]
+                completionHandler:nil];
+        CHECK(settle(@"reader closed by navigation", 30, ^BOOL {
+            return fish_reader_active(1) == 0 && [page.title isEqual:@"Reef"];
+        }), 29);
 
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "

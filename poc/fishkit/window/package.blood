@@ -33,6 +33,7 @@ Package {
             "fish_toggle_inspector", "fish_support_dir", "fish_is_dev_profile",
             "fish_pending_input", "fish_pending_new_tab_url", "fish_mark_private",
             "fish_copy_text", "fish_bramble_status", "fish_bramble_source_dir", "fish_app_version", "fish_resource_path", "fish_set_bramble_stage", "fish_tab_menu",
+            "fish_reader_toggle", "fish_reader_active",
             "fish_proxy_apply", "fish_broker_configure", "fish_ssh_start", "fish_ssh_stop", "fish_ssh_phase",
             "fish_ssh_last_error", "fish_ssh_log_tail", "fish_ssh_stats", "fish_ssh_test", "fish_ssh_test_result", "fish_ssh_reveal_log",
             "fish_compile_custom_rules", "fish_compile_rule_shards", "fish_set_shield_script",

@@ -71,6 +71,8 @@ extern service Pages {
     fn zoom_reset(host: u64) = "fish_zoom_reset"
     fn focus_address(host: u64) = "fish_focus_address"
     fn tab_menu(host: u64, id: u32, pinned: u32, groups: [u8]) = "fish_tab_menu"
+    fn reader_toggle(host: u64) -> u32 = "fish_reader_toggle"
+    fn reader_active(host: u64) -> u32 = "fish_reader_active"
     fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
     fn broker_configure(host: u64, port: u32, direct_fallback: u32, kill_switch: u32) -> u32 = "fish_broker_configure"
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
@@ -1981,6 +1983,9 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .ToggleOverview)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SPLIT {
         dispatch(mut s, .ToggleSplit)
+    } else if cmd == fishkit_ui.CMD_READER_VIEW {
+        // The reader is pure PageHost state; Blood only routes the toggle.
+        let _ = Pages.reader_toggle(s.host)
     } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
         dispatch(mut s, .ToggleSettings)
     } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {

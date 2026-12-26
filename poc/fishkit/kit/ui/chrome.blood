@@ -90,6 +90,7 @@ pub const CMD_NEW_GROUP: i32 = 43i32
 pub const CMD_GROUP_TAB: i32 = 44i32
 pub const CMD_UNGROUP_TAB: i32 = 45i32
 pub const CMD_TOGGLE_SPLIT: i32 = 46i32
+pub const CMD_READER_VIEW: i32 = 47i32
 
 // Smooth critically-damped width interpolation for sidebar & shelf transitions.
 pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {

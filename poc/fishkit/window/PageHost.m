@@ -74,6 +74,51 @@ static const int64_t FISH_CMD_NEW_GROUP = 43;
 static const int64_t FISH_CMD_GROUP_TAB = 44;
 static const int64_t FISH_CMD_UNGROUP_TAB = 45;
 static const int64_t FISH_CMD_TOGGLE_SPLIT = 46;
+static const int64_t FISH_CMD_READER_VIEW = 47;
+
+// F25: reader view extraction — a readability-lite pass over the live page.
+// Prefers <article>/<main>/[role=main], otherwise scores block containers by
+// text length minus link weight; strips chrome, resolves relative URLs and
+// returns {title, html} JSON ('' when nothing extractable exists).
+static NSString *const kFishReaderScript =
+    @"(function(){"
+    @"var cand=document.querySelector('article')||document.querySelector('main')||document.querySelector('[role=\"main\"]');"
+    @"if(!cand){var best=null,bestScore=0;"
+    @"var els=document.querySelectorAll('article,section,div');"
+    @"for(var i=0;i<els.length;i++){var el=els[i];var len=(el.innerText||'').length;"
+    @"var sc=len-el.querySelectorAll('a').length*40;"
+    @"if(len>240&&sc>bestScore){bestScore=sc;best=el;}}"
+    @"cand=best;}"
+    @"if(!cand)return '';"
+    @"var clone=cand.cloneNode(true);"
+    @"var drop=clone.querySelectorAll('script,style,nav,aside,form,iframe,svg,button,input,select,textarea,video,audio');"
+    @"for(var j=0;j<drop.length;j++){if(drop[j].parentNode)drop[j].parentNode.removeChild(drop[j]);}"
+    @"var imgs=clone.querySelectorAll('img');"
+    @"for(var m=0;m<imgs.length;m++){var s=imgs[m].getAttribute('src')||imgs[m].getAttribute('data-src');"
+    @"if(s){try{imgs[m].setAttribute('src',new URL(s,document.baseURI).href);}catch(e){}}}"
+    @"var as=clone.querySelectorAll('a');"
+    @"for(var n=0;n<as.length;n++){var h=as[n].getAttribute('href');"
+    @"if(h){try{as[n].setAttribute('href',new URL(h,document.baseURI).href);}catch(e){}}}"
+    @"return JSON.stringify({title:document.title,html:clone.innerHTML});"
+    @"})()";
+
+// The reader document chrome: one readable column, system serif-leaning
+// type, and light/dark palettes that follow the window's appearance.
+static NSString *const kFishReaderCSS =
+    @":root{color-scheme:light dark;}"
+    @"body{margin:0;background:#fbfffe;color:#16202c;"
+    @"font:19px/1.75 ui-serif,Georgia,'Times New Roman',serif;}"
+    @"main{max-width:680px;margin:0 auto;padding:48px 24px 96px;}"
+    @"h1{font:700 34px/1.2 -apple-system,'Helvetica Neue',sans-serif;margin:0 0 28px;}"
+    @"article img{max-width:100%;height:auto;border-radius:8px;}"
+    @"article pre{overflow-x:auto;background:rgba(22,32,44,0.06);padding:12px 14px;"
+    @"border-radius:8px;font:15px/1.5 ui-monospace,Menlo,monospace;}"
+    @"article blockquote{margin:1em 0;padding-left:16px;border-left:3px solid rgba(22,32,44,0.25);}"
+    @"article a{color:#0a7d8c;text-underline-offset:2px;}"
+    @"@media (prefers-color-scheme:dark){body{background:#081e28;color:#f4f8fc;}"
+    @"article a{color:#7ee8da;}"
+    @"article pre{background:rgba(244,248,252,0.07);}"
+    @"article blockquote{border-left-color:rgba(244,248,252,0.3);}}";
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -809,6 +854,11 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic) BOOL splitActive;
 @property(nonatomic) uint32_t splitCompanion;
 @property(nonatomic, strong) NSBox *splitDivider;
+// F25: reader view — an overlay WKWebView over the clip showing the
+// extracted article of the current page.
+@property(nonatomic) BOOL readerOpen;
+@property(nonatomic) BOOL readerDocReady;
+@property(nonatomic, strong) WKWebView *readerView;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -1518,6 +1568,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     NSMenuItem *splitView = [menu addItemWithTitle:@"Split View" action:@selector(menuCmd:) keyEquivalent:@"s"];
     splitView.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     splitView.target = self; splitView.tag = FISH_CMD_TOGGLE_SPLIT;
+    NSMenuItem *reader = [menu addItemWithTitle:@"Reader View" action:@selector(menuCmd:) keyEquivalent:@"r"];
+    reader.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    reader.target = self; reader.tag = FISH_CMD_READER_VIEW;
     NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
     find.target = self; find.tag = FISH_CMD_TOGGLE_FIND;
     [menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;
@@ -2051,6 +2104,8 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
             page.frame = _clip.bounds;
         }
     }
+    // Keep the reader above the pages (a rail reorder re-adds them).
+    if (_readerOpen && _readerView && !_readerView.hidden) [_clip addSubview:_readerView];
     [self updateStoreBannerForPage:page];
     [self raiseOverlays];
     [self wakeBlood];
@@ -2078,6 +2133,73 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 
 - (void)hideSplitDivider {
     _splitDivider.hidden = YES;
+}
+
+// F25: the reader overlay view, created lazily and kept above the pages —
+// a rail reorder re-adds pages to the clip, so refresh re-raises it too.
+- (WKWebView *)readerView {
+    if (!_readerView) {
+        WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+        _readerView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+        _readerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _readerView.hidden = YES;
+        _readerView.navigationDelegate = self;
+    }
+    if (_readerView.superview != _clip) [_clip addSubview:_readerView];
+    return _readerView;
+}
+
+- (void)closeReader {
+    _readerOpen = NO;
+    _readerDocReady = NO;
+    if (_readerView) _readerView.hidden = YES;
+}
+
+- (NSString *)readerDocumentFromJSON:(NSString *)json {
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *dict = (NSDictionary *)obj;
+    NSString *title = [dict[@"title"] isKindOfClass:NSString.class] ? dict[@"title"] : @"";
+    NSString *html = [dict[@"html"] isKindOfClass:NSString.class] ? dict[@"html"] : @"";
+    NSString *escaped = [title stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+    return [NSString stringWithFormat:
+        @"<!doctype html><html><head><meta charset=\"utf-8\">"
+        @"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        @"<style>%@</style></head><body><main><h1>%@</h1><article>%@</article></main></body></html>",
+        kFishReaderCSS, escaped, html];
+}
+
+- (void)toggleReader {
+    if (_readerOpen) {
+        [self closeReader];
+        return;
+    }
+    FishPage *page = self.current;
+    if (!page) return;
+    _readerOpen = YES; // intent; the completion reverts when nothing extracts
+    __weak FishPages *weakSelf = self;
+    [page evaluateJavaScript:kFishReaderScript completionHandler:^(id result, NSError *error) {
+        (void)error;
+        FishPages *owner = weakSelf;
+        if (!owner || !owner.readerOpen) return;
+        NSString *doc = nil;
+        if ([result isKindOfClass:NSString.class] && [(NSString *)result length]) {
+            doc = [owner readerDocumentFromJSON:(NSString *)result];
+        }
+        if (!doc.length) {
+            [owner closeReader];
+            return;
+        }
+        WKWebView *rv = owner.readerView;
+        rv.frame = owner->_clip.bounds;
+        rv.hidden = NO;
+        [owner->_clip addSubview:rv];
+        [rv loadHTMLString:doc baseURL:page.URL];
+    }];
 }
 
 - (void)updateAddressFocusRing:(BOOL)focused {
@@ -3051,6 +3173,8 @@ static NSString *fishStripNewlines(id val) {
     }
     BOOL changed = _selected != selected || (selected && !self.current);
     if (changed) {
+        // The reader mirrors one page; switching tabs closes it.
+        if (_readerOpen) [self closeReader];
         [_details close];
         [self closeSuggestions];
         if (_address.currentEditor) {
@@ -3924,7 +4048,11 @@ static NSString *fishStripNewlines(id val) {
             break;
         }
     }
-    if (page == self.current) [self refresh];
+    if (page == self.current) {
+        // A fresh navigation invalidates the extracted article.
+        if (_readerOpen) [self closeReader];
+        [self refresh];
+    }
 }
 
 - (void)finish:(FishPage *)page navigation:(WKNavigation *)navigation error:(NSError *)error {
@@ -4325,6 +4453,12 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (page == _glanceWeb) {
         NSString *t = page.title.length ? page.title : (page.URL.host ?: @"Glance");
         _glanceTitle.stringValue = t;
+        return;
+    }
+    // F25: the reader overlay's own document finishing is the probe's
+    // "extraction produced a loadable article" mirror.
+    if (page == _readerView) {
+        _readerDocReady = YES;
         return;
     }
     if (![page isKindOfClass:FishPage.class]) return;
@@ -9488,6 +9622,24 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned, const uint
 
         [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
     }
+}
+
+// F25: reader view — toggle the extracted-article overlay over the clip and
+// mirror its state for probes and the Blood side.
+uint32_t fish_reader_toggle(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    [active toggleReader];
+    return active.readerOpen ? 1 : 0;
+}
+
+uint32_t fish_reader_active(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.readerOpen ? 1 : 0;
+}
+
+uint32_t fish_reader_ready(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return (active.readerOpen && active.readerDocReady) ? 1 : 0;
 }
 
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {
