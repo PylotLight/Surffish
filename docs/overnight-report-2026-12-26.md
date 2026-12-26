@@ -1,10 +1,11 @@
 # Overnight queue report — 2026-12-26 (partial)
 
 Partial report for the Surffish overnight queue (scheduled every 10 minutes, one worker at a
-time). Written 10:45 AEDT because the orchestrator turn lost its T3 bridge mid-run — see
-[Orchestrator note](#orchestrator-note). Stages 1–3 landed; stages 4–5 are still pending and
-the queue task stays enabled. Repository state at writing time: `main` clean and level with
-`origin/main`, HEAD `df2edfb2`.
+time). First written 10:45 AEDT because an orchestrator turn lost its T3 bridge mid-run —
+see [Orchestrator note](#orchestrator-note); updated on later wakes. Stages 1–4 have
+landed and threads 1–3 are settled; stage 5 (missing-features loop) is in progress and
+the queue task stays enabled. Repository state at the 10:56 AEDT wake: `main` clean and
+level with `origin/main`, HEAD `e1260078`.
 
 ## Stage results
 
@@ -83,15 +84,20 @@ current Blood-only main (beta.7): `lab.sh verify` 103/103 Blood tests, 13/13 pro
 4/4 signed builds, audit/budget/report; `bun run test`, `test:release`, `test:cli`,
 `typecheck`, `format:check` and ad-hoc `dist:mac` all green. Committed and pushed.
 
-### 5. Missing-features loop — in progress
+### 5. Missing-features loop — in progress (next phase running)
 
 Thread `19df00bf`'s latest phase completed: `docs/rewrite-comparison.md` restored (743
 lines, linked from the README and stack-map) plus the probe-harness fixes (uncapped
 first-contentful-paint waits bounded), pushed as `b1ec7ef..b35259e`. No "FEATURE LOOP
 DONE" reply yet. Its snooze (stored as 2026-12-26T22:00Z — 09:00 AEDT Dec 27) was lifted
-at 10:41 AEDT. Next wake: send the next-phase instruction (highest-value unimplemented
-feature → implement + test + commit + push); nothing is in flight — the thread's newest
-message is the phase summary — then keep looping until the FEATURE LOOP DONE summary.
+at 10:41 AEDT.
+
+The 10:56 AEDT wake sent the next-phase instruction (highest-value unimplemented feature
+→ implement + test + commit + push; finish with a "FEATURE LOOP DONE" summary when the
+list is exhausted). It started as run ordinal 2 and was still running after the wake's
+full ≤3-min wait — the run continues in the background. Next wake: check the run's
+result; if it finished without FEATURE LOOP DONE and nothing is in flight, send the
+next-phase instruction again and keep looping until the FEATURE LOOP DONE summary.
 
 ## Overnight commits (01:43–04:14 AEDT)
 
@@ -120,3 +126,10 @@ The 10:40 AEDT wake settled threads 2–3, unsnoozed the stage-5 thread, and sen
 stage-4 retry, then lost its T3 bridge mid-wait (~10:42 AEDT — second occurrence). The
 stage-4 run continues in the background; the following wake picks up from the thread
 states recorded above.
+
+The 10:56 AEDT wake confirmed stage 4 closed (thread `f051787e` completed; dep bump in
+`406fb81a`, full gate set green on Blood-only main, pushed), verified stage 5's thread
+had no instruction in flight (runCount was still 1), sent the stage-5 next-phase
+instruction (run ordinal 2, started ~10:57 AEDT), and waited the full 3 minutes — the
+run was still working at hand-back. Stage 5 is now the only open stage; threads 1–3 are
+settled and the queue task stays enabled until the FEATURE LOOP DONE summary lands.
