@@ -70,6 +70,9 @@ static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
 static const int64_t FISH_CMD_RELOAD_EXTENSIONS = 40;
 static const int64_t FISH_CMD_OPEN_DOWNLOADS = 41;
 static const int64_t FISH_CMD_TOGGLE_OVERVIEW = 42;
+static const int64_t FISH_CMD_NEW_GROUP = 43;
+static const int64_t FISH_CMD_GROUP_TAB = 44;
+static const int64_t FISH_CMD_UNGROUP_TAB = 45;
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -1448,6 +1451,12 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     int64_t space = sender.tag & 3;
     [self postCmd:FISH_CMD_MOVE_TAB_SPACE arg:(((int64_t)_contextTabID << 2) | space)];
 }
+- (void)contextMenuNewGroup:(id)sender { (void)sender; [self postCmd:FISH_CMD_NEW_GROUP arg:(int64_t)_contextTabID]; }
+- (void)contextMenuGroup:(NSMenuItem *)sender {
+    int64_t group = sender.tag & 4095;
+    [self postCmd:FISH_CMD_GROUP_TAB arg:(((int64_t)_contextTabID << 12) | group)];
+}
+- (void)contextMenuUngroup:(id)sender { (void)sender; [self postCmd:FISH_CMD_UNGROUP_TAB arg:(int64_t)_contextTabID]; }
 - (void)contextMenuCopy:(id)sender {
     (void)sender;
     FishPage *page = _pages[@(_contextTabID)];
@@ -9359,7 +9368,7 @@ void fish_set_bramble_stage(uint64_t host, const uint8_t *src, uint64_t slen, co
     }
 }
 
-void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
+void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned, const uint8_t *groups, uint64_t groups_len) {
     if (![NSThread isMainThread] || !active || active.host != host || !identity) return;
     @autoreleasepool {
         active.contextTabID = identity;
@@ -9394,6 +9403,31 @@ void fish_tab_menu(uint64_t host, uint32_t identity, uint32_t pinned) {
             si.tag = sp;
         }
         spaceRoot.submenu = spaceSub;
+
+        // Group submenu: "New Group" creates a group holding this tab, each
+        // existing group moves the tab into it, "Ungroup" removes membership.
+        // Payload: per-group "id US name US color US collapsed" records
+        // (US = unit separator 0x1F) joined by record separator 0x1E.
+        NSMenuItem *groupRoot = [menu addItemWithTitle:@"Group" action:nil keyEquivalent:@""];
+        NSMenu *groupSub = [[NSMenu alloc] initWithTitle:@"Group"];
+        NSMenuItem *newGroup = [groupSub addItemWithTitle:@"New Group" action:@selector(contextMenuNewGroup:) keyEquivalent:@""];
+        newGroup.target = active;
+        if (groups_len > 0) {
+            NSString *enc = [[NSString alloc] initWithBytes:groups length:groups_len encoding:NSUTF8StringEncoding];
+            for (NSString *rec in [enc componentsSeparatedByString:@"\u001E"]) {
+                NSArray<NSString *> *fields = [rec componentsSeparatedByString:@"\u001F"];
+                if (fields.count < 4) continue;
+                NSInteger gid = fields[0].integerValue;
+                NSString *name = fields[1];
+                if (gid <= 0 || name.length == 0) continue;
+                NSMenuItem *gi = [groupSub addItemWithTitle:name action:@selector(contextMenuGroup:) keyEquivalent:@""];
+                gi.target = active;
+                gi.tag = gid;
+            }
+        }
+        NSMenuItem *ungroup = [groupSub addItemWithTitle:@"Ungroup" action:@selector(contextMenuUngroup:) keyEquivalent:@""];
+        ungroup.target = active;
+        groupRoot.submenu = groupSub;
 
         [menu addItemWithTitle:@"Close Other Tabs" action:@selector(contextMenuCloseOthers:) keyEquivalent:@""].target = active;
         [menu addItem:NSMenuItem.separatorItem];

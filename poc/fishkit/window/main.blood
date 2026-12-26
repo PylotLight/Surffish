@@ -70,7 +70,7 @@ extern service Pages {
     fn zoom_percent(host: u64) -> u32 = "fish_zoom_percent"
     fn zoom_reset(host: u64) = "fish_zoom_reset"
     fn focus_address(host: u64) = "fish_focus_address"
-    fn tab_menu(host: u64, id: u32, pinned: u32) = "fish_tab_menu"
+    fn tab_menu(host: u64, id: u32, pinned: u32, groups: [u8]) = "fish_tab_menu"
     fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
     fn broker_configure(host: u64, port: u32, direct_fallback: u32, kill_switch: u32) -> u32 = "fish_broker_configure"
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
@@ -156,6 +156,11 @@ pub enum Msg {
     TogglePin { id: u32 }
     Duplicate { id: u32 }
     TabMenu { id: u32 }
+    NewGroupFromTab { id: u32 }
+    GroupTab { id: u32, group: u32 }
+    UngroupTab { id: u32 }
+    UngroupGroup { group: u32 }
+    ToggleGroupCollapse { group: u32 }
     Select { index: u32 }
     MoveUp { index: u32 }
     MoveDown { index: u32 }
@@ -996,6 +1001,28 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             let _ = s.tabs.move_to_space(id, space)
             .None
         }
+        .NewGroupFromTab { id } => {
+            let name = "Group ${s.tabs.groups.len() + 1u64}"
+            let g = s.tabs.new_group(name)
+            let _ = s.tabs.group_tab(id, g)
+            .None
+        }
+        .GroupTab { id, group } => {
+            let _ = s.tabs.group_tab(id, group)
+            .None
+        }
+        .UngroupTab { id } => {
+            let _ = s.tabs.ungroup_tab(id)
+            .None
+        }
+        .UngroupGroup { group } => {
+            let _ = s.tabs.ungroup_group(group)
+            .None
+        }
+        .ToggleGroupCollapse { group } => {
+            let _ = s.tabs.toggle_group_collapse(group)
+            .None
+        }
         .CloseOtherTabs { id } => {
             let prev = s.tabs.selected
             let _ = s.tabs.close_others(id)
@@ -1607,7 +1634,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
                 let ix = index.to_u64()
                 if ix < s.tabs.count() {
                     let tab = s.tabs.tabs[ix]
-                    Pages.tab_menu(s.host, tab.id, if tab.pinned { 1u32 } else { 0u32 })
+                    let enc = group_menu_payload(s)
+                    let bytes = std.bytes.of_str(enc)
+                    Pages.tab_menu(s.host, tab.id, if tab.pinned { 1u32 } else { 0u32 }, bytes.view_of())
                 }
                 return
             }
@@ -1769,7 +1798,9 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             let pinned: u32 = if s.tabs.index_of(id) is .Some(ix) {
                 if s.tabs.tabs[ix].pinned { 1u32 } else { 0u32 }
             } else { 0u32 }
-            Pages.tab_menu(s.host, id, pinned)
+            let enc = group_menu_payload(s)
+            let bytes = std.bytes.of_str(enc)
+            Pages.tab_menu(s.host, id, pinned, bytes.view_of())
         }
         .ExtensionMenu => {
             Pages.extension_menu(s.host)
@@ -2063,6 +2094,22 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         let space = (arg & 3i32).to_u32()
         if tid != 0u32 {
             dispatch(mut s, .MoveTabSpace { id: tid, space })
+        }
+    } else if cmd == fishkit_ui.CMD_NEW_GROUP {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if tid != 0u32 {
+            dispatch(mut s, .NewGroupFromTab { id: tid })
+        }
+    } else if cmd == fishkit_ui.CMD_GROUP_TAB {
+        let tid = (arg >> 12i32).to_u32()
+        let group = (arg & 4095i32).to_u32()
+        if tid != 0u32 {
+            dispatch(mut s, .GroupTab { id: tid, group })
+        }
+    } else if cmd == fishkit_ui.CMD_UNGROUP_TAB {
+        let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
+        if tid != 0u32 {
+            dispatch(mut s, .UngroupTab { id: tid })
         }
     } else if cmd == fishkit_ui.CMD_CLOSE_OTHER_TABS {
         let tid = if arg > 0i32 { arg.to_u32() } else { s.tabs.selected }
@@ -3218,6 +3265,120 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     }
 }
 
+// Group menu payload for the native tab menu: one record per group,
+// "id\u{1F}name\u{1F}color\u{1F}collapsed" joined by \u{1E}.
+fn group_menu_payload(s: State) -> str {
+    let recs: Vec<str> = []
+    for g in 0u64..s.tabs.groups.len() {
+        let grp = s.tabs.groups[g]
+        let coll = if grp.collapsed { "1" } else { "0" }
+        recs.push("${grp.id}\u{1F}${grp.name}\u{1F}${grp.color}\u{1F}$coll")
+    }
+    std.text.join(recs, "\u{1E}")
+}
+
+// Chrome-style group palette: core stores a colour index, the window maps it
+// to RGB. Six hues so rotated assignments stay distinguishable.
+priv fn group_color(color: u32) -> ui.Color {
+    match color % 6u32 {
+        0u32 => ui.Color.from_rgb(0xff5f56u32, 0.95)
+        1u32 => ui.Color.from_rgb(0xfebc2eu32, 0.95)
+        2u32 => ui.Color.from_rgb(0x28c840u32, 0.95)
+        3u32 => ui.Color.from_rgb(0x00bfd8u32, 0.95)
+        4u32 => ui.Color.from_rgb(0x5a7bfeu32, 0.95)
+        _ => ui.Color.from_rgb(0xa871f8u32, 0.95)
+    }
+}
+
+// Collapsible group header: colour dot, name, member count, chevron toggle.
+// Hovering reveals the ungroup-all button; the header itself toggles collapse.
+fn draw_group_header(grp: fishkit_core.TabGroup, count: u64, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let dot = group_color(grp.color)
+    let dot_st = v.style(ui.Style { bg: .Some(dot), radius: 5.0, corners: .Rounded })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.muted)
+    })
+    let count_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let st = v.style(ui.Style {
+        hover_bg: .Some(p.hover_bg)
+        pressed_bg: .Some(p.press_bg)
+        radius: 7.0
+        corners: .Rounded
+        pad: ui.Insets { top: 3.0, left: 6.0, right: 6.0, bottom: 3.0 }
+    })
+    v.row("grp${grp.id}", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 7.0, align: .Center }) { mut v =>
+        v.on_click(.ToggleGroupCollapse { group: grp.id })
+        v.describe(0u8, if grp.collapsed { "Expand ${grp.name}" } else { "Collapse ${grp.name}" })
+        let hovered = v.hover_within(v.scope_id())
+        v.spacer_styled("dot", ui.Sizing.Fixed { pt: 10.0 }, ui.Sizing.Fixed { pt: 10.0 }, dot_st)
+        v.text_box("name", fishkit_ui.truncate_label(grp.name, 18u64), .Fill, .Hug, name_st)
+        v.text_box("count", "$count", .Hug, .Hug, count_st)
+        v.system_symbol("chev", if grp.collapsed { "chevron.right" } else { "chevron.down" }, 11.0, 10.0, 1u8, .Color { color: p.subtle })
+        if hovered {
+            fishkit_ui.mini_symbol_button(mut v, "ung", "xmark", "Ungroup", .Muted, theme, .UngroupGroup { group: grp.id })
+        }
+    }
+}
+
+// One vertical sidebar tab row (shared by the ungrouped list and group
+// members; `grouped` indents members under their header).
+fn draw_rail_tab_row(tab: fishkit_core.Tab, index: u64, active: bool, grouped: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let is_priv = tab.private_tab
+    let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
+    let priv_hover_bg = ui.Color.from_rgb(0x966effu32, 0.14)
+    let priv_border = ui.Color.from_rgb(0xa884ffu32, 0.65)
+    let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
+    let row_key = "row$index"
+    let row_id = v.scope_id().child(row_key)
+    let hovered = v.hover_within(row_id)
+    let row_bg = if is_priv {
+        if active { priv_bg } else { priv_hover_bg }
+    } else if active {
+        p.selected_bg
+    } else {
+        ui.Color.clear()
+    }
+    let row_st = v.style(ui.Style {
+        bg: .Some(row_bg)
+        hover_bg: .Some(if is_priv { priv_bg } else { p.hover_bg })
+        pressed_bg: .Some(p.press_bg)
+        border_w: if is_priv && active { 1.0 } else { 0.0 }
+        border: if is_priv && active { .Some(priv_border) } else { .None }
+        radius: 9.0
+        corners: .Rounded
+        pad: ui.Insets { top: 0.0, left: if grouped { 22.0 } else { 8.0 }, right: 4.0, bottom: 0.0 }
+    })
+    v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center }) { mut v =>
+        v.on_click(.Select { index: index.to_u32() })
+        v.describe(0u8, if is_priv { "Private · ${tab.title}" } else { tab.title })
+        draw_tab_icon(tab, active, mut v, theme)
+        let ts = v.style(ui.Style {
+            font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+            color: .Some(if is_priv { priv_accent } else if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
+        })
+        v.text_box("title", tab_title_clean(tab, index, active), .Fill, .Hug, ts)
+        if is_priv && !active && !hovered {
+            v.system_symbol("priv_ic", "eyeglasses", 12.0, 11.0, 1u8, .Color { color: priv_accent })
+        }
+        if tab.sleeping && !active && !hovered {
+            v.system_symbol("slp_ic", "moon.zzz", 11.0, 10.5, 1u8, .Color { color: p.subtle })
+        }
+        if tab.audio {
+            v.system_symbol("aud_ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
+        }
+        if active || hovered {
+            fishkit_ui.mini_symbol_button(mut v, "menu$index", "ellipsis", "Tab Menu", .Muted, theme, .TabMenu { id: tab.id })
+            fishkit_ui.mini_symbol_button(mut v, "x$index", "xmark", "Close Tab", .Muted, theme, .CloseId { id: tab.id })
+        }
+    }
+}
+
 fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let rw = left_w(s)
     let wide = s.rail_expanded || rw > 72.0
@@ -3255,58 +3416,32 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 }
             }
 
-            // Vertical tab list (filtered to active Space, pinned excluded)
-            let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
-            let priv_hover_bg = ui.Color.from_rgb(0x966effu32, 0.14)
-            let priv_border = ui.Color.from_rgb(0xa884ffu32, 0.65)
-            let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
+            // Vertical tab list (filtered to active Space, pinned excluded):
+            // ungrouped tabs first, then one collapsible header plus
+            // indented members per group in creation order.
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }.with_pad_xy(10.0, 0.0)) { mut v =>
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
-                    if tab.pinned || tab.space != s.tabs.active_space { continue }
+                    if tab.pinned || tab.space != s.tabs.active_space || tab.group != 0u32 { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
-                    let is_priv = tab.private_tab
-                    let row_key = "row$i"
-                    let row_id = v.scope_id().child(row_key)
-                    let hovered = v.hover_within(row_id)
-                    let row_bg = if is_priv {
-                        if active { priv_bg } else { priv_hover_bg }
-                    } else if active {
-                        p.selected_bg
-                    } else {
-                        ui.Color.clear()
+                    draw_rail_tab_row(tab, i, active, false, mut v, theme)
+                }
+                for g in 0u64..s.tabs.groups.len() {
+                    let grp = s.tabs.groups[g]
+                    let members = s.tabs.group_member_indices(grp.id)
+                    let visible: u64 = 0u64
+                    for m in 0u64..members.len() {
+                        let mtab = s.tabs.tabs[members[m]]
+                        if !mtab.pinned && mtab.space == s.tabs.active_space { visible += 1u64 }
                     }
-                    let row_st = v.style(ui.Style {
-                        bg: .Some(row_bg)
-                        hover_bg: .Some(if is_priv { priv_bg } else { p.hover_bg })
-                        pressed_bg: .Some(p.press_bg)
-                        border_w: if is_priv && active { 1.0 } else { 0.0 }
-                        border: if is_priv && active { .Some(priv_border) } else { .None }
-                        radius: 9.0
-                        corners: .Rounded
-                        pad: ui.Insets { top: 0.0, left: 8.0, right: 4.0, bottom: 0.0 }
-                    })
-                    v.row(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 34.0 }, gap: 9.0, align: .Center }) { mut v =>
-                        v.on_click(.Select { index: i.to_u32() })
-                        v.describe(0u8, if is_priv { "Private · ${tab.title}" } else { tab.title })
-                        draw_tab_icon(tab, active, mut v, theme)
-                        let ts = v.style(ui.Style {
-                            font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-                            color: .Some(if is_priv { priv_accent } else if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
-                        })
-                        v.text_box("title", tab_title_clean(tab, i, active), .Fill, .Hug, ts)
-                        if is_priv && !active && !hovered {
-                            v.system_symbol("priv_ic", "eyeglasses", 12.0, 11.0, 1u8, .Color { color: priv_accent })
-                        }
-                        if tab.sleeping && !active && !hovered {
-                            v.system_symbol("slp_ic", "moon.zzz", 11.0, 10.5, 1u8, .Color { color: p.subtle })
-                        }
-                        if tab.audio {
-                            v.system_symbol("aud_ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
-                        }
-                        if active || hovered {
-                            fishkit_ui.mini_symbol_button(mut v, "menu$i", "ellipsis", "Tab Menu", .Muted, theme, .TabMenu { id: tab.id })
-                            fishkit_ui.mini_symbol_button(mut v, "x$i", "xmark", "Close Tab", .Muted, theme, .CloseId { id: tab.id })
+                    if visible == 0u64 { continue }
+                    draw_group_header(grp, visible, mut v, theme)
+                    if !grp.collapsed {
+                        for m in 0u64..members.len() {
+                            let mtab = s.tabs.tabs[members[m]]
+                            if mtab.pinned || mtab.space != s.tabs.active_space { continue }
+                            let active = !s.settings_open && s.tabs.selected == mtab.id
+                            draw_rail_tab_row(mtab, members[m], active, true, mut v, theme)
                         }
                     }
                 }
@@ -4172,6 +4307,60 @@ test "tab overview renders per-Space tiles, hides the surface, and selects or cl
     let before = s.tabs.count()
     update_with_effect(mut s, .CloseId { id: ids[1u64] })
     assert s.overview && s.tabs.count() == before - 1u64
+}
+
+test "tab groups render collapsible sidebar sections and move tabs via the menu path" {
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let s = State { host: 0u64, rail_expanded: true }
+        let a = s.tabs.open("https://a.example/", "A", false, false)
+        let b = s.tabs.open("https://b.example/", "B", false, false)
+        let free = s.tabs.open("https://free.example/", "Free", false, false)
+        // NewGroupFromTab creates "Group 1" and moves the tab into it.
+        assert update_with_effect(mut s, .NewGroupFromTab { id: a }) == EffectTag.None
+        assert s.tabs.groups.len() == 1u64 && s.tabs.groups[0].name == "Group 1"
+        let g1 = s.tabs.groups[0].id
+        let .Some(ia) = s.tabs.index_of(a) else { assert false }
+        assert s.tabs.tabs[ia].group == g1
+
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let rail = ui.Id.root().child("window_root").child("workspace").child("rail_outer").child("rail")
+        // The grouped tab renders under its header; the free tab stays flat.
+        assert scene.rect_of(rail.child("grp$g1")) is .Some(_)
+        assert scene.rect_of(rail.child("row$ia")) is .Some(_)
+        assert scene.rect_of(rail.child("row2")) is .Some(_)
+
+        // Collapsing hides the members but keeps the header.
+        assert update_with_effect(mut s, .ToggleGroupCollapse { group: g1 }) == EffectTag.None
+        assert s.tabs.groups[0].collapsed
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.rect_of(rail.child("grp$g1")) is .Some(_)
+        assert scene.rect_of(rail.child("row$ia")) is .None
+        assert update_with_effect(mut s, .ToggleGroupCollapse { group: g1 }) == EffectTag.None
+        assert !s.tabs.groups[0].collapsed
+
+        // The native context-menu path moves the free tab in (tag-packed arg).
+        handle_native_cmd(mut s, fishkit_ui.CMD_GROUP_TAB, ((free.to_i32()) << 12) | g1.to_i32())
+        let .Some(ifree) = s.tabs.index_of(free) else { assert false }
+        assert s.tabs.tabs[ifree].group == g1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.rect_of(rail.child("row2")) is .Some(_)
+
+        // Ungrouping the group empties it and flattens the rows again.
+        assert update_with_effect(mut s, .UngroupGroup { group: g1 }) == EffectTag.None
+        assert s.tabs.groups.is_empty()
+        assert update_with_effect(mut s, .UngroupTab { id: b }) == EffectTag.None
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.rect_of(rail.child("grp$g1")) is .None
+        assert scene.rect_of(rail.child("row0")) is .Some(_)
+        assert scene.rect_of(rail.child("row1")) is .Some(_)
+        assert scene.rect_of(rail.child("row2")) is .Some(_)
+    }
 }
 
 test "pinned tabs render as an icon-only strip in the wide sidebar and as rail tiles when collapsed" {

@@ -128,6 +128,19 @@ manual pending — none has been run in a real window yet.**
       Esc, the header ×, and a second Cmd+Shift+\ all close it; opening
       Settings or the command palette closes the overview and vice versa.
 
+## F23 tab groups
+
+- [ ] **W07** — Right-click a tab → Group → **New Group**: the tab leaves
+      the flat list and renders under a coloured "Group 1" header in the
+      sidebar. Group two more tabs into it (Group → <name>), collapse the
+      header (members hide, count stays), expand it again, then move one
+      tab to a second group (its colour differs). Close every member of a
+      group: the header disappears. Reopen the last closed tab (Cmd+Shift+T)
+      while its group still exists: it returns to the group. Quit and
+      relaunch the same profile: groups, names, colours, collapse state
+      and membership all restore; switch Spaces and confirm a group only
+      shows the members of the active Space.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

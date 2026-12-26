@@ -232,6 +232,70 @@ test "overview helpers list space tabs in store order and size the grid" {
     assert overview_section_title(2u32, 0u64) == "Play · 0 tabs"
 }
 
+test "tab groups assign, prune empty groups, collapse, rename and persist" {
+    let ts = TabStore.new()
+    let a = ts.open("https://a.example/", "A", false, false)
+    let b = ts.open("https://b.example/", "B", false, false)
+    let c = ts.open("https://c.example/", "C", false, false)
+    let g1 = ts.new_group("Reading")
+    assert g1 == 1u32 && ts.groups.len() == 1u64 && ts.groups[0].color == 0u32
+    assert ts.group_tab(a, g1) && ts.group_tab(b, g1)
+    let .Some(ia) = ts.index_of(a) else { assert false }
+    assert ts.tabs[ia].group == g1
+    // Unknown group ids are rejected.
+    assert !ts.group_tab(c, 99u32)
+    assert ts.group_tab(c, g1)
+    // Membership survives while any member stays.
+    assert ts.ungroup_tab(a)
+    assert ts.groups.len() == 1u64
+    assert ts.ungroup_tab(b) && ts.ungroup_tab(c)
+    assert ts.groups.is_empty()
+    // Colours rotate through the palette; collapse and rename validate ids.
+    let g2 = ts.new_group("Work")
+    let g3 = ts.new_group("Misc")
+    assert ts.groups[0].color == 0u32 && ts.groups[1].color == 1u32
+    assert ts.group_tab(a, g2)
+    assert ts.toggle_group_collapse(g2) && ts.groups[0].collapsed
+    assert !ts.toggle_group_collapse(77u32)
+    assert ts.rename_group(g2, "  Deep Work  ") && ts.groups[0].name == "Deep Work"
+    let members = ts.group_member_indices(g2)
+    assert members.len() == 1u64 && ts.tabs[members[0]].id == a
+    assert ts.close(a)
+    assert ts.groups.is_empty()
+    // Reopening after the group was pruned lands ungrouped.
+    let .Some(rid) = ts.reopen_closed() else { assert false }
+    let .Some(rix) = ts.index_of(rid) else { assert false }
+    assert ts.tabs[rix].group == 0u32
+
+    // Membership survives when the group outlives the closed tab.
+    let ts2 = TabStore.new()
+    let x = ts2.open("https://x.example/", "X", false, false)
+    let y = ts2.open("https://y.example/", "Y", false, false)
+    let gx = ts2.new_group("Pair")
+    assert ts2.group_tab(x, gx) && ts2.group_tab(y, gx)
+    assert ts2.close(x)
+    assert ts2.groups.len() == 1u64
+    let .Some(rx) = ts2.reopen_closed() else { assert false }
+    let .Some(rix2) = ts2.index_of(rx) else { assert false }
+    assert ts2.tabs[rix2].group == gx
+
+    // Session round-trip keeps ids, names, colours and membership.
+    let enc = ts2.encode_session()
+    let ts3 = TabStore.new()
+    assert ts3.restore_session_json(enc)
+    assert ts3.groups.len() == 1u64 && ts3.groups[0].name == "Pair" && ts3.group_clock >= gx
+    assert ts3.group_index_of(gx) is .Some(_)
+    for i in 0u64..ts3.tabs.len() {
+        assert ts3.tabs[i].group == gx
+    }
+
+    // Pre-groups snapshots (no group keys) still restore.
+    let legacy = "{\"version\":2,\"selected\":0,\"active_space\":0,\"urls\":[\"https://l.example/\"],\"titles\":[\"L\"],\"pinned\":[false],\"spaces\":[0]}"
+    let ts4 = TabStore.new()
+    assert ts4.restore_session_json(legacy)
+    assert ts4.count() == 1u64 && ts4.groups.is_empty() && ts4.group_clock == 0u32
+}
+
 test "favicon texture record uploads once per url and resets on navigation" {
     let ts = TabStore.new()
     let t1 = ts.open("https://www.github.com/", "GitHub", false, false)

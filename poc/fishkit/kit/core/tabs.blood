@@ -17,6 +17,9 @@ pub struct Tab {
     pub private_tab: bool = false
     pub sleeping: bool = false
     pub space: u32 = 0u32
+    // Tab group id (0 = ungrouped); ids come from TabStore.group_clock and
+    // are never reused within a session.
+    pub group: u32 = 0u32
     pub can_go_back: bool = false
     pub can_go_forward: bool = false
     pub zoom_percent: u32 = 100u32
@@ -31,6 +34,17 @@ pub struct ClosedTab {
     pub url: str
     pub title: str
     pub was_pinned: bool = false
+    pub was_group: u32 = 0u32
+}
+
+// A named tab group (Chrome-style): colour is an index into the window's
+// group palette; `collapsed` hides the members in the sidebar. Groups with
+// no member tabs are pruned automatically, but ids are never reused.
+pub struct TabGroup {
+    pub id: u32 = 0u32
+    pub name: str = ""
+    pub color: u32 = 0u32
+    pub collapsed: bool = false
 }
 
 pub struct TabStore {
@@ -39,6 +53,8 @@ pub struct TabStore {
     pub active_space: u32 = 0u32
     pub tabs: Vec<Tab> = []
     pub closed: Vec<ClosedTab> = []
+    pub groups: Vec<TabGroup> = []
+    pub group_clock: u32 = 0u32
 }
 
 pub fn space_name(space: u32) -> str {
@@ -82,6 +98,113 @@ pub fn overview_section_title(space: u32, count: u64) -> str {
     "${space_name(space)} · $count $noun"
 }
 
+// Tab groups: create, assign, ungroup, collapse, rename. Membership changes
+// prune empty groups (ids are never reused), and every entry point keeps the
+// invariant so the sidebar never renders an empty header.
+pub const GROUP_COLORS: u64 = 6u64
+
+pub fn TabStore.new_group(mut s: TabStore, name: str) -> u32 {
+    s.group_clock += 1u32
+    let color = (s.groups.len() % GROUP_COLORS).to_u32()
+    s.groups.push(TabGroup { id: s.group_clock, name: name.clone(), color: color, collapsed: false })
+    s.group_clock
+}
+
+pub fn TabStore.group_index_of(s: TabStore, group: u32) -> Option<u64> {
+    for i in 0u64..s.groups.len() {
+        if s.groups[i].id == group {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn TabStore.prune_empty_groups(mut s: TabStore) {
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < s.groups.len() {
+        let gid = s.groups[r].id
+        let has_member = false
+        let t: u64 = 0u64
+        while t < s.tabs.len() {
+            if s.tabs[t].group == gid {
+                has_member = true
+            }
+            t += 1u64
+        }
+        if has_member {
+            if w != r {
+                let tmp = std.mem.replace(mut s.groups[w], TabGroup { id: 0u32 })
+                let prev = std.mem.replace(mut s.groups[r], move tmp)
+                let _ = std.mem.replace(mut s.groups[w], move prev)
+            }
+            w += 1u64
+        }
+        r += 1u64
+    }
+    while s.groups.len() > w {
+        let _ = try s.groups.pop()
+    }
+}
+
+pub fn TabStore.group_tab(mut s: TabStore, id: u32, group: u32) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    if group != 0u32 && s.group_index_of(group) is .None {
+        return false
+    }
+    if s.tabs[ix].group == group {
+        return true
+    }
+    s.tabs[ix].group = group
+    s.prune_empty_groups()
+    true
+}
+
+pub fn TabStore.ungroup_tab(mut s: TabStore, id: u32) -> bool {
+    s.group_tab(id, 0u32)
+}
+
+pub fn TabStore.ungroup_group(mut s: TabStore, group: u32) -> bool {
+    if s.group_index_of(group) is .None {
+        return false
+    }
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].group == group {
+            s.tabs[i].group = 0u32
+        }
+    }
+    s.prune_empty_groups()
+    true
+}
+
+pub fn TabStore.toggle_group_collapse(mut s: TabStore, group: u32) -> bool {
+    if s.group_index_of(group) is .Some(ix) {
+        s.groups[ix].collapsed = !s.groups[ix].collapsed
+        true
+    } else {
+        false
+    }
+}
+
+pub fn TabStore.rename_group(mut s: TabStore, group: u32, name: str) -> bool {
+    if s.group_index_of(group) is .Some(ix) {
+        s.groups[ix].name = name.trim().clone()
+        true
+    } else {
+        false
+    }
+}
+
+pub fn TabStore.group_member_indices(s: TabStore, group: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..s.tabs.len() {
+        if s.tabs[i].group == group {
+            out.push(i)
+        }
+    }
+    move out
+}
+
 @derive(std.Json)
 pub struct SessionSnapshot {
     pub version: u32 = 1u32
@@ -91,6 +214,12 @@ pub struct SessionSnapshot {
     pub titles: Vec<str> = []
     pub pinned: Vec<bool> = []
     pub spaces: Vec<u32> = []
+    pub group_ids: Vec<u32> = []
+    pub group_names: Vec<str> = []
+    pub group_colors: Vec<u32> = []
+    pub group_collapsed: Vec<bool> = []
+    pub tab_groups: Vec<u32> = []
+    pub group_clock: u32 = 0u32
 }
 
 priv fn is_persistable_tab_url(url: str) -> bool {
@@ -352,6 +481,7 @@ pub fn TabStore.close(mut s: TabStore, id: u32) -> bool {
             url: removed.url.clone(),
             title: removed.title.clone(),
             was_pinned: removed.pinned,
+            was_group: removed.group,
         })
         if s.closed.len() > MAX_CLOSED_TABS {
             // Drop oldest closed tab (index 0)
@@ -364,6 +494,7 @@ pub fn TabStore.close(mut s: TabStore, id: u32) -> bool {
             let _ = try s.closed.pop()
         }
     }
+    s.prune_empty_groups()
 
     if s.selected == id {
         if s.tabs.is_empty() {
@@ -385,8 +516,15 @@ pub fn TabStore.close(mut s: TabStore, id: u32) -> bool {
 
 pub fn TabStore.reopen_closed(mut s: TabStore) -> Option<u32> {
     let popped = s.closed.pop() catch { std.NotFound {} => return .None }
+    let was_group = popped.was_group
     let id = s.open(popped.url, popped.title, popped.was_pinned, false)
-    if id == 0u32 { .None } else { .Some(id) }
+    if id == 0u32 {
+        return .None
+    }
+    if was_group != 0u32 && s.group_index_of(was_group) is .Some(_) {
+        let _ = s.group_tab(id, was_group)
+    }
+    .Some(id)
 }
 
 pub fn TabStore.move_tab(mut s: TabStore, id: u32, to: u64) -> bool {
@@ -561,6 +699,8 @@ pub fn TabStore.set_favicon(mut s: TabStore, id: u32, url: str, tex: u32) -> boo
 pub fn TabStore.clear_all(mut s: TabStore) {
     s.tabs.clear()
     s.selected = 0u32
+    s.groups.clear()
+    s.group_clock = 0u32
 }
 
 pub fn TabStore.abort_sleep_audio(mut s: TabStore, id: u32, now_ns: u64) -> bool {
@@ -602,6 +742,7 @@ pub fn TabStore.snapshot(s: TabStore) -> SessionSnapshot {
     let titles: Vec<str> = []
     let pinned: Vec<bool> = []
     let spaces: Vec<u32> = []
+    let tab_groups: Vec<u32> = []
     let active_sp = s.active_space % 3u32
     let sel: u32 = 0u32
     let found_sel = false
@@ -624,7 +765,18 @@ pub fn TabStore.snapshot(s: TabStore) -> SessionSnapshot {
         titles.push(s.tabs[i].title.clone())
         pinned.push(s.tabs[i].pinned)
         spaces.push(sp)
+        tab_groups.push(s.tabs[i].group)
         out_ix += 1u32
+    }
+    let group_ids: Vec<u32> = []
+    let group_names: Vec<str> = []
+    let group_colors: Vec<u32> = []
+    let group_collapsed: Vec<bool> = []
+    for g in 0u64..s.groups.len() {
+        group_ids.push(s.groups[g].id)
+        group_names.push(s.groups[g].name.clone())
+        group_colors.push(s.groups[g].color)
+        group_collapsed.push(s.groups[g].collapsed)
     }
     if !found_sel && found_in_active {
         sel = first_in_active
@@ -637,6 +789,12 @@ pub fn TabStore.snapshot(s: TabStore) -> SessionSnapshot {
         titles: move titles,
         pinned: move pinned,
         spaces: move spaces,
+        group_ids: move group_ids,
+        group_names: move group_names,
+        group_colors: move group_colors,
+        group_collapsed: move group_collapsed,
+        tab_groups: move tab_groups,
+        group_clock: s.group_clock,
     }
 }
 
@@ -648,6 +806,19 @@ pub fn TabStore.restore_session_json(mut s: TabStore, raw: str) -> bool {
     let snap = std.json.decode<SessionSnapshot>(raw) catch { std.json.Bad { .. } => return false }
     if snap.urls.is_empty() { return false }
     s.clear_all()
+    // Rebuild the groups first so membership can reference their ids; older
+    // snapshots without group keys decode to empty vectors.
+    for g in 0u64..snap.group_ids.len() {
+        let gid = snap.group_ids[g]
+        let name = if g < snap.group_names.len() { snap.group_names[g].clone() } else { "" }
+        let color = if g < snap.group_colors.len() { snap.group_colors[g] } else { 0u32 }
+        let collapsed = if g < snap.group_collapsed.len() { snap.group_collapsed[g] } else { false }
+        s.groups.push(TabGroup { id: gid, name: name, color: color, collapsed: collapsed })
+    }
+    if snap.group_clock > s.group_clock {
+        s.group_clock = snap.group_clock
+    }
+    let opened: Vec<u32> = []
     for i in 0u64..snap.urls.len() {
         let pin = if i < snap.pinned.len() { snap.pinned[i] } else { false }
         let sp = if i < snap.spaces.len() { snap.spaces[i] % 3u32 } else { 0u32 }
@@ -663,7 +834,15 @@ pub fn TabStore.restore_session_json(mut s: TabStore, raw: str) -> bool {
             "New Tab"
         }
         s.active_space = sp
-        let _ = s.open(u, title, pin, false)
+        let new_id = s.open(u, title, pin, false)
+        opened.push(new_id)
+    }
+    // tab_groups aligns with the snapshot rows, not the (pinned-clustered)
+    // store order, so membership is applied by tab id.
+    for i in 0u64..opened.len() {
+        if i < snap.tab_groups.len() && snap.tab_groups[i] != 0u32 && s.group_index_of(snap.tab_groups[i]) is .Some(_) {
+            let _ = s.group_tab(opened[i], snap.tab_groups[i])
+        }
     }
     let idx = snap.selected.to_u64()
     let clamped = if idx < s.tabs.len() { idx } else { s.tabs.len() - 1u64 }

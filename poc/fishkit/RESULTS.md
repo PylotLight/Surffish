@@ -731,6 +731,40 @@ open, matching the native surfaces' in-place behaviour.
   overview and jumps to the tab, and `CloseId` shrinks the grid without
   closing it. `bash lab.sh test` 105/105.
 
+## F23 — Tab groups: collapsible per-space sections with menu-driven membership
+
+Chrome-style tab groups land in the sidebar: a tab can belong to a named,
+coloured group; grouped tabs leave the flat list and render under a
+collapsible header (colour dot, name, member count, chevron), indented one
+level. Groups are per-space views — a group's members only show while the
+member's Space is active — and empty groups prune themselves.
+
+- **Core (`kit/core/tabs.blood`)** — `Tab.group` + `TabGroup { id, name,
+color, collapsed }` with `TabStore.groups`/`group_clock` (ids never
+  reused). `new_group`, `group_tab`, `ungroup_tab`, `ungroup_group`,
+  `toggle_group_collapse`, `rename_group`, `group_member_indices`; every
+  membership change (including `close` and reopen) prunes empty groups, and
+  `reopen_closed` restores `was_group` membership when the group survived.
+  `SessionSnapshot` gains `group_ids`/`group_names`/`group_colors`/
+  `group_collapsed`/`tab_groups`/`group_clock`; restore rebuilds groups
+  first and applies membership by tab id (snapshot rows are not store
+  order once pinned tabs cluster), and pre-group snapshots decode to empty
+  group vectors.
+- **Window (`window/main.blood`)** — `draw_rail_tab_row` extracted from the
+  sidebar loop (shared by flat rows and indented group members), plus
+  `draw_group_header` and the six-hue `group_color` palette. The tab
+  context menu gains a **Group** submenu: New Group, one item per existing
+  group (move), and Ungroup; the group list rides the existing
+  `fish_tab_menu` FFI as `id␟name␟color␟collapsed` records joined by `␞`
+  (`group_menu_payload`), and `CMD_NEW_GROUP`/`CMD_GROUP_TAB`/
+  `CMD_UNGROUP_TAB` (43–45) route through the tag-packed `menuCmd:` path.
+- **Evidence** — core tests pin assignment, id rejection, empty-group
+  pruning on ungroup and close, collapse/rename validation, member
+  indices, reopen re-grouping, the session round-trip and legacy-snapshot
+  tolerance; a FakeShell contract test steps the real `draw` and pins the
+  header/member row ids, collapse hiding members, the native tag-packed
+  move, and ungroup flattening. `bash lab.sh test` 107/107.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window
