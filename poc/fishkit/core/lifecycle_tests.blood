@@ -212,3 +212,23 @@ test "lab history records most-recent-first, dedupes and suggests by URL or host
     let capped = history_step(1, many.view_of(), test_blob("x"), mut scratch)
     assert test_text(scratch[0..capped]) == "x0\nx1\nx2\nx3\nx4\nx5\nx6\nx7"
 }
+
+test "lab session wire round-trips and rejects corrupt records" {
+    let urls = test_blob("https://a.test\nhttps://b.test")
+    let wire = [0u8; 64]
+    let written = session_encode(urls, 1, 1, mut wire)
+    assert written == 32
+    assert wire[29] == 1 && wire[30] == 1 && wire[31] == 1
+    let decoded = [0u8; 64]
+    let packed = session_decode(wire[0..written], mut decoded)
+    assert packed == 3 && test_text(decoded[0..29]) == "https://a.test\nhttps://b.test"
+    // The slot and flag bytes round-trip; the selected slot packs * 2 + pinned.
+    let round_trip = session_encode(test_blob("x"), 5, 0, mut wire)
+    assert round_trip == 4
+    let back = session_decode(wire[0..round_trip], mut decoded)
+    assert back == 10 && test_text(decoded[0..1]) == "x"
+    // Corrupt records: too short, a broken separator or a bad flag byte.
+    assert session_decode([1u8, 2u8], mut decoded) == u64.MAX
+    assert session_decode([120u8, 0u8, 0u8, 1u8], mut decoded) == u64.MAX
+    assert session_decode([120u8, 1u8, 0u8, 2u8], mut decoded) == u64.MAX
+}

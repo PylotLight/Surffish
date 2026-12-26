@@ -342,3 +342,30 @@ pub fn history_step(op: u32, entries: [u8], arg: [u8], mut out: [u8]) -> u64 {
     0
 }
 
+// F10's lab session restore: the wire is the 0x0A-joined URL blob, 0x01,
+// the selected slot byte and the rail-pinned flag byte. Encode writes that
+// wire into `out` and returns its length; decode reports u64.MAX for a
+// corrupt record (the host then launches on its defaults) and otherwise
+// packs selected * 2 + pinned. The slot byte caps the record at 255 tabs;
+// the lab only ever persists indices below the tab capacity.
+@export("fish_session_encode")
+pub fn session_encode(urls: [u8], selected: u64, pinned: u32, mut out: [u8]) -> u64 {
+    let total = urls.len() + 3
+    if out.len() < total { return 0 }
+    for i in 0..urls.len() { out[i] = urls[i] }
+    out[urls.len()] = 1
+    out[urls.len() + 1] = if selected > 255 { 255 } else { selected.to_u8() }
+    out[urls.len() + 2] = if pinned != 0 { 1 } else { 0 }
+    total
+}
+
+@export("fish_session_decode")
+pub fn session_decode(wire: [u8], mut urls_out: [u8]) -> u64 {
+    if wire.len() < 3 { return u64.MAX }
+    let sep = wire.len() - 3
+    if wire[sep] != 1 || wire[wire.len() - 1] > 1 { return u64.MAX }
+    if urls_out.len() < sep { return u64.MAX }
+    for i in 0..sep { urls_out[i] = wire[i] }
+    wire[sep + 1].to_u64() * 2 + wire[wire.len() - 1].to_u64()
+}
+
