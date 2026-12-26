@@ -12,10 +12,13 @@
  *   Apple crash reports for that build symbolicate exactly)
  *
  * Signing:
- *   Defaults to "Fish Apps Release Signing" (matching release.yml so macOS
- *   Keychain items and Touch ID survive updates). Set SURFFISH_SIGN_IDENTITY
- *   to override, FISHKIT_SIGN_KEYCHAIN for an explicit CI keychain, or
- *   SURFFISH_ADHOC_SIGN=1 for unsigned/ad-hoc CI packaging checks.
+ *   Defaults to "Fish Apps Release Signing" (matching release.yml for a stable
+ *   designated requirement across updates; self-signed certs carry no Apple
+ *   TeamIdentifier, so macOS login Keychain still partitions by per-build
+ *   cdhash and Bramble Touch ID uses an app-owned 0600 secret file instead).
+ *   Set SURFFISH_SIGN_IDENTITY to override, FISHKIT_SIGN_KEYCHAIN for an
+ *   explicit CI keychain, or SURFFISH_ADHOC_SIGN=1 for unsigned/ad-hoc CI
+ *   packaging checks.
  */
 import { spawnSync } from "node:child_process";
 import {
