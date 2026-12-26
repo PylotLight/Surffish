@@ -275,3 +275,20 @@ DONE and nothing is in flight, send the next-phase instruction; (b) stage
 it with threads 2–5 at queue end if still unsettled; (c) the T3 bridge keeps
 evicting mid-turn, so the full report + task disable still need a wake that
 keeps its bridge (or finish shell/git-only as above).
+
+The ~12:46 AEDT wake got a fresh bridge (thread list + reads of both worker
+threads worked), then lost it again — seventh occurrence, this time dropping
+the t3u-computer-use namespace too. The first `t3_thread_wait` (stage 1,
+45 s) failed with "MCP server not available". Before the drop: stage 1's
+thread (`17fb381d`) is on run ordinal 11 (started 12:38 AEDT) — **user-driven
+post-queue work**, not a queue send: the user asked "can we finish this off?"
+and the worker is sweeping the last four lab surfaces (persistence writers,
+Shield/adblock + FishJS, `@c_fn`/blocking.ts/compile_objc/bundle callers).
+Stage 5's run (ordinal 2, ~2 h in) pushed `91f75568` and is scoping
+**iteration 8: multi-window** (the `active`-singleton refactor); no FEATURE
+LOOP DONE yet. Stage 3's thread confirmed settled in the thread list
+(settledAt 12:17 AEDT). Repo: HEAD `d6cb6e7f`, tree clean, level with
+`origin/main`. Next wake: check stage 5's run result — if it finished
+without FEATURE LOOP DONE and nothing is in flight, send the next-phase
+instruction; stage 1 needs no sends (user-driven run, wait-only); settle
+threads 1–5 and write the full report on a wake that keeps its bridge.
