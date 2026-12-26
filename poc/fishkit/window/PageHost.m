@@ -1051,6 +1051,11 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic) uint32_t challengeCount;
 @property(nonatomic) uint32_t permissionCount;
 @property(nonatomic) uint32_t geolocationCount;
+// Unverifiable certificates: hosts the user chose to continue to despite an
+// unverifiable chain (persisted in fishkit.certTrustedHosts), plus the
+// challenges queued behind an in-flight "Continue?" prompt per host.
+@property(nonatomic, strong) NSMutableSet<NSString *> *trustedCertHosts;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingCertChallenges;
 // F18: playback and fullscreen mirrors — how many pages are currently
 // playing audio and in fullscreen. Playback state is request-based (no
 // KVO), so the host polls with NSH's policy; fullscreenState is KVO.
@@ -2757,6 +2762,13 @@ static FishPages *fishPagesFor(uint64_t host) {
     for (NSNumber *id in _settings.exceptions) {
         if (id.unsignedLongLongValue) [_exceptions addObject:id];
     }
+    _trustedCertHosts = [NSMutableSet set];
+    for (id host in [fishDefaults() arrayForKey:@"fishkit.certTrustedHosts"]) {
+        if ([host isKindOfClass:NSString.class] && [(NSString *)host length]) {
+            [_trustedCertHosts addObject:host];
+        }
+    }
+    _pendingCertChallenges = [NSMutableDictionary dictionary];
     _userscripts = [NSMutableArray array];
     _extTabs = [NSMutableDictionary dictionary];
     _extContexts = [NSMutableArray array];
@@ -5078,14 +5090,16 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
 // ------------------------------------------------------------------- F15
 // W03's certificate case and the media-capture permission prompt: answer
 // like the Swift hosts (Basic credential / grant) and count into the
-// diagnostics mirror Blood polls.
+// diagnostics mirror Blood polls. Server trust keeps the designed default
+// check — verified chains proceed untouched — while an unverifiable one
+// (self-signed home-router certs, unknown issuers) asks once per host.
 
 - (void)webView:(WKWebView *)page didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
         completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))reply {
     (void)page;
     NSString *method = challenge.protectionSpace.authenticationMethod;
     if ([method isEqualToString:NSURLAuthenticationMethodServerTrust]) {
-        reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        [self answerServerTrustChallenge:challenge reply:reply];
         return;
     }
     self.challengeCount += 1;
@@ -5093,6 +5107,87 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     reply(NSURLSessionAuthChallengeUseCredential,
           [NSURLCredential credentialWithUser:@"fishkit" password:@"net"
                                    persistence:NSURLCredentialPersistenceForSession]);
+}
+
+- (void)answerServerTrustChallenge:(NSURLAuthenticationChallenge *)challenge
+                             reply:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))reply {
+    SecTrustRef trust = challenge.protectionSpace.serverTrust;
+    NSString *host = challenge.protectionSpace.host.lowercaseString;
+    if (!trust || !host.length) {
+        reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        return;
+    }
+    CFErrorRef trustError = NULL;
+    BOOL verified = SecTrustEvaluateWithError(trust, &trustError);
+    if (trustError) CFRelease(trustError);
+    if (verified) {
+        reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        return;
+    }
+    if ([self.trustedCertHosts containsObject:host]) {
+        reply(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
+        return;
+    }
+    NSMutableArray *queued = [_pendingCertChallenges objectForKey:host];
+    if (queued) {
+        // This host's prompt is already up: join its queue so the decision
+        // answers every pending connection exactly once.
+        [queued addObject:@[challenge, reply]];
+        return;
+    }
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:@[challenge, reply]];
+    [_pendingCertChallenges setObject:queue forKey:host];
+    self.challengeCount += 1;
+    [self wakeBlood];
+    [self promptUntrustedCertForHost:host queue:queue];
+}
+
+- (void)promptUntrustedCertForHost:(NSString *)host queue:(NSMutableArray *)queue {
+    NSWindow *win = _clip.window;
+    if (!win) {
+        [_pendingCertChallenges removeObjectForKey:host];
+        [self finishCertQueue:queue accepted:NO];
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = [NSString stringWithFormat:@"The certificate for \"%@\" can't be verified", host];
+    alert.informativeText = @"The site presented a certificate Surffish can't verify — it may be self-signed or from an unknown issuer. Continuing accepts this certificate for this site on this device.";
+    [alert addButtonWithTitle:@"Continue"];
+    [alert addButtonWithTitle:@"Don't Continue"];
+    __weak FishPages *weakSelf = self;
+    [alert beginSheetModalForWindow:win completionHandler:^(NSModalResponse resp) {
+        FishPages *owner = weakSelf;
+        NSMutableArray *pending = owner ? [owner.pendingCertChallenges objectForKey:host] : nil;
+        if (owner && pending) [owner.pendingCertChallenges removeObjectForKey:host];
+        BOOL accepted = resp == NSAlertFirstButtonReturn;
+        if (accepted && owner) [owner rememberTrustedCertHost:host];
+        // Answer every queued challenge exactly once even if the owner
+        // detached while the sheet was up.
+        [(owner ?: self) finishCertQueue:(pending ?: queue) accepted:accepted];
+    }];
+}
+
+- (void)finishCertQueue:(NSArray *)queue accepted:(BOOL)accepted {
+    for (NSArray *entry in queue) {
+        NSURLAuthenticationChallenge *challenge = entry[0];
+        void (^reply)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable) = entry[1];
+        if (accepted) {
+            reply(NSURLSessionAuthChallengeUseCredential,
+                  [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust]);
+        } else {
+            // Default handling fails the load like before ("Page unavailable").
+            reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        }
+    }
+}
+
+- (void)rememberTrustedCertHost:(NSString *)host {
+    if (!host.length) return;
+    [self.trustedCertHosts addObject:host];
+    NSMutableArray *sorted = [self.trustedCertHosts.allObjects mutableCopy];
+    [sorted sortUsingSelector:@selector(compare:)];
+    [fishDefaults() setObject:sorted forKey:@"fishkit.certTrustedHosts"];
 }
 
 - (void)webView:(WKWebView *)page requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
