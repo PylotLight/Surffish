@@ -188,3 +188,21 @@ now span 13 files across both features; HEAD `5c047f81` is level with
 `origin/main`. Waited the full 3 minutes; the run continued. Next wake checks the
 run's result again; if it finished without FEATURE LOOP DONE and nothing is in
 flight, send the next-phase instruction.
+
+The 12:11 AEDT wake read both threads at turn start, then **lost the T3 bridge
+mid-turn (~12:12 AEDT — third occurrence)**, so no wait/send/settle was possible
+this turn. What it observed first: stage 5's run (ordinal 2) was still going and
+landed commits — `3b893843` (lab history records onto Blood, F10 mirror),
+`f7804bca` (**reader view** — extracted article in one readable column) and
+`e43761c0` (lab session record onto Blood, from stage 1's thread) at 12:10–12:11,
+all pushed. Stage 1's thread was mid-run on its post-queue migrations
+(History → Session done; Settings → Policy → Perf presumably next). Stage 3's
+thread had been re-activated by repeated stale verify-watcher wakes (~12:06
+AEDT), all confirming "F21 is landed and pushed; nothing outstanding" — it shows
+`settled: false` again and should be re-settled at queue end. At hand-back:
+HEAD `e43761c0` level with `origin/main`, tree dirty with 4 files
+(`core/lib.blood`, `core/package.blood`, `kit/ui/chrome.blood`,
+`window/PageHost.m`) from the still-running workers. Next wake (fresh bridge):
+check stage 5's run result — if it finished without FEATURE LOOP DONE and
+nothing is in flight, send the next-phase instruction; also check stage 1's
+thread state.
