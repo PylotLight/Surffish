@@ -1,6 +1,6 @@
 # Profile storage
 
-Surffish keeps its profile in `~/Library/Application Support/Surffish` (dev builds use `Surffish Dev`, so they can run alongside the installed app). There is no account and no sync service; delete the folder to reset Surffish completely.
+Surffish keeps its profile in `~/Library/Application Support/Surffish` (dev builds use `Surffish-Dev`, so they can run alongside the installed app). There is no account and no sync service; delete the folder to reset Surffish completely.
 
 Storage is files-first: one small JSON document per feature, written by the pure Blood logic in `poc/fishkit/kit/core` and the native page host (`poc/fishkit/window/PageHost.m`):
 

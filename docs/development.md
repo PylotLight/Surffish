@@ -22,7 +22,7 @@ The inner loops:
 
 ## Architecture
 
-Surffish is a native macOS app: [Blood](https://github.com/pylotlight/blood) UI on Metal for the chrome, WebKit (`WKWebView`) for pages, compiled to one Apple-silicon binary by `poc/fishkit/lab.sh` (`bun run dist:mac` signs and zips it).
+Surffish is a native macOS app: [Blood](https://github.com/pylotlight/blood) UI on Metal for the chrome (Blood 0.0.23, pinned by `lab.sh bootstrap`), WebKit (`WKWebView`) for pages, compiled to one Apple-silicon binary by `poc/fishkit/lab.sh` (`bun run dist:mac` signs and zips it).
 
 - `poc/fishkit/kit/core` — the browser's brain as pure Blood logic: tabs, history, downloads, library (bookmarks, pins, reading list), notes, omnibox, proxy, adblock, bramble, settings and the profile store (one JSON document per feature). Everything here is covered by `blood test`.
 - `poc/fishkit/kit/ui` — the reusable Liquid Glass shell: `shell.blood` owns the sidebar/rail state (pin, hover-peek hysteresis, the width animation) and `chrome.blood` / `components.blood` the rows, buttons and materials.
@@ -43,9 +43,11 @@ Network filtering uses uBlock Origin filter lists (`kit/core/adblock.blood`): ne
 
 The archived Electron app, its `test:electron-*` smokes and its Linux CI live on the `electron-archive` branch; they are the feature reservoir the Blood build catches up to.
 
+The README screenshots are reproducible: `scripts/capture-readme-assets.sh` seeds an isolated profile, launches a private renamed copy of the built app (so a running Surffish instance cannot be captured by mistake), waits for the restore-time favicon prefetch, drives each window state through the Browser menu plus one coordinate click for the settings sidebar, and re-encodes the captures to `docs/assets/*.webp` with `cwebp` (ImageIO on current macOS reads webp but ships no writer).
+
 ## Further technical references
 
-- [Profile storage (surffish.db)](storage.md)
+- [Profile storage](storage.md): the profile folder and its per-feature JSON documents
 - [macOS builds and releases](releasing.md)
 - [Troubleshooting](troubleshooting.md)
 - [Third-party assets and licenses](third-party-assets.md)

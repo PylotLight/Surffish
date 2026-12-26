@@ -9,7 +9,7 @@
 Tabs in a glass sidebar, uBlock Origin's filter lists built in, and a SOCKS5 switch for when you're on someone else's network.
 
 [![Latest release](https://img.shields.io/github/v/release/PylotLight/Surffish?style=flat-square&label=release)](https://github.com/PylotLight/Surffish/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%2013%2B%20%C2%B7%20Apple%20silicon-111?style=flat-square&logo=apple)](#install)
+[![Platform](https://img.shields.io/badge/platform-macOS%2026%2B%20%C2%B7%20Apple%20silicon-111?style=flat-square&logo=apple)](#install)
 [![License: MIT](https://img.shields.io/github/license/PylotLight/Surffish?style=flat-square)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/PylotLight/Surffish/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/PylotLight/Surffish/actions/workflows/ci.yml)
 [![Native Blood + WebKit](https://img.shields.io/badge/native-Blood%20%2B%20WebKit-47848F?style=flat-square)](#why-blood)
@@ -30,7 +30,7 @@ Tabs in a glass sidebar, uBlock Origin's filter lists built in, and a SOCKS5 swi
 
 <br>
 
-Surffish is a native macOS browser — [Blood](https://github.com/pylotlight/blood) UI on Metal, WebKit for pages — built around one window and a sidebar. Tabs, pinned sites and tab groups live in a glass card on the left that slides in from the edge, or stays put if you pin it.
+Surffish is a native macOS browser — [Blood](https://github.com/pylotlight/blood) UI on Metal, WebKit for pages — built around a glass sidebar and as many windows as you like (⌘N). Tabs, pinned sites and tab groups live in a glass card on the left that slides in from the edge, or stays put if you pin it, and background tabs sleep until you need them.
 
 The things you'd normally add with extensions are already there: ad and tracker blocking from uBlock Origin's own lists, a reading list, notes, and an omnibox that suggests from your own tabs, bookmarks and history. WebKit extensions still install when you want one, and Bramble's password manager is integrated with a PIN and Touch ID quick unlock.
 
@@ -53,12 +53,12 @@ Surffish isn't signed or notarized yet, so the first launch needs one extra step
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/new-tab.webp" alt="New Tab page with a landscape photo, clock and favourite sites, sidebar hidden"><br><b>New Tab.</b> A rotating nature photo, the time, and your pinned and most visited sites.</td>
-    <td width="50%"><img src="docs/assets/command-palette.webp" alt="Command palette open over the Surffish GitHub repo with the query split"><br><b>Command palette (⌘K).</b> Every command, open tab and search engine in one box.</td>
+    <td width="50%"><img src="docs/assets/palette.webp" alt="Command palette open over the page, listing New Tab, Private Tab, quick searches and Settings"><br><b>Command palette.</b> Quick actions over whatever you're reading; the address field above searches or jumps to a URL.</td>
+    <td width="50%"><img src="docs/assets/overview.webp" alt="Tab overview showing every open tab as a card with its favicon and host"><br><b>Tab overview.</b> Every open tab as a card — favicon, host, close button — instead of a rail of slivers.</td>
   </tr>
   <tr>
-    <td><img src="docs/assets/history-menu.webp" alt="Back button history menu listing Linear, GitHub, Hacker News and Apple"><br><b>Back/Forward history.</b> Hold or right-click Back or Forward to jump several pages at once.</td>
-    <td><img src="docs/assets/settings-proxy.webp" alt="Settings showing the SOCKS5 proxy, local network and kill switch options, and network rules"><br><b>SOCKS5 and network rules.</b> One local proxy for everything, extra proxies or Direct for specific sites, LAN addresses direct, and a kill switch.</td>
+    <td><img src="docs/assets/split.webp" alt="Split view with the Surffish GitHub repository in one pane and the New Tab page in the other"><br><b>Split view.</b> Two tabs side by side in one window; the companion pane keeps its own place and out of the memory saver.</td>
+    <td><img src="docs/assets/settings-proxy.webp" alt="Settings Connection section with the shared SOCKS5 port, SSH host alias, fallback and kill switch options"><br><b>Settings → Connection.</b> One shared SOCKS5 port for Surffish and other local apps, per-site network rules, and a kill switch.</td>
   </tr>
 </table>
 
@@ -68,12 +68,16 @@ Surffish isn't signed or notarized yet, so the first launch needs one extra step
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Sidebar tabs**                   | Vertical tabs in a glass card that reveals from the window edge. Pin it open, drag its edge to resize, and collapse it to an icon rail with your pins on top.                                                                                    |
 | **Pinned sites & quick links**     | Pin the sites you live in to the rail or the New Tab page; reorder by dragging.                                                                                                                                                                  |
+| **Tab overview & groups**          | ⌘⇧\ opens every tab as a card with its favicon and host; groups keep related tabs together with a colour and a collapse.                                                                                                                         |
+| **Split view**                     | ⌃⌘S pairs the current tab with another in side-by-side panes; the companion keeps its scroll position and is protected from the memory saver while the split is open.                                                                            |
 | **Command palette**                | Commands, open tabs and search keywords (`yt lofi`, or a bang anywhere: `lofi !yt`) in one place.                                                                                                                                                |
 | **Glance**                         | Shift-click a link to open it in a floating sheet over the current tab. Keep it as a real tab without reloading.                                                                                                                                 |
+| **Reader & read aloud**            | Reader view strips a page to its article text; read aloud speaks it sentence by sentence with progress and a stop control.                                                                                                                       |
 | **Ad and tracker blocking**        | uBlock Origin's default lists plus EasyList, EasyPrivacy, Peter Lowe's list and URLhaus, with cosmetic and scriptlet rules, YouTube no-ad playback, `$removeparam` link cleanup, userscripts, and 8-hourly list refreshes. Turn it off per site. |
 | **SOCKS5 proxy**                   | Route all traffic through a local SOCKS5 port (an `ssh -D` tunnel, for example). LAN addresses go direct by default.                                                                                                                             |
 | **Per-site routing & kill switch** | Send specific sites through other proxies or Direct. The kill switch blocks proxied traffic if the proxy stops answering.                                                                                                                        |
 | **Private tabs & windows**         | An in-memory session that never writes history or the saved session.                                                                                                                                                                             |
+| **Multiple windows**               | ⌘N opens another window with its own tabs; one window's animation never stalls another's frame pacing.                                                                                                                                           |
 | **History**                        | Local history with search, plus a Back/Forward menu for jumping several pages.                                                                                                                                                                   |
 | **Bookmarks & reading list**       | A bookmarks manager and a reading list separate from bookmarks, with an unread count.                                                                                                                                                            |
 | **Notes**                          | Scratch notes that live with your profile, searchable from the palette.                                                                                                                                                                          |
@@ -82,13 +86,13 @@ Surffish isn't signed or notarized yet, so the first launch needs one extra step
 | **Extensions**                     | WebKit extensions from the Web Store or a folder; extensions with an action get a toolbar button.                                                                                                                                                |
 | **Bramble password manager**       | Built-in integration with the Bramble extension, with a Surffish PIN (and Touch ID) quick unlock so you don't retype the master password.                                                                                                        |
 | **Updates**                        | Checks the GitHub releases feed and tells you when a new version is out.                                                                                                                                                                         |
-| **The usual**                      | Find in page, per-site zoom, HTTPS-only mode, copy clean link (tracking parameters stripped), reopen closed tab, default-browser registration, tab sleep & archive.                                                                              |
+| **The usual**                      | Find in page, per-site zoom, HTTPS-only mode, copy clean link (tracking parameters stripped), reopen closed tab, default-browser registration, tab sleep & archive, page screenshots to Downloads (⌘⇧4).                                         |
 
 Shortcuts are the macOS ones.
 
 ## Install
 
-Surffish ships as an Apple silicon zip on [GitHub Releases](https://github.com/PylotLight/Surffish/releases), and its Homebrew cask lives in the shared [PylotLight tap](https://github.com/PylotLight/homebrew-tap) (`pylotlight/tap`, also home to other apps). It needs macOS 13 Ventura or newer on an M-series Mac.
+Surffish ships as an Apple silicon zip on [GitHub Releases](https://github.com/PylotLight/Surffish/releases), and its Homebrew cask lives in the shared [PylotLight tap](https://github.com/PylotLight/homebrew-tap) (`pylotlight/tap`, also home to other apps). It needs macOS 26 or newer on an M-series Mac.
 
 **Homebrew** (recommended, updates with `brew upgrade`):
 
@@ -109,7 +113,7 @@ npx @pylotlight/surffish        # or: bunx @pylotlight/surffish
 
 The [`@pylotlight/surffish`](https://www.npmjs.com/package/@pylotlight/surffish) package is a tiny launcher (no dependencies). The first run downloads the release zip from GitHub Releases (about 120 MB) with a progress bar, checks its SHA-256 against the one recorded when the package was published, unpacks it with `ditto` into `~/.cache/surffish/<version>` and opens it. Later runs open the cached copy straight away, offline too.
 
-- `npx @pylotlight/surffish@0.1.22` runs that exact release; the package version always matches the app version.
+- The npm `latest` dist-tag is still the archived Electron app; `npx @pylotlight/surffish@next` runs the newest native Blood prerelease. The Homebrew cask tracks the newest GitHub release, prereleases included.
 - `--latest` runs the newest GitHub release instead, `--path` prints the cached `.app` path, `--clear-cache` frees the space, `--help` lists the rest. Anything else (a URL, say) is passed to the app.
 - `npm i -g @pylotlight/surffish` gives you a `surffish` command.
 - The cache respects `XDG_CACHE_HOME`. Homebrew is still the better choice if you want `/Applications` and `brew upgrade`.
@@ -176,7 +180,7 @@ Many do. Surffish loads extensions through WebKit's extension controller (`WKWeb
 
 <br>
 
-In `~/Library/Application Support/Surffish`. One small JSON document per feature (`history.json`, `library.json`, `settings.json`, …), plus the installed extensions and the New Tab photo cache. Delete the folder to reset Surffish completely. Dev builds use a separate `Surffish Dev` folder, so they can run alongside the installed app.
+In `~/Library/Application Support/Surffish`. One small JSON document per feature (`history.json`, `library.json`, `settings.json`, …), plus the installed extensions and the New Tab photo cache. Delete the folder to reset Surffish completely. Dev builds use a separate `Surffish-Dev` folder, so they can run alongside the installed app.
 
 </details>
 
@@ -185,14 +189,14 @@ In `~/Library/Application Support/Surffish`. One small JSON document per feature
 
 <br>
 
-The first Surffish (v0.2.7) was an Electron app, and it served as the feature reservoir: every feature below was designed and tested there first. That archive lives on the [`electron-archive`](https://github.com/PylotLight/Surffish/tree/electron-archive) branch. The current app rebuilds it natively — Blood UI on Metal for the chrome, WebKit for pages — which keeps the binary small, the feel native and the whole app readable in one place. The trade-off is a WebKit engine instead of Blink: a few Chrome-only extension APIs aren't available.
+The first Surffish (v0.2.7) was an Electron app, and it served as the feature reservoir: every feature below was designed and tested there first. That archive lives on the [`electron-archive`](https://github.com/PylotLight/Surffish/tree/electron-archive) branch. The current app rebuilds it natively — Blood UI on Metal for the chrome (Blood 0.0.23), WebKit for pages — which keeps the binary small, the feel native and the whole app readable in one place. The trade-off is a WebKit engine instead of Blink: a few Chrome-only extension APIs aren't available.
 
 </details>
 
 ## Documentation
 
 - [Development](docs/development.md): setup, the Blood build and verify loops, releasing
-- [Profile storage](docs/storage.md): the `surffish.db` schema and JSON fallbacks
+- [Profile storage](docs/storage.md): the profile folder and its per-feature JSON documents
 - [Bramble quick unlock](docs/bramble-quick-unlock.md): how the PIN and Touch ID unlock works
 - [Troubleshooting](docs/troubleshooting.md)
 - [Releasing](docs/releasing.md) and [release notes](docs/releases/)
