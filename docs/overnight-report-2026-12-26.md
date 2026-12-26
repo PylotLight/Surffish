@@ -36,7 +36,9 @@ restored (`b1ec7ef..b35259e`) with probe-harness fixes.
    outstanding from the §16 reservoir (its context holds the list).
 3. **Backlog** — Inkfish, Blobfish, Rowfish rewrites into Blood (below).
 
-**Repo:** HEAD `158d0216` == `origin/main`; one dirty file (PageHost.m, stage 5's WIP).
+**Repo:** `main` level with `origin/main`; the tree carries stage 5's iteration-8
+in-flight edits (`window/PageHost.m` +308/−134, `window/main.blood`, `kit/ui/chrome.blood`,
+`tests/PageDiagnostics.m`, `RESULTS.md`, `fishkit-manual-checklist.md`).
 **Queue task:** stays enabled — the next wake settles stage 5, completes this report
 and disables it.
 
