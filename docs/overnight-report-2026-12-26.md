@@ -174,3 +174,17 @@ starting **iteration 4: reader mode** — uncommitted edits span `core/lib.blood
 `origin/main`. Waited the full 3 minutes; the run continued. Next wake checks the
 run's result again; if it finished without FEATURE LOOP DONE and nothing is in
 flight, send the next-phase instruction.
+
+The 12:08 AEDT wake found stage 5's run (ordinal 2) still running ~72 minutes in,
+now in **iteration 4: reader mode** with the implementation essentially done — the
+worker reports 109/109 Blood tests green and is writing reader docs before
+committing. Notable: the worker spotted concurrent `core/` edits in the shared
+tree — **lab-history migration work from stage 1's thread** (thread `17fb381d`
+started a new run ordinal 10 at 11:45 AEDT doing History → Session → Settings →
+Policy → Perf migrations, post-queue user-driven work). Both workers are sharing
+the root checkout; the stage-5 worker reviewed the concurrent work as coherent
+and complete and plans to commit the two features separately. Uncommitted edits
+now span 13 files across both features; HEAD `5c047f81` is level with
+`origin/main`. Waited the full 3 minutes; the run continued. Next wake checks the
+run's result again; if it finished without FEATURE LOOP DONE and nothing is in
+flight, send the next-phase instruction.
