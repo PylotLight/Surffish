@@ -75,6 +75,10 @@ extern service Pages {
     fn reader_active(host: u64) -> u32 = "fish_reader_active"
     fn screenshot(host: u64) -> u32 = "fish_screenshot"
     fn screenshot_saved(host: u64) -> u32 = "fish_screenshot_saved"
+    fn read_aloud_start(host: u64) -> u32 = "fish_read_aloud_start"
+    fn read_aloud_stop(host: u64) -> u32 = "fish_read_aloud_stop"
+    fn read_aloud_active(host: u64) -> u32 = "fish_read_aloud_active"
+    fn read_aloud_progress(host: u64) -> u64 = "fish_read_aloud_progress"
     fn proxy_apply(host: u64, enabled: u32, port: u32, exclusions: [u8]) = "fish_proxy_apply"
     fn broker_configure(host: u64, port: u32, direct_fallback: u32, kill_switch: u32) -> u32 = "fish_broker_configure"
     fn ssh_start(host: u64, target: [u8], port: u32) -> u32 = "fish_ssh_start"
@@ -147,6 +151,7 @@ pub enum Msg {
     Palette
     ToggleOverview
     ToggleSplit
+    ToggleReadAloud
     Open
     OpenPrivate
     OpenQuick { preset: u32 }
@@ -244,6 +249,8 @@ enum EffectTag {
     FocusAddress
     PersistSettings
     ToggleGlanceShift
+    ReadAloudStart
+    ReadAloudStop
     SleepTab { id: u32 }
     SleepInactiveTabs
     Select { index: u32 }
@@ -379,6 +386,11 @@ pub struct State {
     // the native clip (PageHost applies it; 0 = single pane).
     split: bool = false
     split_companion: u32 = 0u32
+    // F27: read aloud — the page's speech state machine reports progress
+    // through CMD_READ_EVENT; the strip shows it while reading.
+    reading: bool = false
+    read_progress: u32 = 0u32
+    read_total: u32 = 0u32
     persistent: bool = true
     current_host: u64 = 0u64
     rule_ready: bool = false
@@ -925,6 +937,17 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
                 }
                 s.split = true
                 .None
+            }
+        }
+        .ToggleReadAloud => {
+            if s.reading {
+                s.reading = false
+                .ReadAloudStop
+            } else {
+                // Optimistic: the page posts "none"/"done" if it cannot
+                // speak, and "i|n" progress once it starts.
+                s.reading = true
+                .ReadAloudStart
             }
         }
         .Open => {
@@ -1694,6 +1717,12 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .SwitchSpace => {
             wake_selected_tab(mut s)
         }
+        .ReadAloudStart => {
+            let _ = Pages.read_aloud_start(s.host)
+        }
+        .ReadAloudStop => {
+            let _ = Pages.read_aloud_stop(s.host)
+        }
         .OpenGlancePreset { preset } => {
             let url = quick_preset_url(preset)
             if !url.is_empty() {
@@ -1991,6 +2020,18 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_SCREENSHOT {
         // Same for screenshots: capture, save and reveal live in PageHost.
         let _ = Pages.screenshot(s.host)
+    } else if cmd == fishkit_ui.CMD_READ_ALOUD {
+        dispatch(mut s, .ToggleReadAloud)
+    } else if cmd == fishkit_ui.CMD_READ_EVENT {
+        // kind 0 = nothing to speak, 1 = finished, 2 = stopped, 3 = progress.
+        let kind = ((arg >> 24i32) & 255i32).to_u32()
+        if kind == 3u32 {
+            s.read_progress = ((arg >> 12i32) & 4095i32).to_u32()
+            s.read_total = (arg & 4095i32).to_u32()
+            s.reading = true
+        } else if kind == 0u32 || kind == 1u32 {
+            s.reading = false
+        }
     } else if cmd == fishkit_ui.CMD_TOGGLE_SETTINGS {
         dispatch(mut s, .ToggleSettings)
     } else if cmd == fishkit_ui.CMD_RESIZE_RAIL {
@@ -2560,6 +2601,27 @@ fn draw_overview_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                 row_ix += 1u64
             }
         }
+    }
+}
+
+// F27: the read-aloud strip — a quiet accent-tinted bar between the topbar
+// and the workspace showing what is being spoken and a stop control.
+fn draw_read_strip(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let p = fishkit_ui.palette(theme)
+    let host = fishkit_core.url_host(active_tab_url(s))
+    let prog = if s.read_total > 0u32 { " · ${s.read_progress}/${s.read_total}" } else { "" }
+    let label = if host.is_empty() { "Reading${prog}" } else { "Reading · ${host}${prog}" }
+    let bar_st = v.style(ui.Style { bg: .Some(p.accent_bg) })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    v.row("read_strip", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center }) { mut v =>
+        v.spacer("read_pad", ui.Sizing.Fixed { pt: 12.0 }, .Fill)
+        v.system_symbol("read_ic", "speaker.wave.2.fill", 13.0, 12.0, 1u8, .Color { color: p.accent })
+        v.text_box("read_lbl", label, .Fill, .Hug, lbl_st)
+        fishkit_ui.mini_symbol_button(mut v, "read_stop", "xmark", "Stop reading", .Muted, theme, .ToggleReadAloud)
+        v.spacer("read_pad2", ui.Sizing.Fixed { pt: 12.0 }, .Fill)
     }
 }
 
@@ -3682,6 +3744,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("window_root", ui.Box.fill()) { mut v =>
         draw_topbar(s, mut v, theme)
 
+        if s.reading {
+            draw_read_strip(s, mut v, theme)
+        }
+
         v.row("workspace", ui.Box.fill()) { mut v =>
             draw_sidebar(s, mut v, theme)
 
@@ -4415,6 +4481,41 @@ test "tab groups render collapsible sidebar sections and move tabs via the menu 
         assert scene.rect_of(rail.child("row1")) is .Some(_)
         assert scene.rect_of(rail.child("row2")) is .Some(_)
     }
+}
+
+test "read aloud toggles speech effects, tracks progress and shows the strip" {
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let s = State { host: 0u64 }
+        assert update_with_effect(mut s, .ToggleReadAloud) == EffectTag.ReadAloudStart
+        assert s.reading
+        // Kind 3 progress: sentence 1 of 4.
+        handle_native_cmd(mut s, fishkit_ui.CMD_READ_EVENT, (3i32 << 24) | (1i32 << 12) | 4i32)
+        assert s.reading && s.read_progress == 1u32 && s.read_total == 4u32
+        // Kind 1 (done) ends the reading; so does kind 0 (nothing to speak).
+        handle_native_cmd(mut s, fishkit_ui.CMD_READ_EVENT, 1i32 << 24)
+        assert !s.reading
+        s.reading = true
+        handle_native_cmd(mut s, fishkit_ui.CMD_READ_EVENT, 0i32)
+        assert !s.reading
+        // The menu toggle stops and restarts the speech effects.
+        s.reading = true
+        handle_native_cmd(mut s, fishkit_ui.CMD_READ_ALOUD, 0i32)
+        assert !s.reading
+        handle_native_cmd(mut s, fishkit_ui.CMD_READ_ALOUD, 0i32)
+        assert s.reading
+    }
+    // The strip renders while reading and carries the stop control.
+    let s2 = State { host: 0u64, reading: true, read_total: 4u32, read_progress: 2u32 }
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    let root = ui.Id.root().child("window_root")
+    assert scene.rect_of(root.child("read_strip").child("read_stop")) is .Some(_)
+    s2.reading = false
+    scene.invalidate()
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(root.child("read_strip")) is .None
 }
 
 test "split view pairs the selected tab with a companion and reverts cleanly" {

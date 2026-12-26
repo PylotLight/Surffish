@@ -76,6 +76,8 @@ static const int64_t FISH_CMD_UNGROUP_TAB = 45;
 static const int64_t FISH_CMD_TOGGLE_SPLIT = 46;
 static const int64_t FISH_CMD_READER_VIEW = 47;
 static const int64_t FISH_CMD_SCREENSHOT = 48;
+static const int64_t FISH_CMD_READ_ALOUD = 49;
+static const int64_t FISH_CMD_READ_EVENT = 50;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -124,6 +126,40 @@ static NSString *const kFishReaderCSS =
 // Forward: defined with the download ledger below; the screenshot save honours
 // the same FISHKIT_DOWNLOADS_QUIET probe guard.
 static BOOL fishDownloadsQuiet(void);
+
+// F27: read-aloud state machine, injected into the live page. It extracts
+// the article/body text, splits it into sentences, speaks them in order with
+// WebKit's speechSynthesis, and reports "i|n" progress (plus "none"/"done"/
+// "stop") through the surffishReadAloud message handler. Re-running replaces
+// a previous run; stop() cancels and clears.
+static NSString *const kFishReadAloudScript =
+    @"(function(){"
+    @"if(window.__surffishReadAloud){window.__surffishReadAloud.stop();}"
+    @"var root=document.querySelector('article')||document.querySelector('main')||document.body;"
+    @"var text=(root.innerText||'').trim();"
+    @"function post(m){var h=window.webkit.messageHandlers.surffishReadAloud;if(h)h.postMessage(m);}"
+    @"if(!text.length){post('none');return 'none';}"
+    @"var sentences=text.split(/(?<=[.!?…])\\s+/).filter(function(s){return s.trim().length>1;});"
+    @"if(sentences.length>600){sentences=sentences.slice(0,600);}"
+    @"var i=0,stopped=false;"
+    @"function finish(){window.__surffishReadAloud=null;post('done');}"
+    @"function step(){"
+    @"if(stopped||i>=sentences.length){finish();return;}"
+    @"post(i+'|'+sentences.length);"
+    @"var u=new SpeechSynthesisUtterance(sentences[i]);"
+    @"u.lang=document.documentElement.lang||'en-US';"
+    @"u.onend=function(){if(!stopped){i+=1;step();}};"
+    @"u.onerror=function(){if(!stopped){i+=1;step();}};"
+    @"window.speechSynthesis.speak(u);"
+    @"}"
+    @"window.__surffishReadAloud={stop:function(){stopped=true;window.speechSynthesis.cancel();"
+    @"window.__surffishReadAloud=null;post('stop');}};"
+    @"step();"
+    @"return sentences.length;"
+    @"})()";
+
+static NSString *const kFishReadAloudStopScript =
+    @"(function(){if(window.__surffishReadAloud)window.__surffishReadAloud.stop();return 1;})()";
 
 @interface FishGlanceBackdrop : NSView
 @property(nonatomic, copy) void (^onDismiss)(void);
@@ -796,6 +832,12 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic, weak) FishPages *owner;
 @end
 
+// F27: read-aloud progress channel — the page's speech state machine posts
+// "i|n", "none", "done" or "stop" back through this bridge.
+@interface FishReadAloudBridge : NSObject <WKScriptMessageHandler>
+@property(nonatomic, weak) FishPages *owner;
+@end
+
 @interface FishExtensionTab : NSObject <WKWebExtensionTab>
 @property(nonatomic, weak) FishPages *owner;
 @property(nonatomic, strong) FishPage *page;
@@ -866,6 +908,12 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
 @property(nonatomic, strong) WKWebView *readerView;
 // F26: screenshot counter mirror — successful saves of the current page.
 @property(nonatomic) uint32_t screenshotCount;
+// F27: read-aloud mirrors — active state and the sentence progress the
+// page's speech state machine reports back.
+@property(nonatomic) BOOL readAloudActive;
+@property(nonatomic) uint32_t readAloudSentence;
+@property(nonatomic) uint32_t readAloudTotal;
+@property(nonatomic, strong) FishReadAloudBridge *readAloudBridge;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -1171,6 +1219,8 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     _pendingNewTabPinActions = [NSMutableArray array];
     _newTabBridge = [FishNewTabBridge new];
     _newTabBridge.owner = self;
+    _readAloudBridge = [FishReadAloudBridge new];
+    _readAloudBridge.owner = self;
     _sshLogQueue = dispatch_queue_create("com.pylotlight.surffish.ssh.log", DISPATCH_QUEUE_SERIAL);
     _socksBrokerQueue = dispatch_queue_create("com.pylotlight.surffish.socks.broker", DISPATCH_QUEUE_SERIAL);
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
@@ -1578,6 +1628,9 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     NSMenuItem *reader = [menu addItemWithTitle:@"Reader View" action:@selector(menuCmd:) keyEquivalent:@"r"];
     reader.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     reader.target = self; reader.tag = FISH_CMD_READER_VIEW;
+    NSMenuItem *readAloud = [menu addItemWithTitle:@"Read Aloud" action:@selector(menuCmd:) keyEquivalent:@"a"];
+    readAloud.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    readAloud.target = self; readAloud.tag = FISH_CMD_READ_ALOUD;
     NSMenuItem *find = [menu addItemWithTitle:@"Find in Page" action:@selector(menuCmd:) keyEquivalent:@"f"];
     find.target = self; find.tag = FISH_CMD_TOGGLE_FIND;
     [menu addItemWithTitle:@"Reload" action:@selector(reload:) keyEquivalent:@"r"].target = self;
@@ -2246,6 +2299,46 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     }];
 }
 
+// F27: read-aloud — the page's speech state machine reports "i|n", "none",
+// "done" or "stop"; progress advances the mirrors and raises the active
+// flag, the terminal events lower it.
+- (void)handleReadAloudScriptMessage:(WKScriptMessage *)message {
+    NSString *body = [message.body isKindOfClass:NSString.class] ? message.body : @"";
+    int64_t arg = 0;
+    if ([body isEqual:@"none"]) {
+        arg = 0;
+    } else if ([body isEqual:@"done"]) {
+        arg = 1LL << 24;
+    } else if ([body isEqual:@"stop"]) {
+        arg = 2LL << 24;
+    } else {
+        NSArray<NSString *> *parts = [body componentsSeparatedByString:@"|"];
+        if (parts.count == 2) {
+            NSInteger sentence = MAX(0, parts[0].integerValue);
+            NSInteger total = MAX(0, parts[1].integerValue);
+            arg = (3LL << 24) | ((int64_t)sentence << 12) | (int64_t)total;
+            _readAloudSentence = (uint32_t)sentence;
+            _readAloudTotal = (uint32_t)total;
+            _readAloudActive = YES;
+        }
+    }
+    if (arg == 0 || (arg >> 24) != 3) _readAloudActive = NO;
+    [self postCmd:FISH_CMD_READ_EVENT arg:arg];
+}
+
+- (void)startReadAloud {
+    FishPage *page = self.current;
+    if (!page) return;
+    [page evaluateJavaScript:kFishReadAloudScript completionHandler:nil];
+}
+
+- (void)stopReadAloud {
+    FishPage *page = self.current;
+    if (!page) return;
+    _readAloudActive = NO;
+    [page evaluateJavaScript:kFishReadAloudStopScript completionHandler:nil];
+}
+
 - (void)updateAddressFocusRing:(BOOL)focused {
     if (!_addressBox.layer) return;
     BOOL isPriv = [self isPagePrivate:self.current] || [_privateTabIDs containsObject:@(_selected)];
@@ -2560,6 +2653,10 @@ static NSMenuItem *fishDownloadMenuItemInMenu(NSMenu *menu, BOOL linkedOnly) {
     if (!_newTabBridge) {
         _newTabBridge = [FishNewTabBridge new];
         _newTabBridge.owner = self;
+    }
+    if (!_readAloudBridge) {
+        _readAloudBridge = [FishReadAloudBridge new];
+        _readAloudBridge.owner = self;
     }
     _settings = [[FishShieldSettings alloc] initWithDefaults:fishDefaults()];
     _rules = [FishRuleManager new];
@@ -3044,6 +3141,9 @@ static NSString *fishStripNewlines(id val) {
             [config.userContentController addScriptMessageHandler:_newTabBridge name:@"surffishNewTab"];
         }
     }
+    if (_readAloudBridge) {
+        [config.userContentController addScriptMessageHandler:_readAloudBridge name:@"surffishReadAloud"];
+    }
     [self applyShieldToController:config.userContentController
                         protected:_shield
                         extension:extension
@@ -3219,6 +3319,8 @@ static NSString *fishStripNewlines(id val) {
     if (changed) {
         // The reader mirrors one page; switching tabs closes it.
         if (_readerOpen) [self closeReader];
+        // Reading follows its page too.
+        if (_readAloudActive) [self stopReadAloud];
         [_details close];
         [self closeSuggestions];
         if (_address.currentEditor) {
@@ -4095,6 +4197,8 @@ static NSString *fishStripNewlines(id val) {
     if (page == self.current) {
         // A fresh navigation invalidates the extracted article.
         if (_readerOpen) [self closeReader];
+        // …and the spoken one: reading follows its page.
+        if (_readAloudActive) [self stopReadAloud];
         [self refresh];
     }
 }
@@ -8094,6 +8198,14 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 }
 @end
 
+@implementation FishReadAloudBridge
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    [self.owner handleReadAloudScriptMessage:message];
+}
+@end
+
 // One WebKit tab adapter over a live FishPage view. The view, not the
 // adapter, owns the WebKit objects; index and selection come from the rail
 // so the worker sees the same order the user sees.
@@ -9698,6 +9810,33 @@ uint32_t fish_screenshot(uint64_t host) {
 uint32_t fish_screenshot_saved(uint64_t host) {
     if (![NSThread isMainThread] || !active || active.host != host) return 0;
     return active.screenshotCount;
+}
+
+// F27: read-aloud — start/stop inject the page's speech state machine; the
+// mirrors let probes and Blood watch the active flag and the sentence
+// progress (sentence << 32 | total).
+uint32_t fish_read_aloud_start(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if (!active.current) return 0;
+    [active startReadAloud];
+    return 1;
+}
+
+uint32_t fish_read_aloud_stop(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    if (!active.current) return 0;
+    [active stopReadAloud];
+    return 1;
+}
+
+uint32_t fish_read_aloud_active(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return active.readAloudActive ? 1 : 0;
+}
+
+uint64_t fish_read_aloud_progress(uint64_t host) {
+    if (![NSThread isMainThread] || !active || active.host != host) return 0;
+    return ((uint64_t)active.readAloudSentence << 32) | (uint64_t)active.readAloudTotal;
 }
 
 void fish_proxy_apply(uint64_t host, uint32_t enabled, uint32_t port, const uint8_t *exclusions, uint64_t len) {

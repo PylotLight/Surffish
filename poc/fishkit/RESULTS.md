@@ -841,6 +841,35 @@ saved setting → ~/Downloads) — then reveals it in Finder, honouring the
   runs headlessly (the reveal itself stays quiet there).
   `bash lab.sh verify` 111/111 Blood tests + 13 probes.
 
+## F27 — Read aloud: the page spoken by WebKit's speechSynthesis
+
+⇧⌘A (or Browser → Read Aloud) speaks the current page: the injected
+state machine extracts the article/body text, splits it into sentences
+(≤600), and queues them through `speechSynthesis` — each sentence's end
+advances the queue and reports `i|n` progress through a new
+`surffishReadAloud` script-message bridge (`FishReadAloudBridge`, the
+`surffishNewTab` pattern). Re-running replaces a previous run; a fresh
+navigation or tab switch stops it — reading follows its page.
+
+- **Native (`window/PageHost.m`)** — `kFishReadAloudScript` owns the
+  queue, the `stop()` handle and the `none`/`done`/`stop` posts;
+  `readAloudActive/Sentence/Total` mirror the state for the probes and
+  `fish_read_aloud_start/stop/active/progress` expose it. `stopReadAloud`
+  runs on navigation and tab switch so speech never outlives its page.
+- **Window (`window/main.blood`)** — `State.reading/read_progress/
+read_total` + `Msg.ToggleReadAloud` (`.ReadAloudStart`/`.ReadAloudStop`
+  effects); `CMD_READ_EVENT` decodes the kind byte — progress (kind 3)
+  raises the active flag and updates the counters, `none`/`done` lower
+  it. `draw_read_strip` renders a quiet accent-tinted bar between the
+  topbar and the workspace: speaker icon, "Reading · host · i/n" and a
+  stop control.
+- **Evidence** — a contract test pins the toggle effects, the progress
+  decode, the terminal events and the strip's stop control; the headless
+  page probe settles on the first synchronous progress post and the stop
+  cancel (headless `speechSynthesis` may never fire `onend`, so the probe
+  pins the start/stop path, not full playback). `bash lab.sh verify`
+  114/114 Blood tests + 13 probes.
+
 ## MVP polish — Surffish identity, sidebar hover, real favicons, pinned strip
 
 - **The shipping bundle is `Surffish.app`** (was `FishWindow.app`): window

@@ -171,6 +171,16 @@ manual pending — none has been run in a real window yet.**
       Two captures in the same second overwrite the first file without
       erroring.
 
+## F27 read aloud
+
+- [ ] **W15** — Open an article and press ⇧⌘A (or Browser → Read
+      Aloud): a quiet "Reading · host · i/n" strip appears under the top
+      bar and the page is spoken sentence by sentence with the accent
+      selection tracking progress. The strip's × (or ⇧⌘A again) stops
+      and removes it. Navigate or switch tabs mid-read: speech stops with
+      the page. Starting read aloud twice in a row restarts cleanly
+      instead of doubling up.
+
 ## F4 owned extension (app integration)
 
 - [ ] **X01–X04** — Load the owned fixture in each browser host, verify the

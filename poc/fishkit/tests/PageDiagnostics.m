@@ -34,6 +34,10 @@ uint32_t fish_reader_active(uint64_t host);
 uint32_t fish_reader_ready(uint64_t host);
 uint32_t fish_screenshot(uint64_t host);
 uint32_t fish_screenshot_saved(uint64_t host);
+uint32_t fish_read_aloud_start(uint64_t host);
+uint32_t fish_read_aloud_stop(uint64_t host);
+uint32_t fish_read_aloud_active(uint64_t host);
+uint64_t fish_read_aloud_progress(uint64_t host);
 uint32_t fish_fullscreen_count(uint64_t host);
 uint32_t fish_broker_configure(uint64_t host, uint32_t port, uint32_t direct_fallback, uint32_t kill_switch);
 uint32_t fish_ssh_phase(uint64_t host);
@@ -298,6 +302,19 @@ int main(void) {
         CHECK(settle(@"screenshot saved", 30, ^BOOL {
             return fish_screenshot_saved(1) >= 1;
         }), 32);
+
+        // --- F27: read aloud. The page's speech state machine posts its
+        // first progress synchronously with the injected script, so the
+        // total mirror advances even when headless speechSynthesis never
+        // fires onend; the stop check pins the cancel path.
+        CHECK(fish_read_aloud_start(1) == 1, 33);
+        CHECK(settle(@"read aloud progress", 30, ^BOOL {
+            return (fish_read_aloud_progress(1) & 0xFFFFFFFFull) >= 1;
+        }), 34);
+        CHECK(fish_read_aloud_stop(1) == 1, 35);
+        CHECK(settle(@"read aloud stopped", 30, ^BOOL {
+            return fish_read_aloud_active(1) == 0;
+        }), 36);
 
         fish_detach(1);
         printf("Passed PageHost diagnostics: Basic challenge, media playback mirror, "
