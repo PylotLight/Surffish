@@ -146,3 +146,12 @@ worker's uncommitted edits now span 7 files (`core_tests.blood`, `tabs.blood`,
 Waited the full 3 minutes; the run continued. HEAD `bd58761f` is level with
 `origin/main`. Next wake checks the run's result again; if it finished without
 FEATURE LOOP DONE and nothing is in flight, send the next-phase instruction.
+
+The 11:26 AEDT wake found stage 5's run (ordinal 2) still running ~30 minutes in.
+Progress since the last wake: the worker committed the tab-overview phase
+(`776b24fa` — per-Space grid, select/close in place) and moved on to **tab groups**
+(FFI/session-persistence checks done, core snapshot/restore changes being written;
+uncommitted edits now span 5 files again). Waited the full 3 minutes; the run
+continued. HEAD `776b24fa` is level with `origin/main`. Next wake checks the run's
+result again; if it finished without FEATURE LOOP DONE and nothing is in flight,
+send the next-phase instruction.
