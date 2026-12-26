@@ -138,3 +138,11 @@ The 11:06 AEDT wake found stage 5's run (ordinal 2) still running ~9 minutes in;
 waited the full 3 minutes and the run continued (worker has an in-flight uncommitted
 edit to `kit/core/tabs.blood`). HEAD `a90ec99c` is level with `origin/main`. Nothing
 else to do — the next wake checks the run's result again.
+
+The 11:17 AEDT wake found stage 5's run (ordinal 2) still running ~21 minutes in,
+actively debugging an overview-tile render (`ov_row0` exists, tile child missing); the
+worker's uncommitted edits now span 7 files (`core_tests.blood`, `tabs.blood`,
+`chrome.blood`, `PageHost.m`, `main.blood`, `RESULTS.md`, `fishkit-manual-checklist.md`).
+Waited the full 3 minutes; the run continued. HEAD `bd58761f` is level with
+`origin/main`. Next wake checks the run's result again; if it finished without
+FEATURE LOOP DONE and nothing is in flight, send the next-phase instruction.
