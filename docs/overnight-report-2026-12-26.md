@@ -292,3 +292,19 @@ LOOP DONE yet. Stage 3's thread confirmed settled in the thread list
 without FEATURE LOOP DONE and nothing is in flight, send the next-phase
 instruction; stage 1 needs no sends (user-driven run, wait-only); settle
 threads 1–5 and write the full report on a wake that keeps its bridge.
+
+The ~12:58 AEDT wake got a fresh bridge and **kept it for the entire
+turn** — all four 45 s waits on stage 5's run completed (first wake with
+no bridge drop). The run (ordinal 2, ~3 h in) is still going: iteration 8
+(multi-window, the `active`-singleton refactor) has the ObjC side green at
+116/116 and is mid-way through the Blood `main()` restructure; the
+worker's uncommitted edits grew during the wait from 4 to 6 files
+(`core/lib.blood`, `core/lifecycle_tests.blood`, `core/package.blood`,
+`lab.sh`, `window/PageHost.m`, `window/ShieldRules.m`). Stage 1's thread
+(`17fb381d`, run ordinal 11) is still running its user-driven lab sweep
+(shield exports landed; one test failure under investigation) — no queue
+sends needed. Stages 2–4 remain settled. HEAD `5f41fab4` is level with
+`origin/main`. Next wake: check stage 5's run result — if it finished
+without FEATURE LOOP DONE and nothing is in flight, send the next-phase
+instruction; settle threads 1–5 and write the full report on a wake that
+keeps its bridge.
