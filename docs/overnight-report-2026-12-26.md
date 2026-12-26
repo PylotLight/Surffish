@@ -155,3 +155,12 @@ uncommitted edits now span 5 files again). Waited the full 3 minutes; the run
 continued. HEAD `776b24fa` is level with `origin/main`. Next wake checks the run's
 result again; if it finished without FEATURE LOOP DONE and nothing is in flight,
 send the next-phase instruction.
+
+The 11:36 AEDT wake found stage 5's run (ordinal 2) still running ~40 minutes in.
+Progress since the last wake: the worker committed and pushed the **tab-groups**
+phase (`edafdd37` — collapsible sidebar sections with menu-driven membership; 107
+Blood tests green, gates run) and is now starting **iteration 3** in the same run —
+probing split-view feasibility (two native surfaces). Waited the full 3 minutes;
+the run continued. HEAD `edafdd37`, tree clean, level with `origin/main`. Next
+wake checks the run's result again; if it finished without FEATURE LOOP DONE and
+nothing is in flight, send the next-phase instruction.
