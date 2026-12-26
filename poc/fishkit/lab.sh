@@ -232,8 +232,11 @@ finish_bundle() {
     local app_version="0.1"
     local bundle_version="1"
     if [[ "$target" == Surffish ]]; then
-        bundle_id="com.pylotlight.surffish"
+        bundle_id="com.pylotlight.surffish.dev"
+        local display_name="Surffish (Dev)"
         if [[ -n "${FISHKIT_APP_VERSION:-}" ]]; then
+            bundle_id="com.pylotlight.surffish"
+            display_name="Surffish"
             app_version="$FISHKIT_APP_VERSION"
         elif [[ -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
             app_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version || "0.1")' "$project/../../package.json" 2>/dev/null || echo "0.1")"
@@ -244,7 +247,7 @@ finish_bundle() {
             bundle_version="${app_version%%-*}"
             [[ -n "$bundle_version" ]] || bundle_version="1"
         fi
-        extra_plist='<key>CFBundleDisplayName</key><string>Surffish</string>
+        extra_plist='<key>CFBundleDisplayName</key><string>'"$display_name"'</string>
 <key>CFBundleIconFile</key><string>Surffish</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>

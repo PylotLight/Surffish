@@ -145,17 +145,21 @@ priv fn build_json_string_array(items: Vec<str>) -> str {
 
 // F21: parses the domain prefix of a cosmetic/scriptlet/style filter
 // ("a.com,~b.org") into include/exclude lists of validated domains.
-// Returns false when neither side produced a usable domain.
+// Never discard part of a scope. Losing an inclusion can make a rule global.
 priv fn parse_domain_part(domain_part: str, mut inc: Vec<str>, mut exc: Vec<str>) -> bool {
+    if domain_part.is_empty() { return true }
     let dparts = domain_part.split(",")
     for j in 0u64..dparts.len() {
         let d = ascii_lower(dparts[j].trim())
-        if d.is_empty() { continue }
+        if d.is_empty() { return false }
         if d.starts_with("~") && d.len() > 1u64 {
             let sub = d[1u64..d.len()].clone()
-            if is_valid_webkit_domain(sub) { exc.push(sub) }
+            if !is_valid_webkit_domain(sub) { return false }
+            exc.push(sub)
         } else if is_valid_webkit_domain(d) {
             inc.push(d)
+        } else {
+            return false
         }
     }
     !inc.is_empty() || !exc.is_empty()
@@ -184,7 +188,8 @@ priv fn domain_cond_js(inc: Vec<str>, exc: Vec<str>) -> str {
             let d = inc[i]
             parts.push("hm(H,\"$d\")")
         }
-        conds.push(std.text.join(parts, "||"))
+        let joined = std.text.join(parts, "||")
+        conds.push("($joined)")
     }
     if !exc.is_empty() {
         let parts: Vec<str> = []
@@ -277,6 +282,7 @@ priv fn cosmetic_rule_json(domain_part: str, selector: str) -> str {
     let inc: Vec<str> = []
     let exc: Vec<str> = []
     if !parse_domain_part(domain_part, mut inc, mut exc) { return "" }
+    if !inc.is_empty() && !exc.is_empty() { return "" }
     if !inc.is_empty() {
         let arr = build_json_string_array(star_domains(inc))
         return "{\"trigger\":{\"url-filter\":\"^https?://\",\"if-domain\":$arr},\"action\":{\"type\":\"css-display-none\",\"selector\":\"$esc_sel\"}}"
@@ -293,7 +299,7 @@ priv fn map_resource_type(opt: str) -> str {
     else if opt == "xmlhttprequest" || opt == "xhr" { "raw" }
     else if opt == "font" { "font" }
     else if opt == "media" { "media" }
-    else if opt == "subdocument" { "document" }
+    // "document" also matches top-level loads. Skip frame-only filters.
     else if opt == "popup" { "popup" }
     else { "" }
 }
@@ -355,7 +361,10 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             } else {
                 let inc: Vec<str> = []
                 let exc: Vec<str> = []
-                let _ = parse_domain_part(dom_part, mut inc, mut exc)
+                if !parse_domain_part(dom_part, mut inc, mut exc) {
+                    stats.skipped_lines += 1u32
+                    continue
+                }
                 let cond = domain_cond_js(inc, exc)
                 let esc_decls = escape_json_str(decls)
                 dom_parts.push("try{if($cond){var st=document.createElement(\"style\");st.textContent=\"$esc_decls\";var hd=document.head||document.documentElement;if(hd)hd.appendChild(st);}}catch(_){}")
@@ -410,7 +419,10 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             let args = split_top_level_commas(arg_str)
             let inc: Vec<str> = []
             let exc: Vec<str> = []
-            let _ = parse_domain_part(dom_part, mut inc, mut exc)
+            if !parse_domain_part(dom_part, mut inc, mut exc) {
+                stats.skipped_lines += 1u32
+                continue
+            }
             let cond = domain_cond_js(inc, exc)
             let action = ""
             let dom_action = false
@@ -508,40 +520,49 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             let opts = opts_raw.split(",")
             for j in 0u64..opts.len() {
                 let opt = ascii_lower(opts[j].trim())
-                if opt.is_empty() { continue }
-                if opt.starts_with("redirect=") || opt.starts_with("csp=")
-                    || opt.starts_with("denyallow=") || opt.starts_with("method=") || opt.starts_with("permissions=") {
-                    unsupported = true
-                    break
-                } else if opt.starts_with("removeparam=") {
-                    let pname = opt[11u64..opt.len()].trim()
-                    if !pname.is_empty() && !nav_params.contains(pname) { nav_params.push(pname) }
+                if opt.starts_with("removeparam=") {
+                    let pname = opt["removeparam=".len()..opt.len()].trim()
+                    if pname.is_empty() || is_allow { unsupported = true; break }
+                    if !nav_params.contains(pname) { nav_params.push(pname) }
                 } else if opt == "third-party" || opt == "3p" {
+                    if !load_type.is_empty() { unsupported = true; break }
                     load_type = "third-party"
                 } else if opt == "~third-party" || opt == "1p" || opt == "first-party" {
+                    if !load_type.is_empty() { unsupported = true; break }
                     load_type = "first-party"
                 } else if opt.starts_with("domain=") {
                     let dlist = opt[7u64..opt.len()].clone()
+                    if dlist.is_empty() || !if_domains.is_empty() || !unless_domains.is_empty() {
+                        unsupported = true
+                        break
+                    }
                     let ditems = dlist.split("|")
                     for k in 0u64..ditems.len() {
                         let d = ditems[k].trim()
-                        if d.is_empty() { continue }
                         if d.starts_with("~") && d.len() > 1u64 {
                             let sub = d[1u64..d.len()].clone()
-                            if is_valid_webkit_domain(sub) { unless_domains.push("*$sub") }
+                            if !is_valid_webkit_domain(sub) { unsupported = true; break }
+                            unless_domains.push("*$sub")
                         } else if is_valid_webkit_domain(d) {
                             if_domains.push("*$d")
+                        } else {
+                            unsupported = true
+                            break
                         }
                     }
                 } else {
                     let mapped = map_resource_type(opt)
-                    if !mapped.is_empty() && !res_types.contains(mapped) {
+                    // Unknown modifiers may restrict the match or change the action.
+                    // Ignoring them turns e.g. *$strict3p,ipaddress=... into a block-all.
+                    if mapped.is_empty() { unsupported = true; break }
+                    if !res_types.contains(mapped) {
                         res_types.push(move mapped)
                     }
                 }
             }
         }
-        if unsupported {
+        if unsupported || (!if_domains.is_empty() && !unless_domains.is_empty())
+            || (!nav_params.is_empty() && (!load_type.is_empty() || !res_types.is_empty())) {
             stats.skipped_lines += 1u32
             continue
         }
@@ -563,6 +584,12 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 continue
             }
             escape_regex_literal(clean)
+        }
+        // A wildcard without positive site scope must never become a global
+        // network block or exception. Parameter removal is a separate action.
+        if nav_params.is_empty() && if_domains.is_empty() && url_filter == ".*" {
+            stats.skipped_lines += 1u32
+            continue
         }
         let esc_filter = escape_json_str(url_filter)
 
@@ -726,7 +753,7 @@ pub fn adblock_source_fingerprint(raw: str) -> str {
     for i in 0u64..raw.len() {
         hash = (hash ^ raw.byte(i).to_u64()) * 1099511628211u64
     }
-    "v1:${raw.len()}:${hash}"
+    "v2:${raw.len()}:${hash}"
 }
 
 // Serialises the compile stats into the cache's final line so a cache hit

@@ -428,7 +428,7 @@ function bundle(target: string): BundleAudit {
   ) as Record<string, unknown>;
   const expectedBundleId =
     target === "Surffish"
-      ? "com.pylotlight.surffish"
+      ? "com.pylotlight.surffish.dev"
       : `com.pylotlight.fishkit.${target}`;
   check(
     info["CFBundleIdentifier"] === expectedBundleId &&

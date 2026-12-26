@@ -141,6 +141,24 @@ test "adblock filter compiler emits WebKit content rules for network, cosmetic, 
     assert build_shield_scriptlet_js().contains("ytInitialPlayerResponse")
 }
 
+test "unsupported filter scopes never become global blocks or exceptions" {
+    let list = "*$$frame,domain=pornfay.*\n*$$strict3p,ipaddress=0.0.0.0,domain=~0.0.0.0|~127.0.0.1|~[::1]|~local\n*$$script,domain=site.*\n*$$script,from=site.example\n*$$image,domain=site.example|~safe.site.example\n*$$subdocument\n*\n@@||github.com^$$generichide\n||example.org^$$~script\n||example.org^$$removeparam=\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.json == "[]"
+    assert out.nav_json == "[]"
+    let scoped = compile_filter_list("*$$script,domain=ads.example\n||collector.github.com^\n||github.com/_private/browser/stats\n", 100u32)
+    assert scoped.stats.network_rules == 3u32
+    assert scoped.json.contains("\"if-domain\":[\"*ads.example\"]")
+    assert scoped.json.contains("\"resource-type\":[\"script\"]")
+}
+
+test "unsupported cosmetic and scriptlet domains cannot leak to other sites" {
+    let out = compile_filter_list("news.*##+js(set, flag, true)\nnews.*#$#.box { color:red }\nnews.*,~safe.example##.box\n", 100u32)
+    assert out.scriptlet_js.is_empty() && out.json == "[]"
+    let scoped = compile_filter_list("a.example,b.example,~safe.a.example##+js(set, flag, true)", 100u32)
+    assert scoped.scriptlet_js.contains("hm(H,\"b.example\"))&&!")
+}
+
 test "shield scriptlet v2 carries the SABR no-ad flag, locker-proof hooks, and scoped sweep" {
     let js = build_shield_scriptlet_js()
     // SABR fix: stamp isInlinePlaybackNoAd onto outbound player bodies.
@@ -170,7 +188,7 @@ test "adblock compiler compiles the bounded scriptlet, nav-param, and style subs
     assert !out.scriptlet_js.contains("trusted-replace")
     // $removeparam compiles to a nav rule with both params, no block rule.
     assert out.stats.nav_rules == 1u32
-    assert out.nav_json.contains("utm_source") && out.nav_json.contains("utm_medium")
+    assert out.nav_json.contains("\"remove\":[\"utm_source\",\"utm_medium\"]")
     assert out.nav_json.contains("news")
     assert !out.json.contains("news\\\\.example")
     // #$# hide declarations become native css-display-none rules; the

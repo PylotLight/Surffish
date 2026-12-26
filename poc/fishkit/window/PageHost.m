@@ -325,6 +325,7 @@ static BOOL fishIsDevProfile(void) {
     if ([mode isEqualToString:@"dev"]) return YES;
     if ([mode isEqualToString:@"live"] || [mode isEqualToString:@"prod"]) return NO;
     if (env[@"FISHKIT_SUPPORT_DIR"].length > 0) return NO;
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.pylotlight.surffish.dev"]) return YES;
     NSString *bp = NSBundle.mainBundle.bundlePath ?: @"";
     return [bp hasSuffix:@".app"] && ([bp containsString:@"/poc/fishkit/out/"] || [bp containsString:@"/out/Surffish.app"]);
 }
@@ -4061,7 +4062,9 @@ static NSString *fishStripNewlines(id val) {
     // cleaned links win everywhere. A rewritten URL re-loads once; the second
     // pass matches nothing and commits.
     BOOL urlRewritten = NO;
-    if (_navRuleEngine && url && allowsHTTP(url)) {
+    // Replaying a form submission as a new GET would lose its body.
+    if (_navRuleEngine && action.targetFrame.isMainFrame && [action.request.HTTPMethod isEqualToString:@"GET"] &&
+        url && allowsHTTP(url) && [self protectedHost:url.host]) {
         NSURL *cleaned = [_navRuleEngine transformURL:url];
         if (cleaned && cleaned != url && ![cleaned.absoluteString isEqual:url.absoluteString]) {
             url = cleaned;
@@ -4114,7 +4117,9 @@ static NSString *fishStripNewlines(id val) {
         reply(WKNavigationActionPolicyCancel);
         return;
     }
-    if (allowed && [page isKindOfClass:FishPage.class]) {
+    // The controller belongs to the whole tab. An iframe or new-window link
+    // must not change the current top-level site's shield exception.
+    if (allowed && action.targetFrame.isMainFrame && [page isKindOfClass:FishPage.class]) {
         FishPage *fp = (FishPage *)page;
         [self applyShieldToController:fp.configuration.userContentController
                             protected:[self protectedHost:url.host.length ? url.host : nil]
@@ -4124,7 +4129,9 @@ static NSString *fishStripNewlines(id val) {
     }
     if (allowed && urlRewritten && mainFrameAction) {
         reply(WKNavigationActionPolicyCancel);
-        [page loadRequest:[NSURLRequest requestWithURL:url]];
+        NSMutableURLRequest *cleanRequest = [action.request mutableCopy];
+        cleanRequest.URL = url;
+        [page loadRequest:cleanRequest];
         return;
     }
     reply(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);

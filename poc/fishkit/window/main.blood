@@ -4110,13 +4110,9 @@ fn drain_route_msgs(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs, std.
     s.route_msgs.clear()
 }
 
-fn step_window(move w: WinCtx, wait_ms: u64) -> (WinCtx, bool, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
-    let sh = w.sh
-    let scene = w.scene
-    let s = w.s
-    let bramble_stage_dir = w.bramble_stage_dir
-    let still_anim = w.still_anim
-    let proxy_armed_early = w.proxy_armed_early
+fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
+    mut bramble_stage_dir: str, mut still_anim: bool, proxy_armed_early: bool,
+    wait_ms: u64) -> (bool, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let host = s.host
     let text = ui.OutlineText {}
     let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
@@ -4124,7 +4120,7 @@ fn step_window(move w: WinCtx, wait_ms: u64) -> (WinCtx, bool, bool, bool) needs
     if scene.quit || !sh.is_open() {
         let quit_flag = s.quit_requested
         let new_flag = s.pending_new_window
-        return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, true, quit_flag, new_flag)
+        return (true, quit_flag, new_flag)
     }
     let n = sh.poll_window(wait_ms, mut evs, mut scene, text)
     let need_redraw = false
@@ -4252,7 +4248,7 @@ fn step_window(move w: WinCtx, wait_ms: u64) -> (WinCtx, bool, bool, bool) needs
     if s.quit_requested || scene.quit || !sh.is_open() {
         let quit_flag = s.quit_requested
         let new_flag = s.pending_new_window
-        return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, true, quit_flag, new_flag)
+        return (true, quit_flag, new_flag)
     }
     let now_ns = ui.WindowHost.now_ns()
     if tick_rail_hover(mut s, now_ns) {
@@ -4327,29 +4323,32 @@ fn step_window(move w: WinCtx, wait_ms: u64) -> (WinCtx, bool, bool, bool) needs
     }
     let new_window = s.pending_new_window
     s.pending_new_window = false
-    return (WinCtx { sh, scene, s, bramble_stage_dir, still_anim, proxy_armed_early }, false, false, new_window)
+    return (false, false, new_window)
 }
 
-fn step_all(wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } fails { std.NotFound } {
+fn step_all(move wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } fails { std.NotFound } {
     let kept: Vec<WinCtx> = Vec.new<WinCtx>()
     let n = wins.len()
     // Pass one finds the frame budget (the most impatient window); pass two
     // steps every window with its clamped share of the poll budget.
     let min_wait = 0u64
-    for i in 0u64..n {
-        let w: WinCtx = wins.get(i)?
+    for w in wins {
         let ideal = window_ideal_wait(w)
         if ideal < min_wait || min_wait == 0u64 { min_wait = ideal }
     }
     let quit_app = false
     let want_new = false
-    for i in 0u64..n {
-        let w: WinCtx = wins.get(i)?
+    // Take ownership in window order. A copy from get() shares scene buffers,
+    // forcing a copy-on-write allocation during UI's zero-allocation commit.
+    wins.reverse()
+    while !wins.is_empty() {
+        let w = wins.pop()?
         let wait = shared_wait(window_ideal_wait(w), n, min_wait)
-        let (w2, closed, quit, nw) = step_window(move w, wait)
+        let (closed, quit, nw) = step_window(mut w.sh, mut w.scene, mut w.s,
+            mut w.bramble_stage_dir, mut w.still_anim, w.proxy_armed_early, wait)
         if quit { quit_app = true }
         if nw { want_new = true }
-        if closed { window_tail(mut w2) } else { kept.push(w2) }
+        if closed { window_tail(mut w) } else { kept.push(move w) }
     }
     return (kept, quit_app, want_new)
 }
@@ -4383,7 +4382,7 @@ pub fn main() -> u8 fails { std.NotFound } {
         }
         loop {
             if wins.is_empty() { break }
-            let (next, quit_app, want_new) = step_all(wins)?
+            let (next, quit_app, want_new) = step_all(move wins)?
             wins = next
             if want_new && (open_window_ctx(support, is_dev, win_title, app_ver) is .Some(nw)) {
                 wins.push(nw)
@@ -4394,6 +4393,31 @@ pub fn main() -> u8 fails { std.NotFound } {
             window_tail(mut w)
         }
         0u8
+    }
+}
+
+test "window scenes retain exclusive buffers between first present and redraw" {
+    let scenes = Vec.new<ui.Scene<Msg>>()
+    let s = State { host: 0u64 }
+    update(mut s, .Open)
+    let sh = ui.FakeShell {}
+    for _i in 0u64..2u64 {
+        let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
+        scenes.push(move scene)
+    }
+    for _frame in 0u64..3u64 {
+        let kept = Vec.new<ui.Scene<Msg>>()
+        scenes.reverse()
+        while !scenes.is_empty() {
+            let scene = scenes.pop() catch { std.NotFound {} => break }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
+            assert scene.surface(1u32) is .Some(slot) && slot.visible
+            kept.push(move scene)
+        }
+        assert kept.len() == 2u64
+        scenes = move kept
     }
 }
 

@@ -334,7 +334,7 @@ async function main(): Promise<void> {
     }
     const domain =
       name === "Surffish"
-        ? "com.pylotlight.surffish"
+        ? "com.pylotlight.surffish.dev"
         : `com.pylotlight.fishkit.${name}`;
     const prior = exportDomain(domain);
     for (const tabs of TAB_COUNTS) {
