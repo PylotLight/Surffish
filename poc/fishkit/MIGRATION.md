@@ -19,14 +19,16 @@ checks live in [the tracked checklist](../../docs/fishkit-manual-checklist.md).
 ## Swift budget
 
 `bash lab.sh budget` enforces the replacement verdict headlessly.
-`lab/Model.swift`, `lab/Downloads.swift` and `lab/History.swift` are the
-blood-backed files: they wrap the fishcore C ABI the Blood UI shares — the
-tab reducer, F13's ledger (`fish_download_step`, which owns the record
-count and the eight state codes while Swift keeps the filenames and the
-summary wording) and F10's omnibox history (`fish_history_step`, which owns
-the record ordering, dedupe and prefix-suggestion rules over
-newline-joined URL blobs while Swift keeps the UserDefaults storage and the
-profile keys). `examples/status/main.swift`, `lab/Chrome.swift`,
+`lab/Model.swift`, `lab/Downloads.swift`, `lab/History.swift` and
+`lab/Session.swift` are the blood-backed files: they wrap the fishcore C
+ABI the Blood UI shares — the tab reducer, F13's ledger
+(`fish_download_step`, which owns the record count and the eight state
+codes while Swift keeps the filenames and the summary wording), F10's
+omnibox history (`fish_history_step`, which owns the record ordering,
+dedupe and prefix-suggestion rules over newline-joined URL blobs) and
+F10's session record (`fish_session_encode`/`fish_session_decode`, which
+own the wire format and the corrupt-record fallback) while Swift keeps the
+UserDefaults storage and the profile keys. `examples/status/main.swift`, `lab/Chrome.swift`,
 `lab/ExtensionHost.swift`, `lab/SiteIcon.swift` and `lab/main.swift` are
 native-glue because they import AppKit/WebKit controls Blood does not own
 (menubars, text fields, popovers, `WKWebView`, extension controllers).

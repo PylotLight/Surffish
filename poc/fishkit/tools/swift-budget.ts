@@ -27,7 +27,6 @@ const ALLOWED = new Set([
 const UI = new Set(["AppKit", "WebKit", "QuartzCore"]);
 const BACKLOG = new Set([
   "Policy.swift",
-  "Session.swift",
   "Perf.swift",
   // F19: the Bramble key contract moved to window/BrambleKeys.m (ObjC) so
   // FishWindow links the same implementation; only the key storage,
@@ -36,12 +35,14 @@ const BACKLOG = new Set([
   "Settings.swift",
 ]);
 // Files that wrap the fishcore C ABI: the tab reducer, (F13) the download
-// ledger's fish_download_step export and (F10) the omnibox history's
-// fish_history_step export.
+// ledger's fish_download_step export, (F10) the omnibox history's
+// fish_history_step export and the session record's fish_session_*
+// encode/decode pair.
 const BLOOD_BACKED = new Set([
   "Model.swift",
   "Downloads.swift",
   "History.swift",
+  "Session.swift",
 ]);
 
 type Verdict = "blood-backed" | "native-glue" | "pure-logic";

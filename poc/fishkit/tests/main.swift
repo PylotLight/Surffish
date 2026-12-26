@@ -189,6 +189,23 @@ do {
     print("Passed history ordering, dedupe, caps and prefix suggestions")
 }
 
+// F10: the lab session record — value-only round-trips, empty records and
+// corrupt data falling back to the host's default launch, on both paths.
+do {
+    UserDefaults.standard.removeObject(forKey: "fishkit.session.ephemeral")
+    let sessionProfile = Profile.ephemeral
+    precondition(Session.load(sessionProfile) == nil)
+    Session.save(SessionRecord(urls: ["https://a.test", "https://b.test"], selected: 1, pinned: true),
+                 profile: sessionProfile)
+    precondition(Session.load(sessionProfile)
+                 == SessionRecord(urls: ["https://a.test", "https://b.test"], selected: 1, pinned: true))
+    Session.save(SessionRecord(urls: [], selected: 0, pinned: false), profile: sessionProfile)
+    precondition(Session.load(sessionProfile) == SessionRecord())
+    UserDefaults.standard.set(Data([9]), forKey: "fishkit.session.ephemeral")
+    precondition(Session.load(sessionProfile) == nil)
+    print("Passed session round-trips, empty records and corrupt-data fallback")
+}
+
 var icons = DocumentRequests()
 icons.begin(1, token: 2)
 icons.begin(1, token: 3)
