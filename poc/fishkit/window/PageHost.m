@@ -4715,6 +4715,28 @@ static NSURLSession *fishFaviconURLSession(void) {
                     [rasterCandidates addObject:cand];
                 }
             }
+            [self storeFaviconRasterCandidates:rasterCandidates
+                                 svgCandidates:svgCandidates
+                                          host:host
+                                      normHost:normHost
+                                        urlStr:urlStr
+                                          page:page];
+        }];
+}
+
+// Shared winner hunt: rasterises the first candidate that decodes to 32x32
+// RGBA. SVG candidates decode natively first and only fall back to the
+// page's canvas rasteriser when a live page is available, so restore-time
+// prefetch (page nil) still picks up SVG-only icons.
+- (void)storeFaviconRasterCandidates:(NSArray<NSString *> *)rasterCandidates
+                       svgCandidates:(NSMutableArray<NSString *> *)svgCandidates
+                                host:(NSString *)host
+                           normHost:(NSString *)normHost
+                             urlStr:(NSString *)urlStr
+                               page:(FishPage *)pageOrNil {
+    __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = pageOrNil;
+    {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                 NSData *winner = nil;
                 NSURLSession *session = fishFaviconURLSession();
@@ -4747,7 +4769,13 @@ static NSURLSession *fishFaviconURLSession(void) {
                     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)));
                     if (!respData.length) continue;
                     if ([mime containsString:@"svg"]) {
-                        [svgCandidates addObject:cand];
+                        NSImage *svgImg = [[NSImage alloc] initWithData:respData];
+                        NSData *svgRgba = fishRasterizeImageTo32RGBA(svgImg);
+                        if (svgRgba.length == 32 * 32 * 4) {
+                            winner = svgRgba;
+                            break;
+                        }
+                        if (pageOrNil) [svgCandidates addObject:cand];
                         continue;
                     }
                     NSImage *img = [[NSImage alloc] initWithData:respData];
@@ -4762,6 +4790,9 @@ static NSURLSession *fishFaviconURLSession(void) {
                         if (o && normHost.length) [o.faviconInFlightHosts removeObject:normHost];
                         if (!o || o.detached) return;
                         [o storeFaviconRGBA:winner forHost:host];
+                        // Prefetch has no page to wake on its own: repaint the
+                        // rail so sleeping tabs swap initial avatars for icons.
+                        [o wakeBlood];
                         if (fp && [fp.URL.absoluteString isEqualToString:urlStr]) {
                             fp.faviconRGBA = winner;
                             fp.faviconURL = urlStr;
@@ -4807,7 +4838,108 @@ static NSURLSession *fishFaviconURLSession(void) {
                           }];
                 });
             });
-        }];
+    }
+}
+
+// Restore-time favicon prefetch: session tabs come back asleep, so on a cold
+// profile their rail icons stay initial avatars until each tab is visited once.
+// Fetch the document off-main, collect the same link-rel candidates the
+// in-page script would, and cache the winner by host. No page needed: SVG
+// icons decode natively in the shared winner hunt.
+- (void)prefetchFaviconForURLString:(NSString *)urlStr {
+    NSURL *url = [NSURL URLWithString:urlStr];
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!url.host.length || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) return;
+    NSString *host = url.host;
+    NSString *normHost = fishNormalizedFaviconHost(host);
+    if (!normHost.length) return;
+    // Miss/inflight first: cachedFaviconForHost records a miss when the disk
+    // cache has no entry, and the rail probes every sleeping tab's host at
+    // startup, so the negative cache is already warm by restore time.
+    if ([self.faviconHostMisses containsObject:normHost]) return;
+    if ([self.faviconInFlightHosts containsObject:normHost]) return;
+    if ([self cachedFaviconForHost:host].length == 32 * 32 * 4) { fprintf(stderr, "fishkit: prefetch cached %s\n", urlStr.UTF8String); return; }
+    [self.faviconInFlightHosts addObject:normHost];
+    __weak FishPages *weakSelf = self;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                   timeoutInterval:5.0];
+    NSURLSessionDataTask *task = [fishFaviconURLSession() dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        FishPages *owner = weakSelf;
+        if (!owner || owner.detached) {
+            if (owner && normHost.length) [owner.faviconInFlightHosts removeObject:normHost];
+            return;
+        }
+        NSMutableArray<NSString *> *raster = [NSMutableArray array];
+        NSMutableArray<NSString *> *apple = [NSMutableArray array];
+        NSMutableArray<NSString *> *svg = [NSMutableArray array];
+        // Skip bodies we are unlikely to parse: oversized documents and images.
+        if (data.length && data.length < 4 * 1024 * 1024) {
+            NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (html.length) [owner collectFaviconCandidatesFromHTML:html baseURL:url raster:raster apple:apple svg:svg];
+        }
+        NSString *ico = [NSURL URLWithString:@"/favicon.ico" relativeToURL:url].absoluteString;
+        if (ico.length) [raster addObject:ico];
+        [owner storeFaviconRasterCandidates:raster svgCandidates:svg host:host normHost:normHost urlStr:urlStr page:nil];
+    }];
+    [task resume];
+}
+
+// Mirrors fishFaviconScript: link rel icon / apple-touch-icon / shortcut icon
+// candidates, SVG-typed links sorted aside, relative hrefs resolved against
+// the document URL.
+- (void)collectFaviconCandidatesFromHTML:(NSString *)html
+                                baseURL:(NSURL *)baseURL
+                                 raster:(NSMutableArray<NSString *> *)raster
+                                  apple:(NSMutableArray<NSString *> *)apple
+                                    svg:(NSMutableArray<NSString *> *)other {
+    static NSRegularExpression *linkRe = nil;
+    static NSRegularExpression *hrefRe = nil;
+    static NSRegularExpression *relRe = nil;
+    static NSRegularExpression *typeRe = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        linkRe = [NSRegularExpression regularExpressionWithPattern:@"(?is)<link\\b[^>]*>" options:0 error:nil];
+        hrefRe = [NSRegularExpression regularExpressionWithPattern:@"(?is)\\bhref\\s*=\\s*[\"']([^\"']+)[\"']" options:0 error:nil];
+        relRe = [NSRegularExpression regularExpressionWithPattern:@"(?is)\\brel\\s*=\\s*[\"']?([^\"'>]+)[\"']?" options:0 error:nil];
+        typeRe = [NSRegularExpression regularExpressionWithPattern:@"(?is)\\btype\\s*=\\s*[\"']?([^\"'>]+)[\"']?" options:0 error:nil];
+    });
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    void (^add)(NSMutableArray<NSString *> *, NSString *) = ^(NSMutableArray<NSString *> *arr, NSString *href) {
+        if (!href.length || [seen containsObject:href]) return;
+        [seen addObject:href];
+        [arr addObject:href];
+    };
+    NSUInteger linkStart = 0;
+    NSTextCheckingResult *linkMatch = nil;
+    while (linkStart < html.length &&
+           (linkMatch = [linkRe firstMatchInString:html options:0 range:NSMakeRange(linkStart, html.length - linkStart)])) {
+        linkStart = linkMatch.range.location + linkMatch.range.length;
+        NSString *tag = [html substringWithRange:linkMatch.range];
+        NSTextCheckingResult *relMatch = [relRe firstMatchInString:tag options:0 range:NSMakeRange(0, tag.length)];
+        NSString *rel = relMatch ? [[tag substringWithRange:[relMatch rangeAtIndex:1]] lowercaseString] : @"";
+        BOOL isIcon = [rel rangeOfString:@"icon"].location != NSNotFound;
+        if (!isIcon) continue;
+        NSTextCheckingResult *hrefMatch = [hrefRe firstMatchInString:tag options:0 range:NSMakeRange(0, tag.length)];
+        if (!hrefMatch) continue;
+        NSString *raw = [tag substringWithRange:[hrefMatch rangeAtIndex:1]];
+        NSURL *abs = [NSURL URLWithString:raw relativeToURL:baseURL];
+        NSString *href = abs.absoluteString;
+        NSString *type = @"";
+        NSTextCheckingResult *typeMatch = [typeRe firstMatchInString:tag options:0 range:NSMakeRange(0, tag.length)];
+        if (typeMatch) type = [[tag substringWithRange:[typeMatch rangeAtIndex:1]] lowercaseString];
+        NSString *meta = [type stringByAppendingString:href.lowercaseString];
+        BOOL isSvg = [meta rangeOfString:@"svg+xml"].location != NSNotFound ||
+                     [meta rangeOfString:@".svg"].location != NSNotFound;
+        if (isSvg) {
+            add(other, href);
+        } else if ([rel rangeOfString:@"apple-touch-icon"].location != NSNotFound) {
+            add(apple, href);
+        } else {
+            add(raster, href);
+        }
+    }
 }
 
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
@@ -10701,6 +10833,20 @@ uint64_t fish_host_favicon(uint64_t host, const uint8_t *hostBytes, uint64_t len
         uint64_t n = (uint64_t)fav.length < cap ? (uint64_t)fav.length : cap;
         memcpy(dst, fav.bytes, (size_t)n);
         return n;
+    }
+}
+
+// Newline-joined URLs of the tabs a window restored asleep; each host whose
+// favicon is not cached yet gets an off-main prefetch (see
+// -[FishPages prefetchFaviconForURLString:]).
+void fish_favicon_prefetch(uint64_t host, const uint8_t *bytes, uint64_t len) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !bytes || !len) return;
+    NSString *payload = [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    for (NSString *raw in [payload componentsSeparatedByString:@"\n"]) {
+        NSString *urlStr = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!urlStr.length) continue;
+        [active prefetchFaviconForURLString:urlStr];
     }
 }
 

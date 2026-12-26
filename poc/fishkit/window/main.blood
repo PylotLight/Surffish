@@ -72,6 +72,7 @@ extern service Pages {
     fn zoom_reset(host: u64) = "fish_zoom_reset"
     fn focus_address(host: u64) = "fish_focus_address"
     fn tab_menu(host: u64, id: u32, pinned: u32, groups: [u8]) = "fish_tab_menu"
+    fn favicon_prefetch(host: u64, payload: [u8]) = "fish_favicon_prefetch"
     fn reader_toggle(host: u64) -> u32 = "fish_reader_toggle"
     fn reader_active(host: u64) -> u32 = "fish_reader_active"
     fn screenshot(host: u64) -> u32 = "fish_screenshot"
@@ -951,20 +952,28 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             } else {
                 // Companion: the most recently active other unpinned tab in
                 // the active Space; ties fall back to the first candidate,
-                // and an empty Space opens one New Tab as the pair.
+                // and an empty Space opens one New Tab as the pair. Native
+                // only paints the pane for an awake companion, so an awake
+                // candidate outranks a more recently active sleeping one —
+                // otherwise a restored (all-asleep) session would open a
+                // split that silently renders one pane.
                 let best: u32 = 0u32
                 let best_ns: u64 = 0u64
                 let first_alt: u32 = 0u32
+                let first_awake_alt: u32 = 0u32
                 for i in 0u64..s.tabs.count() {
                     let tab = s.tabs.tabs[i]
                     if tab.pinned || tab.space != s.tabs.active_space || tab.id == s.tabs.selected { continue }
                     if first_alt == 0u32 { first_alt = tab.id }
-                    if tab.last_active_ns > best_ns {
-                        best = tab.id
-                        best_ns = tab.last_active_ns
+                    if !tab.sleeping {
+                        if first_awake_alt == 0u32 { first_awake_alt = tab.id }
+                        if tab.last_active_ns > best_ns {
+                            best = tab.id
+                            best_ns = tab.last_active_ns
+                        }
                     }
                 }
-                let comp = if best != 0u32 { best } else { first_alt }
+                let comp = if best != 0u32 { best } else if first_awake_alt != 0u32 { first_awake_alt } else { first_alt }
                 if comp == 0u32 {
                     let prev = s.tabs.selected
                     let _ = s.tabs.open("", "New Tab", false, false)
@@ -1671,6 +1680,15 @@ fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                 s.tabs.tabs[i].sleeping = true
             }
         }
+        // Sleeping tabs never load a page, so on a cold profile their rail
+        // icons would stay initial avatars until each tab is visited once;
+        // prefetch their favicons by host instead (PageHost caches to disk).
+        for i in 0u64..s.tabs.count() {
+            let tab = s.tabs.tabs[i]
+            if !tab.sleeping || tab.url.is_empty() { continue }
+            let bytes = std.bytes.of_str(tab.url.clone())
+            Pages.favicon_prefetch(s.host, bytes.view_of())
+        }
         return
     }
     let flag = if s.persistent { 1u32 } else { 0u32 }
@@ -1688,6 +1706,12 @@ fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                     s.tabs.tabs[ix].sleeping = true
                 }
             }
+        }
+        for i in 0u64..s.tabs.count() {
+            let tab = s.tabs.tabs[i]
+            if !tab.sleeping || tab.url.is_empty() { continue }
+            let bytes = std.bytes.of_str(tab.url.clone())
+            Pages.favicon_prefetch(s.host, bytes.view_of())
         }
         let _ = s.tabs.select_index(at.to_u64())
         let active_url = active_tab_url(s)
@@ -4849,6 +4873,16 @@ test "split view pairs the selected tab with a companion and reverts cleanly" {
     // Toggling again reverts to the single pane.
     assert update_with_effect(mut s, .ToggleSplit) == EffectTag.None
     assert !s.split && s.split_companion == 0u32
+    // A sleeping companion loses to an awake one: native paints the pane
+    // only for awake tabs, so a restored all-asleep session must not open a
+    // split that silently renders one pane.
+    let s3 = State { host: 0u64 }
+    let _ = s3.tabs.open("https://a.example/", "A", false, false)
+    let b = s3.tabs.open("https://b.example/", "B", false, false)
+    let _ = s3.tabs.open("https://c.example/", "C", false, false)
+    s3.tabs.tabs[0].sleeping = true
+    assert update_with_effect(mut s3, .ToggleSplit) == EffectTag.None
+    assert s3.split && s3.split_companion == b
     // A single-tab Space opens the missing pair member as the companion.
     let s2 = State { host: 0u64 }
     let only = s2.tabs.open("https://only.example/", "Only", false, false)
