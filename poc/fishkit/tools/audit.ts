@@ -239,6 +239,21 @@ function linkInputs(target: string): LinkInputs {
       native["_FishHostID"] = object;
       continue;
     }
+    if (target === "FishKitLab" && object === "out/ShieldRules-blood.o") {
+      // The Blood-backed shield variant carries the same native markers;
+      // its fish_* references resolve from libfishcore.a below.
+      const symbols = run(
+        "nm",
+        "-gU",
+        path.join(ROOT, "out", "ShieldRules-blood.o"),
+      );
+      check(
+        symbols.includes(" T _FishHostID\n") && !RUST.test(symbols),
+        `Unrecognized shield object: ${object}`,
+      );
+      native["_FishHostID"] = object;
+      continue;
+    }
     if (target !== "Surffish" && object === "out/BrambleKeys.o") {
       const symbols = run("nm", "-gU", path.join(ROOT, "out", "BrambleKeys.o"));
       check(
