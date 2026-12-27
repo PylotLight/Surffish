@@ -3766,16 +3766,10 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
             let c_pins: u64 = 0u64
             let any_pin_active = false
             let pi0: u64 = 0u64
-            let pi1: u64 = 0u64
-            let pi2: u64 = 0u64
-            let pi3: u64 = 0u64
             for i in 0u64..s.tabs.count() {
                 let tab = s.tabs.tabs[i]
                 if !tab.pinned || tab.space != s.tabs.active_space { continue }
                 if c_pins == 0u64 { pi0 = i }
-                else if c_pins == 1u64 { pi1 = i }
-                else if c_pins == 2u64 { pi2 = i }
-                else if c_pins == 3u64 { pi3 = i }
                 if !s.settings_open && s.tabs.selected == tab.id { any_pin_active = true }
                 c_pins += 1u64
             }
@@ -3789,6 +3783,30 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             draw_rail_tab_tile(tab0, active0, pi0.to_u32(), ds0, mut v, theme)
                         }
                     } else {
+                        // Fanned deck: the pinned favicons as cards laid out
+                        // diagonally inside the same 40 pt pill. Each row is
+                        // padded further right and shorter than its card, so
+                        // later cards overlap the earlier ones along a
+                        // diagonal and the front card stays unobstructed; the
+                        // active pin is ordered last so it sits on top. Past
+                        // three pins the fourth diagonal slot becomes a "+N"
+                        // chip for the rest.
+                        let shown = if c_pins > 4u64 { 3u64 } else { c_pins }
+                        let step = if shown >= 4u64 { 7.0 } else { 8.0 }
+                        let sel = s.tabs.selected
+                        let top_ix = std.u64.MAX
+                        for i in 0u64..s.tabs.count() {
+                            let tab = s.tabs.tabs[i]
+                            if tab.pinned && tab.space == s.tabs.active_space && !s.settings_open && sel == tab.id { top_ix = i }
+                        }
+                        let cap = if top_ix != std.u64.MAX { shown - 1u64 } else { shown }
+                        let order: Vec<u64> = []
+                        for i in 0u64..s.tabs.count() {
+                            let tab = s.tabs.tabs[i]
+                            if !tab.pinned || tab.space != s.tabs.active_space || i == top_ix { continue }
+                            if order.len() < cap { order.push(i) }
+                        }
+                        if top_ix != std.u64.MAX { order.push(top_ix) }
                         let deck_st = v.style(ui.Style {
                             bg: .Some(if any_pin_active { p.selected_bg } else { p.hover_bg })
                             border_w: 1.0
@@ -3797,48 +3815,38 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             corners: .Rounded
                             pad: ui.Insets.xy(3.0, 3.0)
                         })
-                        v.col("pin_deck", ui.Box { style: deck_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
-                            v.row("pd_r0", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
-                                let t0 = s.tabs.tabs[pi0]
-                                let a0 = !s.settings_open && s.tabs.selected == t0.id
-                                let d0: u8 = if s.pin_drag_id == t0.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
-                                draw_mini_pin_cell(t0, pi0, a0, d0, mut v, theme)
-
-                                let t1 = s.tabs.tabs[pi1]
-                                let a1 = !s.settings_open && s.tabs.selected == t1.id
-                                let d1: u8 = if s.pin_drag_id == t1.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
-                                draw_mini_pin_cell(t1, pi1, a1, d1, mut v, theme)
+                        v.col("pin_deck", ui.Box { style: deck_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, gap: 0.0, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.ToggleRail)
+                            v.describe(0u8, "${c_pins} pinned tabs")
+                            for r in 0u64..order.len() {
+                                let ix = order[r]
+                                let tab = s.tabs.tabs[ix]
+                                let a = !s.settings_open && sel == tab.id
+                                let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
+                                let dx = r.to_f32() * step
+                                v.row("pd$r", ui.Box { w: .Fill, h: .Fixed { pt: step }, gap: 2.0, justify: .Start, pad: ui.Insets { top: 0.0, left: dx, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                    draw_mini_pin_cell(tab, ix, a, ds, mut v, theme)
+                                }
                             }
-                            if c_pins >= 3u64 {
-                                v.row("pd_r1", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
-                                    let t2 = s.tabs.tabs[pi2]
-                                    let a2 = !s.settings_open && s.tabs.selected == t2.id
-                                    let d2: u8 = if s.pin_drag_id == t2.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
-                                    draw_mini_pin_cell(t2, pi2, a2, d2, mut v, theme)
-
-                                    if c_pins == 4u64 {
-                                        let t3 = s.tabs.tabs[pi3]
-                                        let a3 = !s.settings_open && s.tabs.selected == t3.id
-                                        let d3: u8 = if s.pin_drag_id == t3.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
-                                        draw_mini_pin_cell(t3, pi3, a3, d3, mut v, theme)
-                                    } else if c_pins > 4u64 {
-                                        let extra = c_pins - 3u64
-                                        let mb_st = v.style(ui.Style {
-                                            bg: .Some(p.hover_bg)
-                                            hover_bg: .Some(p.selected_bg)
-                                            pressed_bg: .Some(p.press_bg)
-                                            radius: 4.0
-                                            corners: .Rounded
+                            if c_pins > 4u64 {
+                                let extra = c_pins - shown
+                                let dx = 3u64.to_f32() * step
+                                let mb_st = v.style(ui.Style {
+                                    bg: .Some(p.hover_bg)
+                                    hover_bg: .Some(p.selected_bg)
+                                    pressed_bg: .Some(p.press_bg)
+                                    radius: 4.0
+                                    corners: .Rounded
+                                })
+                                v.row("pd_chip", ui.Box { w: .Fill, h: .Fixed { pt: step }, gap: 0.0, justify: .Start }) { mut v =>
+                                    v.spacer("ch_sp", ui.Sizing.Fixed { pt: dx }, ui.Sizing.Fixed { pt: 1.0 })
+                                    v.row("pin_more", ui.Box { style: mb_st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                                        v.describe(0u8, "Expand sidebar to see ${extra} more pinned tabs")
+                                        let ms = v.style(ui.Style {
+                                            font: ui.Font.aligned(8.5, ui.FACE_SEMIBOLD, .Center)
+                                            color: .Some(p.muted)
                                         })
-                                        v.row("pin_more", ui.Box { style: mb_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
-                                            v.on_click(.ToggleRail)
-                                            v.describe(0u8, "Expand sidebar to see ${extra} more pinned tabs")
-                                            let ms = v.style(ui.Style {
-                                                font: ui.Font.aligned(8.5, ui.FACE_SEMIBOLD, .Center)
-                                                color: .Some(p.muted)
-                                            })
-                                            v.text("m", "+$extra", ms)
-                                        }
+                                        v.text("m", "+$extra", ms)
                                     }
                                 }
                             }
