@@ -7,6 +7,7 @@
 // families link, so this probe pins the shipping implementation.
 import Foundation
 import WebKit
+import ObjectiveC
 
 enum BrambleProbeFailure: Error, CustomStringConvertible {
     case timeout(String)
@@ -96,10 +97,11 @@ private var vaultWindows: [NSWindow] = []
 @MainActor
 func loadVault(_ view: WKWebView, html: String) async throws -> String {
     // A detached WKWebView has no layout, so the body's client-rect check
-    // would never see the field: mount it in an invisible off-screen window
-    // without activating the app or stealing focus.
+    // would never see the field: mount it in an invisible window (alpha 0,
+    // ordered back, non-activating) so WebKit does not throttle it as an
+    // off-screen page.
     NSApplication.shared.setActivationPolicy(.prohibited)
-    let rect = NSRect(x: -10000, y: -10000, width: view.frame.width, height: view.frame.height)
+    let rect = NSRect(x: 0, y: 0, width: view.frame.width, height: view.frame.height)
     let window = NSWindow(contentRect: rect, styleMask: [.borderless],
                           backing: .buffered, defer: true)
     window.alphaValue = 0
@@ -112,6 +114,28 @@ func loadVault(_ view: WKWebView, html: String) async throws -> String {
     // unlock body's first check runs against whatever document is live.
     try await hostUntil("vault commits") { view.url != nil }
     return view.url?.absoluteString ?? "about:blank"
+}
+
+/// The probe runs in an invisible window, where WebKit throttles timers and
+/// the unlock body's 100 ms waits would dominate the test. Disable the
+/// throttling preferences and clamp the probe's timers so the same body runs
+/// in milliseconds; production keeps the real timers.
+@MainActor
+private func vaultConfig(fastTimers: Bool) -> WKWebViewConfiguration {
+    let config = WKWebViewConfiguration()
+    typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+    for name in ["_setHiddenPageDOMTimerThrottlingEnabled:", "_setPageVisibilityBasedProcessSuppressionEnabled:", "_setDOMTimersThrottlingEnabled:"] {
+        let sel = Selector(name)
+        if let method = class_getInstanceMethod(WKPreferences.self, sel) {
+            let fn = unsafeBitCast(method_getImplementation(method), to: SetBool.self)
+            fn(config.preferences, sel, false)
+        }
+    }
+    if fastTimers {
+        let script = WKUserScript(source: "(function(){var st=window.setTimeout.bind(window);window.setTimeout=function(fn,delay){return st(fn,Math.min(delay||0,10));};})();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(script)
+    }
+    return config
 }
 
 @MainActor
@@ -291,12 +315,17 @@ func run(fixtures: URL) async throws {
                "other app messages keep the app-reply round trip")
 
     // --- the unlock body over a synthetic vault form.
-    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: vaultConfig(fastTimers: true))
     let expected = try await loadVault(view, html: vaultHTML(label: "Unlock Vault"))
+    // WebKit loses the first callAsyncJavaScript completion on a fresh
+    // document; prime it so the probe exercises the success path rather than
+    // the production retry.
+    _ = try? await view.callAsyncJavaScript("return 'x';", arguments: [:], contentWorld: .page)
     let outcome = await host.unlockBramble(in: view, expected: expected, secret: "hunter2")
     try expect(outcome == "unlocked", "a stored secret must unlock the vault form")
-    let other = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    let other = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: vaultConfig(fastTimers: true))
     let otherURL = try await loadVault(other, html: vaultHTML(label: "Wrong label"))
+    _ = try? await other.callAsyncJavaScript("return 'x';", arguments: [:], contentWorld: .page)
     let gated = await host.unlockBramble(in: other, expected: otherURL, secret: "hunter2")
     try expect(gated == "", "a non-whitelisted submit label must gate the body")
 

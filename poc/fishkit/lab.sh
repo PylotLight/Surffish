@@ -195,9 +195,11 @@ bundle() {
     shift 2
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
-    "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift \
-        out/BrambleKeys.o -framework LocalAuthentication -framework Security \
-        -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    if needs_build "$dir/MacOS/$target" "$header" "$@" lab/*.swift out/BrambleKeys.o; then
+        "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift \
+            out/BrambleKeys.o -framework LocalAuthentication -framework Security \
+            -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    fi
     finish_bundle "$target"
 }
 
@@ -349,12 +351,21 @@ case "${1:-}" in
         "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
+    test-blood)
+        core
+        "$blood" test
+        ;;
     test-swift-reducer)
         core
         shield_headers
-        "${swift[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        if needs_build out/check-swift lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift; then
+            "${swift[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        fi
         out/check-swift
-        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        if needs_build out/check-blood lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift \
+            out/FishKitBridge.h out/libfishcore.a; then
+            "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        fi
         out/check-blood
         ;;
     build)
@@ -594,16 +605,15 @@ case "${1:-}" in
         # builds in parallel. P02 `cost` launches 12 GUI windows and stays
         # opt-in (`bash lab.sh cost` or `FISHKIT_VERIFY_COST=1 bash lab.sh verify`)
         # so normal verification never steals focus on an active Mac.
-        echo "== FishKit verify: doctor + prebuild + Blood tests =="
+        echo "== FishKit verify: doctor + prebuild =="
         bash "$project/lab.sh" doctor
         core
         pagehost_obj
         quickjs_objs
-        "$blood" test
         if [[ "${FISHKIT_HEADLESS_VM:-0}" == "1" ]]; then
-            echo "== FishKit verify: core headless probes (9) =="
+            echo "== FishKit verify: core headless probes + Blood tests (10) =="
             run_parallel \
-                test-swift-reducer test-fixtures test-blocking \
+                test-blood test-swift-reducer test-fixtures test-blocking \
                 test-js test-session test-downloads test-diagnostics \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (4, best-effort on headless VM) =="
@@ -616,12 +626,14 @@ case "${1:-}" in
                 fi
             done
         else
-            echo "== FishKit verify: parallel headless probes (13) =="
+            echo "== FishKit verify: parallel headless probes + Blood tests (14) =="
             run_parallel \
-                test-swift-reducer test-fixtures test-blocking test-extensions \
-                test-host-extensions test-window-extensions test-js test-stores \
-                test-session test-downloads test-diagnostics test-bramble test-settings
+                test-blood test-stores test-blocking test-window-extensions \
+                test-downloads test-extensions test-host-extensions test-swift-reducer \
+                test-session test-diagnostics test-bramble test-settings \
+                test-fixtures test-js
         fi
+        cat "$out/logs/test-blood.log"
         echo "== FishKit verify: parallel app builds (4) =="
         run_parallel control build window status
         echo "== FishKit verify: audit + budget + report =="
@@ -635,14 +647,17 @@ case "${1:-}" in
     window)
         need_blood
         need_ui_pkg
-        cd window
-        "$blood" check
-        rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
-        mkdir -p "$out/Surffish.app/Contents/MacOS"
-        blood_cc_setup
-        export FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
-        : > "$FISHKIT_CC_LOG"
-        "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
+        if needs_build "$out/Surffish.app/Contents/MacOS/Surffish" \
+            window/*.blood window/*.m window/*.h kit/core/*.blood kit/ui/*.blood tools/compiler.sh; then
+            cd window
+            "$blood" check
+            rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
+            mkdir -p "$out/Surffish.app/Contents/MacOS"
+            blood_cc_setup
+            export FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
+            : > "$FISHKIT_CC_LOG"
+            "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
+        fi
         finish_bundle Surffish
         ;;
     cli)
@@ -655,9 +670,11 @@ case "${1:-}" in
     status)
         dir="$out/FishStatus.app/Contents"
         mkdir -p "$dir/MacOS"
-        "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
-            lab/Settings.swift \
-            -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
+        if needs_build "$dir/MacOS/FishStatus" examples/status/main.swift lab/Model.swift lab/Policy.swift lab/Settings.swift; then
+            "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
+                lab/Settings.swift \
+                -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
+        fi
         finish_bundle FishStatus
         ;;
     inspect)
