@@ -2365,9 +2365,11 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     }
 }
 
-fn tab_title_clean(tab: fishkit_core.Tab, ix: u64, active: bool) -> str {
-    let base = if tab.title.is_empty() { "Tab ${ix + 1u64}" } else { tab.title.clone() }
-    fishkit_ui.truncate_label(base, if active { 14u64 } else { 19u64 })
+// Raw sidebar title before width fitting. Callers truncate with
+// `fishkit_ui.fit_label` against the reserved title width so the string is
+// identical on idle, hover and active rows — nothing moves on hover.
+fn tab_title_clean(tab: fishkit_core.Tab, ix: u64) -> str {
+    if tab.title.is_empty() { "Tab ${ix + 1u64}" } else { tab.title.clone() }
 }
 
 fn tab_symbol(tab: fishkit_core.Tab) -> str {
@@ -3088,7 +3090,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     if s.rule_error && !s.rule_diagnostic.is_empty() {
                         fishkit_ui.body_label(mut v, "sd_rule_err", "Rule compile: ${s.rule_diagnostic} — last known good rules stay active.", theme)
                     }
-                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + EasyPrivacy + Peter Lowe + uBO Filters/Quick-Fixes compiled natively in Blood (${s.adblock_feed}). Auto-refreshes at startup when stale and every 8 hours.", "Update Lists", false, false, theme, .UpdateAdblockLists)
+                    fishkit_ui.setting_row(mut v, "sr_lists", "Filter List Subscriptions", "EasyList + EasyPrivacy + Peter Lowe + uBO Filters/Quick-Fixes/Cookie-Notices compiled natively in Blood (${s.adblock_feed}). Auto-refreshes at startup when stale and every 8 hours.", "Update Lists", false, false, theme, .UpdateAdblockLists)
                     fishkit_ui.setting_row(mut v, "sr_us", "Userscripts", "Drop .user.js files into the userscripts folder in your Surffish support directory; @match, @exclude, @run-at and GM_* storage are supported.", "${s.userscript_count} loaded", false, false, theme, .ReloadUserscripts)
                     let exc_count = s.settings.exceptions.len()
                     fishkit_ui.section_label(mut v, "sh_exc_list", "SITE EXCEPTIONS (${exc_count})", theme)
@@ -3522,7 +3524,7 @@ priv fn group_color(color: u32) -> ui.Color {
 
 // Collapsible group header: colour dot, name, member count, chevron toggle.
 // Hovering reveals the ungroup-all button; the header itself toggles collapse.
-fn draw_group_header(grp: fishkit_core.TabGroup, count: u64, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+fn draw_group_header(grp: fishkit_core.TabGroup, count: u64, rail_w: f32, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
     let dot = group_color(grp.color)
     let dot_st = v.style(ui.Style { bg: .Some(dot), radius: 5.0, corners: .Rounded })
@@ -3546,7 +3548,14 @@ fn draw_group_header(grp: fishkit_core.TabGroup, count: u64, mut v: ui.View<Msg>
         v.describe(0u8, if grp.collapsed { "Expand ${grp.name}" } else { "Collapse ${grp.name}" })
         let hovered = v.hover_within(v.scope_id())
         v.spacer_styled("dot", ui.Sizing.Fixed { pt: 10.0 }, ui.Sizing.Fixed { pt: 10.0 }, dot_st)
-        v.text_box("name", fishkit_ui.truncate_label(grp.name, 18u64), .Fill, .Hug, name_st)
+        // Same reservation as the tab rows: the hover-revealed ungroup button
+        // (22 pt + gap) stays accounted for so the name box — and the label —
+        // never resize or reflow on hover.
+        let count_font = ui.Font.sized(11.0, ui.FACE_REGULAR)
+        let count_w = v.measure_text("$count", count_font)
+        // 20.0 = the sidebar scroll container's horizontal inset.
+        let avail = rail_w - 20.0 - 12.0 - 10.0 - 9.0 - count_w - 9.0 - 10.0 - 9.0 - 31.0
+        v.text_box("name", fishkit_ui.fit_label(mut v, grp.name, ui.Font.sized(12.0, ui.FACE_SEMIBOLD), avail), .Fill, .Hug, name_st)
         v.text_box("count", "$count", .Hug, .Hug, count_st)
         v.system_symbol("chev", if grp.collapsed { "chevron.right" } else { "chevron.down" }, 11.0, 10.0, 1u8, .Color { color: p.subtle })
         if hovered {
@@ -3557,7 +3566,7 @@ fn draw_group_header(grp: fishkit_core.TabGroup, count: u64, mut v: ui.View<Msg>
 
 // One vertical sidebar tab row (shared by the ungrouped list and group
 // members; `grouped` indents members under their header).
-fn draw_rail_tab_row(tab: fishkit_core.Tab, index: u64, active: bool, grouped: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+fn draw_rail_tab_row(tab: fishkit_core.Tab, index: u64, active: bool, grouped: bool, rail_w: f32, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
     let is_priv = tab.private_tab
     let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
@@ -3592,7 +3601,17 @@ fn draw_rail_tab_row(tab: fishkit_core.Tab, index: u64, active: bool, grouped: b
             font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
             color: .Some(if is_priv { priv_accent } else if active { p.text } else if tab.sleeping { p.subtle } else { p.muted })
         })
-        v.text_box("title", tab_title_clean(tab, index, active), .Fill, .Hug, ts)
+        // Reserve the widest trailing configuration (menu + close buttons:
+        // 2 x 22 pt plus gaps, and the audio badge when present) so every
+        // state gives the title the same box. Measuring against the wider
+        // active-face font keeps idle rows conservative too.
+        let pad_left = if grouped { 22.0 } else { 8.0 }
+        let audio_w = if tab.audio { 22.0 } else { 0.0 }
+        // 20.0 = the sidebar scroll container's horizontal inset: rows are
+        // 20 pt narrower than the rail itself.
+        let avail = rail_w - 20.0 - pad_left - 4.0 - 18.0 - 9.0 - 9.0 - 53.0 - audio_w
+        let title = fishkit_ui.fit_label(mut v, tab_title_clean(tab, index), ui.Font.sized(13.0, ui.FACE_MEDIUM), avail)
+        v.text_box("title", title, .Fill, .Hug, ts)
         if is_priv && !active && !hovered {
             v.system_symbol("priv_ic", "eyeglasses", 12.0, 11.0, 1u8, .Color { color: priv_accent })
         }
@@ -3654,7 +3673,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     let tab = s.tabs.tabs[i]
                     if tab.pinned || tab.space != s.tabs.active_space || tab.group != 0u32 { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
-                    draw_rail_tab_row(tab, i, active, false, mut v, theme)
+                    draw_rail_tab_row(tab, i, active, false, rw, mut v, theme)
                 }
                 for g in 0u64..s.tabs.groups.len() {
                     let grp = s.tabs.groups[g]
@@ -3665,13 +3684,13 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         if !mtab.pinned && mtab.space == s.tabs.active_space { visible += 1u64 }
                     }
                     if visible == 0u64 { continue }
-                    draw_group_header(grp, visible, mut v, theme)
+                    draw_group_header(grp, visible, rw, mut v, theme)
                     if !grp.collapsed {
                         for m in 0u64..members.len() {
                             let mtab = s.tabs.tabs[members[m]]
                             if mtab.pinned || mtab.space != s.tabs.active_space { continue }
                             let active = !s.settings_open && s.tabs.selected == mtab.id
-                            draw_rail_tab_row(mtab, members[m], active, true, mut v, theme)
+                            draw_rail_tab_row(mtab, members[m], active, true, rw, mut v, theme)
                         }
                     }
                 }

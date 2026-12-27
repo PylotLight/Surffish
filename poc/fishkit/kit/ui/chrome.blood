@@ -163,6 +163,26 @@ pub fn truncate_label(s: str, max_bytes: u64) -> str {
     "$prefix…"
 }
 
+// Trims `base` to the longest prefix (plus ellipsis) that measures at most
+// `avail` pt on a single line. Fixed-height rows call this with the width left
+// once every trailing control — including hover-revealed ones — is reserved,
+// so the label never wraps inside the row and never reflows when the pointer
+// moves. `TextMeasureCache` keeps warm measurements allocation-free.
+pub fn fit_label<Msg>(mut v: ui.View<Msg>, base: str, font: ui.Font, avail: f32) -> str {
+    if avail <= 0.0 { return "" }
+    if v.measure_text(base, font) <= avail { return base.clone() }
+    let lo = 0u64
+    let hi = base.len()
+    while lo < hi {
+        let mid = lo + (hi - lo + 1u64) / 2u64
+        let cut = base.floor_char_boundary(mid)
+        let cand = "${base[0u64..cut]}…"
+        if v.measure_text(cand, font) <= avail { lo = mid } else { hi = mid - 1u64 }
+    }
+    let cut = base.floor_char_boundary(lo)
+    "${base[0u64..cut]}…"
+}
+
 // Host with a leading "www." label stripped (case-insensitive), so the
 // favicon badge keys off the registrable name: www.github.com -> github.com.
 pub fn badge_host(host: str) -> str {

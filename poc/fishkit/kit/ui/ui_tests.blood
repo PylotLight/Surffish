@@ -58,6 +58,18 @@ test "tab monogram and truncation helpers handle ascii and empty titles" {
     assert truncate_label("A very long browser tab title here", 12u64).ends_with("…")
 }
 
+test "fit_label trims a label to the measured width budget" {
+    let v: ui.View<SampleMsg> = ui.View.new(64u64, 400.0, 200.0)
+    let f = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let long = "anomalyco/blood: A simple way to run Blood"
+    let tight = fit_label(mut v, long.clone(), f, 60.0)
+    assert tight.ends_with("…") && v.measure_text(tight, f) <= 60.0
+    let wide = fit_label(mut v, long.clone(), f, 4000.0)
+    assert wide == long
+    let none = fit_label(mut v, long.clone(), f, 0.0)
+    assert none.is_empty()
+}
+
 test "sidebar and shelf width animation steps smoothly and snaps near target" {
     let w = step_width_anim(56.0, 220.0, 0.25)
     assert w > 90.0 && w < 105.0
