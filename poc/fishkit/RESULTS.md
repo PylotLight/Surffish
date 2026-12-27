@@ -1551,7 +1551,14 @@ the shield's known leaks. Compiled at the shipping caps: 143,496 rules
   the eight-hour fetch, so banners are hidden rather than answered.
 - **Shard-cache invalidation.** The cache fingerprint covered only the raw
   list text, so a compiler change never invalidated a stale cache and pages
-  kept the old rules. The fingerprint carries a version tag (v3).
+  kept the old rules. The fingerprint carries a version tag (v4 now).
+- **`#@#` scope split.** Procedural-cosmetic scriptlet lines
+  (`domain#@#+js(...)`) lost their domain scope — the compiler only split on
+  `##` — so `pcgames.de,t-online.de#@#+js(set, CustomEvent, noopFunc)`
+  stringified `window.CustomEvent` on every page and YouTube's boot died on
+  `new CustomEvent(...)` with a "noopFunc is not a constructor" TypeError,
+  leaving the whole site as skeletons. The scope now ends at the first of
+  `##` or `#@#`; the v4 cache tag forces the recompile.
 - **CLI.** `fishkit adblock <file> [max-rules]` prints the per-layer compile
   stats for any raw list, which is how the caps above were measured.
 - **Sidebar titles stop moving on hover.** `draw_rail_tab_row` and

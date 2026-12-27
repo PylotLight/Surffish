@@ -392,8 +392,16 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         // bare name is one we compile.
         let js_ix = raw.find("+js(") catch { std.NotFound {} => std.u64.MAX }
         if js_ix != std.u64.MAX {
+            // The domain scope ends at `##` or — for procedural-cosmetic
+            // scriptlet lines — at `#@#`. Missing the `#@#` separator made a
+            // scoped line global: `pcgames.de,t-online.de#@#+js(set,
+            // CustomEvent, noopFunc)` stringified window.CustomEvent on every
+            // page and took YouTube's boot down with a
+            // "noopFunc is not a constructor" TypeError.
             let cos2 = raw.find("##") catch { std.NotFound {} => std.u64.MAX }
-            let dom_part = if cos2 != std.u64.MAX && cos2 < js_ix { raw[0u64..cos2].trim().clone() } else { "" }
+            let proc2 = raw.find("#@#") catch { std.NotFound {} => std.u64.MAX }
+            let sep = if cos2 != std.u64.MAX && (proc2 == std.u64.MAX || proc2 < cos2) { cos2 } else { proc2 }
+            let dom_part = if sep != std.u64.MAX && sep < js_ix { raw[0u64..sep].trim().clone() } else { "" }
             let open = js_ix + 4u64
             let depth = 1u32
             let quote: u8 = 0u8
@@ -792,11 +800,13 @@ pub fn adblock_source_fingerprint(raw: str) -> str {
     for i in 0u64..raw.len() {
         hash = (hash ^ raw.byte(i).to_u64()) * 1099511628211u64
     }
-    // v3: compiler-version tag. The shard cache only validates against the
-    // raw list's fingerprint, so without a tag here a compiler change (new
-    // scriptlet aliases, caret separators, cap changes) would never
-    // invalidate a stale cache and pages would keep the old rules.
-    "v3:${raw.len()}:${hash}"
+    // Compiler-version tag: the shard cache only validates against the raw
+    // list's fingerprint, so without a tag here a compiler change (scriptlet
+    // aliases, caret separators, cap changes, scope splits) would never
+    // invalidate a stale cache and pages would keep the old rules. v4 is
+    // where `#@#`-scoped scriptlet lines stop leaking global — the
+    // window.CustomEvent="noopFunc" line that took YouTube's boot down.
+    "v4:${raw.len()}:${hash}"
 }
 
 // Serialises the compile stats into the cache's final line so a cache hit
