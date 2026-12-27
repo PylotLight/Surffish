@@ -141,13 +141,72 @@ test "adblock filter compiler emits WebKit content rules for network, cosmetic, 
     assert build_shield_scriptlet_js().contains("ytInitialPlayerResponse")
 }
 
+test "adblock compiler honors $badfilter, $important, and exception ordering" {
+    let list = "||t.co^\n||t.co^$$badfilter\n||ads.example^$$important\n@@||safe.example^\n||safe.example^\n"
+    let out = compile_filter_list(list, 100u32)
+    assert !out.json.contains("t\\\\.co")
+    assert out.json.contains("ads\\\\.example")
+    assert out.stats.network_rules == 2u32
+    assert out.stats.allow_rules == 1u32
+    let block_ix = out.json.find("safe\\\\.example") catch { std.NotFound {} => std.u64.MAX }
+    let allow_ix = out.json.find("ignore-previous-rules") catch { std.NotFound {} => std.u64.MAX }
+    let important_ix = out.json.find("ads\\\\.example") catch { std.NotFound {} => std.u64.MAX }
+    assert block_ix != std.u64.MAX && allow_ix != std.u64.MAX && important_ix != std.u64.MAX
+    assert block_ix < allow_ix && allow_ix < important_ix
+}
+
+test "adblock compiler maps modern WebKit triggers and options" {
+    let list = "example.com##div:has(> .ad)\n||ads.example^$$fetch,websocket,ping,other\n||frame.example^$$subdocument\n||top.example^$$document\n||case.example^$$match-case\n||cookie.example^$$cookie\n||all.example^$$all\n||clean.example^$$removeparam\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.json.contains("div:has(> .ad)")
+    assert out.json.contains("\"resource-type\":[\"fetch\",\"websocket\",\"ping\",\"other\"]")
+    assert out.json.contains("\"load-context\":[\"child-frame\"]")
+    assert out.json.contains("\"load-context\":[\"top-frame\"]")
+    assert out.json.contains("\"url-filter-is-case-sensitive\":true")
+    assert out.json.contains("\"type\":\"block-cookies\"")
+    assert out.nav_json.contains("\"remove\":[\"*\"]")
+    assert out.stats.cosmetic_rules == 1u32
+}
+
+test "adblock compiler emits expanded scriptlet subset" {
+    let list = "example.com##+js(set-constant, adblock, true)\nexample.com##+js(set-constant, noop, noopFunc)\nexample.com##+js(no-fetch-if, /ads\\.example/)\nexample.com##+js(prevent-window-open)\nexample.com##+js(nowebrtc)\nexample.com##+js(remove-cookie, /^_ga/)\nexample.com##+js(set-cookie, consent=1; path=/)\nexample.com##+js(set-local-storage-item, foo, bar)\nexample.com##+js(remove-session-storage-item, baz)\nexample.com##+js(trusted-click-element, .accept)\nexample.com##+js(trusted-set-attr, .banner, data-x, 1)\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.stats.scriptlet_rules == 11u32
+    assert out.scriptlet_js.contains("Object.defineProperty")
+    assert out.scriptlet_js.contains("function(){}")
+    assert out.scriptlet_js.contains("window.fetch")
+    assert out.scriptlet_js.contains("window.open")
+    assert out.scriptlet_js.contains("RTCPeerConnection")
+    assert out.scriptlet_js.contains("document.cookie")
+    assert out.scriptlet_js.contains("localStorage.setItem")
+    assert out.scriptlet_js.contains("sessionStorage.removeItem")
+    assert out.scriptlet_js.contains("el.click()")
+    assert out.scriptlet_js.contains("setAttribute")
+}
+
+test "adblock compiler emits procedural cosmetic scriptlets" {
+    let list = "example.com##div.card:has-text(Sponsored):upward(2)\nexample.com##.banner:style(display: none !important;)\nexample.com##.popup:remove()\nexample.com##:xpath(//div[@id='ad'])\nexample.com#?#.promo:contains(Buy now)\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.stats.procedural_rules == 5u32
+    assert out.stats.cosmetic_rules == 0u32
+    assert out.scriptlet_js.contains("Sponsored")
+    assert out.scriptlet_js.contains("parentElement")
+    assert out.scriptlet_js.contains("display: none !important;")
+    assert out.scriptlet_js.contains("remove()")
+    assert out.scriptlet_js.contains("document.evaluate")
+    assert out.scriptlet_js.contains("Buy now")
+    assert out.scriptlet_js.contains("MutationObserver")
+    let html = compile_filter_list("example.com##^script:has-text(ad)\n", 100u32)
+    assert html.json == "[]" && html.stats.procedural_rules == 0u32
+}
+
 test "unsupported filter scopes never become global blocks or exceptions" {
-    let list = "*$$frame,domain=pornfay.*\n*$$strict3p,ipaddress=0.0.0.0,domain=~0.0.0.0|~127.0.0.1|~[::1]|~local\n*$$script,domain=site.*\n*$$script,from=site.example\n*$$image,domain=site.example|~safe.site.example\n*$$subdocument\n*\n@@||github.com^$$generichide\n||example.org^$$~script\n||example.org^$$removeparam=\n"
+    let list = "*$$frame,domain=pornfay.*\n*$$strict3p,ipaddress=0.0.0.0,domain=~0.0.0.0|~127.0.0.1|~[::1]|~local\n*$$script,domain=site.*\n*$$image,domain=site.example|~safe.site.example\n*$$subdocument\n*\n@@||github.com^$$generichide\n||example.org^$$~script\n||example.org^$$removeparam=\n"
     let out = compile_filter_list(list, 100u32)
     assert out.json == "[]"
     assert out.nav_json == "[]"
-    let scoped = compile_filter_list("*$$script,domain=ads.example\n||collector.github.com^\n||github.com/_private/browser/stats\n", 100u32)
-    assert scoped.stats.network_rules == 3u32
+    let scoped = compile_filter_list("*$$script,domain=ads.example\n*$$script,from=ads.example\n||collector.github.com^\n||github.com/_private/browser/stats\n", 100u32)
+    assert scoped.stats.network_rules == 4u32
     assert scoped.json.contains("\"if-domain\":[\"*ads.example\"]")
     assert scoped.json.contains("\"resource-type\":[\"script\"]")
 }
@@ -173,6 +232,10 @@ test "shield scriptlet v2 carries the SABR no-ad flag, locker-proof hooks, and s
     // detection bait trees keep their computed display.
     assert js.contains("ytd-app")
     assert js.contains("__fishShieldV2")
+    // Deep sweep reaches shadow-rooted companion ads and sponsored cards.
+    assert js.contains("deepAll") && js.contains("shadowRoot")
+    assert js.contains("ytd-companion-slot-renderer")
+    assert js.contains("ytd-action-companion-ad-renderer")
 }
 
 test "adblock compiler compiles the bounded scriptlet, nav-param, and style subsets" {

@@ -364,6 +364,7 @@ pub struct State {
     adblock_cosmetic_rules: u32 = 0u32
     adblock_scriptlets: u32 = 0u32
     adblock_nav_rules: u32 = 0u32
+    adblock_procedural_rules: u32 = 0u32
     adblock_skipped: u32 = 0u32
     rule_diagnostic: str = ""
     userscript_count: u32 = 0u32
@@ -703,7 +704,7 @@ fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
         Pages.set_shield_script(s.host, sbytes.view_of())
         return
     }
-    let loaded = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 4u32)
+    let loaded = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 6u32)
     // F21: the list-derived scriptlet bundle rides after the base YouTube
     // scriptlet in the same document-start injection.
     let parts: Vec<str> = []
@@ -723,6 +724,7 @@ fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
     s.adblock_cosmetic_rules = loaded.stats.cosmetic_rules
     s.adblock_scriptlets = loaded.stats.scriptlet_rules
     s.adblock_nav_rules = loaded.stats.nav_rules
+    s.adblock_procedural_rules = loaded.stats.procedural_rules
     s.adblock_skipped = loaded.stats.skipped_lines
 }
 
@@ -3072,7 +3074,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_procedural_rules} procedural, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
                     if s.rule_error && !s.rule_diagnostic.is_empty() {
                         fishkit_ui.body_label(mut v, "sd_rule_err", "Rule compile: ${s.rule_diagnostic} — last known good rules stay active.", theme)
                     }

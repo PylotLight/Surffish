@@ -195,9 +195,11 @@ bundle() {
     shift 2
     local dir="$out/$target.app/Contents"
     mkdir -p "$dir/MacOS"
-    "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift \
-        out/BrambleKeys.o -framework LocalAuthentication -framework Security \
-        -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    if needs_build "$dir/MacOS/$target" "$header" "$@" lab/*.swift out/BrambleKeys.o; then
+        "${swift[@]}" -O -import-objc-header "$header" "$@" lab/*.swift \
+            out/BrambleKeys.o -framework LocalAuthentication -framework Security \
+            -Xlinker -map -Xlinker "$out/$target.map" -o "$dir/MacOS/$target"
+    fi
     finish_bundle "$target"
 }
 
@@ -229,16 +231,23 @@ finish_bundle() {
     fi
     local extra_plist=""
     local bundle_id="com.pylotlight.fishkit.$target"
+    local bundle_name="$target"
     local app_version="0.1"
     local bundle_version="1"
     if [[ "$target" == Surffish ]]; then
         bundle_id="com.pylotlight.surffish.dev"
         local display_name="Surffish (Dev)"
+        local url_types=""
         if [[ -n "${FISHKIT_APP_VERSION:-}" ]]; then
             bundle_id="com.pylotlight.surffish"
             display_name="Surffish"
+            bundle_name="Surffish"
             app_version="$FISHKIT_APP_VERSION"
-        elif [[ -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
+            url_types='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>'
+        else
+            bundle_name="Surffish (Dev)"
+        fi
+        if [[ -z "${FISHKIT_APP_VERSION:-}" && -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
             app_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version || "0.1")' "$project/../../package.json" 2>/dev/null || echo "0.1")"
         fi
         if [[ -n "${FISHKIT_BUNDLE_VERSION:-}" ]]; then
@@ -251,14 +260,14 @@ finish_bundle() {
 <key>CFBundleIconFile</key><string>Surffish</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
+'"$url_types"'
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>HTML document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array></dict><dict><key>CFBundleTypeName</key><string>PDF document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array></dict></array>'
     fi
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
-<key>CFBundleName</key><string>$target</string>
+<key>CFBundleName</key><string>$bundle_name</string>
 <key>CFBundleExecutable</key><string>$target</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$app_version</string>
@@ -342,12 +351,21 @@ case "${1:-}" in
         "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
         out/check-blood
         ;;
+    test-blood)
+        core
+        "$blood" test
+        ;;
     test-swift-reducer)
         core
         shield_headers
-        "${swift[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        if needs_build out/check-swift lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift; then
+            "${swift[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-swift
+        fi
         out/check-swift
-        "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        if needs_build out/check-blood lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift \
+            out/FishKitBridge.h out/libfishcore.a; then
+            "${swift[@]}" -import-objc-header out/FishKitBridge.h "${bridge[@]}" lab/Model.swift lab/History.swift lab/Session.swift lab/Policy.swift tests/main.swift -o out/check-blood
+        fi
         out/check-blood
         ;;
     build)
@@ -587,16 +605,15 @@ case "${1:-}" in
         # builds in parallel. P02 `cost` launches 12 GUI windows and stays
         # opt-in (`bash lab.sh cost` or `FISHKIT_VERIFY_COST=1 bash lab.sh verify`)
         # so normal verification never steals focus on an active Mac.
-        echo "== FishKit verify: doctor + prebuild + Blood tests =="
+        echo "== FishKit verify: doctor + prebuild =="
         bash "$project/lab.sh" doctor
         core
         pagehost_obj
         quickjs_objs
-        "$blood" test
         if [[ "${FISHKIT_HEADLESS_VM:-0}" == "1" ]]; then
-            echo "== FishKit verify: core headless probes (9) =="
+            echo "== FishKit verify: core headless probes + Blood tests (10) =="
             run_parallel \
-                test-swift-reducer test-fixtures test-blocking \
+                test-blood test-swift-reducer test-fixtures test-blocking \
                 test-js test-session test-downloads test-diagnostics \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (4, best-effort on headless VM) =="
@@ -609,12 +626,14 @@ case "${1:-}" in
                 fi
             done
         else
-            echo "== FishKit verify: parallel headless probes (13) =="
+            echo "== FishKit verify: parallel headless probes + Blood tests (14) =="
             run_parallel \
-                test-swift-reducer test-fixtures test-blocking test-extensions \
-                test-host-extensions test-window-extensions test-js test-stores \
-                test-session test-downloads test-diagnostics test-bramble test-settings
+                test-blood test-stores test-blocking test-window-extensions \
+                test-downloads test-extensions test-host-extensions test-swift-reducer \
+                test-session test-diagnostics test-bramble test-settings \
+                test-fixtures test-js
         fi
+        cat "$out/logs/test-blood.log"
         echo "== FishKit verify: parallel app builds (4) =="
         run_parallel control build window status
         echo "== FishKit verify: audit + budget + report =="
@@ -628,14 +647,17 @@ case "${1:-}" in
     window)
         need_blood
         need_ui_pkg
-        cd window
-        "$blood" check
-        rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
-        mkdir -p "$out/Surffish.app/Contents/MacOS"
-        blood_cc_setup
-        export FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
-        : > "$FISHKIT_CC_LOG"
-        "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
+        if needs_build "$out/Surffish.app/Contents/MacOS/Surffish" \
+            window/*.blood window/*.m window/*.h kit/core/*.blood kit/ui/*.blood tools/compiler.sh; then
+            cd window
+            "$blood" check
+            rm -rf "$out/FishWindow.app" "$out/FishWindow" "$out/FishWindow.map" "$out/FishWindow.cc.log"
+            mkdir -p "$out/Surffish.app/Contents/MacOS"
+            blood_cc_setup
+            export FISHKIT_LINK_MAP="$out/Surffish.map" FISHKIT_CC_LOG="$out/Surffish.cc.log"
+            : > "$FISHKIT_CC_LOG"
+            "$blood" build --release -o "$out/Surffish.app/Contents/MacOS/Surffish"
+        fi
         finish_bundle Surffish
         ;;
     cli)
@@ -648,9 +670,11 @@ case "${1:-}" in
     status)
         dir="$out/FishStatus.app/Contents"
         mkdir -p "$dir/MacOS"
-        "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
-            lab/Settings.swift \
-            -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
+        if needs_build "$dir/MacOS/FishStatus" examples/status/main.swift lab/Model.swift lab/Policy.swift lab/Settings.swift; then
+            "${swift[@]}" -O -parse-as-library examples/status/main.swift lab/Model.swift lab/Policy.swift \
+                lab/Settings.swift \
+                -Xlinker -map -Xlinker "$out/FishStatus.map" -o "$dir/MacOS/FishStatus"
+        fi
         finish_bundle FishStatus
         ;;
     inspect)
