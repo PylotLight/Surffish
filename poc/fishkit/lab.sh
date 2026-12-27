@@ -229,16 +229,23 @@ finish_bundle() {
     fi
     local extra_plist=""
     local bundle_id="com.pylotlight.fishkit.$target"
+    local bundle_name="$target"
     local app_version="0.1"
     local bundle_version="1"
     if [[ "$target" == Surffish ]]; then
         bundle_id="com.pylotlight.surffish.dev"
         local display_name="Surffish (Dev)"
+        local url_types=""
         if [[ -n "${FISHKIT_APP_VERSION:-}" ]]; then
             bundle_id="com.pylotlight.surffish"
             display_name="Surffish"
+            bundle_name="Surffish"
             app_version="$FISHKIT_APP_VERSION"
-        elif [[ -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
+            url_types='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>'
+        else
+            bundle_name="Surffish (Dev)"
+        fi
+        if [[ -z "${FISHKIT_APP_VERSION:-}" && -f "$project/../../package.json" ]] && command -v bun >/dev/null 2>&1; then
             app_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version || "0.1")' "$project/../../package.json" 2>/dev/null || echo "0.1")"
         fi
         if [[ -n "${FISHKIT_BUNDLE_VERSION:-}" ]]; then
@@ -251,14 +258,14 @@ finish_bundle() {
 <key>CFBundleIconFile</key><string>Surffish</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Web URL</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
+'"$url_types"'
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>HTML document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array></dict><dict><key>CFBundleTypeName</key><string>PDF document</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array></dict></array>'
     fi
     cat > "$dir/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
-<key>CFBundleName</key><string>$target</string>
+<key>CFBundleName</key><string>$bundle_name</string>
 <key>CFBundleExecutable</key><string>$target</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$app_version</string>

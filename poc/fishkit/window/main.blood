@@ -364,6 +364,7 @@ pub struct State {
     adblock_cosmetic_rules: u32 = 0u32
     adblock_scriptlets: u32 = 0u32
     adblock_nav_rules: u32 = 0u32
+    adblock_procedural_rules: u32 = 0u32
     adblock_skipped: u32 = 0u32
     rule_diagnostic: str = ""
     userscript_count: u32 = 0u32
@@ -703,7 +704,7 @@ fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
         Pages.set_shield_script(s.host, sbytes.view_of())
         return
     }
-    let loaded = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 4u32)
+    let loaded = fishkit_core.load_or_compile_adblock_shards(s.support_dir, raw, 40000u32, 6u32)
     // F21: the list-derived scriptlet bundle rides after the base YouTube
     // scriptlet in the same document-start injection.
     let parts: Vec<str> = []
@@ -723,6 +724,7 @@ fn compile_cached_adblock_lists(mut s: State) needs { Pages, std.sys.Fs } {
     s.adblock_cosmetic_rules = loaded.stats.cosmetic_rules
     s.adblock_scriptlets = loaded.stats.scriptlet_rules
     s.adblock_nav_rules = loaded.stats.nav_rules
+    s.adblock_procedural_rules = loaded.stats.procedural_rules
     s.adblock_skipped = loaded.stats.skipped_lines
 }
 
@@ -3086,7 +3088,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_procedural_rules} procedural, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
                     if s.rule_error && !s.rule_diagnostic.is_empty() {
                         fishkit_ui.body_label(mut v, "sd_rule_err", "Rule compile: ${s.rule_diagnostic} — last known good rules stay active.", theme)
                     }
@@ -3628,6 +3630,25 @@ fn draw_rail_tab_row(tab: fishkit_core.Tab, index: u64, active: bool, grouped: b
     }
 }
 
+fn pin_deck_order(s: State, c_pins: u64) -> Vec<u64> {
+    let shown = if c_pins > 4u64 { 3u64 } else { c_pins }
+    let sel = s.tabs.selected
+    let top_ix = std.u64.MAX
+    for i in 0u64..s.tabs.count() {
+        let tab = s.tabs.tabs[i]
+        if tab.pinned && tab.space == s.tabs.active_space && !s.settings_open && sel == tab.id { top_ix = i }
+    }
+    let cap = if top_ix != std.u64.MAX { shown - 1u64 } else { shown }
+    let order: Vec<u64> = []
+    for i in 0u64..s.tabs.count() {
+        let tab = s.tabs.tabs[i]
+        if !tab.pinned || tab.space != s.tabs.active_space || i == top_ix { continue }
+        if order.len() < cap { order.push(i) }
+    }
+    if top_ix != std.u64.MAX { order.push(top_ix) }
+    move order
+}
+
 fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let rw = left_w(s)
     let wide = s.rail_expanded || rw > 72.0
@@ -3794,19 +3815,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         let shown = if c_pins > 4u64 { 3u64 } else { c_pins }
                         let step = if shown >= 4u64 { 7.0 } else { 8.0 }
                         let sel = s.tabs.selected
-                        let top_ix = std.u64.MAX
-                        for i in 0u64..s.tabs.count() {
-                            let tab = s.tabs.tabs[i]
-                            if tab.pinned && tab.space == s.tabs.active_space && !s.settings_open && sel == tab.id { top_ix = i }
-                        }
-                        let cap = if top_ix != std.u64.MAX { shown - 1u64 } else { shown }
-                        let order: Vec<u64> = []
-                        for i in 0u64..s.tabs.count() {
-                            let tab = s.tabs.tabs[i]
-                            if !tab.pinned || tab.space != s.tabs.active_space || i == top_ix { continue }
-                            if order.len() < cap { order.push(i) }
-                        }
-                        if top_ix != std.u64.MAX { order.push(top_ix) }
+                        let order = pin_deck_order(s, c_pins)
                         let deck_st = v.style(ui.Style {
                             bg: .Some(if any_pin_active { p.selected_bg } else { p.hover_bg })
                             border_w: 1.0
@@ -3955,14 +3964,34 @@ fn pinned_tile_rect_in_scene(scene: ui.Scene<Msg>, wide: bool, pin_count: u64, t
         return scene.rect_of(wrap_id.child("pin$tab_index"))
     }
     let deck_id = wrap_id.child("pin_deck")
-    let r0 = scene.rect_of(deck_id.child("pd_r0").child("pin$tab_index"))
+    let r0 = scene.rect_of(deck_id.child("pd0").child("pin$tab_index"))
     if r0 is .Some(_) { return r0 }
-    scene.rect_of(deck_id.child("pd_r1").child("pin$tab_index"))
+    let r1 = scene.rect_of(deck_id.child("pd1").child("pin$tab_index"))
+    if r1 is .Some(_) { return r1 }
+    let r2 = scene.rect_of(deck_id.child("pd2").child("pin$tab_index"))
+    if r2 is .Some(_) { return r2 }
+    scene.rect_of(deck_id.child("pd3").child("pin$tab_index"))
 }
 
 fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u32> {
     let wide = s.rail_expanded || left_w(s) > 72.0
     let pins = s.tabs.pinned_ids_in_space(s.tabs.active_space)
+    if !wide && pins.len() > 1u64 {
+        let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+        let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
+        let order = pin_deck_order(s, pins.len())
+        let r = order.len()
+        while r > 0u64 {
+            let ix = order[r - 1u64]
+            if scene.rect_of(deck_id.child("pd${r - 1u64}").child("pin$ix")) is .Some(rect) {
+                if x_pt >= rect.x && x_pt <= rect.x + rect.w && y_pt >= rect.y && y_pt <= rect.y + rect.h {
+                    return .Some(s.tabs.tabs[ix].id)
+                }
+            }
+            r -= 1u64
+        }
+        return .None
+    }
     for i in 0u64..s.tabs.count() {
         let tab = s.tabs.tabs[i]
         if !tab.pinned || tab.space != s.tabs.active_space { continue }
@@ -4006,7 +4035,13 @@ fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32
     if wide {
         fishkit_core.pin_slot_from_coord(x_pt, 10.0, 40.0, pins.len())
     } else {
-        fishkit_core.pin_slot_from_coord(y_pt, 46.0, 38.0, pins.len())
+        let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+        let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
+        let shown = if pins.len() > 4u64 { 3u64 } else { pins.len() }
+        let step = if shown >= 4u64 { 7.0 } else { 8.0 }
+        let total = shown.to_f32() * step
+        let top = if scene.rect_of(deck_id) is .Some(d) { d.y + (d.h - total) * 0.5 } else { 46.0 }
+        fishkit_core.pin_slot_from_coord(y_pt, top, step, pins.len())
     }
 }
 
@@ -5236,15 +5271,15 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     let order1 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
     assert order1.len() == 3u64 && order1[0u64] == p1 && order1[1u64] == p2 && order1[2u64] == p0
 
-    // Collapsed drag p1 (pd_r0/pin0) -> p0 (pd_r1/pin2) gives [p2, p0, p1]
+    // Collapsed drag p1 (pd0/pin0) -> p0 (pd2/pin2) gives [p2, p0, p1]
     s.rail_expanded = false
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
-    let .Some(cr0) = scene.rect_of(deck_id.child("pd_r0").child("pin0")) else { assert false }
-    let .Some(cr2) = scene.rect_of(deck_id.child("pd_r1").child("pin2")) else { assert false }
+    let .Some(cr0) = scene.rect_of(deck_id.child("pd0").child("pin0")) else { assert false }
+    let .Some(cr2) = scene.rect_of(deck_id.child("pd2").child("pin2")) else { assert false }
     let x0 = ((cr0.x + cr0.w * 0.5) * 16.0).to_i32()
-    let y0 = ((cr0.y + cr0.h * 0.5) * 16.0).to_i32()
+    let y0 = ((cr0.y + cr0.h * 0.25) * 16.0).to_i32()
     let x2 = ((cr2.x + cr2.w * 0.5) * 16.0).to_i32()
     let y2 = ((cr2.y + cr2.h * 0.5) * 16.0).to_i32()
     assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y0, t_ns: 40u64 })
@@ -5259,9 +5294,9 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     // Cmd-tap without move returns moved == false so caller selects the tab.
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
-    let .Some(cr1) = scene.rect_of(deck_id.child("pd_r0").child("pin1")) else { assert false }
+    let .Some(cr1) = scene.rect_of(deck_id.child("pd1").child("pin1")) else { assert false }
     let x1 = ((cr1.x + cr1.w * 0.5) * 16.0).to_i32()
-    let y1 = ((cr1.y + cr1.h * 0.5) * 16.0).to_i32()
+    let y1 = ((cr1.y + cr1.h * 0.25) * 16.0).to_i32()
     assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x1, b: y1, t_ns: 70u64 })
     let (h3, d3, m3) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x1, b: y1, t_ns: 80u64 })
     assert h3 && d3 == p0 && !m3

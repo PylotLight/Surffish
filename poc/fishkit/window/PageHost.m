@@ -290,6 +290,67 @@ static BOOL fishIsInternalNewTabURL(NSURL *url) {
     return NO;
 }
 
+static NSString *fishFailureReason(NSString *domain, NSInteger code, NSString *fallback) {
+    if ([domain isEqualToString:NSURLErrorDomain]) {
+        switch (code) {
+            case NSURLErrorCannotFindHost:
+                return @"The server couldn’t be found. Check the address or your connection.";
+            case NSURLErrorCannotConnectToHost:
+                return @"The server refused the connection. It may be down or blocking this network.";
+            case NSURLErrorTimedOut:
+                return @"The server took too long to respond.";
+            case NSURLErrorNotConnectedToInternet:
+                return @"You’re offline. Check your internet connection.";
+            case NSURLErrorNetworkConnectionLost:
+                return @"The connection dropped while loading the page.";
+            case NSURLErrorDNSLookupFailed:
+                return @"The server’s address couldn’t be looked up.";
+            case NSURLErrorSecureConnectionFailed:
+                return @"A secure connection couldn’t be established.";
+            case NSURLErrorServerCertificateUntrusted:
+            case NSURLErrorServerCertificateHasBadDate:
+            case NSURLErrorServerCertificateHasUnknownRoot:
+            case NSURLErrorServerCertificateNotYetValid:
+                return @"The site’s security certificate isn’t valid.";
+            case NSURLErrorHTTPTooManyRedirects:
+                return @"The site redirected too many times.";
+            case NSURLErrorUnsupportedURL:
+                return @"This address isn’t supported.";
+            case NSURLErrorBadURL:
+                return @"The address isn’t valid.";
+            case NSURLErrorCancelled:
+                return @"The load was cancelled.";
+            default:
+                break;
+        }
+    }
+    if ([domain isEqualToString:@"WebKitErrorDomain"]) {
+        if (code == 102) return @"The page was blocked by a content rule (Ad & Tracker Shield).";
+        if (code == 101) return @"The page couldn’t be loaded.";
+        if (code == 204) return @"The page was blocked by a content rule.";
+    }
+    return fallback.length ? fallback : @"The page didn’t load.";
+}
+
+static NSString *fishFailureSymbol(NSString *domain, NSInteger code) {
+    if ([domain isEqualToString:NSURLErrorDomain]) {
+        if (code == NSURLErrorNotConnectedToInternet || code == NSURLErrorNetworkConnectionLost ||
+            code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed ||
+            code == NSURLErrorTimedOut || code == NSURLErrorCannotConnectToHost) {
+            return @"wifi.exclamationmark";
+        }
+        if (code == NSURLErrorSecureConnectionFailed || code == NSURLErrorServerCertificateUntrusted ||
+            code == NSURLErrorServerCertificateHasBadDate || code == NSURLErrorServerCertificateHasUnknownRoot ||
+            code == NSURLErrorServerCertificateNotYetValid) {
+            return @"lock.slash";
+        }
+    }
+    if ([domain isEqualToString:@"WebKitErrorDomain"] && (code == 102 || code == 204)) {
+        return @"shield.slash";
+    }
+    return @"exclamationmark.triangle";
+}
+
 static NSString *fishSafariApplicationNameForUserAgent(void) {
     static NSString *cached = nil;
     static dispatch_once_t onceToken;
@@ -743,6 +804,9 @@ static void fishPerf(NSString *name) {
 @property(nonatomic, strong) NSURL *urlBeforeDownload;
 @property(nonatomic, strong) NSURL *heldDownloadURL;
 @property(nonatomic, copy) NSString *failure;
+@property(nonatomic, copy) NSString *failureDomain;
+@property(nonatomic) NSInteger failureCode;
+@property(nonatomic, copy) NSString *failureURL;
 @property(nonatomic, copy) NSString *fixture;
 // F12: the URL this page should show, independent of the committed URL.
 // The extension registry captures it when a context finishes loading late
@@ -1000,6 +1064,13 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong, nullable) FishNavRuleEngine *navRuleEngine;
 @property(nonatomic, strong, nullable) NSTimer *adblockRefreshTimer;
 @property(nonatomic, strong) NSButton *retry;
+@property(nonatomic, strong) NSView *errorView;
+@property(nonatomic, strong) NSStackView *errorStack;
+@property(nonatomic, strong) NSImageView *errorIcon;
+@property(nonatomic, strong) NSTextField *errorTitle;
+@property(nonatomic, strong) NSTextField *errorReason;
+@property(nonatomic, strong) NSTextField *errorURL;
+@property(nonatomic, strong) NSTextField *errorCode;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) FishRailGrip *railGrip;
 @property(nonatomic, strong) NSStackView *navCluster;
@@ -1944,7 +2015,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 
 - (void)raiseOverlays {
     if (_wakeOverlay.superview == _clip) [_clip addSubview:_wakeOverlay];
-    if (_retry.superview == _clip) [_clip addSubview:_retry];
+    if (_errorView.superview == _clip) [_clip addSubview:_errorView];
     if (_storeBanner.superview == _clip) [_clip addSubview:_storeBanner];
     if (_findCard.superview == _clip) [_clip addSubview:_findCard];
 }
@@ -2201,6 +2272,33 @@ static FishPages *fishPagesFor(uint64_t host) {
     [self updateAddressFocusRing:(_address.currentEditor != nil)];
 }
 
+- (void)updateErrorViewForPage:(FishPage *)page {
+    BOOL failed = page.failure.length > 0;
+    _errorView.hidden = !failed;
+    _retry.keyEquivalent = failed ? @"\r" : @"";
+    if (!failed) return;
+    NSString *domain = page.failureDomain ?: @"";
+    NSInteger code = page.failureCode;
+    NSString *reason = fishFailureReason(domain, code, page.failure);
+    _errorTitle.stringValue = @"Can't open this page";
+    _errorReason.stringValue = reason;
+    _errorReason.hidden = reason.length == 0;
+    NSURL *shown = page.retryURL ?: (page.failureURL.length ? [NSURL URLWithString:page.failureURL] : nil) ?: page.intendedURL ?: page.URL;
+    NSString *urlText = shown.absoluteString ?: @"";
+    _errorURL.stringValue = urlText;
+    _errorURL.hidden = urlText.length == 0;
+    NSString *codeText = domain.length ? [NSString stringWithFormat:@"%@ %ld", domain, (long)code] : @"";
+    _errorCode.stringValue = codeText;
+    _errorCode.hidden = codeText.length == 0;
+    NSString *symbol = fishFailureSymbol(domain, code);
+    NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    if (!image) image = [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle" accessibilityDescription:nil];
+    _errorIcon.image = image;
+    _errorIcon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:36.0 weight:NSFontWeightRegular];
+    _errorIcon.toolTip = page.failure;
+    _retry.toolTip = page.failure;
+}
+
 - (void)refresh {
     FishPage *page = self.current;
     _clip.hidden = !page;
@@ -2209,8 +2307,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
     [self updateSecurityBadgeForPage:page];
     [self updateNavButtons];
-    _retry.hidden = !page.failure;
-    _retry.toolTip = page.failure;
+    [self updateErrorViewForPage:page];
     // F24: split view shows the companion page in the right half next to
     // the selected page; a missing, failed or sleeping companion (or one
     // that is the selected tab itself) falls back to the single pane.
@@ -2841,11 +2938,77 @@ static FishPages *fishPagesFor(uint64_t host) {
     // touchid channel to it.
     _touchidKeys = [FishBrambleKeys new];
     _brambleNote = @"off";
-    _retry = [NSButton buttonWithTitle:@"Page unavailable — Retry" target:self action:@selector(reload:)];
-    _retry.translatesAutoresizingMaskIntoConstraints = NO;
-    [_clip addSubview:_retry];
-    [_retry.centerXAnchor constraintEqualToAnchor:_clip.centerXAnchor].active = YES;
-    [_retry.centerYAnchor constraintEqualToAnchor:_clip.centerYAnchor].active = YES;
+    _errorView = [NSView new];
+    _errorView.translatesAutoresizingMaskIntoConstraints = NO;
+    _errorView.wantsLayer = YES;
+    _errorView.layer.cornerRadius = 16.0;
+    _errorView.layer.backgroundColor = [NSColor colorWithSRGBRed:0.10 green:0.11 blue:0.14 alpha:0.86].CGColor;
+    _errorView.layer.borderWidth = 1.0;
+    _errorView.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.12].CGColor;
+    _errorView.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _errorView.hidden = YES;
+
+    _errorIcon = [NSImageView new];
+    _errorIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    _errorIcon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _errorIcon.contentTintColor = [NSColor colorWithSRGBRed:0.92 green:0.96 blue:1.0 alpha:0.62];
+    [_errorIcon.widthAnchor constraintEqualToConstant:44.0].active = YES;
+    [_errorIcon.heightAnchor constraintEqualToConstant:44.0].active = YES;
+
+    _errorTitle = [NSTextField labelWithString:@"Can't open this page"];
+    _errorTitle.font = [NSFont systemFontOfSize:20.0 weight:NSFontWeightSemibold];
+    _errorTitle.textColor = NSColor.labelColor;
+    _errorTitle.alignment = NSTextAlignmentCenter;
+    _errorTitle.maximumNumberOfLines = 2;
+    _errorTitle.lineBreakMode = NSLineBreakByWordWrapping;
+
+    _errorReason = [NSTextField wrappingLabelWithString:@""];
+    _errorReason.font = [NSFont systemFontOfSize:13.0];
+    _errorReason.textColor = NSColor.secondaryLabelColor;
+    _errorReason.alignment = NSTextAlignmentCenter;
+    _errorReason.maximumNumberOfLines = 0;
+    _errorReason.preferredMaxLayoutWidth = 440.0;
+    [_errorReason.widthAnchor constraintLessThanOrEqualToConstant:440.0].active = YES;
+
+    _errorURL = [NSTextField labelWithString:@""];
+    _errorURL.font = [NSFont systemFontOfSize:11.0];
+    _errorURL.textColor = NSColor.tertiaryLabelColor;
+    _errorURL.alignment = NSTextAlignmentCenter;
+    _errorURL.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _errorURL.selectable = YES;
+    _errorURL.maximumNumberOfLines = 1;
+    [_errorURL.widthAnchor constraintLessThanOrEqualToConstant:440.0].active = YES;
+
+    _errorCode = [NSTextField labelWithString:@""];
+    _errorCode.font = [NSFont monospacedSystemFontOfSize:10.0 weight:NSFontWeightRegular];
+    _errorCode.textColor = NSColor.tertiaryLabelColor;
+    _errorCode.alignment = NSTextAlignmentCenter;
+    _errorCode.selectable = YES;
+    _errorCode.maximumNumberOfLines = 1;
+
+    _retry = [NSButton buttonWithTitle:@"Retry" target:self action:@selector(reload:)];
+    _retry.bezelStyle = NSBezelStyleRounded;
+    _retry.controlSize = NSControlSizeLarge;
+
+    _errorStack = [NSStackView stackViewWithViews:@[_errorIcon, _errorTitle, _errorReason, _errorURL, _errorCode, _retry]];
+    _errorStack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _errorStack.alignment = NSLayoutAttributeCenterX;
+    _errorStack.spacing = 10.0;
+    _errorStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_errorView addSubview:_errorStack];
+    [_clip addSubview:_errorView];
+    [NSLayoutConstraint activateConstraints:@[
+        [_errorView.centerXAnchor constraintEqualToAnchor:_clip.centerXAnchor],
+        [_errorView.centerYAnchor constraintEqualToAnchor:_clip.centerYAnchor],
+        [_errorView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clip.leadingAnchor constant:24.0],
+        [_errorView.trailingAnchor constraintLessThanOrEqualToAnchor:_clip.trailingAnchor constant:-24.0],
+        [_errorView.topAnchor constraintGreaterThanOrEqualToAnchor:_clip.topAnchor constant:24.0],
+        [_errorView.bottomAnchor constraintLessThanOrEqualToAnchor:_clip.bottomAnchor constant:-24.0],
+        [_errorStack.leadingAnchor constraintEqualToAnchor:_errorView.leadingAnchor constant:28.0],
+        [_errorStack.trailingAnchor constraintEqualToAnchor:_errorView.trailingAnchor constant:-28.0],
+        [_errorStack.topAnchor constraintEqualToAnchor:_errorView.topAnchor constant:26.0],
+        [_errorStack.bottomAnchor constraintEqualToAnchor:_errorView.bottomAnchor constant:-26.0],
+    ]];
     [self installMenu];
     [self updateNavButtons];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
@@ -4388,6 +4551,9 @@ static NSString *fishStripNewlines(id val) {
     page.downloadTransition = NO;
     page.urlBeforeProvisional = page.URL;
     page.failure = nil;
+    page.failureDomain = nil;
+    page.failureCode = 0;
+    page.failureURL = nil;
     page.retryURL = nil;
     page.faviconRGBA = nil;
     page.faviconURL = nil;
@@ -4440,6 +4606,9 @@ static NSString *fishStripNewlines(id val) {
             if (httpURL && allowsHTTP(httpURL)) {
                 page.triedHTTPFallback = YES;
                 page.failure = nil;
+                page.failureDomain = nil;
+                page.failureCode = 0;
+                page.failureURL = nil;
                 page.retryURL = nil;
                 page.intendedURL = httpURL;
                 [page loadRequest:[NSURLRequest requestWithURL:httpURL]];
@@ -4447,8 +4616,14 @@ static NSString *fishStripNewlines(id val) {
             }
         }
         page.failure = error.localizedDescription;
+        page.failureDomain = error.domain;
+        page.failureCode = error.code;
+        page.failureURL = [failed isKindOfClass:NSURL.class] ? failed.absoluteString : (page.URL.absoluteString ?: page.intendedURL.absoluteString);
         if ([failed isKindOfClass:NSURL.class] && allowsHTTP(failed)) page.retryURL = failed;
     } else if (!error) {
+        page.failureDomain = nil;
+        page.failureCode = 0;
+        page.failureURL = nil;
         if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
     }
     if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
@@ -4999,6 +5174,9 @@ static NSURLSession *fishFaviconURLSession(void) {
     FishPage *page = (FishPage *)view;
     page.pending = nil;
     page.failure = @"Web content process stopped";
+    page.failureDomain = @"FishKit";
+    page.failureCode = 0;
+    page.failureURL = page.URL.absoluteString;
     if (page == self.current) [self refresh];
 }
 
@@ -9269,6 +9447,62 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
 @end
 
 // Deliberately one host in this probe. No window lookup by title or key status.
+// `open -a Surffish <url>` and default-browser clicks arrive as kAEGetURL
+// Apple Events. Queue them until a window attaches, then open a tab.
+@interface FishOpenURLHandler : NSObject
++ (instancetype)shared;
+- (void)handleGetURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
+@end
+
+static NSMutableArray<NSString *> *g_pendingOpenURLs = nil;
+
+static void fishOpenExternalURL(NSString *urlString) {
+    if (!urlString.length) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ fishOpenExternalURL(urlString); });
+        return;
+    }
+    if (!g_pendingOpenURLs) g_pendingOpenURLs = [NSMutableArray array];
+    FishPages *target = active;
+    if (target && !target.detached) {
+        [target.pendingNewTabURLs addObject:urlString];
+        [target postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+    } else {
+        [g_pendingOpenURLs addObject:urlString];
+    }
+}
+
+static void fishFlushPendingOpenURLs(FishPages *pages) {
+    if (!pages || !g_pendingOpenURLs.count) return;
+    for (NSString *urlString in g_pendingOpenURLs) {
+        [pages.pendingNewTabURLs addObject:urlString];
+    }
+    [g_pendingOpenURLs removeAllObjects];
+    [pages postCmd:FISH_CMD_OPEN_URL_TAB arg:0];
+}
+
+@implementation FishOpenURLHandler
++ (instancetype)shared {
+    static FishOpenURLHandler *shared = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ shared = [FishOpenURLHandler new]; });
+    return shared;
+}
+- (void)handleGetURLEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+    (void)replyEvent;
+    NSString *urlString = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+    if (urlString.length) fishOpenExternalURL(urlString);
+}
+@end
+
+__attribute__((constructor)) static void fishInstallOpenURLHandler(void) {
+    NSAppleEventManager *manager = [NSAppleEventManager sharedAppleEventManager];
+    [manager setEventHandler:[FishOpenURLHandler shared]
+                 andSelector:@selector(handleGetURLEvent:withReplyEvent:)
+               forEventClass:kInternetEventClass
+                  andEventID:kAEGetURL];
+}
+
 // Crash journal for AppKit exceptions. Apple's .ips redacts the exception
 // reason and the unified log rotates, so this process — the one place that
 // knows the real reason — appends every uncaught exception to
@@ -9360,6 +9594,7 @@ uint32_t fish_attach(uint64_t host) {
         [pages attach:window.contentView];
         [pages installEdgeResizeMonitors];
         [pages checkUpdates];
+        fishFlushPendingOpenURLs(pages);
         // Probe seam: journal one synthetic exception so crash-log.jsonl can
         // be verified without waiting for a real uncaught throw.
         if (getenv("FISHKIT_JOURNAL_SMOKE")) {

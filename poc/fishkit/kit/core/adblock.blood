@@ -24,6 +24,7 @@ pub struct AdblockCompileStats {
     pub scriptlet_rules: u32 = 0u32
     pub nav_rules: u32 = 0u32
     pub style_rules: u32 = 0u32
+    pub procedural_rules: u32 = 0u32
 }
 
 pub struct AdblockCompileOutput {
@@ -46,6 +47,12 @@ pub struct ShardedAdblockOutput {
     pub nav_json: str
 }
 
+struct PseudoArg {
+    rest: str
+    arg: str
+    found: bool
+}
+
 // F21 caps: the bounded scriptlet/style/nav subsets stay small so a huge
 // uAssets fetch cannot bloat the injected bundle or the navigation path.
 // The cap was 64 and sat exactly on the compiled count — the uAssets lists
@@ -56,6 +63,7 @@ pub struct ShardedAdblockOutput {
 pub const SCRIPTLET_CAP: u32 = 256u32
 pub const STYLE_CAP: u32 = 64u32
 pub const NAV_CAP: u32 = 256u32
+pub const PROCEDURAL_CAP: u32 = 128u32
 
 // Pure-Blood YouTube & anti-adblock document-start scriptlet bundle.
 // Runs in the main world via WKUserScript only on protected sites (never when
@@ -74,7 +82,7 @@ pub const NAV_CAP: u32 = 256u32
 //     (their element-hiding probes check computed display on body-level
 //     decoys).
 pub fn build_shield_scriptlet_js() -> str {
-    "(function(){try{if(window.__fishShieldV2)return;window.__fishShieldV2=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var MARK='\"contentPlaybackContext\":{';var NOAD='\"contentPlaybackContext\":{\"isInlinePlaybackNoAd\":true,';var markBody=function(b){if(typeof b==='string'&&b.indexOf(MARK)!==-1&&b.indexOf('isInlinePlaybackNoAd')===-1)return b.replace(MARK,NOAD);return b;};var origStringify=JSON.stringify;JSON.stringify=function(){var r=origStringify.apply(this,arguments);return typeof r==='string'?markBody(r):r;};if(typeof Proxy!=='undefined'&&typeof Reflect!=='undefined'){try{window.Object.assign=new Proxy(Object.assign,{apply:function(t,th,a){var r=Reflect.apply(t,th,a);if(a.length===3&&r&&typeof r.body==='string'){var nb=markBody(r.body);if(nb!==r.body){try{r.body=nb;}catch(_){}}}return r;}});}catch(_){}}var sweep=function(){try{var app=document.querySelector('ytd-app');var root=app||document;var p=root.querySelector('.html5-video-player');if(!p)p=document.querySelector('.html5-video-player');if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btn=p.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');if(btn)btn.click();}var sels=root.querySelectorAll('ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-promoted-sparkles-image-renderer,ytd-promoted-sparkles-text-search-renderer,ytd-banner-promo-renderer,ytd-masthead-ad-renderer,ytd-engagement-panel-section-list-renderer[target-id*=\"ads\"],.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-ad-progress-list,.ytp-ad-player-overlay,.ytp-ad-preview-container,[class*=\"promoted\"]');for(var i=0;i<sels.length;i++){sels[i].style.display='none';}}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,450);});}else{sweep();setInterval(sweep,450);}}}catch(_){}})();"
+    "(function(){try{if(window.__fishShieldV2)return;window.__fishShieldV2=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;if(o.adParams)delete o.adParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var MARK='\"contentPlaybackContext\":{';var NOAD='\"contentPlaybackContext\":{\"isInlinePlaybackNoAd\":true,';var markBody=function(b){if(typeof b==='string'&&b.indexOf(MARK)!==-1&&b.indexOf('isInlinePlaybackNoAd')===-1)return b.replace(MARK,NOAD);return b;};var origStringify=JSON.stringify;JSON.stringify=function(){var r=origStringify.apply(this,arguments);return typeof r==='string'?markBody(r):r;};if(typeof Proxy!=='undefined'&&typeof Reflect!=='undefined'){try{window.Object.assign=new Proxy(Object.assign,{apply:function(t,th,a){var r=Reflect.apply(t,th,a);if(a.length===3&&r&&typeof r.body==='string'){var nb=markBody(r.body);if(nb!==r.body){try{r.body=nb;}catch(_){}}}return r;}});}catch(_){}}var AD_SEL='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-promoted-sparkles-image-renderer,ytd-promoted-sparkles-text-search-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-action-companion-ad-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-masthead-ad-renderer,ytd-brand-video-shelf-renderer,ytd-brand-video-singleton-renderer,ytd-primetime-promo-renderer,ytd-engagement-panel-section-list-renderer[target-id*=\"ads\"],.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-ad-progress-list,.ytp-ad-player-overlay,.ytp-ad-preview-container,[class*=\"promoted\"]';var deepAll=function(sel,root,out){try{var l=root.querySelectorAll(sel);for(var i=0;i<l.length;i++)out.push(l[i]);var all=root.querySelectorAll('*');for(var j=0;j<all.length;j++){var sr=all[j].shadowRoot;if(sr)deepAll(sel,sr,out);}}catch(_){}};var hide=function(el){try{el.style.display='none';var p=el.closest&&el.closest('ytd-rich-item-renderer,ytd-rich-section-renderer');if(p)p.style.display='none';}catch(_){}};var sweep=function(){try{var app=document.querySelector('ytd-app');var root=app||document;var players=[];deepAll('.html5-video-player',root,players);if(!players.length)deepAll('.html5-video-player',document,players);var p=players[0];if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btns=[];deepAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern',p,btns);if(btns.length)btns[0].click();}var ads=[];deepAll(AD_SEL,root,ads);for(var i=0;i<ads.length;i++)hide(ads[i]);}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,500);});}else{sweep();setInterval(sweep,500);}window.addEventListener('yt-navigate-finish',sweep);window.addEventListener('yt-page-data-updated',sweep);document.addEventListener('yt-navigate-finish',sweep,true);}}catch(_){}})();"
 }
 
 priv fn is_pure_ascii(s: str) -> bool {
@@ -258,6 +266,11 @@ priv fn scriptlet_js_value(v: str) -> str {
     if v == "false" { return "false" }
     if v == "null" { return "null" }
     if v == "undefined" { return "undefined" }
+    if v == "noopFunc" { return "function(){}" }
+    if v == "trueFunc" { return "function(){return true;}" }
+    if v == "falseFunc" { return "function(){return false;}" }
+    if v == "noopPromiseResolve" { return "function(){return Promise.resolve();}" }
+    if v == "noopPromiseReject" { return "function(){return Promise.reject();}" }
     let digits = 0u32
     let dots = 0u32
     let numeric = !v.is_empty()
@@ -285,7 +298,7 @@ priv fn scriptlet_js_value(v: str) -> str {
 // selector or domains are unsupported. Shared by cosmetic filters and the
 // `#$#` style-injection hide subset.
 priv fn cosmetic_rule_json(domain_part: str, selector: str) -> str {
-    if selector.is_empty() || selector.contains(":has(") || selector.contains(":has-text(")
+    if selector.is_empty() || selector.starts_with("^") || selector.contains(":has-text(")
         || selector.contains(":style(") || selector.contains(":upward(") || selector.contains(":-abp-") {
         return ""
     }
@@ -306,16 +319,255 @@ priv fn cosmetic_rule_json(domain_part: str, selector: str) -> str {
 }
 
 
-priv fn map_resource_type(opt: str) -> str {
-    if opt == "script" { "script" }
-    else if opt == "image" { "image" }
-    else if opt == "stylesheet" { "style-sheet" }
-    else if opt == "xmlhttprequest" || opt == "xhr" { "raw" }
-    else if opt == "font" { "font" }
-    else if opt == "media" { "media" }
-    // "document" also matches top-level loads. Skip frame-only filters.
-    else if opt == "popup" { "popup" }
-    else { "" }
+priv fn map_resource_types(opt: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if opt == "script" { out.push("script") }
+    else if opt == "image" { out.push("image"); out.push("svg-document") }
+    else if opt == "stylesheet" || opt == "css" { out.push("style-sheet") }
+    else if opt == "xmlhttprequest" || opt == "xhr" || opt == "fetch" { out.push("fetch") }
+    else if opt == "font" { out.push("font") }
+    else if opt == "media" { out.push("media") }
+    else if opt == "popup" { out.push("popup") }
+    else if opt == "websocket" { out.push("websocket") }
+    else if opt == "ping" || opt == "beacon" { out.push("ping") }
+    else if opt == "other" || opt == "object" || opt == "object-subrequest" { out.push("other") }
+    else if opt == "svg-document" || opt == "svg" { out.push("svg-document") }
+    move out
+}
+
+// Canonical identity of a network filter for $badfilter matching: the
+// pattern plus its options (minus badfilter). Returns "" for non-network
+// lines. Option order is preserved; filter lists spell badfilter pairs the
+// same way, and the common case is a bare domain rule with no options.
+priv fn network_filter_key(raw: str) -> str {
+    if raw.is_empty() || raw.starts_with("!") || raw.starts_with("[") || !is_pure_ascii(raw) {
+        return ""
+    }
+    if raw.contains("##") || raw.contains("#@#") || raw.contains("#?#")
+        || raw.contains("#+#") || raw.contains("#$#") {
+        return ""
+    }
+    let is_allow = raw.starts_with("@@")
+    let body = if is_allow { raw[2u64..raw.len()].clone() } else { raw.clone() }
+    let opt_ix = body.find("$") catch { std.NotFound {} => body.len() }
+    let pat = body[0u64..opt_ix].trim().clone()
+    if pat.is_empty() { return "" }
+    let opts_raw = if opt_ix < body.len() { body[(opt_ix + 1u64)..body.len()].trim().clone() } else { "" }
+    let opts: Vec<str> = []
+    if !opts_raw.is_empty() {
+        let parts = opts_raw.split(",")
+        for j in 0u64..parts.len() {
+            let o = ascii_lower(parts[j].trim())
+            if !o.is_empty() && o != "badfilter" {
+                opts.push(o)
+            }
+        }
+    }
+    let joined = std.text.join(opts, ",")
+    let prefix = if is_allow { "@@" } else { "" }
+    "${prefix}${pat}$${joined}"
+}
+
+priv fn has_badfilter_option(raw: str) -> bool {
+    let is_allow = raw.starts_with("@@")
+    let body = if is_allow { raw[2u64..raw.len()].clone() } else { raw.clone() }
+    let opt_ix = body.find("$") catch { std.NotFound {} => body.len() }
+    if opt_ix >= body.len() { return false }
+    let opts_raw = body[(opt_ix + 1u64)..body.len()].trim().clone()
+    let parts = opts_raw.split(",")
+    for j in 0u64..parts.len() {
+        if ascii_lower(parts[j].trim()) == "badfilter" { return true }
+    }
+    false
+}
+
+priv fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s.trim()) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+priv fn extract_pseudo(sel: str, name: str) -> PseudoArg {
+    let needle = ":${name}("
+    let low = ascii_lower(sel)
+    let ix = low.find(needle) catch { std.NotFound {} => std.u64.MAX }
+    if ix == std.u64.MAX {
+        return PseudoArg { rest: sel.clone(), arg: "", found: false }
+    }
+    let open = ix + needle.len()
+    let depth = 1u32
+    let quote: u8 = 0u8
+    let j = open
+    let end_ix = std.u64.MAX
+    while j < sel.len() {
+        let b = sel.byte(j)
+        if quote != 0u8 {
+            if b == 92u8 { j += 1u64 }
+            else if b == quote { quote = 0u8 }
+        } else if b == 34u8 || b == 39u8 {
+            quote = b
+        } else if b == 40u8 {
+            depth += 1u32
+        } else if b == 41u8 {
+            depth -= 1u32
+            if depth == 0u32 { end_ix = j; break }
+        }
+        j += 1u64
+    }
+    if end_ix == std.u64.MAX {
+        return PseudoArg { rest: sel.clone(), arg: "", found: false }
+    }
+    let arg = sel[open..end_ix].trim().clone()
+    let before = sel[0u64..ix].clone()
+    let after = sel[(end_ix + 1u64)..sel.len()].clone()
+    let rest = "${before}${after}"
+    PseudoArg { rest, arg, found: true }
+}
+
+priv fn js_match_condition(arg: str, expr: str) -> str {
+    if arg.is_empty() { return "true" }
+    if arg.starts_with("/") && arg.len() >= 2u64 {
+        let last = std.u64.MAX
+        let k = 1u64
+        while k < arg.len() {
+            if arg.byte(k) == 47u8 { last = k }
+            k += 1u64
+        }
+        if last != std.u64.MAX && last > 0u64 {
+            let pat = arg[1u64..last].clone()
+            let flags = arg[(last + 1u64)..arg.len()].clone()
+            let esc_pat = escape_json_str(pat)
+            let esc_flags = escape_json_str(flags)
+            return "new RegExp(\"$esc_pat\",\"$esc_flags\").test($expr)"
+        }
+    }
+    let lit = scriptlet_js_value(arg)
+    "($expr.indexOf($lit)!==-1)"
+}
+
+priv fn js_text_condition(arg: str) -> str {
+    js_match_condition(arg, "(el.textContent||\"\")")
+}
+
+priv fn has_procedural_selector(sel: str) -> bool {
+    let low = ascii_lower(sel)
+    low.contains(":has-text(") || low.contains(":contains(") || low.contains(":upward(")
+        || low.contains(":nth-ancestor(") || low.contains(":style(") || low.contains(":remove(")
+        || low.contains(":xpath(") || low.contains(":min-text-length(")
+        || low.contains(":matches-") || low.contains(":watch-attr(") || low.contains(":others(")
+        || low.contains(":remove-attr(") || low.contains(":remove-class(") || low.contains(":-abp-")
+}
+
+priv fn procedural_selector_js(domain_part: str, selector: str, slot: u64) -> str {
+    let inc: Vec<str> = []
+    let exc: Vec<str> = []
+    if !parse_domain_part(domain_part, mut inc, mut exc) { return "" }
+    let cond = domain_cond_js(inc, exc)
+    let base = selector.clone()
+    let text_arg = ""
+    let has_text = false
+    let up_arg = ""
+    let has_up = false
+    let style_arg = ""
+    let has_style = false
+    let remove_flag = false
+    let xpath_arg = ""
+    let has_xpath = false
+    let min_len = 0u64
+    let has_min_len = false
+
+    let p = extract_pseudo(base.clone(), "has-text")
+    if p.found { base = p.rest.clone(); text_arg = p.arg.clone(); has_text = true }
+    if !has_text {
+        let p2 = extract_pseudo(base.clone(), "contains")
+        if p2.found { base = p2.rest.clone(); text_arg = p2.arg.clone(); has_text = true }
+    }
+    let p3 = extract_pseudo(base.clone(), "upward")
+    if p3.found { base = p3.rest.clone(); up_arg = p3.arg.clone(); has_up = true }
+    if !has_up {
+        let p4 = extract_pseudo(base.clone(), "nth-ancestor")
+        if p4.found { base = p4.rest.clone(); up_arg = p4.arg.clone(); has_up = true }
+    }
+    let p5 = extract_pseudo(base.clone(), "style")
+    if p5.found { base = p5.rest.clone(); style_arg = p5.arg.clone(); has_style = true }
+    let p6 = extract_pseudo(base.clone(), "remove")
+    if p6.found { base = p6.rest.clone(); remove_flag = true }
+    let p7 = extract_pseudo(base.clone(), "xpath")
+    if p7.found { base = p7.rest.clone(); xpath_arg = p7.arg.clone(); has_xpath = true }
+    let p8 = extract_pseudo(base.clone(), "min-text-length")
+    if p8.found {
+        base = p8.rest.clone()
+        min_len = parse_u64_or(p8.arg.clone(), 0u64)
+        has_min_len = min_len > 0u64
+    }
+    if !has_text && !has_up && !has_style && !remove_flag && !has_xpath && !has_min_len {
+        return ""
+    }
+    let base_low = ascii_lower(base)
+    if base_low.contains(":matches-") || base_low.contains(":watch-attr(")
+        || base_low.contains(":others(") || base_low.contains(":remove-attr(")
+        || base_low.contains(":remove-class(") || base_low.contains(":-abp-")
+        || base_low.contains(":has-text(") || base_low.contains(":contains(")
+        || base_low.contains(":upward(") || base_low.contains(":nth-ancestor(")
+        || base_low.contains(":style(") || base_low.contains(":remove(")
+        || base_low.contains(":xpath(") || base_low.contains(":min-text-length(")
+        || base.starts_with("^") {
+        return ""
+    }
+    let checks = ""
+    if has_text {
+        let text_cond = js_text_condition(text_arg)
+        checks = "${checks}if(!(${text_cond}))continue;"
+    }
+    if has_min_len {
+        checks = "${checks}if(!((el.textContent||\"\").trim().length>=${min_len}))continue;"
+    }
+    let up_js = ""
+    if has_up {
+        let n = parse_u64_or(up_arg, 0u64)
+        if n > 0u64 {
+            up_js = "var a=el;for(var k=0;k<${n};k++){a=a&&a.parentElement;}if(a)el=a;"
+        } else if !up_arg.is_empty() {
+            let esc_up = escape_json_str(up_arg)
+            up_js = "try{var a=el.closest(\"$esc_up\");if(a)el=a;}catch(_){}"
+        } else {
+            return ""
+        }
+    }
+    let esc_decls = escape_json_str(style_arg)
+    let style_js = if has_style {
+        "try{if((el.style.cssText||'').indexOf(\"$esc_decls\")===-1){el.style.cssText+=\";$esc_decls\";}}catch(_){}"
+    } else { "" }
+    let remove_js = if remove_flag { "try{el.remove();}catch(_){}" } else { "" }
+    let hide_js = if !has_style && !remove_flag { "try{el.style.display='none';}catch(_){}" } else { "" }
+    let action_js = "${style_js}${remove_js}${hide_js}"
+    let out = std.bytes.Bytes.new()
+    out.push_str("try{if(")
+    out.push_str(cond)
+    out.push_str("){")
+    if has_xpath {
+        let esc_xpath = escape_json_str(xpath_arg)
+        out.push_str("var xr=document.evaluate(\"")
+        out.push_str(esc_xpath)
+        out.push_str("\",document,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null);for(var i=xr.snapshotLength-1;i>=0;i--){var el=xr.snapshotItem(i);if(!el||!el.style)continue;")
+        out.push_str(checks)
+        out.push_str(up_js)
+        out.push_str(action_js)
+        out.push_str("}}}")
+    } else {
+        let q = if base.is_empty() { "*" } else { base.clone() }
+        let esc_q = escape_json_str(q)
+        out.push_str("var l=document.querySelectorAll(\"")
+        out.push_str(esc_q)
+        out.push_str("\");for(var i=0;i<l.length;i++){var el=l[i];if(!el)continue;")
+        out.push_str(checks)
+        out.push_str(up_js)
+        out.push_str(action_js)
+        out.push_str("}}}")
+    }
+    out.push_str("catch(_){}")
+    out.to_str() catch { std.Malformed { .. } => "" }
 }
 
 // Compiles a filter-list text (EasyList / uBlock syntax subset) into a valid
@@ -323,14 +575,43 @@ priv fn map_resource_type(opt: str) -> str {
 // (##+js scriptlets, $removeparam navigation rules, #$# style injection).
 pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     let stats = AdblockCompileStats {}
-    let rules: Vec<str> = []
+    // WebKit evaluates content rules in order: ignore-previous-rules only
+    // cancels rules before it. Emit blocks, then cosmetics, then exceptions,
+    // then $important blocks, then $important exceptions so list order never
+    // lets a block outlive its exception.
+    let block_rules: Vec<str> = []
+    let cosmetic_rules: Vec<str> = []
+    let allow_rules: Vec<str> = []
+    let important_block_rules: Vec<str> = []
+    let important_allow_rules: Vec<str> = []
     // F21 extras accumulators: immediate page JS (set/json-prune/abort),
     // DOM-ready page JS (class/attr mutations and <style> injection), and
     // $removeparam navigation rules.
     let imm_parts: Vec<str> = []
     let dom_parts: Vec<str> = []
+    let proc_parts: Vec<str> = []
     let nav_parts: Vec<str> = []
     let lines = text.lines()
+    // $badfilter cancels a matching network filter regardless of which line
+    // comes first. Collect the cancelled identities up front, then skip both
+    // the badfilter line and the rule it cancels.
+    let badfilter_keys: Vec<str> = []
+    for i in 0u64..lines.len() {
+        let raw = lines[i].trim()
+        if raw.is_empty() || raw.starts_with("!") || raw.starts_with("[") || !is_pure_ascii(raw) {
+            continue
+        }
+        if raw.contains("##") || raw.contains("#@#") || raw.contains("#?#")
+            || raw.contains("#+#") || raw.contains("#$#") {
+            continue
+        }
+        if has_badfilter_option(raw) {
+            let key = network_filter_key(raw)
+            if !key.is_empty() && !badfilter_keys.contains(key) {
+                badfilter_keys.push(key)
+            }
+        }
+    }
 
     for i in 0u64..lines.len() {
         let raw = lines[i].trim()
@@ -365,11 +646,11 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 || decls_low.contains("visibility:hidden") || decls_low.contains("visibility: hidden")
             if hides {
                 let rule = cosmetic_rule_json(dom_part, sel)
-                if rule.is_empty() || rules.len().to_u32() >= max_rules {
+                if rule.is_empty() || stats.compiled_rules >= max_rules {
                     stats.skipped_lines += 1u32
                     continue
                 }
-                rules.push(rule)
+                cosmetic_rules.push(rule)
                 stats.style_rules += 1u32
                 stats.compiled_rules += 1u32
             } else {
@@ -430,15 +711,21 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             let comma_ix = inside.find(",") catch { std.NotFound {} => std.u64.MAX }
             let name_part = if comma_ix != std.u64.MAX { inside[0u64..comma_ix].clone() } else { inside.clone() }
             let raw_name = ascii_lower(name_part.trim())
-            let name = if raw_name.starts_with("trusted-") { raw_name[7u64..raw_name.len()].clone() } else { raw_name.clone() }
+            let name = if raw_name.starts_with("trusted-") { raw_name[8u64..raw_name.len()].clone() } else { raw_name.clone() }
             // uBO short aliases: the published lists spell the common
             // scriptlets out in three letters (`aopr` alone is ~630 lines).
             if name == "aopr" { name = "abort-on-property-read".clone() }
             else if name == "aopw" { name = "abort-on-property-write".clone() }
             else if name == "rmnt" { name = "remove-node-text".clone() }
-            let known = name == "set" || name == "removeattr" || name == "remove-class"
-                || name == "add-class" || name == "json-prune" || name == "abort-on-property-read"
-                || name == "abort-on-property-write" || name == "remove-node-text"
+            let known = name == "set" || name == "set-constant" || name == "removeattr"
+                || name == "remove-class" || name == "add-class" || name == "json-prune"
+                || name == "abort-on-property-read" || name == "abort-on-property-write"
+                || name == "remove-node-text" || name == "no-fetch-if" || name == "prevent-fetch"
+                || name == "prevent-window-open" || name == "nowebrtc" || name == "remove-cookie"
+                || name == "cookie-remover" || name == "set-cookie"
+                || name == "set-local-storage-item" || name == "set-session-storage-item"
+                || name == "remove-local-storage-item" || name == "remove-session-storage-item"
+                || name == "click-element" || name == "set-attr"
             if !known || stats.scriptlet_rules >= SCRIPTLET_CAP {
                 stats.skipped_lines += 1u32
                 continue
@@ -461,6 +748,49 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 if !key.is_empty() && !key.starts_with(".") && !key.ends_with(".") && !key.contains("..") {
                     action = "spath(window,\"$esc_key\",$val);"
                 }
+            } else if name == "set-constant" && args.len() >= 2u64 {
+                let key = args[0].trim().clone()
+                let val = scriptlet_js_value(args[1].trim())
+                let esc_key = escape_json_str(key)
+                if !key.is_empty() && !key.starts_with(".") && !key.ends_with(".") && !key.contains("..") {
+                    action = "try{var p=\"$esc_key\".split(\".\");var o=window;for(var i=0;i<p.length-1;i++){if(o[p[i]]==null||typeof o[p[i]]!==\"object\"){o[p[i]]={};}o=o[p[i]];}Object.defineProperty(o,p[p.length-1],{configurable:true,get:function(){return $val;},set:function(){}});}catch(_){}"
+                }
+            } else if (name == "no-fetch-if" || name == "prevent-fetch") && args.len() >= 1u64 {
+                let pat = args[0].trim().clone()
+                let cond = js_match_condition(pat, "u")
+                let slot = stats.scriptlet_rules
+                action = "var of${slot}=window.fetch;if(of${slot}){window.fetch=function(input,init){try{var u=typeof input===\"string\"?input:(input&&input.url)||\"\";if($cond)return Promise.reject(new Error(\"fishkit-blocked\"));}catch(_){}return of${slot}.apply(this,arguments);};}"
+            } else if name == "prevent-window-open" {
+                action = "try{window.open=function(){return null;};}catch(_){}"
+            } else if name == "nowebrtc" {
+                action = "try{var nr=function(){throw new Error(\"fishkit-nowebrtc\");};window.RTCPeerConnection=nr;window.webkitRTCPeerConnection=nr;}catch(_){}"
+            } else if (name == "remove-cookie" || name == "cookie-remover") && args.len() >= 1u64 {
+                let pat = args[0].trim().clone()
+                let cond = js_match_condition(pat, "n")
+                action = "try{var cs=document.cookie.split(\";\");for(var i=0;i<cs.length;i++){var n=cs[i].split(\"=\")[0].trim();if($cond)document.cookie=n+\"=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/\";}}catch(_){}"
+                dom_action = true
+            } else if name == "set-cookie" && args.len() >= 1u64 {
+                let val = scriptlet_js_value(args[0].trim())
+                action = "try{document.cookie=$val;}catch(_){}"
+            } else if (name == "set-local-storage-item" || name == "set-session-storage-item") && args.len() >= 2u64 {
+                let store = if name == "set-local-storage-item" { "localStorage" } else { "sessionStorage" }
+                let key = scriptlet_js_value(args[0].trim())
+                let val = scriptlet_js_value(args[1].trim())
+                action = "try{$store.setItem($key,$val);}catch(_){}"
+            } else if (name == "remove-local-storage-item" || name == "remove-session-storage-item") && args.len() >= 1u64 {
+                let store = if name == "remove-local-storage-item" { "localStorage" } else { "sessionStorage" }
+                let key = scriptlet_js_value(args[0].trim())
+                action = "try{$store.removeItem($key);}catch(_){}"
+            } else if name == "click-element" && args.len() >= 1u64 {
+                let esc_sel = escape_json_str(args[0].trim())
+                action = "each(\"$esc_sel\",function(el){try{el.click();}catch(_){}});"
+                dom_action = true
+            } else if name == "set-attr" && args.len() >= 3u64 {
+                let esc_sel = escape_json_str(args[0].trim())
+                let esc_attr = escape_json_str(args[1].trim())
+                let val = scriptlet_js_value(args[2].trim())
+                action = "each(\"$esc_sel\",function(el){try{el.setAttribute(\"$esc_attr\",$val);}catch(_){}});"
+                dom_action = true
             } else if (name == "removeattr" || name == "remove-class" || name == "add-class") && args.len() >= 2u64 {
                 let esc_sel = escape_json_str(args[0].trim())
                 let esc_arg = escape_json_str(args[1].trim())
@@ -503,22 +833,40 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        // Procedural cosmetics, exceptions and snippet filters stay out.
-        if raw.contains("#+#") || raw.contains("#@#") || raw.contains("#?#") {
+        // Snippet filters and cosmetic exceptions stay out.
+        if raw.contains("#+#") || raw.contains("#@#") {
             stats.skipped_lines += 1u32
             continue
         }
 
-        // Cosmetic hiding rule: [domains]##selector
+        // Cosmetic hiding rule: [domains]##selector or [domains]#?#selector.
         let cos_ix = raw.find("##") catch { std.NotFound {} => std.u64.MAX }
-        if cos_ix != std.u64.MAX {
-            let domain_part = raw[0u64..cos_ix].trim().clone()
-            let selector = raw[(cos_ix + 2u64)..raw.len()].trim().clone()
+        let proc_ix = raw.find("#?#") catch { std.NotFound {} => std.u64.MAX }
+        let is_proc_syntax = proc_ix != std.u64.MAX && (cos_ix == std.u64.MAX || proc_ix < cos_ix)
+        let rule_ix = if is_proc_syntax { proc_ix } else { cos_ix }
+        if rule_ix != std.u64.MAX {
+            let sep_len = if is_proc_syntax { 3u64 } else { 2u64 }
+            let domain_part = raw[0u64..rule_ix].trim().clone()
+            let selector = raw[(rule_ix + sep_len)..raw.len()].trim().clone()
             if selector.is_empty() {
                 stats.skipped_lines += 1u32
                 continue
             }
-            if rules.len().to_u32() >= max_rules {
+            if has_procedural_selector(selector) {
+                if stats.procedural_rules >= PROCEDURAL_CAP {
+                    stats.skipped_lines += 1u32
+                    continue
+                }
+                let js = procedural_selector_js(domain_part, selector, stats.procedural_rules.to_u64())
+                if js.is_empty() {
+                    stats.skipped_lines += 1u32
+                    continue
+                }
+                proc_parts.push(js)
+                stats.procedural_rules += 1u32
+                continue
+            }
+            if stats.compiled_rules >= max_rules {
                 stats.skipped_lines += 1u32
                 continue
             }
@@ -527,9 +875,16 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 stats.skipped_lines += 1u32
                 continue
             }
-            rules.push(rule)
+            cosmetic_rules.push(rule)
             stats.cosmetic_rules += 1u32
             stats.compiled_rules += 1u32
+            continue
+        }
+
+        // $badfilter cancels this filter (or this line is the badfilter).
+        let filter_key = network_filter_key(raw)
+        if !filter_key.is_empty() && badfilter_keys.contains(filter_key) {
+            stats.skipped_lines += 1u32
             continue
         }
 
@@ -551,11 +906,17 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        // Parse options ($third-party, $script, $image, $domain=...,
-        // $removeparam=...)
+        // Parse options ($third-party, resource types, $domain=..., $from=...,
+        // $removeparam=..., $important, $match-case, $cookie, $document,
+        // $subdocument, $all).
         let unsupported = false
+        let is_important = false
+        let case_sensitive = false
+        let cookie_action = false
+        let is_top_document = false
         let load_type = ""
         let res_types: Vec<str> = []
+        let load_contexts: Vec<str> = []
         let if_domains: Vec<str> = []
         let unless_domains: Vec<str> = []
         let nav_params: Vec<str> = []
@@ -564,8 +925,35 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             let opts = opts_raw.split(",")
             for j in 0u64..opts.len() {
                 let opt = ascii_lower(opts[j].trim())
-                if opt.starts_with("removeparam=") {
-                    let pname = opt["removeparam=".len()..opt.len()].trim()
+                if opt == "important" {
+                    is_important = true
+                } else if opt == "badfilter" {
+                    unsupported = true
+                    break
+                } else if opt == "match-case" {
+                    case_sensitive = true
+                } else if opt == "~match-case" {
+                    case_sensitive = false
+                } else if opt == "all" {
+                    // WebKit's default resource-type already matches every type.
+                } else if opt == "cookie" {
+                    cookie_action = true
+                } else if opt == "document" {
+                    if !res_types.contains("document") { res_types.push("document") }
+                    if !load_contexts.contains("top-frame") { load_contexts.push("top-frame") }
+                    is_top_document = true
+                } else if opt == "subdocument" || opt == "frame" {
+                    if !res_types.contains("document") { res_types.push("document") }
+                    if !load_contexts.contains("child-frame") { load_contexts.push("child-frame") }
+                } else if opt == "removeparam" {
+                    if is_allow { unsupported = true; break }
+                    if !nav_params.contains("*") { nav_params.push("*") }
+                } else if opt.starts_with("removeparam=") || opt.starts_with("queryprune=") {
+                    let pname = if opt.starts_with("removeparam=") {
+                        opt["removeparam=".len()..opt.len()].trim().clone()
+                    } else {
+                        opt["queryprune=".len()..opt.len()].trim().clone()
+                    }
                     if pname.is_empty() || is_allow { unsupported = true; break }
                     if !nav_params.contains(pname) { nav_params.push(pname) }
                 } else if opt == "third-party" || opt == "3p" {
@@ -574,8 +962,12 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 } else if opt == "~third-party" || opt == "1p" || opt == "first-party" {
                     if !load_type.is_empty() { unsupported = true; break }
                     load_type = "first-party"
-                } else if opt.starts_with("domain=") {
-                    let dlist = opt[7u64..opt.len()].clone()
+                } else if opt.starts_with("domain=") || opt.starts_with("from=") {
+                    let dlist = if opt.starts_with("domain=") {
+                        opt[7u64..opt.len()].clone()
+                    } else {
+                        opt[5u64..opt.len()].clone()
+                    }
                     if dlist.is_empty() || !if_domains.is_empty() || !unless_domains.is_empty() {
                         unsupported = true
                         break
@@ -595,18 +987,23 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                         }
                     }
                 } else {
-                    let mapped = map_resource_type(opt)
+                    let mapped = map_resource_types(opt)
                     // Unknown modifiers may restrict the match or change the action.
                     // Ignoring them turns e.g. *$strict3p,ipaddress=... into a block-all.
                     if mapped.is_empty() { unsupported = true; break }
-                    if !res_types.contains(mapped) {
-                        res_types.push(move mapped)
+                    for k in 0u64..mapped.len() {
+                        let m = mapped[k].clone()
+                        if !res_types.contains(m.clone()) { res_types.push(move m) }
                     }
                 }
             }
         }
+        // `@@...$document` is a page-wide allowlist in uBO; WebKit's
+        // ignore-previous-rules only covers the top-frame document load, so
+        // skip it rather than silently leaving subresources blocked.
         if unsupported || (!if_domains.is_empty() && !unless_domains.is_empty())
-            || (!nav_params.is_empty() && (!load_type.is_empty() || !res_types.is_empty())) {
+            || (!nav_params.is_empty() && (!load_type.is_empty() || !res_types.is_empty() || cookie_action))
+            || (is_allow && is_top_document) {
             stats.skipped_lines += 1u32
             continue
         }
@@ -667,7 +1064,7 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             continue
         }
 
-        if rules.len().to_u32() >= max_rules {
+        if stats.compiled_rules >= max_rules {
             stats.skipped_lines += 1u32
             continue
         }
@@ -675,6 +1072,9 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
         trig.push_str("\"url-filter\":\"")
         trig.push_str(esc_filter)
         trig.push_byte(34u8)
+        if case_sensitive {
+            trig.push_str(",\"url-filter-is-case-sensitive\":true")
+        }
         if !load_type.is_empty() {
             trig.push_str(",\"load-type\":[\"")
             trig.push_str(load_type)
@@ -684,6 +1084,10 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             trig.push_str(",\"resource-type\":")
             trig.push_str(build_json_string_array(res_types))
         }
+        if !load_contexts.is_empty() {
+            trig.push_str(",\"load-context\":")
+            trig.push_str(build_json_string_array(load_contexts))
+        }
         if !if_domains.is_empty() {
             trig.push_str(",\"if-domain\":")
             trig.push_str(build_json_string_array(if_domains))
@@ -692,14 +1096,30 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             trig.push_str(build_json_string_array(unless_domains))
         }
         let trig_str = trig.to_str() catch { std.Malformed { .. } => continue }
-        let action_type = if is_allow { "ignore-previous-rules" } else { "block" }
-        rules.push("{\"trigger\":{$trig_str},\"action\":{\"type\":\"$action_type\"}}")
-        if is_allow { stats.allow_rules += 1u32 } else { stats.network_rules += 1u32 }
+        let action_type = if is_allow { "ignore-previous-rules" } else if cookie_action { "block-cookies" } else { "block" }
+        let rule = "{\"trigger\":{$trig_str},\"action\":{\"type\":\"$action_type\"}}"
+        if is_allow {
+            if is_important { important_allow_rules.push(rule) } else { allow_rules.push(rule) }
+            stats.allow_rules += 1u32
+        } else {
+            if is_important { important_block_rules.push(rule) } else { block_rules.push(rule) }
+            stats.network_rules += 1u32
+        }
         stats.compiled_rules += 1u32
     }
 
-    let joined = std.text.join(rules, ",")
-    let scriptlet_js = if imm_parts.is_empty() && dom_parts.is_empty() { "" } else { build_extras_bundle(imm_parts, dom_parts) }
+    let groups: Vec<str> = []
+    if !block_rules.is_empty() { groups.push(std.text.join(block_rules, ",")) }
+    if !cosmetic_rules.is_empty() { groups.push(std.text.join(cosmetic_rules, ",")) }
+    if !allow_rules.is_empty() { groups.push(std.text.join(allow_rules, ",")) }
+    if !important_block_rules.is_empty() { groups.push(std.text.join(important_block_rules, ",")) }
+    if !important_allow_rules.is_empty() { groups.push(std.text.join(important_allow_rules, ",")) }
+    let joined = std.text.join(groups, ",")
+    let scriptlet_js = if imm_parts.is_empty() && dom_parts.is_empty() && proc_parts.is_empty() {
+        ""
+    } else {
+        build_extras_bundle(imm_parts, dom_parts, proc_parts)
+    }
     let nav_json = if nav_parts.is_empty() {
         "[]"
     } else {
@@ -714,17 +1134,25 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
 // an assignment-intercepting accessor, JSON prune, element walk); immediate
 // parts run at document start, DOM parts run once the document is ready
 // plus two bounded delayed retries for late-rendered nodes.
-pub fn build_extras_bundle(imm_parts: Vec<str>, dom_parts: Vec<str>) -> str {
+pub fn build_extras_bundle(imm_parts: Vec<str>, dom_parts: Vec<str>, proc_parts: Vec<str>) -> str {
     let imm_js = std.text.join(imm_parts, "")
     let dom_js = std.text.join(dom_parts, "")
+    let proc_js = std.text.join(proc_parts, "")
+    let has_proc = !proc_parts.is_empty()
     let prelude = "(function(){try{if(window.__fishExtrasV1)return;window.__fishExtrasV1=1;var H=location.hostname.toLowerCase();function hm(h,d){if(!d)return true;if(h===d)return true;var suf=\".\"+d;return h.length>suf.length&&h.slice(h.length-suf.length)===suf;}function spath(root,path,val){var p=path.split(\".\");var ap=function(o){if(!o||typeof o!==\"object\")return;for(var i=0;i<p.length-1;i++){var k=p[i];if(o[k]==null||typeof o[k]!==\"object\"){try{o[k]={};}catch(_){return;}}o=o[k];}try{o[p[p.length-1]]=val;}catch(_){}};if(p.length===1){try{root[p[0]]=val;}catch(_){}return;}var ex=root[p[0]];if(ex&&typeof ex===\"object\"){ap(ex);return;}var stored=ex;try{Object.defineProperty(root,p[0],{configurable:true,get:function(){return stored;},set:function(v){stored=v;ap(v);}});}catch(_){}}function ppath(o,path){if(!o||typeof o!==\"object\")return;var p=path.split(\".\");for(var i=0;i<p.length-1;i++){if(o[p[i]]==null||typeof o[p[i]]!==\"object\")return;o=o[p[i]];}try{delete o[p[p.length-1]];}catch(_){}}function each(sel,fn){try{var l=document.querySelectorAll(sel);for(var i=0;i<l.length;i++){fn(l[i]);}}catch(_){}}"
-    let mid = std.bytes.Bytes.with_capacity(prelude.len() + imm_js.len() + dom_js.len() + 256u64)
+    let mid = std.bytes.Bytes.with_capacity(prelude.len() + imm_js.len() + dom_js.len() + proc_js.len() + 512u64)
     mid.push_str(prelude)
     mid.push_str("function imm(){")
     mid.push_str(imm_js)
     mid.push_str("}function dom(){")
     mid.push_str(dom_js)
-    mid.push_str("}imm();if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",dom);setTimeout(dom,500);setTimeout(dom,1500);}else{dom();setTimeout(dom,500);}}catch(_){}})();")
+    mid.push_str("}function proc(){")
+    mid.push_str(proc_js)
+    mid.push_str("}imm();if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",function(){dom();proc();});setTimeout(dom,500);setTimeout(dom,1500);setTimeout(proc,500);setTimeout(proc,1500);}else{dom();proc();setTimeout(dom,500);setTimeout(proc,500);}")
+    if has_proc {
+        mid.push_str("var pt=0;var pq=function(){if(pt)return;pt=setTimeout(function(){pt=0;proc();},250);};if(typeof MutationObserver!==\"undefined\"){try{new MutationObserver(pq).observe(document.documentElement||document,{childList:true,subtree:true});}catch(_){}}")
+    }
+    mid.push_str("}catch(_){}})();")
     mid.to_str() catch { std.Malformed { .. } => "" }
 }
 
@@ -805,14 +1233,18 @@ pub fn adblock_source_fingerprint(raw: str) -> str {
     // aliases, caret separators, cap changes, scope splits) would never
     // invalidate a stale cache and pages would keep the old rules. v4 is
     // where `#@#`-scoped scriptlet lines stop leaking global — the
-    // window.CustomEvent="noopFunc" line that took YouTube's boot down.
-    "v4:${raw.len()}:${hash}"
+    // window.CustomEvent="noopFunc" line that took YouTube's boot down. v5
+    // adds procedural cosmetics and the expanded WebKit trigger fields; v6
+    // adds the expanded scriptlet subset and the trusted- alias fix; v7 adds
+    // the uBO function-value aliases (noopFunc, trueFunc, ...); v8 omits the
+    // procedural MutationObserver when a list has no procedural rules.
+    "v8:${raw.len()}:${hash}"
 }
 
 // Serialises the compile stats into the cache's final line so a cache hit
 // can still report per-layer counts to the settings UI.
 priv fn stats_csv(s: AdblockCompileStats) -> str {
-    "${s.network_rules},${s.cosmetic_rules},${s.allow_rules},${s.skipped_lines},${s.scriptlet_rules},${s.nav_rules},${s.style_rules}"
+    "${s.network_rules},${s.cosmetic_rules},${s.allow_rules},${s.skipped_lines},${s.scriptlet_rules},${s.nav_rules},${s.style_rules},${s.procedural_rules}"
 }
 
 priv fn csv_field(line: str, from: u64, to: u64) -> u32 {
@@ -829,7 +1261,7 @@ priv fn stats_from_csv(line: str) -> AdblockCompileStats {
     let field = 0u32
     let start = 0u64
     let pos = 0u64
-    while pos <= line.len() && field < 7u32 {
+    while pos <= line.len() && field < 8u32 {
         if pos == line.len() || line.byte(pos) == 44u8 {
             let v = csv_field(line, start, pos)
             if field == 0u32 { stats.network_rules = v }
@@ -838,7 +1270,8 @@ priv fn stats_from_csv(line: str) -> AdblockCompileStats {
             else if field == 3u32 { stats.skipped_lines = v }
             else if field == 4u32 { stats.scriptlet_rules = v }
             else if field == 5u32 { stats.nav_rules = v }
-            else { stats.style_rules = v }
+            else if field == 6u32 { stats.style_rules = v }
+            else { stats.procedural_rules = v }
             field += 1u32
             start = pos + 1u64
         }
@@ -853,9 +1286,11 @@ priv fn stats_from_csv(line: str) -> AdblockCompileStats {
 // subsequent launches skip re-parsing 100k+ filter lines.
 //
 // Cache layout (one entry per line): fingerprint, one shard per line, the
-// `@@fishkit-extras-v2@@` sentinel, the scriptlet JS bundle, the
-// `@@fishkit-nav-v2@@` sentinel, the nav-rule JSON, and the stats CSV.
-// A pre-F21 cache (no sentinels) is a miss and recompiles once.
+// `@@fishkit-extras-v4@@` sentinel, the scriptlet JS bundle, the
+// `@@fishkit-nav-v4@@` sentinel, the nav-rule JSON, and the stats CSV.
+// A pre-F21 cache (no sentinels), a v2 cache (before $badfilter and rule
+// ordering), or a v3 cache (before procedural cosmetics) is a miss and
+// recompiles once.
 pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: u32, max_slots: u32) -> ShardedAdblockOutput needs { std.sys.Fs } {
     if raw.is_empty() {
         return ShardedAdblockOutput { shards: [], stats: AdblockCompileStats {}, scriptlet_count: 0u32, scriptlet_js: "", nav_json: "" }
@@ -869,11 +1304,11 @@ pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: 
             let sent_ix = std.u64.MAX
             let li = 1u64
             while li < lines.len() {
-                if lines[li].trim() == "@@fishkit-extras-v2@@" { sent_ix = li; break }
+                if lines[li].trim() == "@@fishkit-extras-v4@@" { sent_ix = li; break }
                 li += 1u64
             }
             if lines[0u64] == fp && sent_ix != std.u64.MAX && sent_ix + 4u64 <= lines.len()
-                && lines[(sent_ix + 2u64)].trim() == "@@fishkit-nav-v2@@" {
+                && lines[(sent_ix + 2u64)].trim() == "@@fishkit-nav-v4@@" {
                 let shards: Vec<str> = []
                 for i in 1u64..sent_ix {
                     let t = lines[i].trim()
@@ -903,10 +1338,10 @@ pub fn load_or_compile_adblock_shards(support_dir: str, raw: str, max_per_slot: 
             body.push_str(sharded.shards[i])
             body.push_byte(10u8)
         }
-        body.push_str("@@fishkit-extras-v2@@\n")
+        body.push_str("@@fishkit-extras-v4@@\n")
         body.push_str(sharded.scriptlet_js)
         body.push_byte(10u8)
-        body.push_str("@@fishkit-nav-v2@@\n")
+        body.push_str("@@fishkit-nav-v4@@\n")
         body.push_str(sharded.nav_json)
         body.push_byte(10u8)
         body.push_str(stats_csv(sharded.stats))
