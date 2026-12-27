@@ -6220,6 +6220,10 @@ static BOOL fishIsChromeExtID(NSString *s) {
         @"https://ublockorigin.github.io/uAssets/filters/privacy.txt",
         @"https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
         @"https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+        // Cookie-notice lists: hide the banner rather than answer it, so a
+        // site that insists on an answer may still ask once more.
+        @"https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt",
+        @"https://ublockorigin.github.io/uAssets/thirdparties/easylist-cookies.txt",
         @"https://ublockorigin.github.io/uAssets/thirdparties/easylist.txt",
         @"https://ublockorigin.github.io/uAssets/thirdparties/easyprivacy.txt",
     ];

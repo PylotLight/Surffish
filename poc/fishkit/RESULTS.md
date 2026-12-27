@@ -1527,3 +1527,45 @@ close here.
   deferred queue. Feasible, but a semantic change to a probe-only
   optional bridge; the 221-line C bridge and the pinned QuickJS stay,
   gated by `test-js`. Revisit when the app itself needs the bridge.
+
+## Adblock pass 2 — aliases, separator carets, cookie notices; YouTube parked
+
+A pass over the live fetch (`fishkit adblock` on `adblock-lists.txt`) plus
+the shield's known leaks. Compiled at the shipping caps: 143,496 rules
+(116,054 network / 24,689 cosmetic / 2,753 allow) and 256 scriptlets — the
+160k shard ceiling is not the constraint.
+
+- **Scriptlet aliases and the cap.** uAssets spells the common scriptlets in
+  uBO's short form — `aopr` alone is ~630 lines, the anti-adblock workhorse —
+  and the compiler only knew the long names. `aopr` / `aopw` / `rmnt` now map
+  onto the bounded subset, `abort-on-property-write` and `remove-node-text`
+  join it, and `SCRIPTLET_CAP` moves 64 → 256: the old cap sat exactly on the
+  compiled count, so everything past the first 64 lines of the first list was
+  dropped. The injected bundle stays near 40 KB.
+- **Separator carets and line anchors.** ABP's `^` was escaped as a literal
+  and mid-pattern carets skipped whole lines (~13k, mostly cosmetic attribute
+  selectors, a few hundred network rules). Carets now compile to a separator
+  class (`[^A-Za-z0-9_.-]`), which WebKit rule regexes already take (`[^/]`
+  ships in every rule); leading and trailing `|` anchors compile to `^`/`$`.
+- **Cookie-notice lists.** uBlock's and EasyList's cookie-notice lists join
+  the eight-hour fetch, so banners are hidden rather than answered.
+- **Shard-cache invalidation.** The cache fingerprint covered only the raw
+  list text, so a compiler change never invalidated a stale cache and pages
+  kept the old rules. The fingerprint carries a version tag (v3).
+- **CLI.** `fishkit adblock <file> [max-rules]` prints the per-layer compile
+  stats for any raw list, which is how the caps above were measured.
+- **Sidebar titles stop moving on hover.** `draw_rail_tab_row` and
+  `draw_group_header` now reserve the hover-revealed action slots in the
+  title's width budget and trim the label with the cached text metrics
+  (`fishkit_ui.fit_label`), so idle, hover and active rows render the same
+  string on one line — previously a hovered row wrapped its title to two
+  lines inside the 34 pt pill.
+- **Parked: YouTube content blocking.** On the watch page the in-player ad
+  still reaches the player and gets seeked to its end (the "skip" leaves the
+  ad's end frame sitting there), and the right-rail sponsored engagement
+  panel leaks past the sweep's selector list. The sweep now hides the
+  promoted-sparkles, engagement-panel and player-overlay containers, but the
+  SABR `isInlinePlaybackNoAd` stamp misses the current ad path, so blocking
+  is still messy there. Saved for later: a watch-page probe (TESTS A04) that
+  asserts no ad plays and no ad frame survives, then either a network-level
+  ad-request block or a fresher InnerTube flag.
