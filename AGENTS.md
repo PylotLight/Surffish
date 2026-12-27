@@ -4,6 +4,7 @@ Native macOS desktop browser built on Blood UI, Metal, and WebKit (`poc/fishkit/
 
 - Before opening a PR: `bun run fishkit:verify` (`bash poc/fishkit/lab.sh verify`), `bun run test`, `bun run test:release`, `bun run test:cli`, and `SURFFISH_ADHOC_SIGN=1 bun run dist:mac` must pass on Apple silicon macOS.
 - To see the app: `bun run fishkit:build` then `open poc/fishkit/out/Surffish.app` (the windowless inner loop is `bun run fishkit:fast`).
+- The brew/cask live build (`~/Applications/Surffish.app`, window "Surffish") is production: don't quit, relaunch or rebuild over it during dev sessions. The dev surface is `poc/fishkit/out/Surffish.app` (window "Surffish (Dev)"), which keeps its own profile dir; the live build only moves at release.
 - Pure Blood logic goes in `poc/fishkit/kit/core` or `poc/fishkit/core` with `blood test` coverage; release/tooling helpers stay dependency-free under Bun.
 - Never cut a release (`bun run release`) without the maintainer's approval.
 - Always push to the remote after committing (unless the user says otherwise). For this PylotLight repo, push with plain `git` — the `~/.local/bin/git` wrapper tunnels the remote through the SOCKS5 forwarder; don't prefix env vars.
