@@ -1592,6 +1592,11 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                 // icon, while draw_tab_icon matches by same host immediately.
                 let rec_url = if from_host_cache { "https://${thost}/" } else { url.clone() }
                 let _ = s.tabs.set_favicon(id, rec_url, tex)
+            } else if s.tabs.tabs[i].pinned && !thost.is_empty() {
+                // Pinned sites should always end up with a real favicon:
+                // prefetch by host when neither the page nor the cache has one.
+                let bytes = std.bytes.of_str(url.clone())
+                Pages.favicon_prefetch(s.host, bytes.view_of())
             }
         }
     }
@@ -2399,63 +2404,40 @@ fn draw_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme
     }
 }
 
-fn draw_mini_tab_icon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+// Pinned-site icon: the captured favicon when available, otherwise a
+// generic symbol (globe/loading/sleeping) — never a letter monogram.
+fn draw_pin_favicon(tab: fishkit_core.Tab, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
     let priv_accent = ui.Color.from_rgb(0xd8c8ffu32, 0.96)
     let host = fishkit_core.url_host(tab.url)
     let has_fav = tab.favicon_tex != 0u32 && (tab.favicon_url == tab.url || (!host.is_empty() && fishkit_core.url_host(tab.favicon_url) == host))
     if tab.private_tab {
-        v.system_symbol("ic", "eyeglasses", 12.0, 10.0, 1u8, .Color { color: priv_accent })
+        v.system_symbol("ic", "eyeglasses", 15.0, 13.5, 1u8, .Color { color: priv_accent })
     } else if has_fav {
-        v.image("ic", ui.Size { w: 14.0, h: 14.0 }, ui.ImageId { raw: tab.favicon_tex })
-    } else if !host.is_empty() {
-        let bg = fishkit_ui.site_badge_color(host)
-        let fg = ui.Color.from_rgb(0xffffffu32, 0.98)
-        fishkit_ui.monogram_badge(mut v, "ic", fishkit_ui.site_monogram(host), bg, fg, 14.0)
+        v.image("ic", ui.Size { w: 18.0, h: 18.0 }, ui.ImageId { raw: tab.favicon_tex })
     } else {
         let color = if tab.sleeping { p.subtle } else if active { p.accent } else { p.muted }
-        v.system_symbol("ic", tab_symbol(tab), 12.0, 10.0, 1u8, .Color { color })
+        v.system_symbol("ic", tab_symbol(tab), 15.0, 13.5, 1u8, .Color { color })
     }
 }
 
-fn draw_mini_pin_cell(tab: fishkit_core.Tab, ix: u64, active: bool, drag_state: u8, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
-    let p = fishkit_ui.palette(theme)
-    let bg = if drag_state == 2u8 {
-        p.accent_bg
-    } else if active {
-        p.selected_bg
-    } else {
-        ui.Color.clear()
-    }
-    let border_w: f32 = if drag_state == 2u8 || drag_state == 1u8 { 1.0 } else { 0.0 }
-    let border: Option<ui.Color> = if drag_state == 2u8 {
-        .Some(p.accent)
-    } else if drag_state == 1u8 {
-        .Some(p.hairline)
-    } else {
-        .None
-    }
-    let st = v.style(ui.Style {
-        bg: .Some(bg)
-        hover_bg: .Some(p.hover_bg)
-        pressed_bg: .Some(p.press_bg)
-        border_w
-        border
-        radius: 4.0
-        corners: .Rounded
-    })
-    v.row("pin$ix", ui.Box { style: st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+// One icon in the collapsed-rail pinned stack: just the favicon (or a
+// generic symbol while it loads), with no card fill, border, or container.
+// Overlapping icons read as a stack; the active pin is ordered last so it
+// sits on top.
+fn draw_pin_stack_icon(tab: fishkit_core.Tab, ix: u64, active: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    v.row("dc$ix", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Select { index: ix.to_u32() })
         v.describe(0u8, tab.title.clone())
-        draw_mini_tab_icon(tab, active, mut v, theme)
+        draw_pin_favicon(tab, active, mut v, theme)
     }
 }
 
 // Icon-only rail tile used for pinned tabs (horizontal strip in the wide
 // sidebar) and every tab in the collapsed rail: favicon when captured,
-// monogram badge otherwise, SF Symbol for sleeping/private tabs.
+// SF Symbol otherwise (pinned tiles never fall back to a letter monogram).
 // `drag_state`: 0 = normal, 1 = Cmd-armed pinned tile, 2 = actively dragged.
-fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_state: u8, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_state: u8, pinned: bool, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
     let priv_bg = ui.Color.from_rgb(0x966effu32, 0.22)
     let priv_active_bg = ui.Color.from_rgb(0x966effu32, 0.34)
@@ -2508,7 +2490,11 @@ fn draw_rail_tab_tile(tab: fishkit_core.Tab, active: bool, index: u32, drag_stat
     v.row("tile", ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Select { index })
         v.describe(0u8, desc)
-        draw_tab_icon(tab, active, mut v, theme)
+        if pinned {
+            draw_pin_favicon(tab, active, mut v, theme)
+        } else {
+            draw_tab_icon(tab, active, mut v, theme)
+        }
     }
 }
 
@@ -3677,7 +3663,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         let active = !s.settings_open && s.tabs.selected == tab.id
                         let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held && shown_pins >= 2u64 { 1u8 } else { 0u8 }
                         v.row("pin$i", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                            draw_rail_tab_tile(tab, active, i.to_u32(), ds, mut v, theme)
+                            draw_rail_tab_tile(tab, active, i.to_u32(), ds, true, mut v, theme)
                         }
                     }
                 }
@@ -3785,13 +3771,11 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
         v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
             let c_pins: u64 = 0u64
-            let any_pin_active = false
             let pi0: u64 = 0u64
             for i in 0u64..s.tabs.count() {
                 let tab = s.tabs.tabs[i]
                 if !tab.pinned || tab.space != s.tabs.active_space { continue }
                 if c_pins == 0u64 { pi0 = i }
-                if !s.settings_open && s.tabs.selected == tab.id { any_pin_active = true }
                 c_pins += 1u64
             }
             if c_pins > 0u64 {
@@ -3799,60 +3783,42 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     if c_pins == 1u64 {
                         let tab0 = s.tabs.tabs[pi0]
                         let active0 = !s.settings_open && s.tabs.selected == tab0.id
-                        let ds0: u8 = if s.pin_drag_id == tab0.id { 2u8 } else { 0u8 }
-                        v.row("pin$pi0", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                            draw_rail_tab_tile(tab0, active0, pi0.to_u32(), ds0, mut v, theme)
+                        v.row("pin$pi0", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                            draw_pin_stack_icon(tab0, pi0, active0, mut v, theme)
                         }
                     } else {
-                        // Fanned deck: the pinned favicons as cards laid out
-                        // diagonally inside the same 40 pt pill. Each row is
-                        // padded further right and shorter than its card, so
-                        // later cards overlap the earlier ones along a
-                        // diagonal and the front card stays unobstructed; the
-                        // active pin is ordered last so it sits on top. Past
-                        // three pins the fourth diagonal slot becomes a "+N"
-                        // chip for the rest.
-                        let shown = if c_pins > 4u64 { 3u64 } else { c_pins }
-                        let step = if shown >= 4u64 { 7.0 } else { 8.0 }
+                        // Icon-only horizontal stack: the pinned favicons sit
+                        // side by side, overlapping left-to-right inside the
+                        // 40 pt rail slot with no card fill, border, or
+                        // container. The active pin is ordered last so it sits
+                        // on top. Past four pins the stack shows three icons
+                        // plus a plain "+N" label.
+                        let icon_sz = 18.0
+                        let off = 6.0
                         let sel = s.tabs.selected
                         let order = pin_deck_order(s, c_pins)
-                        let deck_st = v.style(ui.Style {
-                            bg: .Some(if any_pin_active { p.selected_bg } else { p.hover_bg })
-                            border_w: 1.0
-                            border: if any_pin_active { .Some(p.accent) } else { .Some(p.hairline) }
-                            radius: 10.0
-                            corners: .Rounded
-                            pad: ui.Insets.xy(3.0, 3.0)
-                        })
-                        v.col("pin_deck", ui.Box { style: deck_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, gap: 0.0, align: .Center, justify: .Center }) { mut v =>
+                        let icons_w = (order.len() - 1u64).to_f32() * off + icon_sz
+                        let has_chip = c_pins > 4u64
+                        let stack_w = icons_w + if has_chip { icon_sz } else { 0.0 }
+                        v.row("pin_deck", ui.Box { w: .Fixed { pt: stack_w }, h: .Fixed { pt: icon_sz }, gap: 0.0, align: .Center, justify: .Start }) { mut v =>
                             v.on_click(.ToggleRail)
                             v.describe(0u8, "${c_pins} pinned tabs")
                             for r in 0u64..order.len() {
                                 let ix = order[r]
                                 let tab = s.tabs.tabs[ix]
                                 let a = !s.settings_open && sel == tab.id
-                                let ds: u8 = if s.pin_drag_id == tab.id { 2u8 } else if s.pin_drag_id == 0u32 && s.cmd_held { 1u8 } else { 0u8 }
-                                let dx = r.to_f32() * step
-                                v.row("pd$r", ui.Box { w: .Fill, h: .Fixed { pt: step }, gap: 2.0, justify: .Start, pad: ui.Insets { top: 0.0, left: dx, right: 0.0, bottom: 0.0 } }) { mut v =>
-                                    draw_mini_pin_cell(tab, ix, a, ds, mut v, theme)
+                                let col_w = if r + 1u64 == order.len() { icon_sz } else { off }
+                                v.col("pd$r", ui.Box { w: .Fixed { pt: col_w }, h: .Fixed { pt: icon_sz }, gap: 0.0, align: .Start, justify: .Start }) { mut v =>
+                                    draw_pin_stack_icon(tab, ix, a, mut v, theme)
                                 }
                             }
-                            if c_pins > 4u64 {
-                                let extra = c_pins - shown
-                                let dx = 3u64.to_f32() * step
-                                let mb_st = v.style(ui.Style {
-                                    bg: .Some(p.hover_bg)
-                                    hover_bg: .Some(p.selected_bg)
-                                    pressed_bg: .Some(p.press_bg)
-                                    radius: 4.0
-                                    corners: .Rounded
-                                })
-                                v.row("pd_chip", ui.Box { w: .Fill, h: .Fixed { pt: step }, gap: 0.0, justify: .Start }) { mut v =>
-                                    v.spacer("ch_sp", ui.Sizing.Fixed { pt: dx }, ui.Sizing.Fixed { pt: 1.0 })
-                                    v.row("pin_more", ui.Box { style: mb_st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                            if has_chip {
+                                let extra = c_pins - 3u64
+                                v.row("pd_chip", ui.Box { w: .Fixed { pt: icon_sz }, h: .Fixed { pt: icon_sz }, align: .Center, justify: .Center }) { mut v =>
+                                    v.row("pin_more", ui.Box { w: .Fixed { pt: icon_sz }, h: .Fixed { pt: icon_sz }, align: .Center, justify: .Center }) { mut v =>
                                         v.describe(0u8, "Expand sidebar to see ${extra} more pinned tabs")
                                         let ms = v.style(ui.Style {
-                                            font: ui.Font.aligned(8.5, ui.FACE_SEMIBOLD, .Center)
+                                            font: ui.Font.aligned(9.0, ui.FACE_SEMIBOLD, .Center)
                                             color: .Some(p.muted)
                                         })
                                         v.text("m", "+$extra", ms)
@@ -3872,7 +3838,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     if tab.pinned || tab.space != s.tabs.active_space { continue }
                     let active = !s.settings_open && s.tabs.selected == tab.id
                     v.row("cr$i", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
-                        draw_rail_tab_tile(tab, active, i.to_u32(), 0u8, mut v, theme)
+                        draw_rail_tab_tile(tab, active, i.to_u32(), 0u8, false, mut v, theme)
                     }
                 }
                 v.row("c_open_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
@@ -3964,13 +3930,10 @@ fn pinned_tile_rect_in_scene(scene: ui.Scene<Msg>, wide: bool, pin_count: u64, t
         return scene.rect_of(wrap_id.child("pin$tab_index"))
     }
     let deck_id = wrap_id.child("pin_deck")
-    let r0 = scene.rect_of(deck_id.child("pd0").child("pin$tab_index"))
-    if r0 is .Some(_) { return r0 }
-    let r1 = scene.rect_of(deck_id.child("pd1").child("pin$tab_index"))
-    if r1 is .Some(_) { return r1 }
-    let r2 = scene.rect_of(deck_id.child("pd2").child("pin$tab_index"))
-    if r2 is .Some(_) { return r2 }
-    scene.rect_of(deck_id.child("pd3").child("pin$tab_index"))
+    for r in 0u64..4u64 {
+        if scene.rect_of(deck_id.child("pd$r").child("dc$tab_index")) is .Some(rect) { return .Some(rect) }
+    }
+    .None
 }
 
 fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32) -> Option<u32> {
@@ -3983,7 +3946,7 @@ fn hit_pinned_tab_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32)
         let r = order.len()
         while r > 0u64 {
             let ix = order[r - 1u64]
-            if scene.rect_of(deck_id.child("pd${r - 1u64}").child("pin$ix")) is .Some(rect) {
+            if scene.rect_of(deck_id.child("pd${r - 1u64}").child("dc$ix")) is .Some(rect) {
                 if x_pt >= rect.x && x_pt <= rect.x + rect.w && y_pt >= rect.y && y_pt <= rect.y + rect.h {
                     return .Some(s.tabs.tabs[ix].id)
                 }
@@ -4037,11 +4000,8 @@ fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32
     } else {
         let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
         let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
-        let shown = if pins.len() > 4u64 { 3u64 } else { pins.len() }
-        let step = if shown >= 4u64 { 7.0 } else { 8.0 }
-        let total = shown.to_f32() * step
-        let top = if scene.rect_of(deck_id) is .Some(d) { d.y + (d.h - total) * 0.5 } else { 46.0 }
-        fishkit_core.pin_slot_from_coord(y_pt, top, step, pins.len())
+        let origin = if scene.rect_of(deck_id) is .Some(d) { d.x + 9.0 } else { 28.0 }
+        fishkit_core.pin_slot_from_coord(x_pt, origin, 6.0, pins.len())
     }
 }
 
@@ -5271,15 +5231,15 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     let order1 = s.tabs.pinned_ids_in_space(s.tabs.active_space)
     assert order1.len() == 3u64 && order1[0u64] == p1 && order1[1u64] == p2 && order1[2u64] == p0
 
-    // Collapsed drag p1 (pd0/pin0) -> p0 (pd2/pin2) gives [p2, p0, p1]
+    // Collapsed drag p1 (pd0/dc$0) -> p0 (pd2/dc$2) gives [p2, p0, p1]
     s.rail_expanded = false
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
-    let .Some(cr0) = scene.rect_of(deck_id.child("pd0").child("pin0")) else { assert false }
-    let .Some(cr2) = scene.rect_of(deck_id.child("pd2").child("pin2")) else { assert false }
-    let x0 = ((cr0.x + cr0.w * 0.5) * 16.0).to_i32()
-    let y0 = ((cr0.y + cr0.h * 0.25) * 16.0).to_i32()
+    let .Some(cr0) = scene.rect_of(deck_id.child("pd0").child("dc0")) else { assert false }
+    let .Some(cr2) = scene.rect_of(deck_id.child("pd2").child("dc2")) else { assert false }
+    let x0 = ((cr0.x + 2.0) * 16.0).to_i32()
+    let y0 = ((cr0.y + cr0.h * 0.5) * 16.0).to_i32()
     let x2 = ((cr2.x + cr2.w * 0.5) * 16.0).to_i32()
     let y2 = ((cr2.y + cr2.h * 0.5) * 16.0).to_i32()
     assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x0, b: y0, t_ns: 40u64 })
@@ -5294,9 +5254,9 @@ test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losi
     // Cmd-tap without move returns moved == false so caller selects the tab.
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
-    let .Some(cr1) = scene.rect_of(deck_id.child("pd1").child("pin1")) else { assert false }
-    let x1 = ((cr1.x + cr1.w * 0.5) * 16.0).to_i32()
-    let y1 = ((cr1.y + cr1.h * 0.25) * 16.0).to_i32()
+    let .Some(cr1) = scene.rect_of(deck_id.child("pd1").child("dc1")) else { assert false }
+    let x1 = ((cr1.x + 2.0) * 16.0).to_i32()
+    let y1 = ((cr1.y + cr1.h * 0.5) * 16.0).to_i32()
     assert handle_pin_drag_down(mut s, scene, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32, a: x1, b: y1, t_ns: 70u64 })
     let (h3, d3, m3) = handle_pin_drag_up(mut s, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: x1, b: y1, t_ns: 80u64 })
     assert h3 && d3 == p0 && !m3
@@ -5720,4 +5680,50 @@ test "animation frame pacing folds gaps, drops boundary stalls and resets on set
         assert short_mean == 16_000u64
         assert s.frame_gap_count == 0u64
     }
+}
+
+test "collapsed pin stack lays out overlapping icons inside the rail slot" {
+    let s = State { host: 0u64, rail_expanded: false }
+    let _ = s.tabs.open("https://a.example/", "A", true, false)
+    let _ = s.tabs.open("https://b.example/", "B", true, false)
+    let _ = s.tabs.open("https://c.example/", "C", true, false)
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
+    let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
+    let wrap_id = rail_id.child("pin_deck_wrap")
+    let deck_id = wrap_id.child("pin_deck")
+    let .Some(wrap) = scene.rect_of(wrap_id) else { assert false }
+    let .Some(deck) = scene.rect_of(deck_id) else { assert false }
+    let .Some(c0) = scene.rect_of(deck_id.child("pd0").child("dc0")) else { assert false }
+    let .Some(c1) = scene.rect_of(deck_id.child("pd1").child("dc1")) else { assert false }
+    let .Some(c2) = scene.rect_of(deck_id.child("pd2").child("dc2")) else { assert false }
+    assert deck.w == 30.0 && deck.h == 18.0
+    assert c0.w == 18.0 && c0.h == 18.0
+    assert c1.x == c0.x + 6.0 && c2.x == c0.x + 12.0
+    assert c0.y == c1.y && c1.y == c2.y
+    assert c0.x >= wrap.x && c2.x + c2.w <= wrap.x + wrap.w
+    assert c0.y >= wrap.y && c0.y + c0.h <= wrap.y + wrap.h
+
+    // Past four pins the stack shows three icons plus a plain "+N" label.
+    let s5 = State { host: 0u64, rail_expanded: false }
+    for i in 0u64..5u64 {
+        let _ = s5.tabs.open("https://p$i.example/", "P$i", true, false)
+    }
+    let scene5 = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene5.prefer(.Instant)
+    let _ = scene5.step_with(s5, mut sh, ui.OutlineText {}, window_draw)
+    let wrap5 = rail_id.child("pin_deck_wrap")
+    let deck5 = wrap5.child("pin_deck")
+    let .Some(w5) = scene5.rect_of(wrap5) else { assert false }
+    let .Some(d5) = scene5.rect_of(deck5) else { assert false }
+    let .Some(more) = scene5.rect_of(deck5.child("pd_chip").child("pin_more")) else { assert false }
+    let .Some(c5) = scene5.rect_of(deck5.child("pd2").child("dc4")) else { assert false }
+    assert d5.w == 48.0 && d5.h == 18.0
+    assert more.w == 18.0 && more.h == 18.0
+    assert more.x + more.w <= w5.x + w5.w
+    assert c5.w == 18.0 && c5.h == 18.0
+    assert more.x == c5.x + c5.w
+    assert more.x + more.w == d5.x + d5.w
 }
