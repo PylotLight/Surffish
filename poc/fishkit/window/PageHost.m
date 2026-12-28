@@ -1207,6 +1207,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSView *glanceCard;
 @property(nonatomic, strong) WKWebView *glanceWeb;
 @property(nonatomic, strong) NSTextField *glanceTitle;
+@property(nonatomic, strong) NSButton *glancePromote;
+@property(nonatomic, strong) NSButton *glanceClose;
 @property(nonatomic, strong) NSImageView *glanceOverlay;
 @property(nonatomic, strong) NSImage *glancePreview;
 @property(nonatomic) BOOL glancePainted;
@@ -5341,7 +5343,7 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     if (view == _glanceWeb) {
-        if (view.URL.host.length) _glanceTitle.stringValue = view.URL.host;
+        if (view.URL) [self updateGlanceURL:view.URL];
         BOOL wasPainted = _glancePainted;
         _glancePainted = NO;
         _glancePaintHandled = NO;
@@ -5457,6 +5459,7 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 - (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
     if (page == _glanceWeb) {
+        [self updateGlanceURL:page.URL];
         _glancePainted = NO;
         _glancePaintHandled = NO;
         _glancePaintGeneration += 1;
@@ -5957,8 +5960,7 @@ static NSURLSession *fishFaviconURLSession(void) {
 
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
     if (page == _glanceWeb) {
-        NSString *t = page.title.length ? page.title : (page.URL.host ?: @"Glance");
-        _glanceTitle.stringValue = t;
+        [self updateGlanceURL:page.URL];
         if (_glancePainted) {
             [self finishGlancePaintWatch];
         } else {
@@ -9773,6 +9775,14 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     return 1;
 }
 
+- (void)updateGlanceURL:(NSURL *)url {
+    if (!_glanceTitle) return;
+    NSString *text = url.absoluteString ?: @"";
+    if (!text.length) text = url.host ?: @"";
+    _glanceTitle.stringValue = text;
+    _glanceTitle.toolTip = text.length ? text : nil;
+}
+
 - (void)openGlanceURL:(NSURL *)url {
     if (!url || !allowsHTTP(url)) return;
     NSView *root = _clip.superview;
@@ -9814,18 +9824,37 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         b.contentTintColor = [NSColor colorWithSRGBRed:0.95 green:0.98 blue:1.0 alpha:0.88];
         b.translatesAutoresizingMaskIntoConstraints = NO;
     }
+    backBtn.toolTip = @"Back";
+    fwdBtn.toolTip = @"Forward";
+    reloadBtn.toolTip = @"Reload";
+    closeBtn.toolTip = @"Close Glance";
     promoteBtn.bezelStyle = NSBezelStyleAccessoryBarAction;
     promoteBtn.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
     promoteBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [promoteBtn setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [promoteBtn setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    NSTextField *title = [NSTextField labelWithString:url.host ?: url.absoluteString];
-    title.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
-    title.textColor = [NSColor colorWithSRGBRed:0.96 green:0.98 blue:1.0 alpha:0.95];
-    title.alignment = NSTextAlignmentCenter;
-    title.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSView *urlBox = [NSView new];
+    urlBox.wantsLayer = YES;
+    urlBox.layer.cornerRadius = 10.0;
+    urlBox.layer.cornerCurve = kCACornerCurveContinuous;
+    urlBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.09].CGColor;
+    urlBox.layer.borderWidth = 0.5;
+    urlBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14].CGColor;
+    urlBox.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSTextField *title = [NSTextField labelWithString:@""];
+    title.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    title.textColor = [NSColor colorWithSRGBRed:0.97 green:0.99 blue:1.0 alpha:0.98];
+    title.alignment = NSTextAlignmentLeft;
+    title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    title.usesSingleLineMode = YES;
     title.translatesAutoresizingMaskIntoConstraints = NO;
+    [title setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [title setAccessibilityLabel:@"Glance URL"];
+    [urlBox addSubview:title];
 
-    for (NSView *sub in @[backBtn, fwdBtn, reloadBtn, title, promoteBtn, closeBtn]) {
+    for (NSView *sub in @[backBtn, fwdBtn, reloadBtn, urlBox, promoteBtn, closeBtn]) {
         [header addSubview:sub];
     }
 
@@ -9866,20 +9895,30 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [backBtn.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:10],
         [backBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [backBtn.widthAnchor constraintEqualToConstant:24],
+        [backBtn.heightAnchor constraintEqualToConstant:24],
         [fwdBtn.leadingAnchor constraintEqualToAnchor:backBtn.trailingAnchor constant:4],
         [fwdBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [fwdBtn.widthAnchor constraintEqualToConstant:24],
+        [fwdBtn.heightAnchor constraintEqualToConstant:24],
         [reloadBtn.leadingAnchor constraintEqualToAnchor:fwdBtn.trailingAnchor constant:4],
         [reloadBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [reloadBtn.widthAnchor constraintEqualToConstant:24],
+        [reloadBtn.heightAnchor constraintEqualToConstant:24],
         [closeBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-10],
         [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [closeBtn.widthAnchor constraintEqualToConstant:24],
+        [closeBtn.heightAnchor constraintEqualToConstant:24],
         [promoteBtn.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-10],
         [promoteBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [title.leadingAnchor constraintEqualToAnchor:reloadBtn.trailingAnchor constant:12],
-        [title.trailingAnchor constraintEqualToAnchor:promoteBtn.leadingAnchor constant:-12],
-        [title.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [promoteBtn.heightAnchor constraintEqualToConstant:24],
+        [promoteBtn.widthAnchor constraintGreaterThanOrEqualToConstant:24],
+        [urlBox.leadingAnchor constraintEqualToAnchor:reloadBtn.trailingAnchor constant:10],
+        [urlBox.trailingAnchor constraintEqualToAnchor:promoteBtn.leadingAnchor constant:-10],
+        [urlBox.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [urlBox.heightAnchor constraintEqualToConstant:28],
+        [title.leadingAnchor constraintEqualToAnchor:urlBox.leadingAnchor constant:10],
+        [title.trailingAnchor constraintEqualToAnchor:urlBox.trailingAnchor constant:-10],
+        [title.centerYAnchor constraintEqualToAnchor:urlBox.centerYAnchor],
         [web.topAnchor constraintEqualToAnchor:header.bottomAnchor],
         [web.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
         [web.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
@@ -9894,7 +9933,10 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _glanceCard = card;
     _glanceWeb = web;
     _glanceTitle = title;
+    _glancePromote = promoteBtn;
+    _glanceClose = closeBtn;
     _glanceOverlay = overlay;
+    [self updateGlanceURL:url];
     _glancePreview = nil;
     _glancePainted = NO;
     _glancePaintHandled = NO;
@@ -9923,6 +9965,8 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _glanceBackdrop = nil;
     _glanceCard = nil;
     _glanceTitle = nil;
+    _glancePromote = nil;
+    _glanceClose = nil;
     if (!_detached && !_extPopupBackdrop && self.current && !self.current.hidden) {
         [_clip.window makeFirstResponder:self.current];
     }
