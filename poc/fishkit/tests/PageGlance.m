@@ -194,6 +194,28 @@ int main(int argc, char **argv) {
         CHECK(fish_glance_open(1, (const uint8_t *)urlStr.UTF8String, urlStr.length) == 1, 4);
         CHECK(fish_glance_active(1) == 1, 5);
 
+        NSView *chromeCard = [owner valueForKey:@"glanceCard"];
+        NSTextField *glanceTitle = [owner valueForKey:@"glanceTitle"];
+        NSButton *promoteBtn = [owner valueForKey:@"glancePromote"];
+        NSButton *closeBtn = [owner valueForKey:@"glanceClose"];
+        CHECK(chromeCard != nil, 12);
+        CHECK(glanceTitle != nil, 13);
+        CHECK(promoteBtn != nil, 14);
+        CHECK(closeBtn != nil, 15);
+        CHECK([glanceTitle.stringValue isEqualToString:urlStr], 16);
+        CHECK([promoteBtn.title isEqualToString:@"Open in Tab"], 17);
+        [probeWindow.contentView layoutSubtreeIfNeeded];
+        NSRect promoteRect = [promoteBtn alignmentRectForFrame:promoteBtn.frame];
+        NSRect closeRect = [closeBtn alignmentRectForFrame:closeBtn.frame];
+        printf("GLANCE chrome title=\"%s\" promote=%.1fx%.1f close=%.1fx%.1f card=%.1fx%.1f\n",
+               glanceTitle.stringValue.UTF8String,
+               promoteRect.size.width, promoteRect.size.height,
+               closeRect.size.width, closeRect.size.height,
+               chromeCard.frame.size.width, chromeCard.frame.size.height);
+        CHECK(promoteRect.size.width > 40.0 && promoteRect.size.width < 160.0, 18);
+        CHECK(promoteRect.size.width < chromeCard.frame.size.width * 0.35, 19);
+        CHECK(closeRect.size.width == 24.0 && closeRect.size.height == 24.0, 20);
+
         NSDate *start = [NSDate date];
         BOOL overlayHiddenBeforePaint = NO;
         BOOL whiteExposed = NO;
@@ -218,6 +240,8 @@ int main(int argc, char **argv) {
         CHECK(sawOverlayVisible, 6);
         CHECK(!overlayHiddenBeforePaint, 7);
         CHECK(!whiteExposed, 8);
+        CHECK([glanceTitle.stringValue isEqualToString:urlStr], 21);
+        CHECK(![glanceTitle.stringValue isEqualToString:@"Blank Probe Page"], 22);
 
         // Second navigation inside the same glance: the overlay must cover
         // the commit gap again (and show the previous glance page if ready).
@@ -243,6 +267,7 @@ int main(int argc, char **argv) {
         printf("GLANCE summary second sawOverlay=%d whiteExposed=%d\n", secondOverlay, secondWhite);
         CHECK(secondOverlay, 10);
         CHECK(!secondWhite, 11);
+        CHECK([glanceTitle.stringValue isEqualToString:slow2], 23);
         fish_glance_close(1);
         fish_detach(1);
         printf("Passed PageHost glance timeline probe\n");
