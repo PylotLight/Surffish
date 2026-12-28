@@ -732,6 +732,16 @@ pub fn TabStore.abort_sleep_audio(mut s: TabStore, id: u32, now_ns: u64) -> bool
     true
 }
 
+// A tab with unsaved input or form state must stay alive: unloading it would
+// discard typed text that the page never persisted. Keep it awake and push
+// its idle clock forward so the sweep does not retry every tick.
+pub fn TabStore.abort_sleep_dirty(mut s: TabStore, id: u32, now_ns: u64) -> bool {
+    let .Some(ix) = s.index_of(id) else { return false }
+    s.tabs[ix].sleeping = false
+    s.tabs[ix].last_active_ns = now_ns
+    true
+}
+
 pub fn TabStore.audio_tab_indices(s: TabStore) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0u64..s.tabs.len() {
