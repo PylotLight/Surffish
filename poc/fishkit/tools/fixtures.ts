@@ -142,6 +142,29 @@ export function startServer() {
           { headers },
         );
       }
+      if (pathname === "/wake") {
+        record();
+        const delay = Math.max(0, Number(searchParams.get("delay") || 1200));
+        const slow = Math.max(0, Number(searchParams.get("slow") || 0));
+        const bg = searchParams.get("bg") || "#123456";
+        if (slow > 0) await Bun.sleep(slow);
+        return new Response(
+          `<!doctype html><title>Wake Probe Page</title>
+<body style="margin:0;background:#ffffff;color:#111">
+<h1 id="heading">Wake probe</h1>
+<div id="content" style="display:none;background:${bg};color:#fff;height:3000px">Painted content</div>
+<script>
+  setTimeout(function () {
+    document.body.style.background = ${JSON.stringify(bg)};
+    document.body.style.color = "#fff";
+    document.getElementById("content").style.display = "block";
+    document.documentElement.dataset.painted = "1";
+  }, ${delay});
+</script>
+</body>`,
+          { headers },
+        );
+      }
       if (pathname === "/download") {
         record();
         return new Response("Caught in a FishKit net.\n", {
