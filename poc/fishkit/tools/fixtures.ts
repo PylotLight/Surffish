@@ -281,8 +281,9 @@ export function startServer() {
       if (pathname === "/media") {
         record();
         const fullscreen = searchParams.get("fs") === "1";
+        const pausedSibling = searchParams.get("paused") === "1";
         return new Response(
-          `<!doctype html><title>Media</title>\n<h1>Media</h1>\n<video id="player" muted loop playsinline src="/media.wav"></video>\n<script>\n  const player = document.getElementById("player");\n  player.play().catch(() => {});\n${fullscreen ? '\n  const goFullscreen = () => player.requestFullscreen().catch(() => {});\n  if (player.readyState >= 1) goFullscreen();\n  else player.addEventListener("loadedmetadata", goFullscreen);' : ""}\n</script>`,
+          `<!doctype html><title>Media</title>\n<h1>Media</h1>\n<video id="player" muted loop playsinline src="/media.wav"></video>\n${pausedSibling ? '<video id="paused" muted loop playsinline src="/media.wav"></video>\n' : ""}<script>\n  const player = document.getElementById("player");\n  player.play().catch(() => {});\n${pausedSibling ? '  const paused = document.getElementById("paused");\n  paused.addEventListener("pause", () => { document.documentElement.dataset.paused = "1"; });\n  paused.play().then(() => setTimeout(() => paused.pause(), 150)).catch(() => {});\n' : ""}${fullscreen ? '\n  const goFullscreen = () => player.requestFullscreen().catch(() => {});\n  if (player.readyState >= 1) goFullscreen();\n  else player.addEventListener("loadedmetadata", goFullscreen);' : ""}\n</script>`,
           {
             headers: {
               ...headers,
@@ -401,6 +402,14 @@ if (import.meta.main) {
         `http://127.0.0.1:${server.port}/media?run=m`,
       );
       assert(!(await plainMedia.text()).includes("requestFullscreen"));
+      const pausedMedia = await fetch(
+        `http://127.0.0.1:${server.port}/media?paused=1&run=m`,
+      );
+      assert.equal(pausedMedia.status, 200);
+      const pausedText = await pausedMedia.text();
+      assert(pausedText.includes('id="paused"'));
+      assert(pausedText.includes("paused.pause()"));
+      assert(pausedText.includes('dataset.paused = "1"'));
       const mediaSound = await fetch(
         `http://127.0.0.1:${server.port}/media.wav`,
       );
