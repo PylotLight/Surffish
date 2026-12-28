@@ -81,11 +81,17 @@ int main(int argc, char **argv) {
         NSString *htmlPath = [NSString stringWithUTF8String:argv[1]];
         NSURL *htmlURL = [NSURL fileURLWithPath:htmlPath];
         NSURL *resources = [htmlURL URLByDeletingLastPathComponent];
-        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 760)
-                                                  styleMask:NSWindowStyleMaskTitled
+        // Keep the probe invisible and non-activating: no Dock icon, no focus
+        // steal, and no window flash while still letting WebKit render offscreen.
+        NSApplication *app = [NSApplication sharedApplication];
+        app.activationPolicy = NSApplicationActivationPolicyProhibited;
+        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 1100, 760)
+                                                  styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
-                                                      defer:NO];
-        [probeWindow makeKeyAndOrderFront:nil];
+                                                      defer:YES];
+        probeWindow.alphaValue = 0.0;
+        probeWindow.ignoresMouseEvents = YES;
+        [probeWindow orderBack:nil];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 760)
                                             configuration:config];
