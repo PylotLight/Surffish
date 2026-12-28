@@ -1203,12 +1203,18 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSView *glanceCard;
 @property(nonatomic, strong) WKWebView *glanceWeb;
 @property(nonatomic, strong) NSTextField *glanceTitle;
+@property(nonatomic, strong) NSImageView *glanceOverlay;
+@property(nonatomic, strong) NSImage *glancePreview;
+@property(nonatomic) BOOL glancePainted;
+@property(nonatomic) BOOL glancePaintHandled;
+@property(nonatomic) NSUInteger glancePaintGeneration;
 @property(nonatomic, copy) NSString *glancePromoteURL;
 @property(nonatomic) BOOL glanceShiftClick;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *savedInteractionStates;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *savedSleepURLs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSValue *> *savedScrollPositions;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *tabSnapshots;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *tabSnapshotURLs;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *tabSnapshotOrder;
 // Running decoded-byte total of the preview cache (see fishTabSnapshotBytes).
 @property(nonatomic) NSUInteger tabSnapshotBytes;
@@ -1283,9 +1289,16 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (NSString *)downloadsFolder;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
 - (void)showWakeOverlayForTab:(uint32_t)tabID delay:(NSTimeInterval)delay;
+- (void)showWakeOverlayForTab:(uint32_t)tabID delay:(NSTimeInterval)delay snapshot:(NSImage *)snap;
+- (NSImage *)snapshotForTab:(uint32_t)tabID expectedURL:(NSString *)expectedURL;
+- (void)captureNavigationPreviewForPage:(FishPage *)page key:(NSNumber *)key navigation:(WKNavigation *)navigation;
 - (void)startPaintWatchForPage:(FishPage *)page;
 - (void)pollPaintForPage:(FishPage *)page generation:(NSUInteger)gen attempt:(NSUInteger)attempt;
 - (void)finishPaintWatchForPage:(FishPage *)page;
+- (void)startGlancePaintWatch;
+- (void)pollGlancePaintGeneration:(NSUInteger)gen attempt:(NSUInteger)attempt;
+- (void)finishGlancePaintWatch;
+- (void)captureGlancePreview;
 - (void)restackPagesInOrder:(const uint32_t *)order count:(uint32_t)count;
 - (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key force:(BOOL)force completion:(void (^)(void))completion;
 - (void)forgetTabSnapshot:(NSNumber *)key;
@@ -2096,12 +2109,27 @@ static FishPages *fishPagesFor(uint64_t host) {
     }];
 }
 
+// Returns the cached preview for `tabID` only when it is non-blank and, when
+// both URLs are known, belongs to the page the caller is about to show. A
+// stale preview of a different page is worse than the dark placeholder.
+- (NSImage *)snapshotForTab:(uint32_t)tabID expectedURL:(NSString *)expectedURL {
+    NSImage *snap = _tabSnapshots[@(tabID)];
+    if (!snap) return nil;
+    if (fishSnapshotIsBlank(snap)) return nil;
+    NSString *snapURL = _tabSnapshotURLs[@(tabID)];
+    if (expectedURL.length && snapURL.length && ![snapURL isEqualToString:expectedURL]) return nil;
+    return snap;
+}
+
 // Shows the wake overlay for `tabID` with its cached preview (or the dark
 // placeholder) and hides it after `delay` unless the paint watch hides it
 // first. Re-showing the same tab keeps the overlay up and resets the timer.
 - (void)showWakeOverlayForTab:(uint32_t)tabID delay:(NSTimeInterval)delay {
+    [self showWakeOverlayForTab:tabID delay:delay snapshot:[self snapshotForTab:tabID expectedURL:nil]];
+}
+
+- (void)showWakeOverlayForTab:(uint32_t)tabID delay:(NSTimeInterval)delay snapshot:(NSImage *)snap {
     if (!_wakeOverlay || !tabID) return;
-    NSImage *snap = _tabSnapshots[@(tabID)];
     if (snap && fishSnapshotIsBlank(snap)) snap = nil;
     if (_wakeOverlayTabID == tabID && !_wakeOverlay.hidden) {
         [_wakeOverlay.layer removeAllAnimations];
@@ -2188,6 +2216,84 @@ static FishPages *fishPagesFor(uint64_t host) {
             }
         });
     }
+}
+
+// Glance/peek window paint watch: the floating preview has its own WKWebView
+// (not a FishPage), so it needs the same dark-until-paint treatment as tabs.
+- (void)startGlancePaintWatch {
+    if (_detached || !_glanceWeb) return;
+    if (_glancePainted) {
+        [self finishGlancePaintWatch];
+        return;
+    }
+    NSUInteger gen = ++_glancePaintGeneration;
+    [self pollGlancePaintGeneration:gen attempt:0];
+}
+
+- (void)pollGlancePaintGeneration:(NSUInteger)gen attempt:(NSUInteger)attempt {
+    if (_detached || !_glanceWeb || _glancePaintGeneration != gen) return;
+    if (_glancePainted) {
+        [self finishGlancePaintWatch];
+        return;
+    }
+    if (attempt > 80) {
+        [self finishGlancePaintWatch];
+        return;
+    }
+    __weak FishPages *weakSelf = self;
+    __weak WKWebView *weakWeb = _glanceWeb;
+    [_glanceWeb evaluateJavaScript:fishPaintProbeScript() completionHandler:^(id result, NSError *error) {
+        FishPages *owner = weakSelf;
+        WKWebView *web = weakWeb;
+        if (!owner || owner.detached || !web || owner.glanceWeb != web || owner.glancePaintGeneration != gen) return;
+        BOOL painted = !error && [result respondsToSelector:@selector(intValue)] && [result intValue] != 0;
+        if (painted) {
+            owner.glancePainted = YES;
+            [owner finishGlancePaintWatch];
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [owner pollGlancePaintGeneration:gen attempt:attempt + 1];
+        });
+    }];
+}
+
+- (void)finishGlancePaintWatch {
+    if (_detached || !_glanceWeb) return;
+    _glancePainted = YES;
+    if (_glancePaintHandled) return;
+    _glancePaintHandled = YES;
+    __weak FishPages *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FishPages *owner = weakSelf;
+        if (owner && !owner.detached && owner.glanceOverlay && !owner.glanceOverlay.hidden) {
+            owner.glanceOverlay.hidden = YES;
+            owner.glanceOverlay.image = nil;
+        }
+    });
+}
+
+- (void)captureGlancePreview {
+    WKWebView *web = _glanceWeb;
+    if (!web || !_glanceOverlay) return;
+    if (web.bounds.size.width <= 16.0 || web.bounds.size.height <= 16.0) return;
+    _glancePreview = nil;
+    WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
+    sc.snapshotWidth = @(MIN(web.bounds.size.width, 640.0));
+    if ([sc respondsToSelector:@selector(setAfterScreenUpdates:)]) sc.afterScreenUpdates = NO;
+    __weak FishPages *weakSelf = self;
+    __weak WKWebView *weakWeb = web;
+    [web takeSnapshotWithConfiguration:sc completionHandler:^(NSImage *img, NSError *err) {
+        FishPages *owner = weakSelf;
+        WKWebView *w = weakWeb;
+        if (!owner || owner.detached || !w || owner.glanceWeb != w) return;
+        if (!img || err || fishSnapshotIsBlank(img)) return;
+        if (owner.glancePainted) return;
+        owner.glancePreview = img;
+        if (owner.glanceOverlay && !owner.glanceOverlay.hidden && owner.glanceOverlay.image == nil) {
+            owner.glanceOverlay.image = img;
+        }
+    }];
 }
 
 - (void)restoreScrollForPage:(FishPage *)page {
@@ -2450,6 +2556,13 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
     return blank * 100 >= 32 * 32 * 98;
 }
 
+static NSString *fishPageSnapshotURL(FishPage *page) {
+    if (!page) return @"";
+    NSString *u = page.URL.absoluteString;
+    if (u.length) return u;
+    return page.intendedURL.absoluteString ?: @"";
+}
+
 // Captures a preview of `page` into the per-tab snapshot cache. The cache
 // backs the wake overlay for both sleeping and awake tab switches, so a
 // switch never exposes a blank web view while WebKit repaints or reloads.
@@ -2477,6 +2590,7 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
         return;
     }
     [_pendingTabSnapshotIDs addObject:key];
+    NSString *snapURL = fishPageSnapshotURL(page);
     __weak FishPages *weakSelf = self;
     WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
     sc.snapshotWidth = @(MIN(page.bounds.size.width, 640.0));
@@ -2494,12 +2608,59 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
             if (img && !err && known && !blank) {
                 [owner forgetTabSnapshot:key];
                 owner.tabSnapshots[key] = img;
+                owner.tabSnapshotURLs[key] = snapURL;
                 [owner.tabSnapshotOrder removeObject:key];
                 [owner.tabSnapshotOrder addObject:key];
                 owner.tabSnapshotBytes += fishTabSnapshotBytes(img);
                 [owner evictTabSnapshotsOverBudget];
             }
             if (completion) completion();
+        };
+        if ([NSThread isMainThread]) apply();
+        else dispatch_async(dispatch_get_main_queue(), apply);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FishPages *owner = weakSelf;
+        if (owner && !owner.detached) [owner.pendingTabSnapshotIDs removeObject:key];
+    });
+}
+
+// Captures the outgoing page at the start of a fresh navigation so the commit
+// can keep showing the previous page (instead of a blank white frame) until
+// the new document paints. The preview is only kept while this navigation is
+// still pending and the new document has not painted; a newer navigation or a
+// painted page discards it.
+- (void)captureNavigationPreviewForPage:(FishPage *)page key:(NSNumber *)key navigation:(WKNavigation *)navigation {
+    if (_detached || !page || !key || !navigation) return;
+    if (page.bounds.size.width <= 16.0 || page.bounds.size.height <= 16.0) return;
+    if ([_pendingTabSnapshotIDs containsObject:key]) return;
+    [_pendingTabSnapshotIDs addObject:key];
+    NSString *snapURL = fishPageSnapshotURL(page);
+    __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = page;
+    WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
+    sc.snapshotWidth = @(MIN(page.bounds.size.width, 640.0));
+    if ([sc respondsToSelector:@selector(setAfterScreenUpdates:)]) sc.afterScreenUpdates = NO;
+    [page takeSnapshotWithConfiguration:sc completionHandler:^(NSImage *img, NSError *err) {
+        void (^apply)(void) = ^{
+            FishPages *owner = weakSelf;
+            FishPage *fp = weakPage;
+            if (!owner || owner.detached) return;
+            [owner.pendingTabSnapshotIDs removeObject:key];
+            if (!fp || !img || err || fishSnapshotIsBlank(img)) return;
+            if (owner.pages[key] != fp) return;
+            if (fp.pending != nil && fp.pending != navigation) return;
+            if (fp.painted) return;
+            [owner forgetTabSnapshot:key];
+            owner.tabSnapshots[key] = img;
+            owner.tabSnapshotURLs[key] = snapURL;
+            [owner.tabSnapshotOrder removeObject:key];
+            [owner.tabSnapshotOrder addObject:key];
+            owner.tabSnapshotBytes += fishTabSnapshotBytes(img);
+            [owner evictTabSnapshotsOverBudget];
+            if (owner.wakeOverlayTabID == key.unsignedIntValue && !owner.wakeOverlay.hidden && owner.wakeOverlay.image == nil) {
+                owner.wakeOverlay.image = img;
+            }
         };
         if ([NSThread isMainThread]) apply();
         else dispatch_async(dispatch_get_main_queue(), apply);
@@ -3265,6 +3426,7 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
     _savedSleepURLs = [NSMutableDictionary dictionary];
     _savedScrollPositions = [NSMutableDictionary dictionary];
     _tabSnapshots = [NSMutableDictionary dictionary];
+    _tabSnapshotURLs = [NSMutableDictionary dictionary];
     _tabSnapshotOrder = [NSMutableArray array];
     _sleepingTabIDs = [NSMutableSet set];
     _pendingTabSnapshotIDs = [NSMutableSet set];
@@ -3442,6 +3604,7 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
                 dispatch_source_memorypressure_flags_t flags = dispatch_source_get_data(src);
                 if ((flags & DISPATCH_MEMORYPRESSURE_CRITICAL) && owner.tabSnapshots.count) {
                     [owner.tabSnapshots removeAllObjects];
+                    [owner.tabSnapshotURLs removeAllObjects];
                     [owner.tabSnapshotOrder removeAllObjects];
                     owner.tabSnapshotBytes = 0;
                 }
@@ -3535,6 +3698,7 @@ static BOOL fishSnapshotIsBlank(NSImage *img) {
         _tabSnapshotBytes -= MIN(_tabSnapshotBytes, fishTabSnapshotBytes(img));
         [_tabSnapshots removeObjectForKey:key];
     }
+    [_tabSnapshotURLs removeObjectForKey:key];
     [_tabSnapshotOrder removeObject:key];
 }
 
@@ -3977,6 +4141,10 @@ static NSString *fishStripNewlines(id val) {
         latched = _extContext.optionsPageURL != nil;
     }
     FishPage *page = [self makePage:identity extension:latched];
+    if (identity == _selected && _wakeOverlay.hidden) {
+        NSImage *snap = [self snapshotForTab:identity expectedURL:nil];
+        [self showWakeOverlayForTab:identity delay:5.0 snapshot:snap];
+    }
     if (latched) {
         page.intendedURL = _extContext.optionsPageURL;
         [page loadRequest:[NSURLRequest requestWithURL:page.intendedURL]];
@@ -4215,11 +4383,13 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
             BOOL targetAwake = targetPage != nil;
             BOOL targetLoading = targetAwake && targetPage.isLoading;
             BOOL targetPainted = targetAwake && targetPage.painted;
-            NSImage *snap = _tabSnapshots[@(selected)];
-            if (snap && fishSnapshotIsBlank(snap)) snap = nil;
+            NSString *expectedURL = targetAwake
+                ? (targetPage.URL.absoluteString ?: targetPage.intendedURL.absoluteString ?: @"")
+                : (_savedSleepURLs[@(selected)].absoluteString ?: _pendingInitialURLs[@(selected)].absoluteString ?: @"");
+            NSImage *snap = [self snapshotForTab:selected expectedURL:expectedURL];
             if (snap || !targetAwake || targetLoading || !targetPainted) {
                 NSTimeInterval delay = (targetAwake && !targetLoading && targetPainted) ? 0.06 : 5.0;
-                [self showWakeOverlayForTab:selected delay:delay];
+                [self showWakeOverlayForTab:selected delay:delay snapshot:snap];
                 if (targetAwake && !targetPainted && !targetLoading) {
                     [self startPaintWatchForPage:targetPage];
                 }
@@ -5058,10 +5228,16 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     if (view == _glanceWeb) {
         if (view.URL.host.length) _glanceTitle.stringValue = view.URL.host;
+        BOOL wasPainted = _glancePainted;
+        _glancePainted = NO;
+        _glancePaintHandled = NO;
+        _glancePaintGeneration += 1;
+        if (wasPainted) [self captureGlancePreview];
         return;
     }
     if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
+    BOOL wasPainted = page.painted;
     page.painted = NO;
     page.paintHandled = NO;
     page.paintGeneration += 1;
@@ -5089,6 +5265,11 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         if (_readerOpen) [self closeReader];
         // …and the spoken one: reading follows its page.
         if (_readAloudActive) [self stopReadAloud];
+        // Keep the outgoing page as the preview for the commit gap so the
+        // new document's blank white frame is never exposed.
+        if (wasPainted) {
+            [self captureNavigationPreviewForPage:page key:@(_selected) navigation:navigation];
+        }
         [self refresh];
     }
 }
@@ -5161,6 +5342,18 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 }
 - (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
+    if (page == _glanceWeb) {
+        _glancePainted = NO;
+        _glancePaintHandled = NO;
+        _glancePaintGeneration += 1;
+        if (_glanceOverlay) {
+            _glanceOverlay.image = _glancePreview;
+            _glanceOverlay.alphaValue = 1.0;
+            _glanceOverlay.hidden = NO;
+        }
+        [self startGlancePaintWatch];
+        return;
+    }
     if ([page isKindOfClass:FishPage.class]) {
         FishPage *fishPage = (FishPage *)page;
         // A real commit supersedes any download hold on this page.
@@ -5186,17 +5379,12 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         }
         if (page == self.current) {
             // A commit replaces the old document with a blank frame until the
-            // new one paints. Give fast pages a moment to paint, then cover
-            // the gap with the cached preview or the dark placeholder.
-            uint32_t targetID = _selected;
-            __weak FishPages *weakSelf = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                FishPages *owner = weakSelf;
-                if (!owner || owner.detached || owner.selected != targetID) return;
-                FishPage *fp = owner.pages[@(targetID)];
-                if (!fp || fp.painted) return;
-                [owner showWakeOverlayForTab:targetID delay:5.0];
-            });
+            // new one paints. Cover the gap immediately with the outgoing
+            // page's preview or the dark placeholder; the paint watch hides
+            // it once the new document has visible content.
+            NSString *oldURL = fishPage.urlBeforeProvisional.absoluteString ?: @"";
+            NSImage *snap = [self snapshotForTab:_selected expectedURL:oldURL];
+            [self showWakeOverlayForTab:_selected delay:5.0 snapshot:snap];
         }
     }
 }
@@ -5657,6 +5845,12 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (page == _glanceWeb) {
         NSString *t = page.title.length ? page.title : (page.URL.host ?: @"Glance");
         _glanceTitle.stringValue = t;
+        if (_glancePainted) {
+            [self finishGlancePaintWatch];
+        } else {
+            if (_glanceOverlay) _glanceOverlay.hidden = NO;
+            [self startGlancePaintWatch];
+        }
         return;
     }
     // F25: the reader overlay's own document finishing is the probe's
@@ -5697,15 +5891,45 @@ static NSURLSession *fishFaviconURLSession(void) {
 
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self retireFailedDownloadTransient:page];
+    if (page == _glanceWeb) {
+        if (!([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
+            if (_glanceOverlay) {
+                _glanceOverlay.hidden = YES;
+                _glanceOverlay.image = nil;
+            }
+            _glancePainted = YES;
+        }
+        return;
+    }
     if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
 - (void)webView:(WKWebView *)page didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self retireFailedDownloadTransient:page];
+    if (page == _glanceWeb) {
+        if (!([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
+            if (_glanceOverlay) {
+                _glanceOverlay.hidden = YES;
+                _glanceOverlay.image = nil;
+            }
+            _glancePainted = YES;
+        }
+        return;
+    }
     if (![page isKindOfClass:FishPage.class]) return;
     [self finish:(FishPage *)page navigation:navigation error:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    if (view == _glanceWeb) {
+        _glancePainted = NO;
+        _glancePaintHandled = NO;
+        _glancePaintGeneration += 1;
+        if (_glanceOverlay) {
+            _glanceOverlay.image = nil;
+            _glanceOverlay.hidden = NO;
+        }
+        return;
+    }
     if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.painted = NO;
@@ -7526,6 +7750,10 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
         if (!page || !url) continue;
         NSString *current = page.URL.absoluteString;
         if (current.length > 0 && ![current isEqualToString:@"about:blank"]) continue;
+        if (key.unsignedIntValue == _selected && _wakeOverlay.hidden) {
+            NSImage *snap = [self snapshotForTab:key.unsignedIntValue expectedURL:nil];
+            [self showWakeOverlayForTab:key.unsignedIntValue delay:5.0 snapshot:snap];
+        }
         page.intendedURL = url;
         [page loadRequest:[NSURLRequest requestWithURL:url]];
     }
@@ -7585,6 +7813,10 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
             [page loadHTMLString:page.fixture baseURL:NSBundle.mainBundle.resourceURL];
         }
     }
+    if (_selected && _pages[@(_selected)] && _wakeOverlay.hidden) {
+        NSImage *snap = [self snapshotForTab:_selected expectedURL:nil];
+        [self showWakeOverlayForTab:_selected delay:5.0 snapshot:snap];
+    }
     [self syncExtensionSelection];
     [self refresh];
     [self loadPendingInitialURLs];
@@ -7611,6 +7843,10 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     FishPage *page = [self makePage:identity extension:extension];
     page.intendedURL = target;
     [page loadRequest:[NSURLRequest requestWithURL:target]];
+    if (identity == _selected && _wakeOverlay.hidden) {
+        NSImage *snap = [self snapshotForTab:identity expectedURL:nil];
+        [self showWakeOverlayForTab:identity delay:5.0 snapshot:snap];
+    }
     [self syncExtensionSelection];
     [self refresh];
 }
@@ -9129,6 +9365,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     card.layer.masksToBounds = YES;
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.18].CGColor;
+    card.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
     card.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSVisualEffectView *header = [NSVisualEffectView new];
@@ -9171,8 +9408,15 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     web.translatesAutoresizingMaskIntoConstraints = NO;
     [web loadRequest:[NSURLRequest requestWithURL:url]];
 
+    NSImageView *overlay = [NSImageView new];
+    overlay.translatesAutoresizingMaskIntoConstraints = NO;
+    overlay.imageScaling = NSImageScaleAxesIndependently;
+    overlay.wantsLayer = YES;
+    overlay.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
+
     [card addSubview:header];
     [card addSubview:web];
+    [card addSubview:overlay];
     [backdrop addSubview:card];
     [root addSubview:backdrop];
 
@@ -9210,25 +9454,41 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [web.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
         [web.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
         [web.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        [overlay.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [overlay.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [overlay.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [overlay.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
     ]];
 
     _glanceBackdrop = backdrop;
     _glanceCard = card;
     _glanceWeb = web;
     _glanceTitle = title;
+    _glanceOverlay = overlay;
+    _glancePreview = nil;
+    _glancePainted = NO;
+    _glancePaintHandled = NO;
+    _glancePaintGeneration = 0;
     NSWindow *win = root.window;
     if (win) {
         [win makeKeyAndOrderFront:nil];
         [win makeFirstResponder:web];
     }
+    [self startGlancePaintWatch];
     [self wakeBlood];
 }
 
 - (void)closeGlance {
+    _glancePaintGeneration += 1;
+    _glancePainted = NO;
+    _glancePaintHandled = NO;
+    _glancePreview = nil;
     if (_glanceWeb) {
         [self silenceAndStopWebView:_glanceWeb];
         _glanceWeb = nil;
     }
+    [_glanceOverlay removeFromSuperview];
+    _glanceOverlay = nil;
     [_glanceBackdrop removeFromSuperview];
     _glanceBackdrop = nil;
     _glanceCard = nil;
@@ -9360,6 +9620,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_savedSleepURLs removeAllObjects];
     [_savedScrollPositions removeAllObjects];
     [_tabSnapshots removeAllObjects];
+    [_tabSnapshotURLs removeAllObjects];
     [_tabSnapshotOrder removeAllObjects];
     _tabSnapshotBytes = 0;
     [_sleepingTabIDs removeAllObjects];

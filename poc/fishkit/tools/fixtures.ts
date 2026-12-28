@@ -165,6 +165,26 @@ export function startServer() {
           { headers },
         );
       }
+      if (pathname === "/blank") {
+        record();
+        const delay = Math.max(0, Number(searchParams.get("delay") || 1200));
+        const bg = searchParams.get("bg") || "#123456";
+        return new Response(
+          `<!doctype html><title>Blank Probe Page</title>
+<body style="margin:0;background:#ffffff;color:#ffffff">
+<div id="content" style="display:none;background:${bg};color:#fff;height:3000px">Painted content</div>
+<script>
+  setTimeout(function () {
+    document.body.style.background = ${JSON.stringify(bg)};
+    document.body.style.color = "#fff";
+    document.getElementById("content").style.display = "block";
+    document.documentElement.dataset.painted = "1";
+  }, ${delay});
+</script>
+</body>`,
+          { headers },
+        );
+      }
       if (pathname === "/download") {
         record();
         return new Response("Caught in a FishKit net.\n", {
