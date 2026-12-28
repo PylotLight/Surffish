@@ -189,7 +189,7 @@ In `~/Library/Application Support/Surffish`. One small JSON document per feature
 
 <br>
 
-The first Surffish (v0.2.7) was an Electron app, and it served as the feature reservoir: every feature below was designed and tested there first. That archive lives on the [`electron-archive`](https://github.com/PylotLight/Surffish/tree/electron-archive) branch. The current app rebuilds it natively — Blood UI on Metal for the chrome (Blood 0.0.23), WebKit for pages — which keeps the binary small, the feel native and the whole app readable in one place. The trade-off is a WebKit engine instead of Blink: a few Chrome-only extension APIs aren't available.
+The first Surffish (v0.2.7) was an Electron app, and it served as the feature reservoir: every feature below was designed and tested there first. That archive lives on the [`electron-archive`](https://github.com/PylotLight/Surffish/tree/electron-archive) branch. The current app rebuilds it natively — Blood UI on Metal for the chrome (Blood 0.0.25), WebKit for pages — which keeps the binary small, the feel native and the whole app readable in one place. The trade-off is a WebKit engine instead of Blink: a few Chrome-only extension APIs aren't available.
 
 </details>
 

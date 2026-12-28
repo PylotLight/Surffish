@@ -22,7 +22,7 @@ The inner loops:
 
 ## Architecture
 
-Surffish is a native macOS app: [Blood](https://github.com/pylotlight/blood) UI on Metal for the chrome (Blood 0.0.23, pinned by `lab.sh bootstrap`), WebKit (`WKWebView`) for pages, compiled to one Apple-silicon binary by `poc/fishkit/lab.sh` (`bun run dist:mac` signs and zips it).
+Surffish is a native macOS app: [Blood](https://github.com/pylotlight/blood) UI on Metal for the chrome (Blood 0.0.25, pinned by `lab.sh bootstrap`), WebKit (`WKWebView`) for pages, compiled to one Apple-silicon binary by `poc/fishkit/lab.sh` (`bun run dist:mac` signs and zips it).
 
 - `poc/fishkit/kit/core` — the browser's brain as pure Blood logic: tabs, history, downloads, library (bookmarks, pins, reading list), notes, omnibox, proxy, adblock, bramble, settings and the profile store (one JSON document per feature). Everything here is covered by `blood test`.
 - `poc/fishkit/kit/ui` — the reusable Liquid Glass shell: `shell.blood` owns the sidebar/rail state (pin, hover-peek hysteresis, the width animation) and `chrome.blood` / `components.blood` the rows, buttons and materials.
