@@ -3802,18 +3802,21 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         }
                     } else {
                         // Icon-only horizontal stack: the pinned favicons sit
-                        // side by side, overlapping left-to-right inside the
-                        // 40 pt rail slot with no card fill, border, or
+                        // side by side with a tidy half-icon stride inside the
+                        // 56 pt rail slot, with no card fill, border, or
                         // container. The active pin is ordered last so it sits
                         // on top. Past four pins the stack shows three icons
-                        // plus a plain "+N" label.
-                        let icon_sz = 18.0
-                        let off = 6.0
+                        // plus a compact "+N" chip.
+                        let icon_sz: f32 = 18.0
+                        let off: f32 = 9.0
+                        let chip_w: f32 = 16.0
+                        let chip_gap: f32 = 2.0
                         let sel = s.tabs.selected
                         let order = pin_deck_order(s, c_pins)
                         let icons_w = (order.len() - 1u64).to_f32() * off + icon_sz
                         let has_chip = c_pins > 4u64
-                        let stack_w = icons_w + if has_chip { icon_sz } else { 0.0 }
+                        let chip_total: f32 = if has_chip { chip_gap + chip_w } else { 0.0f32 }
+                        let stack_w = icons_w + chip_total
                         v.row("pin_deck", ui.Box { w: .Fixed { pt: stack_w }, h: .Fixed { pt: icon_sz }, gap: 0.0, align: .Center, justify: .Start }) { mut v =>
                             v.on_click(.ToggleRail)
                             v.describe(0u8, "${c_pins} pinned tabs")
@@ -3828,12 +3831,20 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             }
                             if has_chip {
                                 let extra = c_pins - 3u64
-                                v.row("pd_chip", ui.Box { w: .Fixed { pt: icon_sz }, h: .Fixed { pt: icon_sz }, align: .Center, justify: .Center }) { mut v =>
-                                    v.row("pin_more", ui.Box { w: .Fixed { pt: icon_sz }, h: .Fixed { pt: icon_sz }, align: .Center, justify: .Center }) { mut v =>
+                                v.row("pd_chip", ui.Box { w: .Fixed { pt: chip_gap + chip_w }, h: .Fixed { pt: icon_sz }, align: .Center, justify: .End }) { mut v =>
+                                    let chip_st = v.style(ui.Style {
+                                        bg: .Some(p.selected_bg)
+                                        border_w: 1.0
+                                        border: .Some(p.hairline)
+                                        radius: 7.0
+                                        corners: .Rounded
+                                    })
+                                    v.row("pin_more", ui.Box { style: chip_st, w: .Fixed { pt: chip_w }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
                                         v.describe(0u8, "Expand sidebar to see ${extra} more pinned tabs")
                                         let ms = v.style(ui.Style {
-                                            font: ui.Font.aligned(9.0, ui.FACE_SEMIBOLD, .Center)
+                                            font: ui.Font.aligned(8.5, ui.FACE_SEMIBOLD, .Center)
                                             color: .Some(p.muted)
+                                            pad: ui.Insets.zero()
                                         })
                                         v.text("m", "+$extra", ms)
                                     }
@@ -3842,9 +3853,9 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         }
                     }
                 }
-                v.col("pin_sep_wrap", ui.Box { w: .Fill, h: .Hug }.with_pad(ui.Insets { top: 2.0, left: 12.0, right: 12.0, bottom: 4.0 })) { mut v =>
-                    fishkit_ui.hairline(mut v, "pin_sep", theme)
-                }
+                // Keep the wide sidebar's vertical rhythm without drawing a
+                // stray divider line under the collapsed pin stack.
+                v.col("pin_sep_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 7.0 } }) { mut _v => }
             }
             v.scroll("rail", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
                 for i in 0u64..s.tabs.count() {
@@ -4015,7 +4026,7 @@ fn target_pin_slot_in_scene(s: State, scene: ui.Scene<Msg>, x_pt: f32, y_pt: f32
         let rail_id = ui.Id.root().child("window_root").child("workspace").child("rail_outer")
         let deck_id = rail_id.child("pin_deck_wrap").child("pin_deck")
         let origin = if scene.rect_of(deck_id) is .Some(d) { d.x + 9.0 } else { 28.0 }
-        fishkit_core.pin_slot_from_coord(x_pt, origin, 6.0, pins.len())
+        fishkit_core.pin_slot_from_coord(x_pt, origin, 9.0, pins.len())
     }
 }
 
@@ -5743,14 +5754,18 @@ test "collapsed pin stack lays out overlapping icons inside the rail slot" {
     let .Some(c0) = scene.rect_of(deck_id.child("pd0").child("dc0")) else { assert false }
     let .Some(c1) = scene.rect_of(deck_id.child("pd1").child("dc1")) else { assert false }
     let .Some(c2) = scene.rect_of(deck_id.child("pd2").child("dc2")) else { assert false }
-    assert deck.w == 30.0 && deck.h == 18.0
+    assert deck.w == 36.0 && deck.h == 18.0
     assert c0.w == 18.0 && c0.h == 18.0
-    assert c1.x == c0.x + 6.0 && c2.x == c0.x + 12.0
+    assert c1.x == c0.x + 9.0 && c2.x == c0.x + 18.0
     assert c0.y == c1.y && c1.y == c2.y
     assert c0.x >= wrap.x && c2.x + c2.w <= wrap.x + wrap.w
     assert c0.y >= wrap.y && c0.y + c0.h <= wrap.y + wrap.h
+    // The collapsed rail keeps the wide sidebar's rhythm without a divider.
+    let .Some(sep) = scene.rect_of(rail_id.child("pin_sep_wrap")) else { assert false }
+    assert sep.h == 7.0
+    assert scene.rect_of(rail_id.child("pin_sep_wrap").child("pin_sep")) is .None
 
-    // Past four pins the stack shows three icons plus a plain "+N" label.
+    // Past four pins the stack shows three icons plus a compact "+N" chip.
     let s5 = State { host: 0u64, rail_expanded: false }
     for i in 0u64..5u64 {
         let _ = s5.tabs.open("https://p$i.example/", "P$i", true, false)
@@ -5764,10 +5779,10 @@ test "collapsed pin stack lays out overlapping icons inside the rail slot" {
     let .Some(d5) = scene5.rect_of(deck5) else { assert false }
     let .Some(more) = scene5.rect_of(deck5.child("pd_chip").child("pin_more")) else { assert false }
     let .Some(c5) = scene5.rect_of(deck5.child("pd2").child("dc4")) else { assert false }
-    assert d5.w == 48.0 && d5.h == 18.0
-    assert more.w == 18.0 && more.h == 18.0
+    assert d5.w == 54.0 && d5.h == 18.0
+    assert more.w == 16.0 && more.h == 14.0
     assert more.x + more.w <= w5.x + w5.w
     assert c5.w == 18.0 && c5.h == 18.0
-    assert more.x == c5.x + c5.w
+    assert more.x == c5.x + c5.w + 2.0
     assert more.x + more.w == d5.x + d5.w
 }

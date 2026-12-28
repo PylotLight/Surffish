@@ -48,6 +48,7 @@ bash lab.sh inspect    # inventory, not a full supply-chain audit
 bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
 bash lab.sh budget     # enforce the Swift/Blood replacement budget (see RESULTS.md)
 bash lab.sh test-session # headless PageHost session save/load probe
+bash lab.sh test-newtab # New Tab icon-only favourites probe + render
 bash lab.sh test-stores # synthetic WebKit cookies; temporary UUID store removed on exit
 bash lab.sh test-blocking # offscreen WebKit A01-A03 blocking probe against loopback fixtures
 bash lab.sh test-extensions # offscreen WebKit X01-X04 local extension probe
