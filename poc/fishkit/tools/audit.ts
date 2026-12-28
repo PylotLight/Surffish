@@ -12,11 +12,11 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "f3fc22cb0beab5bef698feaf274a7d472deb61af";
+const REVISION = "427981f4d5a53da52eaa1f70b75170bd23c2de46";
 const COMPILER =
-  "afa1d66753c45e036ff0764befcddab2395ea34f7819cd72b9e70ff7fcab03e3";
+  "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6";
 const SHADERS =
-  "e348cd821c67ee1b39348d9d9f7e7c8b97a42c8579a6ab5ef4dfc00a84da0274";
+  "271414402d5dec651b8db4edc2fac1806031872893bdb504ee961d747f81f0e2";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
 const APPLE_DEVELOPER =
   /^(?:\/Library\/Developer\/CommandLineTools\/|\/Applications\/Xcode[^/]*\.app\/Contents\/Developer\/)/;
@@ -64,7 +64,7 @@ function isSymlink(file: string): boolean {
 }
 
 // Link-map entries are repo-relative (.blood/…) or absolute user-cache
-// paths (0.0.23 workspace store); resolve both against the window package.
+// paths (0.0.25 workspace store); resolve both against the window package.
 function objectPath(object: string): string {
   return path.isAbsolute(object) ? object : path.join(ROOT, "window", object);
 }
@@ -107,7 +107,7 @@ function packages(): Record<string, string> {
       /^[0-9a-f]{64}$/.test(key) && !(fields["name"]! in hashes),
       "Invalid workspace lock",
     );
-    // Blood 0.0.23 keeps locked packages in the user cache, keyed by the
+    // Blood 0.0.25 keeps locked packages in the user cache, keyed by the
     // lock hash; `blood pkg info --json` reports the resolved root.
     const info = JSON.parse(
       execFileSync(
@@ -145,6 +145,9 @@ function packages(): Record<string, string> {
   }
   const expected = [
     "abi",
+    "color",
+    "gpu",
+    "motion",
     "ui",
     "ui.authority",
     "ui.doc",
@@ -265,14 +268,14 @@ function linkInputs(target: string): LinkInputs {
     }
     if (
       target === "Surffish" &&
-      /(^|\/)k2-objects\/o[0-9a-f]{64}\.o$/.test(object)
+      /(^|\/)(?:k2-objects|objs)\/o[0-9a-f]{64}\.o$/.test(object)
     ) {
       check(isFile(objectPath(object)), `Missing Blood input: ${object}`);
       blood.push(object);
       continue;
     }
     if (/libblood_std-[0-9a-f]{64}\.a\([A-Za-z0-9_.+-]+\.o\)$/.test(object)) {
-      // Blood 0.0.23 links the shared toolchain std archive; its members
+      // Blood 0.0.25 links the shared toolchain std archive; its members
       // are Blood objects like any other.
       blood.push(object);
       continue;

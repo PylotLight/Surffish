@@ -6,8 +6,8 @@ mkdir -p out
 out="$PWD/out"
 project="$PWD"
 blood="$out/blood/blood"
-version=0.0.23
-digest=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+version=0.0.25
+digest=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx26.0)
 bridge=(-D BLOOD out/libfishcore.a)
 
@@ -18,7 +18,7 @@ need_blood() {
     fi
 }
 
-# Locked `ui` package root in the user cache. Blood 0.0.23 reads locked
+# Locked `ui` package root in the user cache. Blood 0.0.25 reads locked
 # packages from <cache>/v1/pkgs/<hash>/ (no repo .blood/); native sources
 # include its headers as "mac/ui_abi.h" / "mac/ui_types.h", resolved with
 # -I here and in tools/compiler.sh (the BLOOD_CC wrapper for blood build).
