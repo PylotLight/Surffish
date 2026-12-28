@@ -847,6 +847,8 @@ static void fishPerf(NSString *name) {
 @property(nonatomic) BOOL painted;
 @property(nonatomic) BOOL paintHandled;
 @property(nonatomic) NSUInteger paintGeneration;
+// YES when FishPages installed its _isPlayingAudio KVO observer on this page.
+@property(nonatomic) BOOL audioObserved;
 @end
 // Finds WebKit's own "Download Linked File" (or image-save) menu item,
 // searching submenus depth-first, "linked" phrasing first so a generic
@@ -1322,6 +1324,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)restoreScrollForPage:(FishPage *)page;
 - (void)applyShieldToPage:(FishPage *)page protected:(BOOL)protected userscripts:(NSArray<FishUserScript *> *)userscripts;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
+- (BOOL)pageReportsPlayingAudio:(FishPage *)page available:(BOOL *)available;
+- (void)abortSleepForAudio:(uint32_t)identity key:(NSNumber *)key page:(FishPage *)page;
 - (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
 - (BOOL)isPagePrivate:(FishPage *)page;
@@ -2346,9 +2350,44 @@ static FishPages *fishPagesFor(uint64_t host) {
     [web loadHTMLString:@"" baseURL:nil];
 }
 
+// WebKit's own audibility state (WKWebView's private _isPlayingAudio, the
+// same signal Safari's tab speaker uses): YES only while unmuted media is
+// actually playing, across frames and Web Audio. `available` is NO when the
+// key is missing so callers can fall back to the DOM probe.
+- (BOOL)pageReportsPlayingAudio:(FishPage *)page available:(BOOL *)available {
+    if (!page) {
+        if (available) *available = NO;
+        return NO;
+    }
+    @try {
+        id value = [page valueForKey:@"_isPlayingAudio"];
+        if (available) *available = YES;
+        return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+    } @catch (NSException *e) {
+        if (available) *available = NO;
+        return NO;
+    }
+}
+
+- (void)abortSleepForAudio:(uint32_t)identity key:(NSNumber *)key page:(FishPage *)page {
+    if (page) {
+        [_audioPlaying addObject:key];
+        _audioCount = (uint32_t)_audioPlaying.count;
+    }
+    [_sleepingTabIDs removeObject:key];
+    [_audioSleepAbortIDs addObject:key];
+    [self postCmd:FISH_CMD_ABORT_SLEEP_AUDIO arg:(int64_t)identity];
+}
+
 - (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion {
     if (!page || !completion) {
         if (completion) completion(NO);
+        return;
+    }
+    BOOL nativeAvailable = NO;
+    BOOL nativeAudible = [self pageReportsPlayingAudio:page available:&nativeAvailable];
+    if (nativeAvailable) {
+        completion(nativeAudible);
         return;
     }
     BOOL wasPlaying = key != nil && [_audioPlaying containsObject:key];
@@ -2362,12 +2401,12 @@ static FishPages *fishPagesFor(uint64_t host) {
                 completion(NO);
                 return;
             }
-            if (state != WKMediaPlaybackStatePlaying) {
+            // WebKit reports WKMediaPlaybackStatePaused whenever any media
+            // session in the page is paused, even while another element is
+            // playing (YouTube keeps paused preview/ad elements around), so
+            // only None/Suspended rule out audible playback.
+            if (state != WKMediaPlaybackStatePlaying && state != WKMediaPlaybackStatePaused) {
                 completion(NO);
-                return;
-            }
-            if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) {
-                completion(YES);
                 return;
             }
             NSString *js = @"(() => {"
@@ -2698,8 +2737,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     if (_detached || !identity || identity == _selected) return;
     NSNumber *key = @(identity);
     if ([_audioPlaying containsObject:key]) {
-        [_audioSleepAbortIDs addObject:key];
-        [self postCmd:FISH_CMD_ABORT_SLEEP_AUDIO arg:(int64_t)identity];
+        [self abortSleepForAudio:identity key:key page:nil];
         return;
     }
     FishPage *page = _pages[key];
@@ -2720,11 +2758,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                 return;
             }
             if (audible) {
-                [owner.audioPlaying addObject:key];
-                owner.audioCount = (uint32_t)owner.audioPlaying.count;
-                [owner.sleepingTabIDs removeObject:key];
-                [owner.audioSleepAbortIDs addObject:key];
-                [owner postCmd:FISH_CMD_ABORT_SLEEP_AUDIO arg:(int64_t)identity];
+                [owner abortSleepForAudio:identity key:key page:snapPage];
                 return;
             }
             void (^proceed)(void) = ^{
@@ -2732,6 +2766,12 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                 FishPage *sPage = weakPage;
                 if (!sOwner || sOwner.detached || sOwner.selected == identity || sOwner.pages[key] != sPage) {
                     [sOwner.sleepingTabIDs removeObject:key];
+                    return;
+                }
+                // Audio may have started while the dirty-form probe was in
+                // flight; re-check before pausing media or unloading.
+                if ([sOwner pageReportsPlayingAudio:sPage available:NULL]) {
+                    [sOwner abortSleepForAudio:identity key:key page:sPage];
                     return;
                 }
                 id st = sPage.interactionState;
@@ -2752,6 +2792,10 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                     FishPage *fPage = weakPage;
                     if (!fOwner || fOwner.detached) return;
                     if (fPage && [fOwner.sleepingTabIDs containsObject:key] && fOwner.selected != identity && fOwner.pages[key] == fPage) {
+                        if ([fOwner pageReportsPlayingAudio:fPage available:NULL]) {
+                            [fOwner abortSleepForAudio:identity key:key page:fPage];
+                            return;
+                        }
                         [fOwner removePage:key];
                     }
                 };
@@ -2782,6 +2826,10 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                     if (!tOwner || tOwner.detached || finished) return;
                     finished = YES;
                     if (tPage && [tOwner.sleepingTabIDs containsObject:key] && tOwner.selected != identity && tOwner.pages[key] == tPage) {
+                        if ([tOwner pageReportsPlayingAudio:tPage available:NULL]) {
+                            [tOwner abortSleepForAudio:identity key:key page:tPage];
+                            return;
+                        }
                         [tOwner removePage:key];
                     }
                 });
@@ -3743,6 +3791,12 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     }
 }
 
+// F18: the KVO context tokens for page metadata, fullscreenState and audio
+// observations.
+static const void *fishFullscreenContext = &fishFullscreenContext;
+static const void *fishMetaContext = &fishMetaContext;
+static const void *fishAudioContext = &fishAudioContext;
+
 - (void)removePage:(NSNumber *)key {
     FishPage *page = _pages[key];
     [_pages removeObjectForKey:key];
@@ -3752,6 +3806,10 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     [page removeObserver:self forKeyPath:@"loading"];
     [page removeObserver:self forKeyPath:@"canGoBack"];
     [page removeObserver:self forKeyPath:@"canGoForward"];
+    if (page.audioObserved) {
+        @try { [page removeObserver:self forKeyPath:@"_isPlayingAudio" context:&fishAudioContext]; } @catch (NSException *e) { (void)e; }
+        page.audioObserved = NO;
+    }
     [_audioPlaying removeObject:key];
     BOOL wasPriv = [_privateTabIDs containsObject:key];
     [_privateTabIDs removeObject:key];
@@ -3775,10 +3833,6 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     [page removeFromSuperview];
 }
 
-// F18: the KVO context token for page metadata and fullscreenState observations.
-static const void *fishFullscreenContext = &fishFullscreenContext;
-static const void *fishMetaContext = &fishMetaContext;
-
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
                         change:(NSDictionary *)change
@@ -3786,6 +3840,26 @@ static const void *fishMetaContext = &fishMetaContext;
     if (context == fishFullscreenContext) {
         [self recountFullscreen];
         [self wakeBlood];
+        return;
+    }
+    if (context == fishAudioContext) {
+        if ([object isKindOfClass:FishPage.class]) {
+            FishPage *page = (FishPage *)object;
+            NSNumber *key = nil;
+            for (NSNumber *k in _pages.allKeys) {
+                if (_pages[k] == page) { key = k; break; }
+            }
+            if (key) {
+                BOOL playing = [change[NSKeyValueChangeNewKey] boolValue];
+                BOOL was = [_audioPlaying containsObject:key];
+                if (playing != was) {
+                    if (playing) [_audioPlaying addObject:key];
+                    else [_audioPlaying removeObject:key];
+                    _audioCount = (uint32_t)_audioPlaying.count;
+                    [self wakeBlood];
+                }
+            }
+        }
         return;
     }
     if (context == fishMetaContext) {
@@ -4149,6 +4223,16 @@ static NSString *fishStripNewlines(id val) {
              options:NSKeyValueObservingOptionNew context:&fishMetaContext];
     [page addObserver:self forKeyPath:@"canGoForward"
              options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    // WebKit's audibility state flips as media starts, pauses, mutes or
+    // changes volume; observing it keeps the audio flag immediate instead
+    // of waiting for the next poll tick.
+    @try {
+        [page addObserver:self forKeyPath:@"_isPlayingAudio"
+                  options:NSKeyValueObservingOptionNew context:&fishAudioContext];
+        page.audioObserved = YES;
+    } @catch (NSException *e) {
+        page.audioObserved = NO;
+    }
     page.painted = NO;
     page.paintHandled = NO;
     page.paintGeneration = 0;

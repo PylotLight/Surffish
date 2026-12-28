@@ -16,6 +16,7 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
 void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len);
 void fish_sleep_tab(uint64_t host, uint32_t identity);
 uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+uint32_t fish_audio_count(uint64_t host);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
 
 static NSWindow *probeWindow;
@@ -150,8 +151,32 @@ int main(int argc, char **argv) {
             pump(0.1);
         }
         CHECK(scrollY > 300.0, 10);
+
+        // A background tab playing audible media must never sleep.
+        NSString *base = [urlStr hasSuffix:@"/sleep"] ? [urlStr substringToIndex:urlStr.length - 6] : urlStr;
+        NSString *mediaURL = [base stringByAppendingString:@"/media?run=audio"];
+        layout(11, 22, 11);
+        fish_open_url(1, 22, (const uint8_t *)mediaURL.UTF8String, mediaURL.length);
+        WKWebView *media = fish_extension_page(1, 1);
+        CHECK(media != nil, 11);
+        CHECK(waitForJS(media,
+                        @"document.getElementById('player') && !document.getElementById('player').paused && document.getElementById('player').readyState >= 2 ? '1' : '0'",
+                        @"1", 10.0), 12);
+        // Unmute the muted autoplay fixture so WebKit reports audible playback.
+        evalJS(media, @"document.getElementById('player').muted = false");
+        NSDate *audioDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while ([audioDeadline timeIntervalSinceNow] > 0 && fish_audio_count(1) == 0) pump(0.05);
+        CHECK(fish_audio_count(1) >= 1, 13);
+        // The sleep request must abort and leave the playing tab alive.
+        fish_sleep_tab(1, 22);
+        pump(1.2);
+        CHECK(titleLen(22) > 0, 14);
+        CHECK(fish_audio_count(1) >= 1, 15);
+        WKWebView *mediaStill = fish_extension_page(1, 1);
+        CHECK(mediaStill != nil, 16);
+        CHECK([evalJS(mediaStill, @"document.getElementById('player').paused") isEqualToString:@"0"], 17);
         fish_detach(1);
-        printf("Passed PageHost sleep/wake content, scroll and dirty-form preservation\n");
+        printf("Passed PageHost sleep/wake content, scroll, dirty-form and audio preservation\n");
         return 0;
     }
 }

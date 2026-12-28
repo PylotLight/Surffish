@@ -211,22 +211,49 @@ int main(void) {
         CHECK(fish_permission_count(1) == 0, 8);
         CHECK(fish_challenge_count(1) == 1, 7);
 
-        // --- F18: the media fixture. The muted looping video reaches the
-        // audio mirror through the host's five-second poll. The ?fs=1
-        // fullscreen request stays pending while the page reports hidden
-        // visibility — the probe's window has no screen session, the same
-        // park as /capture's TCC query — so the fullscreen mirror pins its
-        // zero state here; the flip is manual W-case evidence.
+        // --- F18: the media fixture. The muted looping video is not audible,
+        // so the host's audibility check keeps the mirror at zero; unmuting
+        // it lets the poll report it. The ?fs=1 fullscreen request stays
+        // pending while the page reports hidden visibility — the probe's
+        // window has no screen session, the same park as /capture's TCC
+        // query — so the fullscreen mirror pins its zero state here; the flip
+        // is manual W-case evidence.
         [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
                                                           [base stringByAppendingString:@"/media?fs=1&run=f18"]]
                 completionHandler:nil];
         CHECK(settle(@"media commits", 30, ^BOOL {
             return [page.title isEqual:@"Media"];
         }), 9);
+        // Let at least one playback poll run while the video is still muted.
+        NSDate *mutedDeadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
+        while ([mutedDeadline timeIntervalSinceNow] > 0) pump();
+        CHECK(fish_audio_count(1) == 0, 101);
+        [page evaluateJavaScript:@"document.getElementById('player').muted = false"
+                completionHandler:nil];
         CHECK(settle(@"audio playing", 25, ^BOOL {
             return fish_audio_count(1) >= 1;
         }), 10);
         CHECK(fish_fullscreen_count(1) == 0, 11);
+        // A paused sibling media session makes WebKit report the page as
+        // Paused even while the player is audible (YouTube keeps paused
+        // preview/ad elements around); the mirror must still count it.
+        [page evaluateJavaScript:[NSString stringWithFormat:@"location.href = \"%@\"",
+                                                          [base stringByAppendingString:@"/media?paused=1&run=f18b"]]
+                completionHandler:nil];
+        __block BOOL pausedSiblingReady = NO;
+        CHECK(settle(@"paused-sibling media commits", 30, ^BOOL {
+            if (pausedSiblingReady) return YES;
+            [page evaluateJavaScript:@"document.documentElement.dataset.paused === '1'"
+                    completionHandler:^(id value, NSError *error) {
+                pausedSiblingReady = [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+            }];
+            return pausedSiblingReady;
+        }), 102);
+        [page evaluateJavaScript:@"document.getElementById('player').muted = false"
+                completionHandler:nil];
+        CHECK(settle(@"paused-sibling audio playing", 25, ^BOOL {
+            return fish_audio_count(1) >= 1;
+        }), 103);
 
         // --- F20: the geolocation fixture. getCurrentPosition asks WebKit
         // for the origin's permission — the macOS 27 delegate surface — and
