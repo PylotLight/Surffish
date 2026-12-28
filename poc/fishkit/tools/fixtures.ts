@@ -130,6 +130,18 @@ export function startServer() {
           { headers },
         );
       }
+      if (pathname === "/sleep") {
+        record();
+        return new Response(
+          `<!doctype html><title>Sleep Probe Page</title>
+<body style="margin:0;background:#123456;color:#fff">
+<h1 id="heading">Content survives sleep</h1>
+<input id="field" type="text" value="">
+<div style="height:3000px">Tall spacer</div>
+</body>`,
+          { headers },
+        );
+      }
       if (pathname === "/download") {
         record();
         return new Response("Caught in a FishKit net.\n", {

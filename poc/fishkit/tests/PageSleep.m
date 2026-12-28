@@ -1,0 +1,151 @@
+// Sleep/wake probe: compiles the real native adapter with stubbed Blood ui
+// seams and verifies that a sleeping tab restores its URL, content and scroll
+// offset, while a tab holding unsaved form input refuses to sleep.
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+#include "mac/ui_types.h"
+
+uint32_t fish_attach(uint64_t host);
+void fish_detach(uint64_t host);
+void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
+                 uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3,
+                 uint32_t i4, uint32_t i5, uint32_t i6, uint32_t i7,
+                 uint32_t selected, uint32_t material, uint32_t profile, uint32_t shield,
+                 const uint64_t *excs, uint64_t exc_count,
+                 uint32_t split, uint32_t companion);
+void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, uint64_t len);
+void fish_sleep_tab(uint64_t host, uint32_t identity);
+uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
+
+static NSWindow *probeWindow;
+
+void *blood_mac_nswindow(uint64_t host) {
+    (void)host;
+    return (__bridge void *)probeWindow;
+}
+
+uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
+    (void)host;
+    (void)knobs;
+    (void)count;
+    return 0;
+}
+
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    (void)host; (void)kind; (void)mods; (void)a; (void)b;
+    return 0;
+}
+
+static void pump(double secs) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:secs];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+}
+
+static NSString *evalJS(WKWebView *web, NSString *js) {
+    if (!web) return @"<nil>";
+    __block NSString *out = nil;
+    __block BOOL done = NO;
+    [web evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+        (void)error;
+        out = [NSString stringWithFormat:@"%@", result];
+        done = YES;
+    }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+    while (!done && [deadline timeIntervalSinceNow] > 0) {
+        [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    return out ?: @"<timeout>";
+}
+
+static void layout(uint32_t a, uint32_t b, uint32_t selected) {
+    uint32_t count = a == 0 ? (b == 0 ? 0 : 1) : (b == 0 ? 1 : 2);
+    fish_layout(1, 58, 8, count, a, b, 0, 0, 0, 0, 0, 0, selected, 0, 0, 1, 0, 0, 0, 0);
+}
+
+static uint64_t titleLen(uint32_t id) {
+    uint8_t buf[256] = {0};
+    return fish_tab_title(1, id, buf, sizeof(buf) - 1);
+}
+
+static BOOL waitForJS(WKWebView *web, NSString *js, NSString *expected, double secs) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:secs];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        if ([evalJS(web, js) isEqualToString:expected]) return YES;
+        pump(0.1);
+    }
+    return NO;
+}
+
+#define CHECK(expr, code)                     \
+    do {                                     \
+        if (!(expr)) {                       \
+            printf("failed %d at %s\n", (code), #expr); \
+            return code;                     \
+        }                                    \
+    } while (0)
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc < 2) {
+            printf("usage: check-page-sleep URL\n");
+            return 2;
+        }
+        NSString *urlStr = [NSString stringWithUTF8String:argv[1]];
+        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 480)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+        [probeWindow makeKeyAndOrderFront:nil];
+        CHECK(fish_attach(1) == 1, 1);
+        layout(11, 22, 11);
+        fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
+        WKWebView *page = fish_extension_page(1, 0);
+        CHECK(page != nil, 2);
+        CHECK(waitForJS(page,
+                        @"document.getElementById('heading') ? document.getElementById('heading').textContent : ''",
+                        @"Content survives sleep", 10.0), 3);
+
+        // Unsaved input must keep the tab alive and preserve the typed text.
+        evalJS(page, @"document.getElementById('field').value = 'typed draft'");
+        layout(11, 22, 22);
+        fish_sleep_tab(1, 11);
+        pump(1.2);
+        CHECK(titleLen(11) > 0, 4);
+        WKWebView *still = fish_extension_page(1, 0);
+        CHECK(still != nil, 5);
+        CHECK([evalJS(still, @"document.getElementById('field').value")
+               isEqualToString:@"typed draft"], 6);
+
+        // A clean tab sleeps, then wakes with its content and scroll restored.
+        evalJS(still, @"document.getElementById('field').value = ''; window.scrollTo(0, 500);");
+        pump(0.2);
+        fish_sleep_tab(1, 11);
+        layout(22, 0, 22);
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+        while ([deadline timeIntervalSinceNow] > 0 && titleLen(11) > 0) pump(0.05);
+        CHECK(titleLen(11) == 0, 7);
+
+        layout(11, 22, 11);
+        WKWebView *woken = fish_extension_page(1, 0);
+        CHECK(woken != nil, 8);
+        CHECK(waitForJS(woken,
+                        @"document.getElementById('heading') ? document.getElementById('heading').textContent : ''",
+                        @"Content survives sleep", 10.0), 9);
+        double scrollY = 0.0;
+        NSDate *scrollDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while ([scrollDeadline timeIntervalSinceNow] > 0) {
+            scrollY = [evalJS(woken, @"window.scrollY") doubleValue];
+            if (scrollY > 300.0) break;
+            pump(0.1);
+        }
+        CHECK(scrollY > 300.0, 10);
+        fish_detach(1);
+        printf("Passed PageHost sleep/wake content, scroll and dirty-form preservation\n");
+        return 0;
+    }
+}

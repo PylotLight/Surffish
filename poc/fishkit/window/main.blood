@@ -1678,10 +1678,20 @@ fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     if !raw.is_empty() && s.tabs.restore_session_json(raw) {
         let now = ui.WindowHost.now_ns()
         for i in 0u64..s.tabs.count() {
-            if s.tabs.tabs[i].id == s.tabs.selected {
-                s.tabs.mark_active(s.tabs.tabs[i].id, now)
-                if !s.tabs.tabs[i].url.is_empty() {
-                    open_url_in_host(s.host, s.tabs.tabs[i].id, s.tabs.tabs[i].url)
+            let id = s.tabs.tabs[i].id
+            let url = s.tabs.tabs[i].url.clone()
+            let pinned = s.tabs.tabs[i].pinned
+            let space = s.tabs.tabs[i].space
+            if id == s.tabs.selected {
+                s.tabs.mark_active(id, now)
+                if !url.is_empty() {
+                    open_url_in_host(s.host, id, url)
+                }
+            } else if pinned && space == s.tabs.active_space {
+                // Pinned tabs are exempt from auto-sleep; restore the ones in
+                // the active Space awake so switching to them is instant.
+                if !url.is_empty() {
+                    open_url_in_host(s.host, id, url)
                 }
             } else {
                 s.tabs.tabs[i].sleeping = true
@@ -1744,7 +1754,6 @@ fn wake_selected_tab(mut s: State) needs { Pages, ui.WindowHost } {
             open_url_in_host(s.host, s.tabs.selected, url)
         }
     }
-    layout(mut s)
 }
 
 fn effect_skips_session_save(eff: EffectTag) -> bool {
@@ -2325,6 +2334,11 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_ABORT_SLEEP_AUDIO {
         if arg > 0i32 {
             let _ = s.tabs.abort_sleep_audio(arg.to_u32(), ui.WindowHost.now_ns())
+            layout(mut s)
+        }
+    } else if cmd == fishkit_ui.CMD_ABORT_SLEEP_DIRTY {
+        if arg > 0i32 {
+            let _ = s.tabs.abort_sleep_dirty(arg.to_u32(), ui.WindowHost.now_ns())
             layout(mut s)
         }
     } else if cmd == fishkit_ui.CMD_NEWTAB_PIN_ADD {
@@ -3045,7 +3059,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.setting_row(mut v, "sr_zoom", "Page Zoom", "Click to reset the active page back to 100%.", "${s.zoom_percent}%", s.zoom_percent != 100u32, false, theme, .ZoomReset)
                     fishkit_ui.setting_row(mut v, "sr_dl", "Downloads Folder", "New downloads save here instead of ~/Downloads.", fishkit_ui.truncate_label(fishkit_core.download_folder_label(s.settings.download_dir), 18u64), !s.settings.download_dir.is_empty(), false, theme, .ChooseDownloadDir)
                     fishkit_ui.setting_row(mut v, "sr_glance", "Shift+Click Opens Glance", "Peek any link in a floating preview sheet; Esc dismisses or Open in Tab promotes.", if s.settings.glance_shift_click { "On" } else { "Off" }, s.settings.glance_shift_click, false, theme, .ToggleGlanceShift)
-                    fishkit_ui.setting_row(mut v, "sr_autosleep", "Auto-Sleep Background Tabs", "Hibernate idle background tabs with instant snapshot & scroll restore (skips pinned & audio).", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
+                    fishkit_ui.setting_row(mut v, "sr_autosleep", "Auto-Sleep Background Tabs", "Hibernate idle background tabs with instant snapshot & scroll restore (skips pinned, audio & unsaved input).", fishkit_core.sleep_after_label(s.settings.sleep_after_secs), s.settings.sleep_after_secs > 0u32, false, theme, .CycleAutoSleep)
                     fishkit_ui.setting_row(mut v, "sr_sleep", "Memory Saver · Sleep Inactive Tabs", "Unload WebKit views for background tabs (${s.tabs.sleeping_count()} sleeping now).", "Sleep Now", s.tabs.sleeping_count() > 0u32, false, theme, .SleepInactiveTabs)
                     let imp_hint = if s.import_note.is_empty() { "Import bookmarks from Chrome, Safari, or Electron Surffish Netscape HTML export." } else { s.import_note.clone() }
                     fishkit_ui.setting_row(mut v, "sr_imp", "Import Bookmarks (HTML…)", imp_hint, "Import…", false, false, theme, .ImportBookmarksHtml)
@@ -5194,6 +5208,26 @@ test "playing audio tab in another Space never sleeps and audio_strip is removed
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(rail_id.child("c_audio_strip")) is .None
+}
+
+test "dirty-form sleep abort keeps the tab awake and pushes its idle clock" {
+    let s = State { host: 0u64 }
+    let a = s.tabs.open("https://example.com/", "A", false, false)
+    let b = s.tabs.open("https://b.example/", "B", false, false)
+    s.tabs.mark_active(a, 1_000_000_000u64)
+    let _ = s.tabs.select(b)
+    assert s.tabs.set_sleeping(a, true)
+    let now = 10_000_000_000u64
+    assert s.tabs.abort_sleep_dirty(a, now)
+    let .Some(ix) = s.tabs.index_of(a) else { assert false }
+    assert !s.tabs.tabs[ix].sleeping
+    assert !s.tabs.tabs[ix].audio
+    assert s.tabs.tabs[ix].last_active_ns == now
+    // The idle sweep waits a full threshold from the abort.
+    let slept = s.tabs.sleep_idle(now + 59_000_000_000u64, 60_000_000_000u64, 0u32)
+    assert slept.is_empty()
+    let slept2 = s.tabs.sleep_idle(now + 60_000_000_000u64, 60_000_000_000u64, 0u32)
+    assert slept2.len() == 1u64
 }
 
 test "Cmd+drag reorders pinned tabs in expanded and collapsed rails without losing cmd_held" {

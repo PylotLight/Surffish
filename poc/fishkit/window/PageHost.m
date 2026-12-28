@@ -64,6 +64,7 @@ static const int64_t FISH_CMD_MOVE_TAB_SPACE = 31;
 static const int64_t FISH_CMD_CLOSE_OTHER_TABS = 32;
 static const int64_t FISH_CMD_OPEN_SETTINGS_SECTION = 33;
 static const int64_t FISH_CMD_ABORT_SLEEP_AUDIO = 35;
+static const int64_t FISH_CMD_ABORT_SLEEP_DIRTY = 53;
 static const int64_t FISH_CMD_NEWTAB_PIN_ADD = 36;
 static const int64_t FISH_CMD_NEWTAB_PIN_REMOVE = 37;
 static const int64_t FISH_CMD_PIN_TAB_TO_NEWTAB = 38;
@@ -391,10 +392,10 @@ static BOOL fishIsDevProfile(void) {
     return [bp hasSuffix:@".app"] && ([bp containsString:@"/poc/fishkit/out/"] || [bp containsString:@"/out/Surffish.app"]);
 }
 
-// Sleep-preview accounting: NSImages carry no declared byte size, so derive
+// Tab-preview accounting: NSImages carry no declared byte size, so derive
 // it from the bitmap backing (RGBA). A vector-only representation falls back
 // to a 2x-backing estimate.
-static NSUInteger fishSleepSnapshotBytes(NSImage *img) {
+static NSUInteger fishTabSnapshotBytes(NSImage *img) {
     if (!img) return 0;
     for (NSImageRep *rep in img.representations) {
         if ([rep isKindOfClass:[NSBitmapImageRep class]]) {
@@ -408,8 +409,8 @@ static NSUInteger fishSleepSnapshotBytes(NSImage *img) {
 
 // The preview cache is bounded by decoded bytes, not just image count: a 24
 // snapshot cap still allowed hundreds of MiB at retina sizes.
-static const NSUInteger fishSleepSnapshotBudgetBytes = 64u * 1024u * 1024u;
-static const NSUInteger fishSleepSnapshotHardCap = 24u;
+static const NSUInteger fishTabSnapshotBudgetBytes = 64u * 1024u * 1024u;
+static const NSUInteger fishTabSnapshotHardCap = 24u;
 
 static NSString *fishSupportDirPath(void) {
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_SUPPORT_DIR"];
@@ -829,6 +830,11 @@ static void fishPerf(NSString *name) {
 // script names, so navigating between hosts with different matches re-arms.
 @property(nonatomic) NSUInteger appliedUserscriptRevision;
 @property(nonatomic) NSUInteger appliedUserscriptSig;
+// Scroll position captured when a tab sleeps, replayed once the restored
+// page finishes loading so waking a tab lands where the user left it.
+@property(nonatomic) BOOL restoreScrollPending;
+@property(nonatomic) CGFloat restoreScrollX;
+@property(nonatomic) CGFloat restoreScrollY;
 @end
 // Finds WebKit's own "Download Linked File" (or image-save) menu item,
 // searching submenus depth-first, "linked" phrasing first so a generic
@@ -1191,14 +1197,15 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic) BOOL glanceShiftClick;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *savedInteractionStates;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *savedSleepURLs;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *sleepSnapshots;
-@property(nonatomic, strong) NSMutableArray<NSNumber *> *sleepSnapshotOrder;
-// Running decoded-byte total of the preview cache (see fishSleepSnapshotBytes).
-@property(nonatomic) NSUInteger sleepSnapshotBytes;
-// System memory-pressure source; critical warnings drop every sleep preview.
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSValue *> *savedScrollPositions;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *tabSnapshots;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *tabSnapshotOrder;
+// Running decoded-byte total of the preview cache (see fishTabSnapshotBytes).
+@property(nonatomic) NSUInteger tabSnapshotBytes;
+// System memory-pressure source; critical warnings drop every tab preview.
 @property(nonatomic, strong) dispatch_source_t memorySource;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *sleepingTabIDs;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *pendingSleepSnapshotIDs;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *pendingTabSnapshotIDs;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *audioSleepAbortIDs;
 @property(nonatomic, strong) NSImageView *wakeOverlay;
 @property(nonatomic) uint32_t wakeOverlayTabID;
@@ -1263,6 +1270,11 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)scheduleClampToVisibleFrame;
 - (NSString *)downloadsFolder;
 - (void)hideWakeOverlayAnimated:(BOOL)animated;
+- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key force:(BOOL)force completion:(void (^)(void))completion;
+- (void)forgetTabSnapshot:(NSNumber *)key;
+- (void)evictTabSnapshotsOverBudget;
+- (void)restoreScrollForPage:(FishPage *)page;
+- (void)applyShieldToPage:(FishPage *)page protected:(BOOL)protected userscripts:(NSArray<FishUserScript *> *)userscripts;
 - (void)sleepTabWithIdentity:(uint32_t)identity;
 - (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
@@ -1923,34 +1935,39 @@ static FishPages *fishPagesFor(uint64_t host) {
     return matched;
 }
 
-- (void)applyShield {
+- (void)applyShieldToPage:(FishPage *)page protected:(BOOL)protected userscripts:(NSArray<FishUserScript *> *)userscripts {
+    if (!page) return;
     NSUInteger ruleRev = _rules.revision;
     NSUInteger scriptRev = _rules.scriptletRevision;
     NSUInteger userScriptRev = _userscriptRevision;
+    NSUInteger userScriptSig = [FishPages userscriptSignature:userscripts];
+    if (page.appliedShieldInitialized &&
+        page.appliedShieldRevision == ruleRev &&
+        page.appliedScriptletRevision == scriptRev &&
+        page.appliedUserscriptRevision == userScriptRev &&
+        page.appliedUserscriptSig == userScriptSig &&
+        page.appliedShieldProtected == protected) {
+        return;
+    }
+    [self applyShieldToController:page.configuration.userContentController
+                        protected:protected
+                        extension:page.extensionView
+                       privateTab:page.isPrivateTab
+                      userscripts:userscripts];
+    page.appliedShieldInitialized = YES;
+    page.appliedShieldRevision = ruleRev;
+    page.appliedScriptletRevision = scriptRev;
+    page.appliedUserscriptRevision = userScriptRev;
+    page.appliedUserscriptSig = userScriptSig;
+    page.appliedShieldProtected = protected;
+}
+
+- (void)applyShield {
     for (FishPage *page in _pages.allValues) {
         BOOL wantProtected = [self protectedHost:page.URL.host];
         NSArray<FishUserScript *> *matched =
             [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
-        NSUInteger userScriptSig = [FishPages userscriptSignature:matched];
-        if (page.appliedShieldInitialized &&
-            page.appliedShieldRevision == ruleRev &&
-            page.appliedScriptletRevision == scriptRev &&
-            page.appliedUserscriptRevision == userScriptRev &&
-            page.appliedUserscriptSig == userScriptSig &&
-            page.appliedShieldProtected == wantProtected) {
-            continue;
-        }
-        [self applyShieldToController:page.configuration.userContentController
-                            protected:wantProtected
-                            extension:page.extensionView
-                           privateTab:page.isPrivateTab
-                          userscripts:matched];
-        page.appliedShieldInitialized = YES;
-        page.appliedShieldRevision = ruleRev;
-        page.appliedScriptletRevision = scriptRev;
-        page.appliedUserscriptRevision = userScriptRev;
-        page.appliedUserscriptSig = userScriptSig;
-        page.appliedShieldProtected = wantProtected;
+        [self applyShieldToPage:page protected:wantProtected userscripts:matched];
     }
 }
 
@@ -2027,6 +2044,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     }
     uint32_t targetID = _wakeOverlayTabID;
     if (!animated) {
+        [_wakeOverlay.layer removeAllAnimations];
         _wakeOverlay.hidden = YES;
         _wakeOverlay.image = nil;
         _wakeOverlay.alphaValue = 1.0;
@@ -2045,6 +2063,19 @@ static FishPages *fishPagesFor(uint64_t host) {
         owner.wakeOverlay.alphaValue = 1.0;
         owner.wakeOverlayTabID = 0;
     }];
+}
+
+- (void)restoreScrollForPage:(FishPage *)page {
+    if (!page || !page.restoreScrollPending) return;
+    page.restoreScrollPending = NO;
+    CGFloat x = page.restoreScrollX;
+    CGFloat y = page.restoreScrollY;
+    if (x <= 0.0 && y <= 0.0) return;
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){var x=%f,y=%f,n=0;function go(){try{window.scrollTo(x,y);}catch(e){}"
+        @"if(n++<12&&Math.abs(window.scrollY-y)>2)setTimeout(go,100);}go();})()",
+        (double)x, (double)y];
+    [page evaluateJavaScript:js completionHandler:nil];
 }
 
 - (void)silenceAndStopWebView:(WKWebView *)web {
@@ -2145,6 +2176,141 @@ static FishPages *fishPagesFor(uint64_t host) {
     }];
 }
 
+// Returns 1 when the page holds unsaved input, form state, media position or
+// an opaque cross-origin frame whose form state cannot be inspected. Such a
+// tab must stay alive: unloading it would discard typed text the page never
+// persisted.
+static NSString *fishDirtyFormScript(void) {
+    return @"(() => {"
+        "const queue = [document];"
+        "const seen = new Set();"
+        "let visited = 0;"
+        "const visible = (el) => {"
+        "  try {"
+        "    if (!el || !el.getBoundingClientRect) return false;"
+        "    const r = el.getBoundingClientRect();"
+        "    if (r.width <= 0 || r.height <= 0) return false;"
+        "    const cs = getComputedStyle(el);"
+        "    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';"
+        "  } catch (e) { return false; }"
+        "};"
+        "const checkRoot = (root) => {"
+        "  let els = null;"
+        "  try { els = root.querySelectorAll('input, textarea, select, [contenteditable], [role=\"textbox\"], [aria-multiline=\"true\"], video, audio, iframe'); } catch (e) { return false; }"
+        "  if (!els) return false;"
+        "  for (let i = 0; i < els.length; i++) {"
+        "    const el = els[i];"
+        "    const tag = el.tagName;"
+        "    if (tag === 'INPUT') {"
+        "      const type = (el.type || 'text').toLowerCase();"
+        "      if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') continue;"
+        "      if (type === 'checkbox' || type === 'radio') { if (el.checked !== el.defaultChecked) return true; continue; }"
+        "      if (type === 'file') { if (el.files && el.files.length > 0) return true; continue; }"
+        "      if (el.value !== el.defaultValue) return true;"
+        "    } else if (tag === 'TEXTAREA') {"
+        "      if (el.value !== el.defaultValue) return true;"
+        "    } else if (tag === 'SELECT') {"
+        "      if (el.multiple) {"
+        "        for (let j = 0; j < el.options.length; j++) {"
+        "          if (el.options[j].selected !== el.options[j].defaultSelected) return true;"
+        "        }"
+        "      } else {"
+        "        let def = '';"
+        "        for (let j = 0; j < el.options.length; j++) {"
+        "          if (el.options[j].defaultSelected) { def = el.options[j].value; break; }"
+        "        }"
+        "        if (!def && el.options.length) def = el.options[0].value;"
+        "        if (el.value !== def) return true;"
+        "      }"
+        "    } else if (tag === 'VIDEO' || tag === 'AUDIO') {"
+        "      if (el.currentTime > 0.5 && !el.ended && !el.muted) return true;"
+        "    } else if (tag === 'IFRAME') {"
+        "      if (!visible(el)) continue;"
+        "      const r = el.getBoundingClientRect();"
+        "      if (r.width < 120 || r.height < 60) continue;"
+        "      let doc = null;"
+        "      try { doc = el.contentDocument; } catch (e) { doc = null; }"
+        "      if (doc) { if (!seen.has(doc)) { seen.add(doc); queue.push(doc); } }"
+        "      else {"
+        "        const src = (el.src || '').toLowerCase();"
+        "        if (src && src !== 'about:blank' && !src.startsWith('javascript:')) return true;"
+        "      }"
+        "    } else if (el.isContentEditable || el.getAttribute('role') === 'textbox' || el.getAttribute('aria-multiline') === 'true') {"
+        "      if (visible(el) && (el.textContent || '').trim().length > 0) return true;"
+        "    }"
+        "  }"
+        "  return false;"
+        "};"
+        "while (queue.length > 0 && visited < 400) {"
+        "  const root = queue.shift();"
+        "  visited += 1;"
+        "  if (checkRoot(root)) return 1;"
+        "  let all = null;"
+        "  try { all = root.querySelectorAll ? root.querySelectorAll('*') : null; } catch (e) { all = null; }"
+        "  if (all) {"
+        "    for (let i = 0; i < all.length && visited + queue.length < 400; i++) {"
+        "      const sr = all[i].shadowRoot;"
+        "      if (sr && !seen.has(sr)) { seen.add(sr); queue.push(sr); }"
+        "    }"
+        "  }"
+        "}"
+        "if (document.designMode === 'on') return 1;"
+        "return 0;"
+        "})()";
+}
+
+// Captures a preview of `page` into the per-tab snapshot cache. The cache
+// backs the wake overlay for both sleeping and awake tab switches, so a
+// switch never exposes a blank web view while WebKit repaints or reloads.
+- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key force:(BOOL)force completion:(void (^)(void))completion {
+    if (_detached || !page || !key) {
+        if (completion) completion();
+        return;
+    }
+    if (page.bounds.size.width <= 16.0 || page.bounds.size.height <= 16.0) {
+        if (completion) completion();
+        return;
+    }
+    if (!force && _tabSnapshots[key]) {
+        if (completion) completion();
+        return;
+    }
+    if ([_pendingTabSnapshotIDs containsObject:key]) {
+        if (completion) completion();
+        return;
+    }
+    [_pendingTabSnapshotIDs addObject:key];
+    __weak FishPages *weakSelf = self;
+    WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
+    sc.snapshotWidth = @(MIN(page.bounds.size.width, 1280.0));
+    [page takeSnapshotWithConfiguration:sc completionHandler:^(NSImage *img, NSError *err) {
+        void (^apply)(void) = ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) {
+                if (completion) completion();
+                return;
+            }
+            [owner.pendingTabSnapshotIDs removeObject:key];
+            BOOL known = [owner.orderList containsObject:key] || [owner.sleepingTabIDs containsObject:key];
+            if (img && !err && known) {
+                [owner forgetTabSnapshot:key];
+                owner.tabSnapshots[key] = img;
+                [owner.tabSnapshotOrder removeObject:key];
+                [owner.tabSnapshotOrder addObject:key];
+                owner.tabSnapshotBytes += fishTabSnapshotBytes(img);
+                [owner evictTabSnapshotsOverBudget];
+            }
+            if (completion) completion();
+        };
+        if ([NSThread isMainThread]) apply();
+        else dispatch_async(dispatch_get_main_queue(), apply);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        FishPages *owner = weakSelf;
+        if (owner && !owner.detached) [owner.pendingTabSnapshotIDs removeObject:key];
+    });
+}
+
 - (void)sleepTabWithIdentity:(uint32_t)identity {
     if (_detached || !identity || identity == _selected) return;
     NSNumber *key = @(identity);
@@ -2158,8 +2324,7 @@ static FishPages *fishPagesFor(uint64_t host) {
         [_sleepingTabIDs addObject:key];
         return;
     }
-    if ([_pendingSleepSnapshotIDs containsObject:key]) return;
-    [_pendingSleepSnapshotIDs addObject:key];
+    if ([_sleepingTabIDs containsObject:key]) return;
     [_sleepingTabIDs addObject:key];
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
@@ -2168,64 +2333,101 @@ static FishPages *fishPagesFor(uint64_t host) {
             FishPages *owner = weakSelf;
             FishPage *snapPage = weakPage;
             if (!owner || owner.detached || owner.selected == identity || owner.pages[key] != snapPage) {
-                [owner.pendingSleepSnapshotIDs removeObject:key];
+                [owner.sleepingTabIDs removeObject:key];
                 return;
             }
             if (audible) {
                 [owner.audioPlaying addObject:key];
                 owner.audioCount = (uint32_t)owner.audioPlaying.count;
-                [owner.pendingSleepSnapshotIDs removeObject:key];
                 [owner.sleepingTabIDs removeObject:key];
                 [owner.audioSleepAbortIDs addObject:key];
                 [owner postCmd:FISH_CMD_ABORT_SLEEP_AUDIO arg:(int64_t)identity];
                 return;
             }
-            id st = snapPage.interactionState;
-            if (st) owner.savedInteractionStates[key] = st;
-            NSURL *u = snapPage.URL ?: snapPage.intendedURL;
-            if (u && allowsHTTP(u)) owner.savedSleepURLs[key] = u;
-            if ([snapPage respondsToSelector:@selector(pauseAllMediaPlaybackWithCompletionHandler:)]) {
-                [snapPage pauseAllMediaPlaybackWithCompletionHandler:nil];
-            }
-            if (snapPage.bounds.size.width > 16.0 && snapPage.bounds.size.height > 16.0) {
-                snapPage.hidden = YES;
-                WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
-                sc.snapshotWidth = @(MIN(snapPage.bounds.size.width, 1280.0));
-                [snapPage takeSnapshotWithConfiguration:sc completionHandler:^(NSImage *img, NSError *err) {
-                    void (^apply)(void) = ^{
-                        FishPages *sOwner = weakSelf;
-                        FishPage *sPage = weakPage;
-                        if (!sOwner || sOwner.detached) return;
-                        if (img && !err) {
-                            [sOwner forgetSleepSnapshot:key];
-                            sOwner.sleepSnapshots[key] = img;
-                            [sOwner.sleepSnapshotOrder removeObject:key];
-                            [sOwner.sleepSnapshotOrder addObject:key];
-                            sOwner.sleepSnapshotBytes += fishSleepSnapshotBytes(img);
-                            [sOwner evictSleepSnapshotsOverBudget];
+            void (^proceed)(void) = ^{
+                FishPages *sOwner = weakSelf;
+                FishPage *sPage = weakPage;
+                if (!sOwner || sOwner.detached || sOwner.selected == identity || sOwner.pages[key] != sPage) {
+                    [sOwner.sleepingTabIDs removeObject:key];
+                    return;
+                }
+                id st = sPage.interactionState;
+                if (st) sOwner.savedInteractionStates[key] = st;
+                NSURL *u = sPage.URL ?: sPage.intendedURL;
+                if (u && allowsHTTP(u)) sOwner.savedSleepURLs[key] = u;
+                if ([sPage respondsToSelector:@selector(pauseAllMediaPlaybackWithCompletionHandler:)]) {
+                    [sPage pauseAllMediaPlaybackWithCompletionHandler:nil];
+                }
+                __block BOOL finished = NO;
+                __block NSInteger remaining = 2;
+                void (^finish)(void) = ^{
+                    if (finished) return;
+                    remaining -= 1;
+                    if (remaining > 0) return;
+                    finished = YES;
+                    FishPages *fOwner = weakSelf;
+                    FishPage *fPage = weakPage;
+                    if (!fOwner || fOwner.detached) return;
+                    if (fPage && [fOwner.sleepingTabIDs containsObject:key] && fOwner.selected != identity && fOwner.pages[key] == fPage) {
+                        [fOwner removePage:key];
+                    }
+                };
+                // Capture the scroll offset before the view goes away; the wake
+                // path replays it once the restored page finishes loading.
+                [sPage evaluateJavaScript:@"JSON.stringify([window.scrollX, window.scrollY])"
+                        completionHandler:^(id result, NSError *error) {
+                    FishPages *rOwner = weakSelf;
+                    if (rOwner && !rOwner.detached && [result isKindOfClass:NSString.class]) {
+                        NSData *data = [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding];
+                        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                        if ([parsed isKindOfClass:NSArray.class] && [(NSArray *)parsed count] == 2) {
+                            NSArray *arr = (NSArray *)parsed;
+                            rOwner.savedScrollPositions[key] = [NSValue valueWithPoint:NSMakePoint([arr[0] doubleValue], [arr[1] doubleValue])];
                         }
-                        [sOwner.pendingSleepSnapshotIDs removeObject:key];
-                        if (sPage && [sOwner.sleepingTabIDs containsObject:key] && sOwner.selected != identity && sOwner.pages[key] == sPage) {
-                            [sOwner removePage:key];
-                        }
-                    };
-                    if ([NSThread isMainThread]) apply();
-                    else dispatch_async(dispatch_get_main_queue(), apply);
+                    }
+                    finish();
                 }];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    FishPages *sOwner = weakSelf;
-                    FishPage *sPage = weakPage;
-                    if (!sOwner || sOwner.detached) return;
-                    if (![sOwner.pendingSleepSnapshotIDs containsObject:key]) return;
-                    [sOwner.pendingSleepSnapshotIDs removeObject:key];
-                    if (sPage && [sOwner.sleepingTabIDs containsObject:key] && sOwner.selected != identity && sOwner.pages[key] == sPage) {
-                        [sOwner removePage:key];
+                if (sPage.bounds.size.width > 16.0 && sPage.bounds.size.height > 16.0) {
+                    sPage.hidden = YES;
+                    [sOwner captureTabSnapshotForPage:sPage key:key force:NO completion:finish];
+                } else {
+                    finish();
+                }
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    FishPages *tOwner = weakSelf;
+                    FishPage *tPage = weakPage;
+                    if (!tOwner || tOwner.detached || finished) return;
+                    finished = YES;
+                    if (tPage && [tOwner.sleepingTabIDs containsObject:key] && tOwner.selected != identity && tOwner.pages[key] == tPage) {
+                        [tOwner removePage:key];
                     }
                 });
-            } else {
-                [owner.pendingSleepSnapshotIDs removeObject:key];
-                [owner removePage:key];
-            }
+            };
+            [snapPage evaluateJavaScript:fishDirtyFormScript()
+                       completionHandler:^(id value, NSError *error) {
+                void (^afterDirty)(void) = ^{
+                    FishPages *dOwner = weakSelf;
+                    FishPage *dPage = weakPage;
+                    if (!dOwner || dOwner.detached || dOwner.selected == identity || dOwner.pages[key] != dPage) {
+                        [dOwner.sleepingTabIDs removeObject:key];
+                        return;
+                    }
+                    // If the probe failed we cannot prove the page is clean, so
+                    // keep it alive rather than risk discarding typed data.
+                    BOOL dirty = YES;
+                    if (!error && [value respondsToSelector:@selector(intValue)]) {
+                        dirty = [value intValue] != 0;
+                    }
+                    if (dirty) {
+                        [dOwner.sleepingTabIDs removeObject:key];
+                        [dOwner postCmd:FISH_CMD_ABORT_SLEEP_DIRTY arg:(int64_t)identity];
+                        return;
+                    }
+                    proceed();
+                };
+                if ([NSThread isMainThread]) afterDirty();
+                else dispatch_async(dispatch_get_main_queue(), afterDirty);
+            }];
         };
         if ([NSThread isMainThread]) checkAndSleep();
         else dispatch_async(dispatch_get_main_queue(), checkAndSleep);
@@ -2301,7 +2503,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 
 - (void)refresh {
     FishPage *page = self.current;
-    _clip.hidden = !page;
+    BOOL clipHidden = !page;
+    if (_clip.hidden != clipHidden) _clip.hidden = clipHidden;
     _address.enabled = !_clearing;
     _address.placeholderString = _clearing ? @"Clearing test site data…" : @"Search or enter address";
     if (!_address.currentEditor) _address.stringValue = [self displayURLStringForPage:page];
@@ -2317,14 +2520,17 @@ static FishPages *fishPagesFor(uint64_t host) {
         companion = _pages[@(_splitCompanion)];
         if (!companion || companion.failure || (page && page.failure)) companion = nil;
     }
-    for (FishPage *item in _pages.allValues) item.hidden = (item != page && item != companion) || item.failure != nil;
+    for (FishPage *item in _pages.allValues) {
+        BOOL shouldHide = (item != page && item != companion) || item.failure != nil;
+        if (item.hidden != shouldHide) item.hidden = shouldHide;
+    }
     if (companion && page) {
         [self layoutSplitPrimary:page companion:companion];
     } else {
         [self hideSplitDivider];
         if (page) {
             page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            page.frame = _clip.bounds;
+            if (!NSEqualRects(page.frame, _clip.bounds)) page.frame = _clip.bounds;
         }
     }
     // Keep the reader above the pages (a rail reorder re-adds them).
@@ -2341,9 +2547,11 @@ static FishPages *fishPagesFor(uint64_t host) {
     NSRect b = _clip.bounds;
     CGFloat half = floor(b.size.width * 0.5);
     primary.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    primary.frame = NSMakeRect(b.origin.x, b.origin.y, MAX(0.0, half), b.size.height);
+    NSRect primaryFrame = NSMakeRect(b.origin.x, b.origin.y, MAX(0.0, half), b.size.height);
+    if (!NSEqualRects(primary.frame, primaryFrame)) primary.frame = primaryFrame;
     companion.autoresizingMask = NSViewMinXMargin | NSViewWidthSizable | NSViewHeightSizable;
-    companion.frame = NSMakeRect(b.origin.x + half + 1.0, b.origin.y, MAX(0.0, b.size.width - half - 1.0), b.size.height);
+    NSRect companionFrame = NSMakeRect(b.origin.x + half + 1.0, b.origin.y, MAX(0.0, b.size.width - half - 1.0), b.size.height);
+    if (!NSEqualRects(companion.frame, companionFrame)) companion.frame = companionFrame;
     if (!_splitDivider) {
         _splitDivider = [[NSBox alloc] initWithFrame:NSZeroRect];
         _splitDivider.boxType = NSBoxSeparator;
@@ -2589,6 +2797,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     _clip.layer.cornerRadius = 12;
     _clip.layer.cornerCurve = kCACornerCurveContinuous;
     _clip.layer.masksToBounds = YES;
+    _clip.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
 
     _addressBox = [NSView new];
     _addressBox.wantsLayer = YES;
@@ -2793,6 +3002,7 @@ static FishPages *fishPagesFor(uint64_t host) {
     _wakeOverlay.imageScaling = NSImageScaleAxesIndependently;
     _wakeOverlay.hidden = YES;
     _wakeOverlay.wantsLayer = YES;
+    _wakeOverlay.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
     [_clip addSubview:_wakeOverlay];
     NSLayoutConstraint *addrCenterX = [_addressBox.centerXAnchor constraintEqualToAnchor:root.centerXAnchor];
     addrCenterX.priority = NSLayoutPriorityDefaultHigh - 1;
@@ -2854,10 +3064,11 @@ static FishPages *fishPagesFor(uint64_t host) {
                                                   valueOptions:NSPointerFunctionsWeakMemory];
     _savedInteractionStates = [NSMutableDictionary dictionary];
     _savedSleepURLs = [NSMutableDictionary dictionary];
-    _sleepSnapshots = [NSMutableDictionary dictionary];
-    _sleepSnapshotOrder = [NSMutableArray array];
+    _savedScrollPositions = [NSMutableDictionary dictionary];
+    _tabSnapshots = [NSMutableDictionary dictionary];
+    _tabSnapshotOrder = [NSMutableArray array];
     _sleepingTabIDs = [NSMutableSet set];
-    _pendingSleepSnapshotIDs = [NSMutableSet set];
+    _pendingTabSnapshotIDs = [NSMutableSet set];
     _audioSleepAbortIDs = [NSMutableSet set];
     _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
     _privateTabIDs = [NSMutableSet set];
@@ -3030,10 +3241,10 @@ static FishPages *fishPagesFor(uint64_t host) {
                 FishPages *owner = weakSelf;
                 if (!owner || owner.detached) return;
                 dispatch_source_memorypressure_flags_t flags = dispatch_source_get_data(src);
-                if ((flags & DISPATCH_MEMORYPRESSURE_CRITICAL) && owner.sleepSnapshots.count) {
-                    [owner.sleepSnapshots removeAllObjects];
-                    [owner.sleepSnapshotOrder removeAllObjects];
-                    owner.sleepSnapshotBytes = 0;
+                if ((flags & DISPATCH_MEMORYPRESSURE_CRITICAL) && owner.tabSnapshots.count) {
+                    [owner.tabSnapshots removeAllObjects];
+                    [owner.tabSnapshotOrder removeAllObjects];
+                    owner.tabSnapshotBytes = 0;
                 }
             });
             dispatch_resume(src);
@@ -3119,23 +3330,23 @@ static FishPages *fishPagesFor(uint64_t host) {
     _clampingWindow = NO;
 }
 
-- (void)forgetSleepSnapshot:(NSNumber *)key {
-    NSImage *img = _sleepSnapshots[key];
+- (void)forgetTabSnapshot:(NSNumber *)key {
+    NSImage *img = _tabSnapshots[key];
     if (img) {
-        _sleepSnapshotBytes -= MIN(_sleepSnapshotBytes, fishSleepSnapshotBytes(img));
-        [_sleepSnapshots removeObjectForKey:key];
+        _tabSnapshotBytes -= MIN(_tabSnapshotBytes, fishTabSnapshotBytes(img));
+        [_tabSnapshots removeObjectForKey:key];
     }
-    [_sleepSnapshotOrder removeObject:key];
+    [_tabSnapshotOrder removeObject:key];
 }
 
-- (void)evictSleepSnapshotsOverBudget {
-    while (_sleepSnapshots.count > 0 &&
-           (_sleepSnapshotBytes > fishSleepSnapshotBudgetBytes ||
-            _sleepSnapshotOrder.count > (NSUInteger)fishSleepSnapshotHardCap)) {
-        NSNumber *old = _sleepSnapshotOrder.firstObject;
+- (void)evictTabSnapshotsOverBudget {
+    while (_tabSnapshots.count > 0 &&
+           (_tabSnapshotBytes > fishTabSnapshotBudgetBytes ||
+            _tabSnapshotOrder.count > (NSUInteger)fishTabSnapshotHardCap)) {
+        NSNumber *old = _tabSnapshotOrder.firstObject;
         if (!old) break;
-        [_sleepSnapshotOrder removeObjectAtIndex:0];
-        [self forgetSleepSnapshot:old];
+        [_tabSnapshotOrder removeObjectAtIndex:0];
+        [self forgetTabSnapshot:old];
     }
 }
 
@@ -3158,8 +3369,9 @@ static FishPages *fishPagesFor(uint64_t host) {
     if (![_sleepingTabIDs containsObject:key]) {
         [_savedInteractionStates removeObjectForKey:key];
         [_savedSleepURLs removeObjectForKey:key];
-        [self forgetSleepSnapshot:key];
-        [_pendingSleepSnapshotIDs removeObject:key];
+        [_savedScrollPositions removeObjectForKey:key];
+        [self forgetTabSnapshot:key];
+        [_pendingTabSnapshotIDs removeObject:key];
         [_pendingInitialURLs removeObjectForKey:key];
     }
     _audioCount = (uint32_t)_audioPlaying.count;
@@ -3518,7 +3730,7 @@ static NSString *fishStripNewlines(id val) {
         // F21: userscripts attach on the first navigation (the page has no
         // committed URL yet); stamping revision 0 forces that first pass.
         page.appliedUserscriptRevision = _userscriptRevision;
-        page.appliedUserscriptSig = 0;
+        page.appliedUserscriptSig = [FishPages userscriptSignature:@[]];
     }
     page.extensionView = extension;
     page.isPrivateTab = isPrivate;
@@ -3568,16 +3780,30 @@ static NSString *fishStripNewlines(id val) {
         return;
     }
     id savedState = _savedInteractionStates[@(identity)];
-    if (savedState != nil) {
+    NSURL *savedURL = _savedSleepURLs[@(identity)];
+    if (savedState != nil || savedURL != nil) {
         [_savedInteractionStates removeObjectForKey:@(identity)];
-        NSURL *savedURL = _savedSleepURLs[@(identity)];
         [_savedSleepURLs removeObjectForKey:@(identity)];
-        // The wake overlay holds its own reference to the preview image; the
-        // cache entry stops being needed the moment the page is re-ensured.
-        [self forgetSleepSnapshot:@(identity)];
-        if (savedURL) page.intendedURL = savedURL;
-        page.interactionState = savedState;
-        return;
+        NSURL *pendingURL = _pendingInitialURLs[@(identity)];
+        if (pendingURL != nil) [_pendingInitialURLs removeObjectForKey:@(identity)];
+        NSURL *target = savedURL ?: pendingURL;
+        if (savedState != nil) page.interactionState = savedState;
+        NSValue *scrollVal = _savedScrollPositions[@(identity)];
+        if (scrollVal) {
+            [_savedScrollPositions removeObjectForKey:@(identity)];
+            NSPoint pt = [scrollVal pointValue];
+            page.restoreScrollX = pt.x;
+            page.restoreScrollY = pt.y;
+            page.restoreScrollPending = YES;
+        }
+        // interactionState alone does not reload a fresh WKWebView on current
+        // WebKit; load the saved URL so waking a sleeping tab restores its
+        // content instead of leaving a blank view.
+        if (target && allowsHTTP(target)) {
+            page.intendedURL = target;
+            [page loadRequest:[NSURLRequest requestWithURL:target]];
+            return;
+        }
     }
     NSURL *pendingURL = _pendingInitialURLs[@(identity)];
     if (pendingURL != nil) {
@@ -3672,14 +3898,21 @@ static NSString *fishStripNewlines(id val) {
             [_sleepingTabIDs removeObject:key];
             [_savedInteractionStates removeObjectForKey:key];
             [_savedSleepURLs removeObjectForKey:key];
-            [self forgetSleepSnapshot:key];
-            [_pendingSleepSnapshotIDs removeObject:key];
+            [_savedScrollPositions removeObjectForKey:key];
+            [self forgetTabSnapshot:key];
+            [_pendingTabSnapshotIDs removeObject:key];
             [_audioSleepAbortIDs removeObject:key];
             [_pendingInitialURLs removeObjectForKey:key];
         }
     }
     BOOL changed = _selected != selected || (selected && !self.current);
     if (changed) {
+        // Capture the outgoing page while it is still visible so the next
+        // switch back can paint its preview immediately.
+        FishPage *outgoing = _pages[@(_selected)];
+        if (outgoing && !outgoing.hidden) {
+            [self captureTabSnapshotForPage:outgoing key:@(_selected) force:YES completion:nil];
+        }
         // The reader mirrors one page; switching tabs closes it.
         if (_readerOpen) [self closeReader];
         // Reading follows its page too.
@@ -3692,27 +3925,36 @@ static NSString *fishStripNewlines(id val) {
         } else {
             [_clip.window makeFirstResponder:nil];
         }
-        NSImage *snap = _sleepSnapshots[@(selected)];
-        if (snap && !_pages[@(selected)]) {
-            _wakeOverlay.image = snap;
-            _wakeOverlay.alphaValue = 1.0;
-            _wakeOverlay.hidden = NO;
-            _wakeOverlayTabID = selected;
-            uint32_t targetID = selected;
-            __weak FishPages *weakSelf = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                FishPages *owner = weakSelf;
-                if (owner && !owner.detached && owner.wakeOverlayTabID == targetID) {
-                    [owner hideWakeOverlayAnimated:YES];
-                }
-            });
-        } else {
+        if (selected == 0) {
             [self hideWakeOverlayAnimated:NO];
+        } else {
+            NSImage *snap = _tabSnapshots[@(selected)];
+            FishPage *targetPage = _pages[@(selected)];
+            BOOL targetAwake = targetPage != nil;
+            BOOL targetLoading = targetAwake && targetPage.isLoading;
+            if (snap || !targetAwake || targetLoading) {
+                [_wakeOverlay.layer removeAllAnimations];
+                _wakeOverlay.image = snap;
+                _wakeOverlay.alphaValue = 1.0;
+                _wakeOverlay.hidden = NO;
+                _wakeOverlayTabID = selected;
+                uint32_t targetID = selected;
+                __weak FishPages *weakSelf = self;
+                NSTimeInterval delay = (targetAwake && !targetLoading) ? 0.06 : 2.0;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    FishPages *owner = weakSelf;
+                    if (owner && !owner.detached && owner.wakeOverlayTabID == targetID) {
+                        [owner hideWakeOverlayAnimated:YES];
+                    }
+                });
+            } else {
+                [self hideWakeOverlayAnimated:NO];
+            }
         }
     }
     for (NSNumber *key in _pages.allKeys) {
         if (!switching && ![live containsObject:key] &&
-            ([_pendingSleepSnapshotIDs containsObject:key] || [_audioSleepAbortIDs containsObject:key])) {
+            ([_sleepingTabIDs containsObject:key] || [_audioSleepAbortIDs containsObject:key])) {
             _pages[key].hidden = YES;
             continue;
         }
@@ -3746,7 +3988,6 @@ static NSString *fishStripNewlines(id val) {
     for (uint32_t i = 0; i < count; i++) {
         NSNumber *ok = @(order[i]);
         [_sleepingTabIDs removeObject:ok];
-        [_pendingSleepSnapshotIDs removeObject:ok];
         [_audioSleepAbortIDs removeObject:ok];
         [self ensurePage:order[i] atIndex:i];
     }
@@ -4392,11 +4633,9 @@ static NSString *fishStripNewlines(id val) {
     // must not change the current top-level site's shield exception.
     if (allowed && action.targetFrame.isMainFrame && [page isKindOfClass:FishPage.class]) {
         FishPage *fp = (FishPage *)page;
-        [self applyShieldToController:fp.configuration.userContentController
-                            protected:[self protectedHost:url.host.length ? url.host : nil]
-                            extension:fp.extensionView
-                           privateTab:fp.isPrivateTab
-                          userscripts:[self userscriptsMatchingHost:url.host skipExtension:fp.extensionView]];
+        [self applyShieldToPage:fp
+                      protected:[self protectedHost:url.host.length ? url.host : nil]
+                     userscripts:[self userscriptsMatchingHost:url.host skipExtension:fp.extensionView]];
     }
     if (allowed && urlRewritten && mainFrameAction) {
         reply(WKNavigationActionPolicyCancel);
@@ -4625,9 +4864,28 @@ static NSString *fishStripNewlines(id val) {
         page.failureCode = 0;
         page.failureURL = nil;
         if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
+        [self restoreScrollForPage:page];
     }
     if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
         [self hideWakeOverlayAnimated:YES];
+    }
+    if (!error) {
+        NSNumber *snapKey = nil;
+        for (NSNumber *k in _pages.allKeys) {
+            if (_pages[k] == page) { snapKey = k; break; }
+        }
+        if (snapKey) {
+            __weak FishPages *weakSelf = self;
+            __weak FishPage *weakPage = page;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                FishPage *fp = weakPage;
+                if (!owner || owner.detached || !fp) return;
+                if (owner.pages[snapKey] == fp) {
+                    [owner captureTabSnapshotForPage:fp key:snapKey force:YES completion:nil];
+                }
+            });
+        }
     }
     if (page == self.current) [self refresh];
 }
@@ -8792,11 +9050,12 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _notesView = nil;
     [_savedInteractionStates removeAllObjects];
     [_savedSleepURLs removeAllObjects];
-    [_sleepSnapshots removeAllObjects];
-    [_sleepSnapshotOrder removeAllObjects];
-    _sleepSnapshotBytes = 0;
+    [_savedScrollPositions removeAllObjects];
+    [_tabSnapshots removeAllObjects];
+    [_tabSnapshotOrder removeAllObjects];
+    _tabSnapshotBytes = 0;
     [_sleepingTabIDs removeAllObjects];
-    [_pendingSleepSnapshotIDs removeAllObjects];
+    [_pendingTabSnapshotIDs removeAllObjects];
     [_audioSleepAbortIDs removeAllObjects];
     [_playbackInFlight removeAllObjects];
     [_storeBanner removeFromSuperview];
