@@ -198,11 +198,17 @@ int main(int argc, char **argv) {
             return 2;
         }
         NSString *urlStr = [NSString stringWithUTF8String:argv[1]];
-        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 480)
-                                                  styleMask:NSWindowStyleMaskTitled
+        // Keep the probe invisible and non-activating: no Dock icon, no focus
+        // steal, and no window flash while still letting WebKit paint offscreen.
+        NSApplication *app = [NSApplication sharedApplication];
+        app.activationPolicy = NSApplicationActivationPolicyProhibited;
+        probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 800, 480)
+                                                  styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
-                                                      defer:NO];
-        [probeWindow makeKeyAndOrderFront:nil];
+                                                      defer:YES];
+        probeWindow.alphaValue = 0.0;
+        probeWindow.ignoresMouseEvents = YES;
+        [probeWindow orderBack:nil];
         CHECK(fish_attach(1) == 1, 1);
         layout(11, 22, 11);
         fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
