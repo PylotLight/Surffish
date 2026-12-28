@@ -536,6 +536,14 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
+    test-newtab)
+        if needs_build out/check-newtab tests/PageNewTab.m; then
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
+                -framework AppKit -framework WebKit \
+                tests/PageNewTab.m -o out/check-newtab
+        fi
+        out/check-newtab "$project/resources/newtab.html" "$out/newtab-favourites.png"
+        ;;
     test-downloads)
         pagehost_obj
         if needs_build out/check-downloads lab/Downloads.swift tests/DownloadLedger.swift; then
@@ -661,7 +669,7 @@ case "${1:-}" in
         pagehost_obj
         "$blood" test
         echo "== FishKit fast: parallel probes + Surffish build =="
-        run_parallel test-fixtures test-session test-sleep test-wake test-downloads test-diagnostics test-window-extensions window
+        run_parallel test-fixtures test-session test-sleep test-wake test-newtab test-downloads test-diagnostics test-window-extensions window
         echo "== FishKit fast: green =="
         ;;
     verify)
@@ -675,10 +683,10 @@ case "${1:-}" in
         pagehost_obj
         quickjs_objs
         if [[ "${FISHKIT_HEADLESS_VM:-0}" == "1" ]]; then
-            echo "== FishKit verify: core headless probes + Blood tests (12) =="
+            echo "== FishKit verify: core headless probes + Blood tests (13) =="
             run_parallel \
                 test-blood test-swift-reducer test-fixtures test-blocking \
-                test-js test-session test-sleep test-wake test-downloads test-diagnostics \
+                test-js test-session test-sleep test-wake test-newtab test-downloads test-diagnostics \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (4, best-effort on headless VM) =="
             for vm_probe in test-extensions test-host-extensions test-window-extensions test-stores; do
@@ -690,11 +698,11 @@ case "${1:-}" in
                 fi
             done
         else
-            echo "== FishKit verify: parallel headless probes + Blood tests (15) =="
+            echo "== FishKit verify: parallel headless probes + Blood tests (17) =="
             run_parallel \
                 test-blood test-stores test-blocking test-window-extensions \
                 test-downloads test-extensions test-host-extensions test-swift-reducer \
-                test-session test-sleep test-wake test-diagnostics test-bramble test-settings \
+                test-session test-sleep test-wake test-newtab test-diagnostics test-bramble test-settings \
                 test-fixtures test-js
         fi
         cat "$out/logs/test-blood.log"
@@ -752,7 +760,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac
