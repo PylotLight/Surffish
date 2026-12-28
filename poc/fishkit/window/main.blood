@@ -4135,6 +4135,14 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
     if proxy_armed_early {
         apply_proxy_policy(s)
     }
+    let ext_start_mark = std.bytes.of_str("startup-ext-start")
+    Pages.perf_mark(host, ext_start_mark.view_of())
+    let bramble_stage_dir = prepare_and_register_bramble_stage(host, s.support_dir)
+    let bramble_done_mark = std.bytes.of_str("startup-bramble-done")
+    Pages.perf_mark(host, bramble_done_mark.view_of())
+    let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+    let ext_done_mark = std.bytes.of_str("startup-ext-requested")
+    Pages.perf_mark(host, ext_done_mark.view_of())
     restore(mut s)
     layout(mut s)
 
@@ -4144,7 +4152,7 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
     let _ = sh.present(mut scene, first_kind, scene.wants_frame())
     let fp_mark = std.bytes.of_str("first-present")
     Pages.perf_mark(host, fp_mark.view_of())
-    return .Some(WinCtx { sh, scene, s, bramble_stage_dir: "", still_anim: false, proxy_armed_early })
+    return .Some(WinCtx { sh, scene, s, bramble_stage_dir, still_anim: false, proxy_armed_early })
 }
 
 // Per-window tail: persist the session, flush history, free the Bramble
@@ -4240,7 +4248,7 @@ fn settle_anim_frame_pacing(mut s: State, host: u64) -> (u64, u64, u64) needs { 
 }
 
 fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
-    mut bramble_stage_dir: str, mut still_anim: bool, proxy_armed_early: bool,
+    mut still_anim: bool, proxy_armed_early: bool,
     wait_ms: u64) -> (bool, bool, bool) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let host = s.host
     let text = ui.OutlineText {}
@@ -4269,9 +4277,11 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
             sync_proxy(mut s)
             apply_proxy_policy(s)
         }
+        let ad_start_mark = std.bytes.of_str("startup-adblock-start")
+        Pages.perf_mark(host, ad_start_mark.view_of())
         compile_cached_adblock_lists(mut s)
-        bramble_stage_dir = prepare_and_register_bramble_stage(host, s.support_dir)
-        let _ = Pages.extension_load(host, if s.persistent { 1u32 } else { 0u32 })
+        let ad_done_mark = std.bytes.of_str("startup-adblock-done")
+        Pages.perf_mark(host, ad_done_mark.view_of())
         sync(mut s)
         need_redraw = true
     }
@@ -4494,7 +4504,7 @@ fn step_all(move wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, 
         let wait = shared_wait(!carried, min_wait)
         carried = true
         let (closed, quit, nw) = step_window(mut w.sh, mut w.scene, mut w.s,
-            mut w.bramble_stage_dir, mut w.still_anim, w.proxy_armed_early, wait)
+            mut w.still_anim, w.proxy_armed_early, wait)
         if quit { quit_app = true }
         if nw { want_new = true }
         if closed { window_tail(mut w) } else { kept.push(move w) }

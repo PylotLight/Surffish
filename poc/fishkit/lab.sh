@@ -505,6 +505,37 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
+    test-wake)
+        pagehost_obj
+        need_ui_pkg
+        if needs_build out/check-page-wake tests/PageWake.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
+                -I"$ui_dir" \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageWake.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-page-wake
+        fi
+        bun tools/fixtures.ts > "$out/page-wake.log" 2>&1 &
+        server=$!
+        base=""
+        for _ in $(seq 1 200); do
+            base=$(grep -oE 'http://127\.0\.0\.1:[0-9]+' "$out/page-wake.log" | head -1 || true)
+            if [[ -n $base ]]; then break; fi
+            sleep 0.05
+        done
+        if [[ -z $base ]]; then
+            echo "Fixture server did not report a loopback URL" >&2
+            kill $server 2>/dev/null || true
+            wait $server 2>/dev/null || true
+            exit 1
+        fi
+        status=0
+        out/check-page-wake "$base/wake?delay=1200" || status=$?
+        kill $server 2>/dev/null || true
+        wait $server 2>/dev/null || true
+        exit $status
+        ;;
     test-downloads)
         pagehost_obj
         if needs_build out/check-downloads lab/Downloads.swift tests/DownloadLedger.swift; then
@@ -630,7 +661,7 @@ case "${1:-}" in
         pagehost_obj
         "$blood" test
         echo "== FishKit fast: parallel probes + Surffish build =="
-        run_parallel test-fixtures test-session test-sleep test-downloads test-diagnostics test-window-extensions window
+        run_parallel test-fixtures test-session test-sleep test-wake test-downloads test-diagnostics test-window-extensions window
         echo "== FishKit fast: green =="
         ;;
     verify)
@@ -644,10 +675,10 @@ case "${1:-}" in
         pagehost_obj
         quickjs_objs
         if [[ "${FISHKIT_HEADLESS_VM:-0}" == "1" ]]; then
-            echo "== FishKit verify: core headless probes + Blood tests (11) =="
+            echo "== FishKit verify: core headless probes + Blood tests (12) =="
             run_parallel \
                 test-blood test-swift-reducer test-fixtures test-blocking \
-                test-js test-session test-sleep test-downloads test-diagnostics \
+                test-js test-session test-sleep test-wake test-downloads test-diagnostics \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (4, best-effort on headless VM) =="
             for vm_probe in test-extensions test-host-extensions test-window-extensions test-stores; do
@@ -663,7 +694,7 @@ case "${1:-}" in
             run_parallel \
                 test-blood test-stores test-blocking test-window-extensions \
                 test-downloads test-extensions test-host-extensions test-swift-reducer \
-                test-session test-sleep test-diagnostics test-bramble test-settings \
+                test-session test-sleep test-wake test-diagnostics test-bramble test-settings \
                 test-fixtures test-js
         fi
         cat "$out/logs/test-blood.log"
@@ -721,7 +752,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac

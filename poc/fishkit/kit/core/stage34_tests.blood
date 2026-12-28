@@ -446,6 +446,46 @@ test "bramble cached staging discovers and patches unpinned future Bramble relea
     }
 }
 
+test "bramble cached staging reuses the source-signature index" {
+    provide { std.sys.Host } {
+        let root = "/tmp/surffish-bramble-index-test"
+        let src_dir = "$root/src"
+        let cache_dir = "$root/cache"
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all("$src_dir/chunks") catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all(cache_dir) catch { _ => () }
+        let manifest = "{\"name\":\"Bramble\",\"version\":\"1.99.0\",\"permissions\":[\"storage\",\"webAuthenticationProxy\"],\"optional_permissions\":[\"nativeMessaging\",\"privacy\"]}"
+        let chunk = "var Zq={async create(){return navigator.credentials.create({})},async get(){return navigator.credentials.get({})}};let k=\"authenticatorAttachment\";function Fn(){return Zq.reachesOnlySecurityKeys===!0}"
+        let adapter = "function(s,send){return s}"
+        let _ = std.sys.write_text("$src_dir/manifest.json", manifest) catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/chunks/future-unlock-ABCD.js", chunk) catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/popup.html", "<html><head><script type=\"module\" src=\"/popup.js\"></script></head></html>") catch { _ => () }
+        let _ = std.sys.write_text("$src_dir/options.html", "<html><head><script type=\"module\" src=\"/options.js\"></script></head></html>") catch { _ => () }
+        let first = prepare_bramble_touch_id_stage_cached(src_dir, cache_dir, adapter)
+        let index_path = std.path.join(cache_dir, "bramble-stage-index")
+        let index_text = std.sys.Fs.read_text(index_path) catch { _ => "" }
+        assert !index_text.is_empty()
+        let second = prepare_bramble_touch_id_stage_cached(src_dir, cache_dir, adapter)
+        match first {
+            .Some(a) => match second {
+                .Some(b) => assert a == b
+                .None => assert false
+            }
+            .None => assert false
+        }
+        let _ = std.sys.write_text("$src_dir/chunks/future-unlock-ABCD.js", "$chunk\n// changed") catch { _ => () }
+        let third = prepare_bramble_touch_id_stage_cached(src_dir, cache_dir, adapter)
+        match third {
+            .Some(c) => {
+                let patched = std.sys.Fs.read_text("$c/chunks/future-unlock-ABCD.js") catch { _ => "" }
+                assert patched.contains("// changed")
+            }
+            .None => assert false
+        }
+        let _ = std.sys.Fs.remove_tree(root) catch { _ => () }
+    }
+}
+
 test "bramble html compat patcher inserts script before first module script and is idempotent" {
     let html = "<html><head><title>Vault</title><script type=\"module\" src=\"/popup.js\"></script></head></html>"
     match patch_bramble_html_compat(html) {
