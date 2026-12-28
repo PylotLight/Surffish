@@ -440,6 +440,19 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
+    test-extension-updates)
+        pagehost_obj
+        need_ui_pkg
+        if needs_build out/check-extension-updates tests/PageExtensionUpdates.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
+                -I"$ui_dir" \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageExtensionUpdates.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-extension-updates
+        fi
+        bun tools/extension-updates.ts
+        ;;
     stage-extensions) bun tools/stage-extensions.ts ;;
     test-real-extensions)
         shield_headers
@@ -752,8 +765,8 @@ case "${1:-}" in
                 test-blood test-swift-reducer test-fixtures test-blocking \
                 test-js test-session test-sleep test-wake test-freshnav test-glance test-newtab test-downloads test-diagnostics \
                 test-bramble test-settings
-            echo "== FishKit verify: serial WebKit extension/store probes (4, best-effort on headless VM) =="
-            for vm_probe in test-extensions test-host-extensions test-window-extensions test-stores; do
+            echo "== FishKit verify: serial WebKit extension/store probes (5, best-effort on headless VM) =="
+            for vm_probe in test-extensions test-host-extensions test-window-extensions test-extension-updates test-stores; do
                 if ! FISHKIT_SKIP_PREBUILD=1 bash "$project/lab.sh" "$vm_probe" > "$out/logs/$vm_probe.log" 2>&1; then
                     echo "::warning::FishKit headless VM probe $vm_probe failed (requires Aqua session on macOS 26 VMs); see log below"
                     cat "$out/logs/$vm_probe.log"
@@ -762,9 +775,9 @@ case "${1:-}" in
                 fi
             done
         else
-            echo "== FishKit verify: parallel headless probes + Blood tests (19) =="
+            echo "== FishKit verify: parallel headless probes + Blood tests (20) =="
             run_parallel \
-                test-blood test-stores test-blocking test-window-extensions \
+                test-blood test-stores test-blocking test-window-extensions test-extension-updates \
                 test-downloads test-extensions test-host-extensions test-swift-reducer \
                 test-session test-sleep test-wake test-freshnav test-glance test-newtab test-diagnostics test-bramble test-settings \
                 test-fixtures test-js
@@ -824,7 +837,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|test-extension-updates|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac

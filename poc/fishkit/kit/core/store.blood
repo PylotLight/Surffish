@@ -70,17 +70,69 @@ pub fn needs_extension_update(installed: str, available: str) -> bool {
     compare_versions(installed, available) == .Less
 }
 
+pub fn is_sha256_hex(value: str) -> bool {
+    let s = ascii_lower(value.trim())
+    if s.len() != 64u64 { return false }
+    for i in 0u64..64u64 {
+        let b = s.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
 pub fn verify_sha256_hex(expected: str, actual: str) -> bool {
     let e = ascii_lower(expected.trim())
     let a = ascii_lower(actual.trim())
-    if e.len() != 64u64 || a.len() != 64u64 { return false }
-    for i in 0u64..64u64 {
-        let be = e.byte(i)
-        let ba = a.byte(i)
-        let hex_ok = (be >= 48u8 && be <= 57u8) || (be >= 97u8 && be <= 102u8)
-        if !hex_ok || be != ba { return false }
-    }
-    true
+    if !is_sha256_hex(e) || !is_sha256_hex(a) { return false }
+    e == a
+}
+
+// AMO's file.hash is "sha256:<64 hex>"; accept a bare hex digest too and
+// normalize to lowercase. Anything else fails closed.
+pub fn parse_amo_hash(hash: str) -> Option<str> {
+    let s = ascii_lower(hash.trim())
+    let hex = if s.starts_with("sha256:") { s[7u64..s.len()].trim().clone() } else { s.clone() }
+    if is_sha256_hex(hex) { .Some(move hex) } else { .None }
+}
+
+@derive(std.Json)
+pub struct AmoFeedFile {
+    pub url: str = ""
+    pub hash: str = ""
+}
+
+@derive(std.Json)
+pub struct AmoFeedVersion {
+    pub version: str = ""
+    pub file: AmoFeedFile = AmoFeedFile {}
+}
+
+@derive(std.Json)
+pub struct AmoFeedResponse {
+    pub current_version: AmoFeedVersion = AmoFeedVersion {}
+}
+
+pub struct AmoRelease {
+    pub version: str
+    pub download_url: str
+    pub sha256: str
+}
+
+// Parses the compact AMO add-on feed the native host hands over:
+// {"current_version":{"version":"1.49.0","file":{"url":"...","hash":"sha256:..."}}}.
+// Missing version, download URL, or a malformed hash fails closed so an
+// update can never be applied without an integrity digest.
+pub fn parse_amo_release(json: str) -> Option<AmoRelease> {
+    let feed = std.json.decode<AmoFeedResponse>(json) catch { std.json.Bad { .. } => return .None }
+    let version = feed.current_version.version.trim()
+    let url = feed.current_version.file.url.trim()
+    if version.is_empty() || url.is_empty() { return .None }
+    let .Some(sha) = parse_amo_hash(feed.current_version.file.hash) else { return .None }
+    .Some(AmoRelease {
+        version: version.clone(),
+        download_url: url.clone(),
+        sha256: move sha,
+    })
 }
 
 pub fn is_chrome_extension_id(input: str) -> bool {
@@ -278,4 +330,132 @@ pub fn ExtensionInventory.encode(inv: ExtensionInventory) -> str {
 
 pub fn ExtensionInventory.decode(raw: str) -> ExtensionInventory {
     std.json.decode<ExtensionInventory>(raw) catch { std.json.Bad { .. } => pinned_default_extensions() }
+}
+
+pub fn StoreExtension.is_amo(ext: StoreExtension) -> bool {
+    ext.store_key.starts_with("amo:")
+}
+
+pub fn StoreExtension.amo_guid(ext: StoreExtension) -> Option<str> {
+    if !ext.store_key.starts_with("amo:") { return .None }
+    parse_amo_guid(ext.store_key)
+}
+
+pub fn ExtensionInventory.find(inv: ExtensionInventory, store_key: str) -> Option<StoreExtension> {
+    for i in 0u64..inv.items.len() {
+        if inv.items[i].store_key == store_key { return .Some(inv.items[i].clone()) }
+    }
+    .None
+}
+
+pub fn ExtensionInventory.remove(mut inv: ExtensionInventory, store_key: str) -> bool {
+    let kept: Vec<StoreExtension> = []
+    let removed = false
+    for i in 0u64..inv.items.len() {
+        if inv.items[i].store_key == store_key {
+            removed = true
+        } else {
+            kept.push(inv.items[i].clone())
+        }
+    }
+    inv.items = move kept
+    removed
+}
+
+pub fn ExtensionInventory.apply_update(mut inv: ExtensionInventory, store_key: str, version: str, sha256: str, download_url: str) -> bool {
+    for i in 0u64..inv.items.len() {
+        if inv.items[i].store_key == store_key {
+            inv.items[i].version = version.clone()
+            inv.items[i].sha256 = sha256.clone()
+            inv.items[i].download_url = download_url.clone()
+            return true
+        }
+    }
+    false
+}
+
+// Keeps the persisted inventory aligned with the extensions the host actually
+// loaded: entries for removed extensions drop out, installed metadata wins,
+// and a same-version entry keeps its recorded digest and download URL.
+pub fn reconcile_extension_inventory(prev: ExtensionInventory, installed: Vec<StoreExtension>) -> ExtensionInventory {
+    let next: Vec<StoreExtension> = []
+    for i in 0u64..installed.len() {
+        let ext = installed[i].clone()
+        let item = ext.clone()
+        if prev.find(ext.store_key) is .Some(old) && old.version == ext.version {
+            if item.sha256.is_empty() { item.sha256 = old.sha256.clone() }
+            if item.download_url.is_empty() { item.download_url = old.download_url.clone() }
+        }
+        next.push(move item)
+    }
+    ExtensionInventory { schema: 1u32, items: move next }
+}
+
+pub struct ExtensionUpdate {
+    pub store_key: str
+    pub guid: str
+    pub name: str
+    pub installed_version: str
+    pub available_version: str
+    pub sha256: str
+    pub download_url: str
+}
+
+pub fn plan_extension_update(installed: StoreExtension, release: AmoRelease) -> Option<ExtensionUpdate> {
+    if !installed.is_amo() { return .None }
+    if !needs_extension_update(installed.version, release.version) { return .None }
+    let .Some(guid) = installed.amo_guid() else { return .None }
+    .Some(ExtensionUpdate {
+        store_key: installed.store_key.clone(),
+        guid: move guid,
+        name: installed.name.clone(),
+        installed_version: installed.version.clone(),
+        available_version: release.version.clone(),
+        sha256: release.sha256.clone(),
+        download_url: release.download_url.clone(),
+    })
+}
+
+pub fn extension_update_row_label(update: ExtensionUpdate) -> str {
+    "${update.name} ${update.available_version} available"
+}
+
+pub fn extension_update_row_hint(update: ExtensionUpdate) -> str {
+    "Installed ${update.installed_version} · Firefox Add-ons (AMO)"
+}
+
+pub fn extension_update_status_label(checking: bool, checked: bool, updates: u64, failed: u64) -> str {
+    if checking { return "Checking for extension updates…" }
+    if !checked { return "" }
+    if updates > 0u64 {
+        let noun = if updates == 1u64 { "update" } else { "updates" }
+        if failed > 0u64 { return "${updates} $noun available · ${failed} could not be checked" }
+        return "${updates} $noun available"
+    }
+    if failed > 0u64 { return "Could not check for updates — check your connection." }
+    "All extensions are up to date."
+}
+
+pub fn load_extension_inventory(dir: str) -> ExtensionInventory needs { std.sys.Fs } {
+    if dir.is_empty() { return ExtensionInventory {} }
+    let path = std.path.join(dir, "extensions.json")
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if raw.is_empty() { return ExtensionInventory {} }
+    std.json.decode<ExtensionInventory>(raw) catch { std.json.Bad { .. } => ExtensionInventory {} }
+}
+
+pub fn save_extension_inventory(dir: str, inv: ExtensionInventory) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let path = std.path.join(dir, "extensions.json")
+    let encoded = inv.encode()
+    try {
+        std.sys.write_text(path, encoded)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
 }

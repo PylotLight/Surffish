@@ -60,6 +60,20 @@ extern service Pages {
     fn extension_install_amo(host: u64, guid: [u8]) -> u32 = "fish_extension_install_amo"
     fn extension_install_chrome(host: u64, id: [u8]) -> u32 = "fish_extension_install_chrome"
     fn extension_install_store_prompt(host: u64) = "fish_extension_install_store_prompt"
+    fn extension_loading(host: u64) -> u32 = "fish_extension_loading"
+    fn extension_version(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_version"
+    fn extension_store_key(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_store_key"
+    fn extension_check_updates(host: u64) -> u32 = "fish_extension_check_updates"
+    fn extension_update_state(host: u64) -> u32 = "fish_extension_update_state"
+    fn extension_update_revision(host: u64) -> u32 = "fish_extension_update_revision"
+    fn extension_amo_feed(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_amo_feed"
+    fn extension_amo_error(host: u64, index: u32, mut dst: [u8]) -> u64 = "fish_extension_amo_error"
+    fn extension_download_update(host: u64, store_key: [u8], url: [u8]) -> u32 = "fish_extension_download_update"
+    fn extension_download_revision(host: u64) -> u32 = "fish_extension_download_revision"
+    fn extension_download_hash(host: u64, store_key: [u8], mut dst: [u8]) -> u64 = "fish_extension_download_hash"
+    fn extension_download_error(host: u64, store_key: [u8], mut dst: [u8]) -> u64 = "fish_extension_download_error"
+    fn extension_apply_update(host: u64, store_key: [u8]) -> u32 = "fish_extension_apply_update"
+    fn extension_discard_update(host: u64, store_key: [u8]) = "fish_extension_discard_update"
     fn adblock_fetch_lists(host: u64) -> u32 = "fish_adblock_fetch_lists"
     fn adblock_feed_status(host: u64, mut dst: [u8]) -> u64 = "fish_adblock_feed_status"
     fn set_nav_rules(host: u64, json: [u8]) = "fish_set_nav_rules"
@@ -214,6 +228,9 @@ pub enum Msg {
     RemoveExt { index: u32 }
     InstallExtensionFolder
     InstallStorePrompt
+    CheckExtensionUpdates
+    UpdateExtension { index: u32 }
+    UpdateAllExtensions
     OpenStoreUrl { store: u32 }
     MoveTabSpace { id: u32, space: u32 }
     CloseOtherTabs { id: u32 }
@@ -297,6 +314,9 @@ enum EffectTag {
     RemoveExt { index: u32 }
     InstallStorePrompt
     InstallExtensionFolder
+    CheckExtensionUpdates
+    UpdateExtension { index: u32 }
+    UpdateAllExtensions
     UpdateAdblockLists
     ReloadUserscripts
     FindToggle
@@ -353,6 +373,25 @@ pub struct State {
     loaded_ext_kinds: Vec<str> = []
     loaded_ext_pinned: Vec<bool> = []
     loaded_ext_removable: Vec<bool> = []
+    loaded_ext_versions: Vec<str> = []
+    loaded_ext_store_keys: Vec<str> = []
+    ext_inventory: fishkit_core.ExtensionInventory = fishkit_core.ExtensionInventory {}
+    ext_update_state: u32 = 0u32
+    ext_update_rev: u32 = 4294967295u32
+    ext_update_status: str = ""
+    ext_updates: Vec<fishkit_core.ExtensionUpdate> = []
+    ext_update_failed: u32 = 0u32
+    ext_update_active: str = ""
+    ext_update_expected: str = ""
+    ext_update_name: str = ""
+    ext_update_available: str = ""
+    ext_update_installed: str = ""
+    ext_update_url: str = ""
+    ext_update_queue: Vec<str> = []
+    ext_update_done: u32 = 0u32
+    ext_update_errors: u32 = 0u32
+    ext_update_wait_reload: bool = false
+    ext_download_rev: u32 = 4294967295u32
     ext_rev: u32 = 4294967295u32
     dl_rev: u32 = 4294967295u32
     ext_status: str = ""
@@ -679,6 +718,210 @@ fn read_extension_status(host: u64) -> str needs { Pages } {
     let scratch: [u8; 256] = [0u8; 256]
     let n = Pages.extension_status(host, mut scratch)
     read_utf8_buf(n, scratch)
+}
+
+fn read_extension_version(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 64] = [0u8; 64]
+    let n = Pages.extension_version(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_store_key(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.extension_store_key(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_amo_feed(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 4096] = [0u8; 4096]
+    let n = Pages.extension_amo_feed(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_amo_error(host: u64, index: u32) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let n = Pages.extension_amo_error(host, index, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_download_hash(host: u64, store_key: str) -> str needs { Pages } {
+    let scratch: [u8; 128] = [0u8; 128]
+    let key_bytes = std.bytes.of_str(store_key)
+    let n = Pages.extension_download_hash(host, key_bytes.view_of(), mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_extension_download_error(host: u64, store_key: str) -> str needs { Pages } {
+    let scratch: [u8; 256] = [0u8; 256]
+    let key_bytes = std.bytes.of_str(store_key)
+    let n = Pages.extension_download_error(host, key_bytes.view_of(), mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn sync_extension_inventory(mut s: State) needs { Pages, std.sys.Fs } {
+    if s.host == 0u64 { return }
+    let installed: Vec<fishkit_core.StoreExtension> = []
+    for i in 0u64..s.loaded_ext_names.len() {
+        let skey = if i < s.loaded_ext_store_keys.len() { s.loaded_ext_store_keys[i].clone() } else { "" }
+        if skey.is_empty() { continue }
+        let ver = if i < s.loaded_ext_versions.len() { s.loaded_ext_versions[i].clone() } else { "" }
+        let guid = if skey.starts_with("amo:") { skey[4u64..skey.len()].clone() } else { "" }
+        installed.push(fishkit_core.StoreExtension {
+            store_key: move skey,
+            guid: move guid,
+            name: s.loaded_ext_names[i].clone(),
+            version: move ver,
+            enabled: true,
+        })
+    }
+    let next = fishkit_core.reconcile_extension_inventory(s.ext_inventory, installed)
+    let prev_enc = s.ext_inventory.encode()
+    let next_enc = next.encode()
+    s.ext_inventory = move next
+    if prev_enc != next_enc && !s.support_dir.is_empty() {
+        let _ = fishkit_core.save_extension_inventory(s.support_dir, s.ext_inventory)
+    }
+}
+
+fn rebuild_extension_updates(mut s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let next: Vec<fishkit_core.ExtensionUpdate> = []
+    let failed = 0u32
+    for i in 0u64..s.loaded_ext_names.len() {
+        let skey = if i < s.loaded_ext_store_keys.len() { s.loaded_ext_store_keys[i].clone() } else { "" }
+        if !skey.starts_with("amo:") { continue }
+        let feed = read_extension_amo_feed(s.host, i.to_u32())
+        if feed.is_empty() {
+            let err = read_extension_amo_error(s.host, i.to_u32())
+            if !err.is_empty() { failed += 1u32 }
+            continue
+        }
+        if fishkit_core.parse_amo_release(feed) is .Some(rel) {
+            let ver = if i < s.loaded_ext_versions.len() { s.loaded_ext_versions[i].clone() } else { "" }
+            let guid = skey[4u64..skey.len()].clone()
+            let inst = fishkit_core.StoreExtension {
+                store_key: skey.clone(),
+                guid: move guid,
+                name: s.loaded_ext_names[i].clone(),
+                version: move ver,
+                enabled: true,
+            }
+            if fishkit_core.plan_extension_update(inst, rel) is .Some(upd) {
+                next.push(move upd)
+            }
+        } else {
+            failed += 1u32
+        }
+    }
+    s.ext_updates = move next
+    s.ext_update_failed = failed
+}
+
+fn begin_extension_download(mut s: State) needs { Pages } {
+    if s.host == 0u64 || s.ext_update_active.is_empty() || s.ext_update_url.is_empty() { return }
+    let key_bytes = std.bytes.of_str(s.ext_update_active)
+    let url_bytes = std.bytes.of_str(s.ext_update_url)
+    let _ = Pages.extension_download_update(s.host, key_bytes.view_of(), url_bytes.view_of())
+}
+
+fn remove_extension_update(mut s: State, store_key: str) {
+    let kept: Vec<fishkit_core.ExtensionUpdate> = []
+    for i in 0u64..s.ext_updates.len() {
+        if s.ext_updates[i].store_key != store_key {
+            kept.push(s.ext_updates[i].clone())
+        }
+    }
+    s.ext_updates = move kept
+}
+
+fn finish_active_extension_update(mut s: State) needs { Pages } {
+    s.ext_update_active = ""
+    s.ext_update_expected = ""
+    s.ext_update_url = ""
+    while !s.ext_update_queue.is_empty() {
+        let cand = s.ext_update_queue[0u64].clone()
+        let rest: Vec<str> = []
+        for i in 1u64..s.ext_update_queue.len() { rest.push(s.ext_update_queue[i].clone()) }
+        s.ext_update_queue = move rest
+        let found: Option<fishkit_core.ExtensionUpdate> = .None
+        for i in 0u64..s.ext_updates.len() {
+            if s.ext_updates[i].store_key == cand {
+                found = .Some(s.ext_updates[i].clone())
+                break
+            }
+        }
+        if found is .Some(upd) {
+            s.ext_update_active = upd.store_key.clone()
+            s.ext_update_expected = upd.sha256.clone()
+            s.ext_update_name = upd.name.clone()
+            s.ext_update_available = upd.available_version.clone()
+            s.ext_update_installed = upd.installed_version.clone()
+            s.ext_update_url = upd.download_url.clone()
+            s.ext_update_status = "Updating ${upd.name} to ${upd.available_version}…"
+            begin_extension_download(mut s)
+            return
+        }
+    }
+    if s.ext_update_errors > 0u32 && s.ext_update_done > 0u32 {
+        s.ext_update_status = "Updated ${s.ext_update_done} extension(s); ${s.ext_update_errors} failed."
+    } else if s.ext_update_errors == 0u32 && s.ext_update_done > 1u32 {
+        s.ext_update_status = "Updated ${s.ext_update_done} extensions."
+    }
+    s.ext_update_done = 0u32
+    s.ext_update_errors = 0u32
+}
+
+fn poll_extension_download(mut s: State) needs { Pages, std.sys.Fs } {
+    if s.ext_update_active.is_empty() { return }
+    let key = s.ext_update_active.clone()
+    let err = read_extension_download_error(s.host, key)
+    if !err.is_empty() {
+        s.ext_update_errors += 1u32
+        s.ext_update_status = "Update failed: ${err}"
+        finish_active_extension_update(mut s)
+        return
+    }
+    let actual = read_extension_download_hash(s.host, key)
+    if actual.is_empty() {
+        s.ext_update_errors += 1u32
+        s.ext_update_status = "Update failed: download did not finish."
+        finish_active_extension_update(mut s)
+        return
+    }
+    let expected = s.ext_update_expected.clone()
+    let name = s.ext_update_name.clone()
+    let available = s.ext_update_available.clone()
+    let url = s.ext_update_url.clone()
+    if !fishkit_core.verify_sha256_hex(expected, actual) {
+        let kb = std.bytes.of_str(key)
+        Pages.extension_discard_update(s.host, kb.view_of())
+        s.ext_update_errors += 1u32
+        s.ext_update_status = "Update failed: SHA-256 mismatch for ${name}."
+        finish_active_extension_update(mut s)
+        return
+    }
+    let kb = std.bytes.of_str(key)
+    let ok = Pages.extension_apply_update(s.host, kb.view_of()) != 0u32
+    if ok {
+        let _ = s.ext_inventory.apply_update(key.clone(), available.clone(), expected.clone(), url)
+        if !s.support_dir.is_empty() {
+            let _ = fishkit_core.save_extension_inventory(s.support_dir, s.ext_inventory)
+        }
+        s.ext_update_done += 1u32
+        s.ext_update_status = "Updated ${name} to ${available}."
+        remove_extension_update(mut s, key)
+    } else {
+        s.ext_update_errors += 1u32
+        s.ext_update_status = "Update failed for ${name}."
+    }
+    if ok && !s.ext_update_queue.is_empty() {
+        s.ext_update_active = ""
+        s.ext_update_expected = ""
+        s.ext_update_url = ""
+        s.ext_update_wait_reload = true
+    } else {
+        finish_active_extension_update(mut s)
+    }
 }
 
 fn read_adblock_feed_status(host: u64) -> str needs { Pages } {
@@ -1358,6 +1601,54 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
         .RemoveExt { index } => .RemoveExt { index }
         .InstallStorePrompt => .InstallStorePrompt
         .InstallExtensionFolder => .InstallExtensionFolder
+        .CheckExtensionUpdates => {
+            s.settings_open = true
+            s.settings_section = .Extensions
+            s.ext_update_state = 1u32
+            s.ext_update_status = fishkit_core.extension_update_status_label(true, false, 0u64, 0u64)
+            s.ext_updates = []
+            s.ext_update_failed = 0u32
+            .CheckExtensionUpdates
+        }
+        .UpdateExtension { index } => {
+            let ix = index.to_u64()
+            if ix < s.ext_updates.len() {
+                let upd = s.ext_updates[ix].clone()
+                s.ext_update_queue = []
+                s.ext_update_done = 0u32
+                s.ext_update_errors = 0u32
+                s.ext_update_active = upd.store_key.clone()
+                s.ext_update_expected = upd.sha256.clone()
+                s.ext_update_name = upd.name.clone()
+                s.ext_update_available = upd.available_version.clone()
+                s.ext_update_installed = upd.installed_version.clone()
+                s.ext_update_url = upd.download_url.clone()
+                s.ext_update_status = "Updating ${upd.name} to ${upd.available_version}…"
+                .UpdateExtension { index }
+            } else {
+                .NoSync
+            }
+        }
+        .UpdateAllExtensions => {
+            if !s.ext_updates.is_empty() {
+                let q: Vec<str> = []
+                for i in 1u64..s.ext_updates.len() { q.push(s.ext_updates[i].store_key.clone()) }
+                s.ext_update_queue = move q
+                s.ext_update_done = 0u32
+                s.ext_update_errors = 0u32
+                let upd = s.ext_updates[0u64].clone()
+                s.ext_update_active = upd.store_key.clone()
+                s.ext_update_expected = upd.sha256.clone()
+                s.ext_update_name = upd.name.clone()
+                s.ext_update_available = upd.available_version.clone()
+                s.ext_update_installed = upd.installed_version.clone()
+                s.ext_update_url = upd.download_url.clone()
+                s.ext_update_status = "Updating ${upd.name} to ${upd.available_version}…"
+                .UpdateAllExtensions
+            } else {
+                .NoSync
+            }
+        }
         .OpenStoreUrl { store } => {
             let url = if store == 1u32 { "https://addons.mozilla.org" } else { "https://chromewebstore.google.com" }
             let title = if store == 1u32 { "Firefox Add-ons" } else { "Chrome Web Store" }
@@ -1455,11 +1746,15 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
         let next_kinds: Vec<str> = []
         let next_pinned: Vec<bool> = []
         let next_removable: Vec<bool> = []
+        let next_versions: Vec<str> = []
+        let next_store_keys: Vec<str> = []
         for ei in 0u32..ecap {
             let ename = read_extension_name(s.host, ei)
             let ekind = read_extension_kind(s.host, ei)
             let epinned = Pages.extension_pinned(s.host, ei) != 0u32
             let erem = Pages.extension_removable(s.host, ei) != 0u32
+            let ever = read_extension_version(s.host, ei)
+            let eskey = read_extension_store_key(s.host, ei)
             let idx = ei.to_u64()
             let tex: u32 = if idx < prev_names.len() && idx < prev_icons.len() && prev_names[idx] == ename && prev_icons[idx] != 0u32 {
                 prev_icons[idx]
@@ -1477,16 +1772,49 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
             next_kinds.push(move ekind)
             next_pinned.push(epinned)
             next_removable.push(erem)
+            next_versions.push(move ever)
+            next_store_keys.push(move eskey)
         }
         s.loaded_ext_names = move next_names
         s.loaded_ext_icons = move next_icons
         s.loaded_ext_kinds = move next_kinds
         s.loaded_ext_pinned = move next_pinned
         s.loaded_ext_removable = move next_removable
+        s.loaded_ext_versions = move next_versions
+        s.loaded_ext_store_keys = move next_store_keys
+        if Pages.extension_loading(s.host) == 0u32 {
+            sync_extension_inventory(mut s)
+            if s.ext_update_state == 2u32 {
+                rebuild_extension_updates(mut s)
+                s.ext_update_status = fishkit_core.extension_update_status_label(false, true, s.ext_updates.len(), s.ext_update_failed.to_u64())
+            }
+        }
     }
     s.ext_status = read_extension_status(s.host)
     s.adblock_feed = read_adblock_feed_status(s.host)
     s.update_status = read_update_status(s.host)
+    let cur_ext_upd_rev = Pages.extension_update_revision(s.host)
+    if cur_ext_upd_rev != s.ext_update_rev {
+        s.ext_update_rev = cur_ext_upd_rev
+        s.ext_update_state = Pages.extension_update_state(s.host)
+        if Pages.extension_loading(s.host) == 0u32 {
+            rebuild_extension_updates(mut s)
+            if s.ext_update_state == 1u32 {
+                s.ext_update_status = fishkit_core.extension_update_status_label(true, false, 0u64, 0u64)
+            } else if s.ext_update_state == 2u32 {
+                s.ext_update_status = fishkit_core.extension_update_status_label(false, true, s.ext_updates.len(), s.ext_update_failed.to_u64())
+            }
+        }
+    }
+    let cur_ext_dl_rev = Pages.extension_download_revision(s.host)
+    if cur_ext_dl_rev != s.ext_download_rev {
+        s.ext_download_rev = cur_ext_dl_rev
+        poll_extension_download(mut s)
+    }
+    if s.ext_update_wait_reload && Pages.extension_loading(s.host) == 0u32 {
+        s.ext_update_wait_reload = false
+        finish_active_extension_update(mut s)
+    }
     let zp = Pages.zoom_percent(s.host)
     if zp > 0u32 { s.zoom_percent = zp }
     let cur_dl_rev = Pages.download_revision(s.host)
@@ -2021,6 +2349,12 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .InstallExtensionFolder => {
             let _ = Pages.extension_install_folder(s.host)
         }
+        .CheckExtensionUpdates => {
+            let _ = Pages.extension_check_updates(s.host)
+        }
+        .UpdateExtension { .. } | .UpdateAllExtensions => {
+            begin_extension_download(mut s)
+        }
         .UpdateAdblockLists => {
             let _ = Pages.adblock_fetch_lists(s.host)
         }
@@ -2125,6 +2459,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         dispatch(mut s, .ToggleReadAloud)
     } else if cmd == fishkit_ui.CMD_CHECK_UPDATES {
         dispatch(mut s, .CheckUpdates)
+    } else if cmd == fishkit_ui.CMD_CHECK_EXTENSION_UPDATES {
+        dispatch(mut s, .CheckExtensionUpdates)
     } else if cmd == fishkit_ui.CMD_NEW_WINDOW {
         s.pending_new_window = true
     } else if cmd == fishkit_ui.CMD_READ_EVENT {
@@ -3122,6 +3458,27 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     }
                     fishkit_ui.hairline(mut v, "ehr1", theme)
 
+                    fishkit_ui.section_label(mut v, "sh_ext_upd", "EXTENSION UPDATES", theme)
+                    let upd_checking = s.ext_update_state == 1u32
+                    let upd_busy = !s.ext_update_active.is_empty()
+                    let upd_value = if upd_checking { "Checking…" } else if upd_busy { "Updating…" } else { "Check Now" }
+                    fishkit_ui.setting_row(mut v, "sr_ext_upd", "Check for Extension Updates", "Check Firefox Add-ons (AMO) for newer versions of installed extensions.", upd_value, false, false, theme, .CheckExtensionUpdates)
+                    if !s.ext_update_status.is_empty() {
+                        fishkit_ui.body_label(mut v, "sd_ext_upd", s.ext_update_status, theme)
+                    }
+                    if !s.ext_updates.is_empty() {
+                        for ui in 0u64..s.ext_updates.len() {
+                            let upd = s.ext_updates[ui]
+                            let lbl = fishkit_core.extension_update_row_label(upd)
+                            let hint = fishkit_core.extension_update_row_hint(upd)
+                            fishkit_ui.setting_row(mut v, "ext_upd_$ui", lbl, hint, "Update", true, false, theme, .UpdateExtension { index: ui.to_u32() })
+                        }
+                        if s.ext_updates.len() > 1u64 {
+                            fishkit_ui.setting_row(mut v, "sr_ext_upd_all", "Update All Extensions", "Download, verify SHA-256, replace, and reload each available update.", "Update All", true, false, theme, .UpdateAllExtensions)
+                        }
+                    }
+                    fishkit_ui.hairline(mut v, "ehr1b", theme)
+
                     fishkit_ui.section_label(mut v, "sh_loaded", "ACTIVE EXTENSIONS (${s.loaded_ext_names.len()})", theme)
                     if s.loaded_ext_names.is_empty() {
                         fishkit_ui.setting_row(mut v, "sr_ext_act", "No Extensions Loaded", "Click to scan ~/Library/Application Support/Surffish/Extensions.", "Reload", false, false, theme, .Extension)
@@ -3131,7 +3488,9 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                             let ekind = if i < s.loaded_ext_kinds.len() { s.loaded_ext_kinds[i] } else { "Extension" }
                             let epinned = if i < s.loaded_ext_pinned.len() { s.loaded_ext_pinned[i] } else { false }
                             let erem = if i < s.loaded_ext_removable.len() { s.loaded_ext_removable[i] } else { false }
-                            let sub = if ename == "Bramble" { "$ekind · Desktop link & quick unlock (${s.bramble})" } else { "$ekind · Click to open" }
+                            let ever = if i < s.loaded_ext_versions.len() { s.loaded_ext_versions[i] } else { "" }
+                            let ver_part = if ever.is_empty() { "" } else { " · v${ever}" }
+                            let sub = if ename == "Bramble" { "$ekind${ver_part} · Desktop link & quick unlock (${s.bramble})" } else { "$ekind${ver_part} · Click to open" }
                             fishkit_ui.setting_row(mut v, "ext_pop_$i", ename, sub, if ekind == "Options only" { "Options" } else { "Open" }, true, false, theme, .ExtensionPerformAt { index: i.to_u32() })
                             fishkit_ui.list_row(mut v, "ext_pin_$i", if epinned { "pin.fill" } else { "pin" }, if epinned { "Pinned to Toolbar" } else { "Pin to Toolbar" }, if epinned { "Pinned" } else { "Hidden" }, epinned, epinned, false, theme, .ToggleExtPin { index: i.to_u32() })
                             fishkit_ui.list_row(mut v, "ext_opt_$i", "gearshape", "$ename Options", "", false, false, false, theme, .ExtensionOptionsAt { index: i.to_u32() })
@@ -4097,6 +4456,7 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
     let initial_proxy = fishkit_core.load_proxy_config(support)
     let loaded_newtab_pins = fishkit_core.load_newtab_pins(support)
     let loaded_notes = fishkit_core.load_notes(support)
+    let loaded_ext_inventory = fishkit_core.load_extension_inventory(support)
     let init_notes_text = loaded_notes.text.clone()
     let init_host_field = ui.TextField {}
     init_host_field.set(initial_proxy.target.clone())
@@ -4125,6 +4485,7 @@ fn open_window_ctx(support: str, is_dev: bool, win_title: str, app_ver: str) -> 
         shelf_anim_w: init_right
         settings: move loaded_settings
         newtab_pins: move loaded_newtab_pins
+        ext_inventory: move loaded_ext_inventory
         notes_text: move init_notes_text
         proxy: move initial_proxy
         proxy_host_field: move init_host_field
@@ -4879,6 +5240,78 @@ test "update check mirrors the pulled status and routes the release page" {
     let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
     assert scene.rect_of(set.child("upd_row").child("upd_check")) is .Some(_)
     assert scene.rect_of(set.child("upd_row").child("upd_open")) is .None
+}
+
+test "extension update check arms, plans updates, and renders update rows" {
+    provide { ui.WindowHost, Pages, std.sys.Host } {
+        let s = State { host: 0u64 }
+        assert update_with_effect(mut s, .CheckExtensionUpdates) == EffectTag.CheckExtensionUpdates
+        assert s.settings_open
+        assert s.settings_section == .Extensions
+        assert s.ext_update_state == 1u32
+        assert s.ext_update_status == "Checking for extension updates…"
+        assert s.ext_updates.is_empty()
+        // Menu command routes to the same check.
+        handle_native_cmd(mut s, fishkit_ui.CMD_CHECK_EXTENSION_UPDATES, 0)
+        assert s.ext_update_state == 1u32
+        // Planning an update arms the active download and effect.
+        s.ext_update_state = 2u32
+        s.ext_updates.push(fishkit_core.ExtensionUpdate {
+            store_key: "amo:firefox@bramble.app"
+            guid: "firefox@bramble.app"
+            name: "Bramble Password Manager"
+            installed_version: "1.48.1"
+            available_version: "1.49.0"
+            sha256: "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+            download_url: "https://addons.mozilla.org/firefox/downloads/file/5466495/bramble-1.49.0.xpi"
+        })
+        assert update_with_effect(mut s, .UpdateExtension { index: 0u32 }) == EffectTag.UpdateExtension { index: 0u32 }
+        assert s.ext_update_active == "amo:firefox@bramble.app"
+        assert s.ext_update_expected == "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+        assert s.ext_update_status == "Updating Bramble Password Manager to 1.49.0…"
+        // Out-of-range index is a no-op.
+        assert update_with_effect(mut s, .UpdateExtension { index: 9u32 }) == EffectTag.NoSync
+    }
+    // The Extensions section renders the check row, status, and update rows.
+    let s2 = State {
+        host: 0u64
+        settings_open: true
+        settings_section: .Extensions
+        ext_update_state: 2u32
+        ext_update_status: "1 update available"
+    }
+    s2.ext_updates.push(fishkit_core.ExtensionUpdate {
+        store_key: "amo:firefox@bramble.app"
+        guid: "firefox@bramble.app"
+        name: "Bramble Password Manager"
+        installed_version: "1.48.1"
+        available_version: "1.49.0"
+        sha256: "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+        download_url: "https://addons.mozilla.org/firefox/downloads/file/5466495/bramble-1.49.0.xpi"
+    })
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.new<Msg>(1100.0, 760.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
+    let set = ui.Id.root().child("window_root").child("workspace").child("stage").child("settings_page").child("set_body")
+    assert scene.rect_of(set.child("sr_ext_upd")) is .Some(_)
+    assert scene.rect_of(set.child("sd_ext_upd")) is .Some(_)
+    assert scene.rect_of(set.child("ext_upd_0")) is .Some(_)
+    assert scene.rect_of(set.child("sr_ext_upd_all")) is .None
+    // A second update adds the Update All row.
+    s2.ext_updates.push(fishkit_core.ExtensionUpdate {
+        store_key: "amo:other@example.com"
+        guid: "other@example.com"
+        name: "Other Extension"
+        installed_version: "1.0.0"
+        available_version: "1.1.0"
+        sha256: "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+        download_url: "https://addons.mozilla.org/firefox/downloads/file/1/other.xpi"
+    })
+    scene.invalidate()
+    let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
+    assert scene.rect_of(set.child("ext_upd_1")) is .Some(_)
+    assert scene.rect_of(set.child("sr_ext_upd_all")) is .Some(_)
 }
 
 test "read aloud toggles speech effects, tracks progress and shows the strip" {
