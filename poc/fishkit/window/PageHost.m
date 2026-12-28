@@ -5,6 +5,7 @@
 // packages in the user cache, not in a repo .blood/ directory.
 #include "mac/ui_abi.h"
 #import <AppKit/AppKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
@@ -84,6 +85,7 @@ static const int64_t FISH_CMD_READ_ALOUD = 49;
 static const int64_t FISH_CMD_READ_EVENT = 50;
 static const int64_t FISH_CMD_CHECK_UPDATES = 51;
 static const int64_t FISH_CMD_NEW_WINDOW = 52;
+static const int64_t FISH_CMD_CHECK_EXTENSION_UPDATES = 54;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -1236,6 +1238,20 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic) NSInteger extPendingLoads;
 @property(nonatomic) BOOL extLoading;
 @property(nonatomic) uint32_t extRevision;
+// Extension update checks: per-extension manifest version and store key
+// (amo:{guid} / cws:{id}), AMO feed responses keyed by store key, and the
+// download/verify/apply staging state the Blood side drives.
+@property(nonatomic, strong) NSMutableArray<NSString *> *extVersions;
+@property(nonatomic, strong) NSMutableArray<NSString *> *extStoreKeys;
+@property(nonatomic) uint32_t extUpdateState;
+@property(nonatomic) uint32_t extUpdateRevision;
+@property(nonatomic) NSInteger extPendingFetches;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *extAmoFeeds;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *extAmoErrors;
+@property(nonatomic) uint32_t extDownloadRevision;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *extDownloadHashes;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *extDownloadErrors;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *extDownloadPaths;
 @property(nonatomic) uint32_t downloadRevision;
 @property(nonatomic) BOOL bloodManagedSession;
 @property(nonatomic, copy) NSDictionary<NSString *, id> *lastSavedSessionPersistent;
@@ -1338,6 +1354,11 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)setNotesText:(NSString *)text;
 - (void)notesRectX:(int32_t)x y:(int32_t)y width:(int32_t)w height:(int32_t)h;
 - (uint32_t)configureBrokerOnPort:(uint32_t)port directFallback:(BOOL)directFallback killSwitch:(BOOL)killSwitch;
+- (void)checkExtensionUpdates;
+- (void)finishExtensionUpdateFetch;
+- (BOOL)downloadExtensionUpdate:(NSString *)storeKey url:(NSString *)urlString;
+- (BOOL)applyExtensionUpdate:(NSString *)storeKey;
+- (void)discardExtensionUpdate:(NSString *)storeKey;
 @end
 
 // NSTextView has no placeholderString, so the empty notes buffer draws a
@@ -1853,6 +1874,8 @@ static FishPages *fishPagesFor(uint64_t host) {
     clearData.target = self;
     NSMenuItem *checkUpdates = [menu addItemWithTitle:@"Check for Updates" action:@selector(menuCmd:) keyEquivalent:@""];
     checkUpdates.target = self; checkUpdates.tag = FISH_CMD_CHECK_UPDATES;
+    NSMenuItem *checkExtUpdates = [menu addItemWithTitle:@"Check Extension Updates" action:@selector(menuCmd:) keyEquivalent:@""];
+    checkExtUpdates.target = self; checkExtUpdates.tag = FISH_CMD_CHECK_EXTENSION_UPDATES;
 }
 
 - (void)toggleInspector:(id)sender {
@@ -3468,6 +3491,13 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _extIDs = [NSMutableArray array];
     _extPaths = [NSMutableArray array];
     _extKinds = [NSMutableArray array];
+    _extVersions = [NSMutableArray array];
+    _extStoreKeys = [NSMutableArray array];
+    _extAmoFeeds = [NSMutableDictionary dictionary];
+    _extAmoErrors = [NSMutableDictionary dictionary];
+    _extDownloadHashes = [NSMutableDictionary dictionary];
+    _extDownloadErrors = [NSMutableDictionary dictionary];
+    _extDownloadPaths = [NSMutableDictionary dictionary];
     _extImages = [NSMutableArray array];
     _extIcons = [NSMutableArray array];
     _nativePorts = [NSMutableSet set];
@@ -6446,6 +6476,66 @@ static NSString *fishSanitizeExtID(NSString *raw) {
     return out.length ? out : @"extension";
 }
 
+static NSString *fishSHA256HexOfFile(NSString *path) {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return nil;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    while (YES) {
+        @autoreleasepool {
+            NSData *chunk = [fh readDataOfLength:65536];
+            if (!chunk.length) break;
+            CC_SHA256_Update(&ctx, chunk.bytes, (CC_LONG)chunk.length);
+        }
+    }
+    [fh closeFile];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+// Store identity for an installed extension folder: the metadata written by
+// AMO installs wins, then the manifest's gecko id, then the cws-<id> folder
+// convention. Local folder installs have no store key and are not updated.
+static NSString *fishStoreKeyForExtensionDir(NSString *dir, NSDictionary *manifest) {
+    if (!dir.length) return @"";
+    NSString *metaPath = [dir stringByAppendingPathComponent:@".surffish-store.json"];
+    NSData *metaData = [NSData dataWithContentsOfFile:metaPath];
+    if (metaData.length) {
+        id meta = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
+        if ([meta isKindOfClass:NSDictionary.class]) {
+            id key = ((NSDictionary *)meta)[@"store_key"];
+            if ([key isKindOfClass:NSString.class] && [(NSString *)key length]) return key;
+        }
+    }
+    NSDictionary *gecko = nil;
+    id bss = manifest[@"browser_specific_settings"];
+    if ([bss isKindOfClass:NSDictionary.class]) gecko = ((NSDictionary *)bss)[@"gecko"];
+    if (![gecko isKindOfClass:NSDictionary.class]) {
+        id apps = manifest[@"applications"];
+        if ([apps isKindOfClass:NSDictionary.class]) gecko = ((NSDictionary *)apps)[@"gecko"];
+    }
+    if ([gecko isKindOfClass:NSDictionary.class]) {
+        id gid = ((NSDictionary *)gecko)[@"id"];
+        if ([gid isKindOfClass:NSString.class] && [(NSString *)gid length]) {
+            return [@"amo:" stringByAppendingString:(NSString *)gid];
+        }
+    }
+    NSString *folder = dir.lastPathComponent;
+    if ([folder hasPrefix:@"cws-"] && folder.length > 4) {
+        return [@"cws:" stringByAppendingString:[folder substringFromIndex:4]];
+    }
+    return @"";
+}
+
+static NSString *fishAmoApiBase(void) {
+    NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_AMO_API_BASE"];
+    if (override.length) return override;
+    return @"https://addons.mozilla.org/api/v5/addons/addon/";
+}
+
 - (BOOL)unzipArchiveAtPath:(NSString *)archivePath intoDirectory:(NSString *)destDir {
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtPath:destDir error:nil];
@@ -7083,6 +7173,7 @@ static BOOL fishIsChromeExtID(NSString *s) {
                     [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
                     return;
                 }
+                NSString *xpiHash = fishSHA256HexOfFile(tmpCopy);
                 BOOL ok = [owner unzipArchiveAtPath:tmpCopy intoDirectory:stageDir];
                 [[NSFileManager defaultManager] removeItemAtPath:tmpCopy error:nil];
                 if (!ok) {
@@ -7091,6 +7182,18 @@ static BOOL fishIsChromeExtID(NSString *s) {
                     [owner wakeBlood];
                     return;
                 }
+                NSData *manData = [NSData dataWithContentsOfFile:[stageDir stringByAppendingPathComponent:@"manifest.json"]];
+                NSDictionary *man = manData.length ? [NSJSONSerialization JSONObjectWithData:manData options:0 error:nil] : nil;
+                NSString *skey = fishStoreKeyForExtensionDir(stageDir, [man isKindOfClass:NSDictionary.class] ? man : nil);
+                if (!skey.length) skey = [@"amo:" stringByAppendingString:trimmed];
+                NSString *guid = [skey hasPrefix:@"amo:"] ? [skey substringFromIndex:4] : trimmed;
+                NSString *manVersion = [man isKindOfClass:NSDictionary.class] && [man[@"version"] isKindOfClass:NSString.class] ? man[@"version"] : @"";
+                NSDictionary *meta = @{ @"store_key": skey, @"guid": guid, @"version": manVersion,
+                    @"sha256": xpiHash ?: @"", @"download_url": fileURLStr ?: @"" };
+                NSData *metaData = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
+                if (metaData.length) {
+                    [metaData writeToFile:[stageDir stringByAppendingPathComponent:@".surffish-store.json"] atomically:YES];
+                }
                 [owner confirmAndCommitStagedExtensionAtDir:stageDir folderName:folderName sourceLabel:@"Firefox Add-ons (AMO)"];
             });
         }];
@@ -7098,6 +7201,234 @@ static BOOL fishIsChromeExtID(NSString *s) {
     }];
     [metaTask resume];
     return YES;
+}
+
+// Extension update checks: fetch the AMO feed for every installed AMO
+// extension, keep the compact release JSON keyed by store key, and let the
+// Blood side parse/compare/verify with kit/core/store.blood policy.
+- (void)checkExtensionUpdates {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    NSMutableArray<NSString *> *guids = [NSMutableArray array];
+    for (NSUInteger i = 0; i < _extStoreKeys.count; i++) {
+        NSString *key = _extStoreKeys[i];
+        if (![key hasPrefix:@"amo:"] || key.length <= 4) continue;
+        [keys addObject:key];
+        [guids addObject:[key substringFromIndex:4]];
+    }
+    [_extAmoFeeds removeAllObjects];
+    [_extAmoErrors removeAllObjects];
+    _extPendingFetches = (NSInteger)keys.count;
+    _extUpdateState = keys.count ? 1u : 2u;
+    _extUpdateRevision += 1u;
+    [self wakeBlood];
+    if (!keys.count) return;
+    NSString *base = fishAmoApiBase();
+    if (![base hasSuffix:@"/"]) base = [base stringByAppendingString:@"/"];
+    __weak FishPages *weakSelf = self;
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSString *key = keys[i];
+        NSString *guid = guids[i];
+        NSString *encoded = [guid stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@/", base, encoded]];
+        if (!url) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extAmoErrors[key] = @"invalid store URL";
+                [owner finishExtensionUpdateFetch];
+            });
+            continue;
+        }
+        NSURLRequest *req = [NSURLRequest requestWithURL:url
+                                             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                         timeoutInterval:15.0];
+        NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+            NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                if (error || !data.length || (status && (status < 200 || status >= 300))) {
+                    owner.extAmoErrors[key] = error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status];
+                    [owner finishExtensionUpdateFetch];
+                    return;
+                }
+                id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                NSDictionary *cv = [json isKindOfClass:NSDictionary.class] ? ((NSDictionary *)json)[@"current_version"] : nil;
+                NSDictionary *file = [cv isKindOfClass:NSDictionary.class] ? cv[@"file"] : nil;
+                NSString *version = [cv isKindOfClass:NSDictionary.class] && [cv[@"version"] isKindOfClass:NSString.class] ? cv[@"version"] : @"";
+                NSString *fileURL = [file isKindOfClass:NSDictionary.class] && [file[@"url"] isKindOfClass:NSString.class] ? file[@"url"] : @"";
+                NSString *hash = [file isKindOfClass:NSDictionary.class] && [file[@"hash"] isKindOfClass:NSString.class] ? file[@"hash"] : @"";
+                if (!version.length || !fileURL.length || !hash.length) {
+                    owner.extAmoErrors[key] = @"invalid store response";
+                    [owner finishExtensionUpdateFetch];
+                    return;
+                }
+                NSDictionary *compact = @{ @"current_version": @{ @"version": version,
+                    @"file": @{ @"url": fileURL, @"hash": hash } } };
+                NSData *out = [NSJSONSerialization dataWithJSONObject:compact options:NSJSONWritingWithoutEscapingSlashes error:nil];
+                owner.extAmoFeeds[key] = out.length ? [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] : @"";
+                [owner finishExtensionUpdateFetch];
+            });
+        }];
+        [task resume];
+    }
+}
+
+- (void)finishExtensionUpdateFetch {
+    if (_extPendingFetches > 0) _extPendingFetches -= 1;
+    if (_extPendingFetches == 0) _extUpdateState = 2u;
+    _extUpdateRevision += 1u;
+    [self wakeBlood];
+}
+
+- (BOOL)downloadExtensionUpdate:(NSString *)storeKey url:(NSString *)urlString {
+    if (!storeKey.length || !urlString.length) return NO;
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) return NO;
+    [_extDownloadErrors removeObjectForKey:storeKey];
+    [_extDownloadHashes removeObjectForKey:storeKey];
+    NSString *oldPath = _extDownloadPaths[storeKey];
+    if (oldPath.length) [[NSFileManager defaultManager] removeItemAtPath:oldPath error:nil];
+    [_extDownloadPaths removeObjectForKey:storeKey];
+    __weak FishPages *weakSelf = self;
+    NSURLSessionDownloadTask *task = [[NSURLSession sharedSession] downloadTaskWithURL:url
+        completionHandler:^(NSURL *location, NSURLResponse *resp, NSError *error) {
+        NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        if (error || !location || (status && (status < 200 || status >= 300))) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extDownloadErrors[storeKey] = error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status];
+                owner.extDownloadRevision += 1u;
+                [owner wakeBlood];
+            });
+            return;
+        }
+        NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"surffish-ext-update-%@.xpi", fishSanitizeExtID(storeKey)]];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm removeItemAtPath:tmpPath error:nil];
+        NSError *copyErr = nil;
+        if (![fm copyItemAtPath:location.path toPath:tmpPath error:&copyErr]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FishPages *owner = weakSelf;
+                if (!owner || owner.detached) return;
+                owner.extDownloadErrors[storeKey] = copyErr.localizedDescription ?: @"download failed";
+                owner.extDownloadRevision += 1u;
+                [owner wakeBlood];
+            });
+            return;
+        }
+        NSString *hash = fishSHA256HexOfFile(tmpPath);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            FishPages *owner = weakSelf;
+            if (!owner || owner.detached) {
+                [fm removeItemAtPath:tmpPath error:nil];
+                return;
+            }
+            if (!hash.length) {
+                [fm removeItemAtPath:tmpPath error:nil];
+                owner.extDownloadErrors[storeKey] = @"could not hash download";
+            } else {
+                owner.extDownloadPaths[storeKey] = tmpPath;
+                owner.extDownloadHashes[storeKey] = hash;
+            }
+            owner.extDownloadRevision += 1u;
+            [owner wakeBlood];
+        });
+    }];
+    [task resume];
+    return YES;
+}
+
+- (BOOL)applyExtensionUpdate:(NSString *)storeKey {
+    if (!storeKey.length) return NO;
+    NSUInteger index = NSNotFound;
+    for (NSUInteger i = 0; i < _extStoreKeys.count; i++) {
+        if ([_extStoreKeys[i] isEqualToString:storeKey]) { index = i; break; }
+    }
+    if (index == NSNotFound || index >= _extPaths.count) {
+        _extDiagnostic = @"Extension is not loaded";
+        [self wakeBlood];
+        return NO;
+    }
+    NSString *dest = _extPaths[index];
+    NSString *extRoot = fishExtensionsDirPath();
+    NSString *extPrefix = extRoot.length ? [extRoot stringByAppendingString:@"/"] : @"";
+    if (!dest.length || !extPrefix.length || ![dest hasPrefix:extPrefix]) {
+        _extDiagnostic = @"Extension is installed outside the Extensions folder";
+        [self wakeBlood];
+        return NO;
+    }
+    NSString *tmpPath = _extDownloadPaths[storeKey];
+    if (!tmpPath.length || ![[NSFileManager defaultManager] fileExistsAtPath:tmpPath]) {
+        _extDiagnostic = @"Update package is missing";
+        [self wakeBlood];
+        return NO;
+    }
+    NSString *stageDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"surffish-ext-stage-%u", arc4random()]];
+    if (![self unzipArchiveAtPath:tmpPath intoDirectory:stageDir]) {
+        [[NSFileManager defaultManager] removeItemAtPath:stageDir error:nil];
+        _extDiagnostic = @"Failed to unpack update package";
+        [self wakeBlood];
+        return NO;
+    }
+    NSData *manData = [NSData dataWithContentsOfFile:[stageDir stringByAppendingPathComponent:@"manifest.json"]];
+    NSDictionary *man = manData.length ? [NSJSONSerialization JSONObjectWithData:manData options:0 error:nil] : nil;
+    NSString *version = [man isKindOfClass:NSDictionary.class] && [man[@"version"] isKindOfClass:NSString.class] ? man[@"version"] : @"";
+    if (!version.length) {
+        [[NSFileManager defaultManager] removeItemAtPath:stageDir error:nil];
+        _extDiagnostic = @"Update package has no version";
+        [self wakeBlood];
+        return NO;
+    }
+    NSString *guid = [storeKey hasPrefix:@"amo:"] ? [storeKey substringFromIndex:4] : @"";
+    NSDictionary *meta = @{ @"store_key": storeKey, @"guid": guid, @"version": version,
+        @"sha256": _extDownloadHashes[storeKey] ?: @"" };
+    NSData *metaData = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
+    if (metaData.length) {
+        [metaData writeToFile:[stageDir stringByAppendingPathComponent:@".surffish-store.json"] atomically:YES];
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *backup = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"surffish-ext-backup-%u", arc4random()]];
+    NSError *err = nil;
+    if ([fm fileExistsAtPath:dest] && ![fm moveItemAtPath:dest toPath:backup error:&err]) {
+        [[NSFileManager defaultManager] removeItemAtPath:stageDir error:nil];
+        _extDiagnostic = err.localizedDescription ?: @"Could not replace extension";
+        [self wakeBlood];
+        return NO;
+    }
+    if (![fm moveItemAtPath:stageDir toPath:dest error:&err]) {
+        if ([fm fileExistsAtPath:backup]) [fm moveItemAtPath:backup toPath:dest error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:stageDir error:nil];
+        _extDiagnostic = err.localizedDescription ?: @"Could not install update";
+        [self wakeBlood];
+        return NO;
+    }
+    [fm removeItemAtPath:backup error:nil];
+    [fm removeItemAtPath:tmpPath error:nil];
+    [_extDownloadPaths removeObjectForKey:storeKey];
+    [_extDownloadHashes removeObjectForKey:storeKey];
+    [_extDownloadErrors removeObjectForKey:storeKey];
+    NSString *name = index < _extNames.count ? _extNames[index] : @"extension";
+    _extDiagnostic = [NSString stringWithFormat:@"Updated %@ to %@", name, version];
+    if (![self postCmd:FISH_CMD_RELOAD_EXTENSIONS arg:0]) {
+        [self loadExtensionFixture];
+    }
+    [self wakeBlood];
+    return YES;
+}
+
+- (void)discardExtensionUpdate:(NSString *)storeKey {
+    if (!storeKey.length) return;
+    NSString *tmpPath = _extDownloadPaths[storeKey];
+    if (tmpPath.length) [[NSFileManager defaultManager] removeItemAtPath:tmpPath error:nil];
+    [_extDownloadPaths removeObjectForKey:storeKey];
+    [_extDownloadHashes removeObjectForKey:storeKey];
+    [_extDownloadErrors removeObjectForKey:storeKey];
 }
 
 // F21: loads *.user.js / *.js scripts from support_dir/userscripts in
@@ -7297,6 +7628,9 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     [_extNames addObject:display];
     [_extIDs addObject:identifier ?: display];
     [_extPaths addObject:sourceDir ?: @""];
+    NSString *extVersion = [manifest[@"version"] isKindOfClass:NSString.class] ? manifest[@"version"] : @"";
+    [_extVersions addObject:extVersion];
+    [_extStoreKeys addObject:fishStoreKeyForExtensionDir(sourceDir, manifest)];
     NSString *kindLabel = @"Background only";
     id actObj = manifest[@"action"] ?: manifest[@"browser_action"];
     BOOL hasPopup = [actObj isKindOfClass:NSDictionary.class] && [actObj[@"default_popup"] isKindOfClass:NSString.class] && [(NSString *)actObj[@"default_popup"] length] > 0;
@@ -7449,9 +7783,10 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
 - (BOOL)loadExtensionFixture {
     BOOL inAppBundle = [NSBundle.mainBundle.bundlePath hasSuffix:@".app"];
     NSString *override = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DIR"];
+    BOOL forceDiscovery = NSProcessInfo.processInfo.environment[@"FISHKIT_EXTENSION_DISCOVERY"].length > 0;
 
     // Bare headless probes keep the exact single-fixture F12/X01-X12 contract.
-    if (!inAppBundle) {
+    if (!inAppBundle && !forceDiscovery) {
         NSURL *fixture = override.length
             ? [self resolveExtensionOverride:override]
             : [NSBundle.mainBundle URLForResource:@"test-ext" withExtension:nil];
@@ -7653,6 +7988,17 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     [_extIDs removeAllObjects];
     [_extPaths removeAllObjects];
     [_extKinds removeAllObjects];
+    [_extVersions removeAllObjects];
+    [_extStoreKeys removeAllObjects];
+    [_extDownloadHashes removeAllObjects];
+    [_extDownloadErrors removeAllObjects];
+    for (NSString *tmp in _extDownloadPaths.allValues) {
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+    }
+    [_extDownloadPaths removeAllObjects];
+    _extPendingFetches = 0;
+    _extUpdateRevision += 1u;
+    _extDownloadRevision += 1u;
     [_extImages removeAllObjects];
     [_extIcons removeAllObjects];
     _extController = nil;
@@ -11695,6 +12041,12 @@ uint32_t fish_extension_state(uint64_t host) {
            (active.extDelegate.actionUpdated ? 4u : 0u);
 }
 
+uint32_t fish_extension_loading(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    return (active.extLoading || active.extPendingLoads > 0) ? 1u : 0u;
+}
+
 // Performs the selected tab's action; returns whether a popup was requested
 // (WebKit may deliver the request asynchronously, so poll the state bit).
 uint32_t fish_extension_perform(uint64_t host) {
@@ -11846,6 +12198,111 @@ uint32_t fish_extension_install_amo(uint64_t host, const uint8_t *guidBytes, uin
     @autoreleasepool {
         NSString *guid = [[NSString alloc] initWithBytes:guidBytes length:(NSUInteger)len encoding:NSUTF8StringEncoding];
         return [active installExtensionFromAMO:guid] ? 1 : 0;
+    }
+}
+
+uint64_t fish_extension_version(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    if ((NSUInteger)index >= active.extVersions.count) return 0;
+    return fishCopyUTF8(active.extVersions[(NSUInteger)index] ?: @"", dst, cap);
+}
+
+uint64_t fish_extension_store_key(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    if ((NSUInteger)index >= active.extStoreKeys.count) return 0;
+    return fishCopyUTF8(active.extStoreKeys[(NSUInteger)index] ?: @"", dst, cap);
+}
+
+uint32_t fish_extension_check_updates(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    [active checkExtensionUpdates];
+    return 1;
+}
+
+uint32_t fish_extension_update_state(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    return active.extUpdateState;
+}
+
+uint32_t fish_extension_update_revision(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    return active.extUpdateRevision;
+}
+
+uint64_t fish_extension_amo_feed(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    if ((NSUInteger)index >= active.extStoreKeys.count) return 0;
+    NSString *key = active.extStoreKeys[(NSUInteger)index];
+    NSString *feed = key.length ? active.extAmoFeeds[key] : nil;
+    return feed.length ? fishCopyUTF8(feed, dst, cap) : 0;
+}
+
+uint64_t fish_extension_amo_error(uint64_t host, uint32_t index, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    if ((NSUInteger)index >= active.extStoreKeys.count) return 0;
+    NSString *key = active.extStoreKeys[(NSUInteger)index];
+    NSString *err = key.length ? active.extAmoErrors[key] : nil;
+    return err.length ? fishCopyUTF8(err, dst, cap) : 0;
+}
+
+uint32_t fish_extension_download_update(uint64_t host, const uint8_t *keyBytes, uint64_t keyLen, const uint8_t *urlBytes, uint64_t urlLen) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !keyBytes || !keyLen || !urlBytes || !urlLen) return 0;
+    @autoreleasepool {
+        NSString *key = [[NSString alloc] initWithBytes:keyBytes length:(NSUInteger)keyLen encoding:NSUTF8StringEncoding];
+        NSString *url = [[NSString alloc] initWithBytes:urlBytes length:(NSUInteger)urlLen encoding:NSUTF8StringEncoding];
+        return [active downloadExtensionUpdate:key url:url] ? 1 : 0;
+    }
+}
+
+uint32_t fish_extension_download_revision(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    return active.extDownloadRevision;
+}
+
+uint64_t fish_extension_download_hash(uint64_t host, const uint8_t *keyBytes, uint64_t keyLen, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !keyBytes || !keyLen) return 0;
+    @autoreleasepool {
+        NSString *key = [[NSString alloc] initWithBytes:keyBytes length:(NSUInteger)keyLen encoding:NSUTF8StringEncoding];
+        NSString *hash = key.length ? active.extDownloadHashes[key] : nil;
+        return hash.length ? fishCopyUTF8(hash, dst, cap) : 0;
+    }
+}
+
+uint64_t fish_extension_download_error(uint64_t host, const uint8_t *keyBytes, uint64_t keyLen, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !keyBytes || !keyLen) return 0;
+    @autoreleasepool {
+        NSString *key = [[NSString alloc] initWithBytes:keyBytes length:(NSUInteger)keyLen encoding:NSUTF8StringEncoding];
+        NSString *err = key.length ? active.extDownloadErrors[key] : nil;
+        return err.length ? fishCopyUTF8(err, dst, cap) : 0;
+    }
+}
+
+uint32_t fish_extension_apply_update(uint64_t host, const uint8_t *keyBytes, uint64_t keyLen) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !keyBytes || !keyLen) return 0;
+    @autoreleasepool {
+        NSString *key = [[NSString alloc] initWithBytes:keyBytes length:(NSUInteger)keyLen encoding:NSUTF8StringEncoding];
+        return [active applyExtensionUpdate:key] ? 1 : 0;
+    }
+}
+
+void fish_extension_discard_update(uint64_t host, const uint8_t *keyBytes, uint64_t keyLen) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !keyBytes || !keyLen) return;
+    @autoreleasepool {
+        NSString *key = [[NSString alloc] initWithBytes:keyBytes length:(NSUInteger)keyLen encoding:NSUTF8StringEncoding];
+        [active discardExtensionUpdate:key];
     }
 }
 

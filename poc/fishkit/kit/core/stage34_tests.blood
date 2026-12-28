@@ -301,6 +301,154 @@ test "extension store feed parses AMO GUIDs, compares versions, and verifies SHA
     assert round.items.len() == 6u64
 }
 
+test "amo release feed parses version, url, and sha256 hash" {
+    let hash = "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+    let raw = "{\"name\":{\"en-US\":\"Bramble\"},\"current_version\":{\"version\":\"1.49.0\",\"file\":{\"url\":\"https://addons.mozilla.org/firefox/downloads/file/5466495/bramble-1.49.0.xpi\",\"hash\":\"sha256:${hash}\",\"size\":4143182}}}"
+    assert parse_amo_release(raw) is .Some(rel)
+        && rel.version == "1.49.0"
+        && rel.download_url == "https://addons.mozilla.org/firefox/downloads/file/5466495/bramble-1.49.0.xpi"
+        && rel.sha256 == hash
+
+    assert parse_amo_hash("sha256:${hash}") is .Some(h1) && h1 == hash
+    assert parse_amo_hash("  SHA256:E05601D2238DFF128B7CE2BADB62667CD4F0653EC61BBE80054008F0708B09E2  ") is .Some(h2) && h2 == hash
+    assert parse_amo_hash(hash) is .Some(h3) && h3 == hash
+    assert parse_amo_hash("sha256:short") is .None
+    assert parse_amo_hash("md5:${hash}") is .None
+
+    // Missing digest, URL, version, or malformed JSON fails closed.
+    assert parse_amo_release("{\"current_version\":{\"version\":\"1.49.0\",\"file\":{\"url\":\"https://example.invalid/a.xpi\"}}}") is .None
+    assert parse_amo_release("{\"current_version\":{\"version\":\"1.49.0\",\"file\":{\"url\":\"https://example.invalid/a.xpi\",\"hash\":\"sha256:bad\"}}}") is .None
+    assert parse_amo_release("{\"current_version\":{\"version\":\"\",\"file\":{\"url\":\"https://example.invalid/a.xpi\",\"hash\":\"sha256:${hash}\"}}}") is .None
+    assert parse_amo_release("{\"current_version\":{\"version\":\"1.49.0\",\"file\":{\"url\":\"\",\"hash\":\"sha256:${hash}\"}}}") is .None
+    assert parse_amo_release("not json") is .None
+}
+
+test "extension update planning selects only newer AMO extensions" {
+    let hash = "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+    let release = AmoRelease {
+        version: "1.49.0"
+        download_url: "https://addons.mozilla.org/firefox/downloads/file/5466495/bramble-1.49.0.xpi"
+        sha256: hash.clone()
+    }
+    let bramble = StoreExtension {
+        store_key: amo_store_key("firefox@bramble.app")
+        guid: "firefox@bramble.app"
+        name: "Bramble Password Manager"
+        version: "1.48.1"
+        enabled: true
+    }
+    let .Some(upd) = plan_extension_update(bramble, release) else { assert false }
+    assert upd.store_key == "amo:firefox@bramble.app"
+    assert upd.guid == "firefox@bramble.app"
+    assert upd.name == "Bramble Password Manager"
+    assert upd.installed_version == "1.48.1"
+    assert upd.available_version == "1.49.0"
+    assert upd.sha256 == hash
+    assert upd.download_url == release.download_url
+    assert extension_update_row_label(upd) == "Bramble Password Manager 1.49.0 available"
+    assert extension_update_row_hint(upd) == "Installed 1.48.1 · Firefox Add-ons (AMO)"
+
+    let current = StoreExtension {
+        store_key: "amo:firefox@bramble.app"
+        guid: "firefox@bramble.app"
+        name: "Bramble Password Manager"
+        version: "1.49.0"
+        enabled: true
+    }
+    assert plan_extension_update(current, release) is .None
+    let newer = StoreExtension {
+        store_key: "amo:firefox@bramble.app"
+        guid: "firefox@bramble.app"
+        name: "Bramble Password Manager"
+        version: "1.50.0"
+        enabled: true
+    }
+    assert plan_extension_update(newer, release) is .None
+    let chrome = StoreExtension {
+        store_key: "cws:dabkegjlekdcmefifaolmdhnhdcplklo"
+        guid: "dabkegjlekdcmefifaolmdhnhdcplklo"
+        name: "Modern for Hacker News"
+        version: "1.0.0"
+        enabled: true
+    }
+    assert plan_extension_update(chrome, release) is .None
+
+    assert extension_update_status_label(true, false, 0u64, 0u64) == "Checking for extension updates…"
+    assert extension_update_status_label(false, false, 0u64, 0u64) == ""
+    assert extension_update_status_label(false, true, 1u64, 0u64) == "1 update available"
+    assert extension_update_status_label(false, true, 2u64, 0u64) == "2 updates available"
+    assert extension_update_status_label(false, true, 1u64, 1u64) == "1 update available · 1 could not be checked"
+    assert extension_update_status_label(false, true, 0u64, 1u64) == "Could not check for updates — check your connection."
+    assert extension_update_status_label(false, true, 0u64, 0u64) == "All extensions are up to date."
+}
+
+test "extension inventory reconciles installed extensions and persists" {
+    let hash = "e05601d2238dff128b7ce2badb62667cd4f0653ec61bbe80054008f0708b09e2"
+    let prev = ExtensionInventory {
+        schema: 1u32
+        items: [
+            StoreExtension {
+                store_key: "amo:firefox@bramble.app"
+                guid: "firefox@bramble.app"
+                name: "Bramble Password Manager"
+                version: "1.48.1"
+                sha256: hash.clone()
+                download_url: "https://addons.mozilla.org/firefox/downloads/file/1/bramble.xpi"
+                enabled: true
+            },
+            StoreExtension {
+                store_key: "amo:removed@example.com"
+                guid: "removed@example.com"
+                name: "Removed"
+                version: "1.0.0"
+                enabled: true
+            },
+        ]
+    }
+    let installed: Vec<StoreExtension> = [
+        StoreExtension {
+            store_key: "amo:firefox@bramble.app"
+            guid: "firefox@bramble.app"
+            name: "Bramble Password Manager"
+            version: "1.48.1"
+            enabled: true
+        },
+        StoreExtension {
+            store_key: "cws:dabkegjlekdcmefifaolmdhnhdcplklo"
+            guid: "dabkegjlekdcmefifaolmdhnhdcplklo"
+            name: "Modern for Hacker News"
+            version: "1.0.0"
+            enabled: true
+        },
+    ]
+    let rec = reconcile_extension_inventory(prev, installed)
+    assert rec.items.len() == 2u64
+    assert rec.find("amo:firefox@bramble.app") is .Some(b)
+        && b.version == "1.48.1"
+        && b.sha256 == hash
+        && b.download_url == "https://addons.mozilla.org/firefox/downloads/file/1/bramble.xpi"
+    assert rec.find("amo:removed@example.com") is .None
+    assert rec.find("cws:dabkegjlekdcmefifaolmdhnhdcplklo") is .Some(c) && c.sha256 == ""
+    assert rec.apply_update("amo:firefox@bramble.app", "1.49.0", hash, "https://addons.mozilla.org/firefox/downloads/file/2/bramble.xpi")
+    assert rec.find("amo:firefox@bramble.app") is .Some(b2) && b2.version == "1.49.0" && b2.sha256 == hash
+    assert !rec.apply_update("amo:missing@example.com", "1.0.0", hash, "")
+    assert rec.remove("cws:dabkegjlekdcmefifaolmdhnhdcplklo")
+    assert rec.items.len() == 1u64
+
+    provide { std.sys.Host } {
+        let dir = "/tmp/surffish-ext-inventory-test"
+        let _ = std.sys.Fs.remove_tree(dir) catch { _ => () }
+        assert load_extension_inventory(dir).items.is_empty()
+        assert save_extension_inventory(dir, rec)
+        let loaded = load_extension_inventory(dir)
+        assert loaded.items.len() == 1u64
+        assert loaded.find("amo:firefox@bramble.app") is .Some(l) && l.version == "1.49.0" && l.sha256 == hash
+        let _ = std.sys.write_text(std.path.join(dir, "extensions.json"), "not json") catch { _ => () }
+        assert load_extension_inventory(dir).items.is_empty()
+        let _ = std.sys.Fs.remove_tree(dir) catch { _ => () }
+    }
+}
+
 test "library store manages bookmarks, reading list, and Netscape HTML round-trip" {
     let lib = LibraryStore.new()
     assert lib.toggle_bookmark("Blood Lang", "https://github.com/anomalyco/blood")
