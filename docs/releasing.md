@@ -118,7 +118,7 @@ This repository no longer carries `Casks/surffish.rb`; only its template (`Casks
 The published artifacts are signed with a stable self-signed identity ("Fish Apps Release Signing") for a consistent designated requirement across updates; they are not notarized and carry no Apple trust or Team ID (so Bramble Touch ID fallback keys live in an app-owned `0600` file under `~/Library/Application Support/Surffish/` rather than `login.keychain-db`). macOS may quarantine downloads and, depending on the OS version, show a “damaged” warning on first open. Only for an app downloaded from the official release that you have verified and trust, remove the quarantine attribute with:
 
 ```bash
-xattr -cr /Applications/Surffish.app
+xattr -cr ~/Applications/Surffish.app
 ```
 
 Then open the app again (or Control-click it and choose **Open** on first launch). This removes the quarantine attribute; it does not make the self-signed signature trusted or notarize the app. Homebrew's former `--no-quarantine` option is not available, so the manual `xattr` step may be needed for a quarantined copy; brew installs themselves are not quarantined.

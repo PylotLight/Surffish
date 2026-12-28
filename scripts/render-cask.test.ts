@@ -31,6 +31,11 @@ test("renders the version and ARM64 SHA-256 value into an Apple-silicon-only Cas
   assert.match(result.stdout, /depends_on arch: :arm64/);
   assert.match(result.stdout, /depends_on macos: :sequoia/);
   assert.match(result.stdout, /Surffish-#\{version\}-mac-arm64\.zip/);
+  assert.match(
+    result.stdout,
+    /app "Surffish\.app", target: "~\/Applications\/Surffish\.app"/,
+  );
+  assert.match(result.stdout, /xattr -cr ~\/Applications\/Surffish\.app/);
   assert.doesNotMatch(result.stdout, /\.dmg/);
   assert.doesNotMatch(result.stdout, /intel|x64/i);
   assert.equal(result.stdout.includes("{{"), false);

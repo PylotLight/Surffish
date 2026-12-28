@@ -12,13 +12,13 @@ cask "surffish" do
 
   depends_on macos: :sequoia
 
-  app "Surffish.app"
+  app "Surffish.app", target: "~/Applications/Surffish.app"
 
   caveats <<~EOS
     Surffish is signed with a local identity and not notarized. If macOS reports
     the app is "damaged", verify that it came from the official Surffish release
     and that you trust it, then run:
-      xattr -cr /Applications/Surffish.app
+      xattr -cr ~/Applications/Surffish.app
     Requires macOS 26 or later on Apple silicon.
   EOS
 end

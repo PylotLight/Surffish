@@ -80,6 +80,11 @@ test("pushes the rendered cask to a tap remote, once per version", (t) => {
   const cask = caskInBare();
   assert.match(cask, /version "0\.2\.0"/);
   assert.match(cask, new RegExp(`sha256 "${shaArm64}"`));
+  assert.match(
+    cask,
+    /app "Surffish\.app", target: "~\/Applications\/Surffish\.app"/,
+  );
+  assert.match(cask, /xattr -cr ~\/Applications\/Surffish\.app/);
   assert.equal(cask.includes("{{"), false);
   const afterFirst = commitCount();
 
