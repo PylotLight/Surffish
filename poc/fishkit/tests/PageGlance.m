@@ -2,6 +2,8 @@
 // samples the card while the glance web view commits and paints. Verifies the
 // dark placeholder covers the blank web view until visible content arrives,
 // and that a second navigation inside the same glance keeps the treatment.
+// Also verifies Open in Tab adopts the live glance page into a tab without
+// reloading it, preserving media playback, scroll and page state.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #include "mac/ui_types.h"
@@ -17,9 +19,21 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
 uint32_t fish_glance_open(uint64_t host, const uint8_t *urlBytes, uint64_t len);
 void fish_glance_close(uint64_t host);
 uint32_t fish_glance_active(uint64_t host);
+uint64_t fish_glance_promote_url(uint64_t host, uint8_t *dst, uint64_t cap);
+uint32_t fish_glance_adopt(uint64_t host, uint32_t identity);
+uint64_t fish_tab_title(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+uint32_t fish_tab_flags(uint64_t host, uint32_t identity);
+uint64_t fish_tab_favicon(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
+uint32_t fish_audio_count(uint64_t host);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
 
+@interface NSObject (FishGlanceProbe)
+- (void)glancePromote:(id)sender;
+@end
+
 static NSWindow *probeWindow;
+static int64_t probeLastCmd = -1;
 
 void *blood_mac_nswindow(uint64_t host) {
     (void)host;
@@ -34,7 +48,11 @@ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t cou
 }
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
-    (void)host; (void)kind; (void)mods; (void)a; (void)b;
+    (void)host; (void)mods; (void)b;
+    if (kind == 201u) {
+        probeLastCmd = a;
+        return 1;
+    }
     return 0;
 }
 
@@ -66,6 +84,21 @@ static NSString *evalJS(WKWebView *web, NSString *js) {
 static void layout(uint32_t a, uint32_t b, uint32_t selected) {
     uint32_t count = a == 0 ? (b == 0 ? 0 : 1) : (b == 0 ? 1 : 2);
     fish_layout(1, 58, 8, count, a, b, 0, 0, 0, 0, 0, 0, selected, 0, 0, 1, 0, 0, 0, 0);
+}
+
+static void layout3(uint32_t a, uint32_t b, uint32_t c, uint32_t selected) {
+    uint32_t count = (a ? 1u : 0u) + (b ? 1u : 0u) + (c ? 1u : 0u);
+    fish_layout(1, 58, 8, count, a, b, c, 0, 0, 0, 0, 0, selected, 0, 0, 1, 0, 0, 0, 0);
+}
+
+static NSInteger ledgerCount(WKWebView *web, NSString *key) {
+    NSString *json = evalJS(web,
+        @"(function(){var x=new XMLHttpRequest();x.open('GET','/guard/ledger',false);x.send();return x.responseText;})()");
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![obj isKindOfClass:NSDictionary.class]) return -1;
+    id value = ((NSDictionary *)obj)[key];
+    return [value isKindOfClass:NSNumber.class] ? [value integerValue] : 0;
 }
 
 static NSString *imageAvg(NSImage *img) {
@@ -269,6 +302,116 @@ int main(int argc, char **argv) {
         CHECK(!secondWhite, 11);
         CHECK([glanceTitle.stringValue isEqualToString:slow2], 23);
         fish_glance_close(1);
+        CHECK(fish_glance_active(1) == 0, 24);
+
+        // Promotion: Open in Tab must adopt the live glance page into the new
+        // tab without reloading it, preserving media playback and scroll.
+        NSString *promoteURL = argc >= 3
+            ? [NSString stringWithUTF8String:argv[2]]
+            : [urlStr stringByReplacingOccurrencesOfString:@"/blank?delay=1200" withString:@"/promote?run=promote"];
+        CHECK(fish_glance_open(1, (const uint8_t *)promoteURL.UTF8String, promoteURL.length) == 1, 25);
+        CHECK(fish_glance_active(1) == 1, 26);
+        WKWebView *promoteWeb = [owner valueForKey:@"glanceWeb"];
+        CHECK(promoteWeb != nil, 27);
+        NSDate *promoteDeadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+        while ([promoteDeadline timeIntervalSinceNow] > 0) {
+            NSString *ready = evalJS(promoteWeb,
+                @"document.getElementById('player') && document.getElementById('player').readyState >= 2 && !document.getElementById('player').paused ? '1' : '0'");
+            if ([ready isEqualToString:@"1"]) break;
+            pump(0.05);
+        }
+        CHECK([evalJS(promoteWeb,
+                      @"document.getElementById('player') && document.getElementById('player').readyState >= 2 && !document.getElementById('player').paused ? '1' : '0'") isEqualToString:@"1"], 28);
+        // Mark the live document and scroll it; a reload would lose both.
+        evalJS(promoteWeb, @"window.__promoteMarker='alive';document.documentElement.dataset.promoteMarker='alive';window.scrollTo(0, 400);");
+        pump(0.2);
+        double scrollBefore = [evalJS(promoteWeb, @"window.scrollY") doubleValue];
+        CHECK(scrollBefore > 200.0, 29);
+        double timeBefore = [evalJS(promoteWeb, @"document.getElementById('player').currentTime") doubleValue];
+        // Unmute the silent /media.wav so WebKit reports audible playback;
+        // the fixture is silent, so this stays inaudible on the device.
+        evalJS(promoteWeb, @"document.getElementById('player').muted = false");
+        pump(0.3);
+        CHECK(ledgerCount(promoteWeb, @"promote:/promote") == 1, 30);
+
+        // Click Open in Tab through the real native handler: it must keep the
+        // glance alive until Blood adopts the page.
+        probeLastCmd = -1;
+        [owner glancePromote:nil];
+        CHECK(probeLastCmd == 25, 31);
+        CHECK(fish_glance_active(1) == 1, 32);
+        uint8_t urlBuf[2048] = {0};
+        uint64_t urlLen = fish_glance_promote_url(1, urlBuf, sizeof(urlBuf) - 1);
+        NSString *promotedURL = urlLen ? [NSString stringWithUTF8String:(const char *)urlBuf] : @"";
+        CHECK([promotedURL isEqualToString:promoteURL], 33);
+
+        // Blood opens the new tab (id 33) and asks native to adopt the glance
+        // page before layout reconciles the rail.
+        CHECK(fish_glance_adopt(1, 33) == 1, 34);
+        CHECK(fish_glance_active(1) == 0, 35);
+        CHECK([owner valueForKey:@"glanceWeb"] == nil, 36);
+        CHECK([owner valueForKey:@"glanceBackdrop"] == nil, 37);
+        layout3(11, 22, 33, 33);
+        pump(0.2);
+        WKWebView *adopted = fish_extension_page(1, 2);
+        CHECK(adopted == promoteWeb, 38);
+        CHECK(fish_extension_page(1, 0) != promoteWeb, 39);
+        CHECK(fish_extension_page(1, 1) != promoteWeb, 40);
+        NSDictionary *pages = [owner valueForKey:@"pages"];
+        NSUInteger owners = 0;
+        for (NSNumber *key in pages.allKeys) {
+            if (pages[key] == promoteWeb) {
+                owners += 1;
+                CHECK(key.unsignedIntValue == 33, 41);
+            }
+        }
+        CHECK(owners == 1, 42);
+        CHECK(!adopted.isLoading, 43);
+        CHECK([adopted.URL.absoluteString isEqualToString:promoteURL], 44);
+        CHECK([evalJS(adopted, @"window.__promoteMarker") isEqualToString:@"alive"], 45);
+        CHECK([evalJS(adopted, @"document.documentElement.dataset.promoteMarker") isEqualToString:@"alive"], 46);
+        CHECK([evalJS(adopted, @"document.documentElement.dataset.loads") isEqualToString:@"1"], 47);
+        CHECK([evalJS(adopted, @"document.getElementById('player').paused") isEqualToString:@"0"], 48);
+        double timeAfter = [evalJS(adopted, @"document.getElementById('player').currentTime") doubleValue];
+        CHECK(timeAfter >= timeBefore, 49);
+        double scrollAfter = [evalJS(adopted, @"window.scrollY") doubleValue];
+        CHECK(scrollAfter > 200.0, 50);
+        CHECK(ledgerCount(adopted, @"promote:/promote") == 1, 51);
+        // Tab metadata: title, URL, audio flag and favicon.
+        uint8_t titleBuf[256] = {0};
+        uint64_t titleLen = fish_tab_title(1, 33, titleBuf, sizeof(titleBuf) - 1);
+        NSString *tabTitle = titleLen ? [NSString stringWithUTF8String:(const char *)titleBuf] : @"";
+        CHECK([tabTitle isEqualToString:@"Promote Probe Page"], 52);
+        uint8_t tabURLBuf[2048] = {0};
+        uint64_t tabURLLen = fish_tab_url(1, 33, tabURLBuf, sizeof(tabURLBuf) - 1);
+        NSString *tabURL = tabURLLen ? [NSString stringWithUTF8String:(const char *)tabURLBuf] : @"";
+        CHECK([tabURL isEqualToString:promoteURL], 53);
+        NSDate *audioDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while ([audioDeadline timeIntervalSinceNow] > 0 && (fish_tab_flags(1, 33) & 2u) == 0u) pump(0.05);
+        CHECK((fish_tab_flags(1, 33) & 2u) != 0u, 54);
+        CHECK(fish_audio_count(1) >= 1, 55);
+        NSDate *favDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        uint8_t favBuf[4096] = {0};
+        while ([favDeadline timeIntervalSinceNow] > 0 && fish_tab_favicon(1, 33, favBuf, sizeof(favBuf)) != 4096u) pump(0.05);
+        CHECK(fish_tab_favicon(1, 33, favBuf, sizeof(favBuf)) == 4096u, 56);
+        // Media keeps advancing after promotion.
+        double timeLater = timeAfter;
+        NSDate *advanceDeadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+        while ([advanceDeadline timeIntervalSinceNow] > 0) {
+            timeLater = [evalJS(adopted, @"document.getElementById('player').currentTime") doubleValue];
+            if (timeLater > timeAfter + 0.05) break;
+            pump(0.05);
+        }
+        CHECK(timeLater > timeAfter, 57);
+
+        // Fallback: adopting with no glance (or a bad identity) returns 0 and
+        // closes the glance so Blood can open the URL in a fresh tab.
+        CHECK(fish_glance_adopt(1, 33) == 0, 58);
+        CHECK(fish_glance_open(1, (const uint8_t *)promoteURL.UTF8String, promoteURL.length) == 1, 59);
+        CHECK(fish_glance_active(1) == 1, 60);
+        CHECK(fish_glance_adopt(1, 0) == 0, 61);
+        CHECK(fish_glance_active(1) == 0, 62);
+
         fish_detach(1);
         printf("Passed PageHost glance timeline probe\n");
         return 0;

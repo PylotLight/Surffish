@@ -116,6 +116,7 @@ extern service Pages {
     fn glance_close(host: u64) = "fish_glance_close"
     fn glance_active(host: u64) -> u32 = "fish_glance_active"
     fn glance_promote_url(host: u64, mut dst: [u8]) -> u64 = "fish_glance_promote_url"
+    fn glance_adopt(host: u64, id: u32) -> u32 = "fish_glance_adopt"
     fn set_glance_shift(host: u64, enabled: u32) = "fish_set_glance_shift"
     fn pick_bookmark_file(host: u64, mut dst: [u8]) -> u64 = "fish_pick_bookmark_file"
     fn download_total(host: u64) -> u32 = "fish_download_total"
@@ -2593,8 +2594,14 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             s.overview = false
             let host_lbl = fishkit_core.url_host(url)
             let lbl = if host_lbl.is_empty() { "New Tab" } else { move host_lbl }
-            let _ = s.tabs.open(url, lbl, false, false)
-            open_url_in_host(s.host, s.tabs.selected, url)
+            let new_id = s.tabs.open(url, lbl, false, false)
+            // Adopt the live glance page into the new tab so playback, scroll
+            // and page state survive; fall back to a fresh load only when the
+            // native side cannot hand the page over.
+            let adopted = if new_id != 0u32 { Pages.glance_adopt(s.host, new_id) != 0u32 } else { false }
+            if !adopted && new_id != 0u32 {
+                open_url_in_host(s.host, new_id, url)
+            }
             layout(mut s)
             s.history.record(url, fishkit_core.url_host(url))
             let _ = fishkit_core.save_history(s.support_dir, s.history)

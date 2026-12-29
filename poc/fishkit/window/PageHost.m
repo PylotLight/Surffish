@@ -855,6 +855,10 @@ static void fishPerf(NSString *name) {
 // after this so a track change, ad transition or buffering gap cannot let
 // the auto-sleep sweep unload a media tab.
 @property(nonatomic) NSTimeInterval lastAudibleAt;
+// YES when FishPages installed its full metadata/audio KVO observers on this
+// page (makePage and glance adoption both observe; a glance page that closes
+// without being adopted was never observed).
+@property(nonatomic) BOOL observed;
 @end
 // Finds WebKit's own "Download Linked File" (or image-save) menu item,
 // searching submenus depth-first, "linked" phrasing first so a generic
@@ -1341,6 +1345,9 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)abortSleepForRecentAudio:(uint32_t)identity key:(NSNumber *)key;
 - (void)checkPageAudible:(NSNumber *)key page:(FishPage *)page completion:(void (^)(BOOL audible))completion;
 - (void)removePage:(NSNumber *)key;
+- (void)observePage:(FishPage *)page;
+- (void)unobservePage:(FishPage *)page;
+- (BOOL)adoptGlanceIntoIdentity:(uint32_t)identity;
 - (BOOL)isPagePrivate:(FishPage *)page;
 - (void)handleNewTabScriptMessage:(WKScriptMessage *)message;
 - (void)pushNewTabStateToPage:(FishPage *)page;
@@ -2258,8 +2265,9 @@ static FishPages *fishPagesFor(uint64_t host) {
     }
 }
 
-// Glance/peek window paint watch: the floating preview has its own WKWebView
-// (not a FishPage), so it needs the same dark-until-paint treatment as tabs.
+// Glance/peek window paint watch: the floating preview has its own FishPage
+// that stays out of the tab map until promoted, so it needs the same
+// dark-until-paint treatment as tabs.
 - (void)startGlancePaintWatch {
     if (_detached || !_glanceWeb) return;
     if (_glancePainted) {
@@ -3870,9 +3878,35 @@ static const void *fishFullscreenContext = &fishFullscreenContext;
 static const void *fishMetaContext = &fishMetaContext;
 static const void *fishAudioContext = &fishAudioContext;
 
-- (void)removePage:(NSNumber *)key {
-    FishPage *page = _pages[key];
-    [_pages removeObjectForKey:key];
+- (void)observePage:(FishPage *)page {
+    if (!page || page.observed) return;
+    [page addObserver:self forKeyPath:@"fullscreenState"
+             options:NSKeyValueObservingOptionNew context:&fishFullscreenContext];
+    [page addObserver:self forKeyPath:@"title"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"URL"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"loading"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"canGoBack"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    [page addObserver:self forKeyPath:@"canGoForward"
+             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
+    // WebKit's audibility state flips as media starts, pauses, mutes or
+    // changes volume; observing it keeps the audio flag immediate instead
+    // of waiting for the next poll tick.
+    @try {
+        [page addObserver:self forKeyPath:@"_isPlayingAudio"
+                  options:NSKeyValueObservingOptionNew context:&fishAudioContext];
+        page.audioObserved = YES;
+    } @catch (NSException *e) {
+        page.audioObserved = NO;
+    }
+    page.observed = YES;
+}
+
+- (void)unobservePage:(FishPage *)page {
+    if (!page || !page.observed) return;
     [page removeObserver:self forKeyPath:@"fullscreenState"];
     [page removeObserver:self forKeyPath:@"title"];
     [page removeObserver:self forKeyPath:@"URL"];
@@ -3883,6 +3917,13 @@ static const void *fishAudioContext = &fishAudioContext;
         @try { [page removeObserver:self forKeyPath:@"_isPlayingAudio" context:&fishAudioContext]; } @catch (NSException *e) { (void)e; }
         page.audioObserved = NO;
     }
+    page.observed = NO;
+}
+
+- (void)removePage:(NSNumber *)key {
+    FishPage *page = _pages[key];
+    [_pages removeObjectForKey:key];
+    [self unobservePage:page];
     [_audioPlaying removeObject:key];
     BOOL wasPriv = [_privateTabIDs containsObject:key];
     [_privateTabIDs removeObject:key];
@@ -4286,28 +4327,7 @@ static NSString *fishStripNewlines(id val) {
     // F18: the web view's own fullscreenState is the documented
     // observation point (the SDK carries no WKFullScreenDelegate); WebKit
     // flips it when the page's video goes fullscreen.
-    [page addObserver:self forKeyPath:@"fullscreenState"
-             options:NSKeyValueObservingOptionNew context:&fishFullscreenContext];
-    [page addObserver:self forKeyPath:@"title"
-             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
-    [page addObserver:self forKeyPath:@"URL"
-             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
-    [page addObserver:self forKeyPath:@"loading"
-             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
-    [page addObserver:self forKeyPath:@"canGoBack"
-             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
-    [page addObserver:self forKeyPath:@"canGoForward"
-             options:NSKeyValueObservingOptionNew context:&fishMetaContext];
-    // WebKit's audibility state flips as media starts, pauses, mutes or
-    // changes volume; observing it keeps the audio flag immediate instead
-    // of waiting for the next poll tick.
-    @try {
-        [page addObserver:self forKeyPath:@"_isPlayingAudio"
-                  options:NSKeyValueObservingOptionNew context:&fishAudioContext];
-        page.audioObserved = YES;
-    } @catch (NSException *e) {
-        page.audioObserved = NO;
-    }
+    [self observePage:page];
     page.painted = NO;
     page.paintHandled = NO;
     page.paintGeneration = 0;
@@ -5524,6 +5544,16 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
     if (view == _glanceWeb) {
+        if ([view isKindOfClass:FishPage.class]) {
+            FishPage *gp = (FishPage *)view;
+            gp.pending = navigation;
+            gp.urlBeforeProvisional = gp.URL;
+            gp.failure = nil;
+            gp.failureDomain = nil;
+            gp.failureCode = 0;
+            gp.failureURL = nil;
+            gp.retryURL = nil;
+        }
         if (view.URL) [self updateGlanceURL:view.URL];
         BOOL wasPainted = _glancePainted;
         _glancePainted = NO;
@@ -5640,6 +5670,13 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 - (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
     if (page == _glanceWeb) {
+        if ([page isKindOfClass:FishPage.class]) {
+            FishPage *gp = (FishPage *)page;
+            gp.intendedURL = page.URL;
+            gp.heldDownloadURL = nil;
+            gp.urlBeforeDownload = nil;
+            gp.downloadTransition = NO;
+        }
         [self updateGlanceURL:page.URL];
         _glancePainted = NO;
         _glancePaintHandled = NO;
@@ -6141,6 +6178,11 @@ static NSURLSession *fishFaviconURLSession(void) {
 
 - (void)webView:(WKWebView *)page didFinishNavigation:(WKNavigation *)navigation {
     if (page == _glanceWeb) {
+        if ([page isKindOfClass:FishPage.class]) {
+            FishPage *gp = (FishPage *)page;
+            gp.pending = nil;
+            gp.intendedURL = page.URL;
+        }
         [self updateGlanceURL:page.URL];
         if (_glancePainted) {
             [self finishGlancePaintWatch];
@@ -6189,6 +6231,7 @@ static NSURLSession *fishFaviconURLSession(void) {
 - (void)webView:(WKWebView *)page didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self retireFailedDownloadTransient:page];
     if (page == _glanceWeb) {
+        if ([page isKindOfClass:FishPage.class]) ((FishPage *)page).pending = nil;
         if (!([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
             if (_glanceOverlay) {
                 _glanceOverlay.hidden = YES;
@@ -6204,6 +6247,7 @@ static NSURLSession *fishFaviconURLSession(void) {
 - (void)webView:(WKWebView *)page didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self retireFailedDownloadTransient:page];
     if (page == _glanceWeb) {
+        if ([page isKindOfClass:FishPage.class]) ((FishPage *)page).pending = nil;
         if (!([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled)) {
             if (_glanceOverlay) {
                 _glanceOverlay.hidden = YES;
@@ -8442,12 +8486,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
 - (void)swapPage:(uint32_t)identity toExtension:(BOOL)extension target:(NSURL *)target {
     FishPage *old = _pages[@(identity)];
     if (!old) return;
-    [old removeObserver:self forKeyPath:@"fullscreenState"];
-    [old removeObserver:self forKeyPath:@"title"];
-    [old removeObserver:self forKeyPath:@"URL"];
-    [old removeObserver:self forKeyPath:@"loading"];
-    [old removeObserver:self forKeyPath:@"canGoBack"];
-    [old removeObserver:self forKeyPath:@"canGoForward"];
+    [self unobservePage:old];
     [self detachExtensionTab:@(identity)];
     old.navigationDelegate = nil;
     old.pending = nil;
@@ -10039,8 +10078,20 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
         [header addSubview:sub];
     }
 
-    WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:[self configurationForExtension:NO privateTab:NO]];
+    // A glance page is a full FishPage from the start so Open in Tab can
+    // adopt the live web view into a tab without reloading it.
+    FishPage *web = [[FishPage alloc] initWithFrame:NSZeroRect configuration:[self configurationForExtension:NO privateTab:NO]];
     fishApplyDarkWebViewDefaults(web);
+    web.extensionView = NO;
+    web.isPrivateTab = NO;
+    web.downloadOwner = (id<FishDownloadStarting>)self;
+    web.appliedShieldInitialized = YES;
+    web.appliedShieldRevision = _rules.revision;
+    web.appliedScriptletRevision = _rules.scriptletRevision;
+    web.appliedShieldProtected = _shield;
+    web.appliedUserscriptRevision = _userscriptRevision;
+    web.appliedUserscriptSig = [FishPages userscriptSignature:@[]];
+    web.intendedURL = url;
     web.allowsBackForwardNavigationGestures = YES;
     web.allowsMagnification = YES;
     web.navigationDelegate = self;
@@ -10161,11 +10212,83 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
 - (void)glancePromote:(id)sender {
     (void)sender;
     NSString *u = _glanceWeb.URL.absoluteString;
-    [self closeGlance];
-    if (u.length) {
-        _glancePromoteURL = [u copy];
-        [self postCmd:FISH_CMD_GLANCE_PROMOTE arg:0];
+    if (!u.length) {
+        [self closeGlance];
+        return;
     }
+    _glancePromoteURL = [u copy];
+    // Keep the live glance page alive until Blood opens the tab and asks
+    // native to adopt it; only an unadoptable glance closes up front so the
+    // URL-open fallback still works.
+    BOOL adoptable = [_glanceWeb isKindOfClass:FishPage.class];
+    if (!adoptable) [self closeGlance];
+    if (![self postCmd:FISH_CMD_GLANCE_PROMOTE arg:0]) {
+        [self closeGlance];
+    }
+}
+
+// Moves the live glance page into the tab identified by `identity` without
+// stopping it, reloading it, or silencing its media. Returns NO when there is
+// no adoptable glance page (the caller then falls back to opening the URL).
+- (BOOL)adoptGlanceIntoIdentity:(uint32_t)identity {
+    if (_detached || !identity) return NO;
+    FishPage *page = [_glanceWeb isKindOfClass:FishPage.class] ? (FishPage *)_glanceWeb : nil;
+    if (!page) return NO;
+    if ([_privateTabIDs containsObject:@(identity)]) return NO;
+    BOOL wasPainted = _glancePainted;
+    BOOL wasHandled = _glancePaintHandled;
+    // Retire any page already occupying the identity (e.g. promoting into
+    // the selected tab) before the glance page takes its place.
+    FishPage *existing = _pages[@(identity)];
+    if (existing && existing != page) {
+        [self removePage:@(identity)];
+    }
+    // Detach the live page from the glance card without stopping or
+    // silencing it, then reparent it into the clip in one step so its
+    // WebKit content and media keep running.
+    NSView *card = _glanceCard;
+    if (card) {
+        for (NSLayoutConstraint *c in [card.constraints copy]) {
+            if (c.firstItem == page || c.secondItem == page) c.active = NO;
+        }
+    }
+    page.translatesAutoresizingMaskIntoConstraints = YES;
+    page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    page.frame = _clip.bounds;
+    page.extensionView = NO;
+    page.isPrivateTab = NO;
+    page.downloadOwner = (id<FishDownloadStarting>)self;
+    page.navigationDelegate = self;
+    page.UIDelegate = self;
+    if (!page.intendedURL && page.URL) page.intendedURL = page.URL;
+    page.failure = nil;
+    page.failureDomain = nil;
+    page.failureCode = 0;
+    page.failureURL = nil;
+    page.retryURL = nil;
+    page.painted = wasPainted;
+    page.paintHandled = wasHandled;
+    page.paintGeneration += 1;
+    [self observePage:page];
+    _pages[@(identity)] = page;
+    page.hidden = (identity != _selected);
+    [_clip addSubview:page];
+    [self raiseOverlays];
+    [self attachExtensionTab:page identity:identity];
+    // Clear the glance pointer before closeGlance so it tears down only the
+    // overlay chrome and never silences the adopted page.
+    _glanceWeb = nil;
+    [self closeGlance];
+    [self pollPlaybackForKey:@(identity)];
+    [self captureFaviconForPage:page];
+    [self notifyExtensionTabChanged:page];
+    if (!page.painted) [self startPaintWatchForPage:page];
+    if (identity == _selected) {
+        [self refresh];
+        [_clip.window makeFirstResponder:page];
+    }
+    [self wakeBlood];
+    return YES;
 }
 
 // ---------------------------------------------------------------------------
@@ -12286,6 +12409,19 @@ uint64_t fish_glance_promote_url(uint64_t host, uint8_t *dst, uint64_t cap) {
     uint64_t n = fishCopyUTF8(active.glancePromoteURL, dst, cap);
     active.glancePromoteURL = nil;
     return n;
+}
+
+// Adopts the live glance page into the tab identified by `identity` without
+// reloading it. Returns 1 on success; on failure the glance is closed so the
+// caller can fall back to opening the URL in a fresh tab.
+uint32_t fish_glance_adopt(uint64_t host, uint32_t identity) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    @autoreleasepool {
+        if ([active adoptGlanceIntoIdentity:identity]) return 1;
+        [active closeGlance];
+        return 0;
+    }
 }
 
 void fish_set_glance_shift(uint64_t host, uint32_t enabled) {
