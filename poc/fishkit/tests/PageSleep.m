@@ -97,6 +97,9 @@ int main(int argc, char **argv) {
             return 2;
         }
         NSString *urlStr = [NSString stringWithUTF8String:argv[1]];
+        // Shorten the audio silence grace so the probe can cover both the
+        // abort inside the window and eligibility after it expires.
+        setenv("FISHKIT_AUDIO_GRACE_SECS", "2", 1);
         // Keep the probe invisible and non-activating: no Dock icon, no focus
         // steal, and no window flash while still letting WebKit load offscreen.
         NSApplication *app = [NSApplication sharedApplication];
@@ -175,8 +178,27 @@ int main(int argc, char **argv) {
         WKWebView *mediaStill = fish_extension_page(1, 1);
         CHECK(mediaStill != nil, 16);
         CHECK([evalJS(mediaStill, @"document.getElementById('player').paused") isEqualToString:@"0"], 17);
+
+        // A momentary audio gap (track change/ad transition: paused with the
+        // player reset to the start) must not let the sleep path unload a tab
+        // that was just audible.
+        evalJS(mediaStill, @"(()=>{const p=document.getElementById('player');p.pause();p.currentTime=0;return 'gap';})()");
+        NSDate *gapDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while ([gapDeadline timeIntervalSinceNow] > 0 && fish_audio_count(1) != 0) pump(0.05);
+        CHECK(fish_audio_count(1) == 0, 18);
+        fish_sleep_tab(1, 22);
+        pump(1.2);
+        CHECK(titleLen(22) > 0, 19);
+        WKWebView *gapStill = fish_extension_page(1, 1);
+        CHECK(gapStill != nil, 20);
+        // Once the silence grace window has elapsed the tab may sleep again.
+        pump(2.5);
+        fish_sleep_tab(1, 22);
+        NSDate *sleepDeadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+        while ([sleepDeadline timeIntervalSinceNow] > 0 && titleLen(22) > 0) pump(0.05);
+        CHECK(titleLen(22) == 0, 21);
         fish_detach(1);
-        printf("Passed PageHost sleep/wake content, scroll, dirty-form and audio preservation\n");
+        printf("Passed PageHost sleep/wake content, scroll, dirty-form, audio and audio-gap grace preservation\n");
         return 0;
     }
 }

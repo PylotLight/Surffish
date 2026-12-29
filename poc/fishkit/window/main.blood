@@ -987,16 +987,17 @@ fn flush_history_if_dirty(mut s: State, now_ns: u64, force: bool) needs { std.sy
     s.last_history_flush_ns = now_ns
 }
 
-pub fn has_sleepable_background_tab(s: State) -> bool {
+pub fn has_sleepable_background_tab(s: State, now_ns: u64) -> bool {
     if s.settings.sleep_after_secs == 0u32 { return false }
     let companion = if s.split { s.split_companion } else { 0u32 }
     for i in 0u64..s.tabs.count() {
         let t = s.tabs.tabs[i]
-        // Mirror sleep_idle's eligibility exactly: private tabs and the
-        // visible split companion never sleep, so they must not keep the
-        // 5-second sweep alive on their own.
+        // Mirror sleep_idle's eligibility exactly: private tabs, the visible
+        // split companion and recently-audible tabs never sleep, so they must
+        // not keep the 5-second sweep alive on their own.
         if t.id != s.tabs.selected && t.id != companion && !t.sleeping && !t.pinned
-            && !t.audio && !t.fullscreen && !t.private_tab && t.url.starts_with("http") {
+            && !t.audio && !t.fullscreen && !t.private_tab && t.url.starts_with("http")
+            && !fishkit_core.tab_recently_audible(t, now_ns) {
             return true
         }
     }
@@ -1864,6 +1865,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
 
     let url_changed = false
     let any_tab_changed = false
+    let meta_now_ns = ui.WindowHost.now_ns()
     for i in 0u64..s.tabs.count() {
         let id = s.tabs.tabs[i].id
         let is_sleeping = s.tabs.tabs[i].sleeping
@@ -1883,6 +1885,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                 (flags & 4u32) != 0u32,
                 (flags & 8u32) != 0u32,
                 (flags & 16u32) != 0u32,
+                meta_now_ns,
             )
             if s.tabs.tabs[i].url != prev_url { url_changed = true }
             let meta_moved = changed && !s.tabs.tabs[i].private_tab
@@ -2675,6 +2678,11 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
     } else if cmd == fishkit_ui.CMD_ABORT_SLEEP_DIRTY {
         if arg > 0i32 {
             let _ = s.tabs.abort_sleep_dirty(arg.to_u32(), ui.WindowHost.now_ns())
+            layout(mut s)
+        }
+    } else if cmd == fishkit_ui.CMD_ABORT_SLEEP_RECENT_AUDIO {
+        if arg > 0i32 {
+            let _ = s.tabs.abort_sleep_recent_audio(arg.to_u32(), ui.WindowHost.now_ns())
             layout(mut s)
         }
     } else if cmd == fishkit_ui.CMD_NEWTAB_PIN_ADD {
@@ -4551,7 +4559,7 @@ fn shared_wait(carries_block: bool, min_ideal: u64) -> u64 {
     if carries_block { min_ideal } else { 0u64 }
 }
 
-fn window_ideal_wait(w: WinCtx) -> u64 {
+fn window_ideal_wait(w: WinCtx, now_ns: u64) -> u64 {
     let s = w.s
     let live_proxy_visible = ((s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy))
         && (s.proxy_phase == .Connected || s.proxy_phase == .Connecting || s.proxy_phase == .Retrying || s.socks_listening)
@@ -4563,7 +4571,7 @@ fn window_ideal_wait(w: WinCtx) -> u64 {
         hover_pending,
         !s.startup_deferred_done,
         live_proxy_visible,
-        has_sleepable_background_tab(s),
+        has_sleepable_background_tab(s, now_ns),
     )
     // Download progress ticks ride on the native wake event, but poll at a
     // steady cadence while anything is in flight too.
@@ -4805,7 +4813,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         s.last_stats_ns = now_ns
         need_redraw = true
     }
-    if has_sleepable_background_tab(s)
+    if has_sleepable_background_tab(s, now_ns)
         && (s.last_sleep_sweep_ns == 0u64 || (now_ns >= s.last_sleep_sweep_ns && now_ns - s.last_sleep_sweep_ns >= 5_000_000_000u64)) {
         let first_sweep = s.last_sleep_sweep_ns == 0u64
         s.last_sleep_sweep_ns = now_ns
@@ -4861,8 +4869,9 @@ fn step_all(move wins: Vec<WinCtx>) -> (Vec<WinCtx>, bool, bool) needs { Pages, 
     // steps every window, with one window carrying the blocking wait so the
     // loop period stays at that budget regardless of window count.
     let min_wait = 0u64
+    let wait_now_ns = ui.WindowHost.now_ns()
     for w in wins {
-        let ideal = window_ideal_wait(w)
+        let ideal = window_ideal_wait(w, wait_now_ns)
         if ideal < min_wait || min_wait == 0u64 { min_wait = ideal }
     }
     let quit_app = false
@@ -5637,7 +5646,7 @@ test "playing audio tab in another Space never sleeps and audio_strip is removed
     let _ = s.tabs.open("https://example.com/", "Home Tab", false, false)
     s.tabs.switch_space(1u32)
     let aud = s.tabs.open("https://music.example.com/", "Music", false, false)
-    assert s.tabs.update_meta(aud, "Music", "https://music.example.com/", false, true, false, false, false)
+    assert s.tabs.update_meta(aud, "Music", "https://music.example.com/", false, true, false, false, false, 1_000_000_000u64)
     s.tabs.mark_active(aud, 1_000_000_000u64)
     s.tabs.switch_space(0u32)
     assert s.tabs.active_space == 0u32
@@ -5886,30 +5895,38 @@ test "adaptive poll wait and sleepable background tab detection minimize idle wa
     let bg = s.tabs.open("https://example.com/", "Example", false, false)
     let _ = s.tabs.open("", "New Tab", false, false)
     // Awake background HTTP tab with auto-sleep enabled -> sleepable
-    assert has_sleepable_background_tab(s)
+    assert has_sleepable_background_tab(s, 0u64)
     // Once background tab sleeps -> no sleepable background tab (30s idle wait)
     assert s.tabs.set_sleeping(bg, true)
-    assert !has_sleepable_background_tab(s)
+    assert !has_sleepable_background_tab(s, 0u64)
     // Awake pinned or audio background tab -> not sleepable
     assert s.tabs.set_sleeping(bg, false)
     assert s.tabs.toggle_pin(bg)
-    assert !has_sleepable_background_tab(s)
+    assert !has_sleepable_background_tab(s, 0u64)
     // Unpinning makes the background tab sleepable again
     assert s.tabs.toggle_pin(bg)
-    assert has_sleepable_background_tab(s)
+    assert has_sleepable_background_tab(s, 0u64)
     // A private background tab never keeps the 5s sweep alive (sleep_idle parity)
     assert s.tabs.toggle_pin(bg)
     let _ = s.tabs.open("https://priv.example/", "Priv", false, true)
     let _ = s.tabs.open("https://other.example/", "Other", false, false)
-    assert !has_sleepable_background_tab(s)
+    assert !has_sleepable_background_tab(s, 0u64)
     // The visible split companion stays awake too
     assert s.tabs.toggle_pin(bg)
     s.split = true
     s.split_companion = bg
-    assert !has_sleepable_background_tab(s)
+    assert !has_sleepable_background_tab(s, 0u64)
     s.split = false
     s.split_companion = 0u32
-    assert has_sleepable_background_tab(s)
+    assert has_sleepable_background_tab(s, 0u64)
+    // A tab that just played audio is not sleepable during the silence grace
+    // window, even after its audibility flag drops.
+    let .Some(bg_ix) = s.tabs.index_of(bg) else { assert false }
+    let audible_at = 1_000_000_000_000u64
+    s.tabs.tabs[bg_ix].last_audible_ns = audible_at
+    assert !has_sleepable_background_tab(s, audible_at + 60_000_000_000u64)
+    assert !has_sleepable_background_tab(s, audible_at + fishkit_core.AUDIO_SILENCE_GRACE_NS - 1u64)
+    assert has_sleepable_background_tab(s, audible_at + fishkit_core.AUDIO_SILENCE_GRACE_NS)
 }
 
 test "session persistence keeps pinned order and spaces while excluding private tabs" {
@@ -5940,7 +5957,7 @@ test "private view UI contract renders open_priv in both rails and excludes priv
     assert update_with_effect(mut s, .OpenPrivate) == EffectTag.OpenPrivate
     assert active_tab_is_private(s)
     let priv_id = s.tabs.selected
-    assert s.tabs.update_meta(priv_id, "Private Page", "https://private.example/", false, false, false, false, false)
+    assert s.tabs.update_meta(priv_id, "Private Page", "https://private.example/", false, false, false, false, false, 0u64)
     assert !s.tabs.encode_session().contains("private.example")
 
     let sh = ui.FakeShell {}
