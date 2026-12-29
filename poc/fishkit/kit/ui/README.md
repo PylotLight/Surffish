@@ -76,9 +76,11 @@ let knobs = fishkit_ui.glass_knobs(mat, theme)
 let _ = fishkit_ui.glass_window_apply(mut sh, mat, theme)
 ```
 
-All chrome surfaces are **borderless** — controls float directly over macOS
-`NSGlassEffectView` using whisper-thin translucency (`hover_bg`, `selected_bg`,
-`press_bg`) instead of heavy opaque cards or stroked outlines.
+Chrome uses a continuous native glass surface. Controls float on the material with
+subtle hover, pressed, selected and focus states rather than decorative card
+strokes. Preserve accessible focus indicators and boundaries for editable fields.
+Use semantic accent, warning and danger colours for actual state or action,
+not to decorate ordinary rows. See [UI review gates](#9-shared-ui-review-gates).
 
 ---
 
@@ -139,12 +141,12 @@ fishkit_ui.pill_button(mut v, "stop", "Stop", .Danger, .Regular, false, theme, .
 | ------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_row`    | `32` pt | `(mut v, key, symbol, label, trailing, checked, accent, danger, theme, move msg)` — navigation/settings list row; shows `trailing` text or a `checkmark` symbol when `checked && trailing.is_empty()` |
 | `compact_row` | `26` pt | `(mut v, key, symbol, label, trailing, checked, accent, danger, theme, move msg)` — dense inspector/shelf row (12 pt label, 11 pt trailing)                                                           |
-| `setting_row` | Hug     | `(mut v, key, title, hint, value, active, danger, theme, move msg)` — full-width settings preference with title + muted hint on left and rounded status/action pill on right                          |
+| `setting_row` | Hug     | `(mut v, key, title, hint, value, active, danger, theme, move msg)` — full-width settings preference with title + muted hint on left and value/action on right; use emphasis only for meaningful state                          |
 
 ```blood
 fishkit_ui.list_row(mut v, "nav_gen", "gearshape", "General", "", section == .General, false, false, theme, .SelectGeneral)
 fishkit_ui.compact_row(mut v, "ks", "lock.shield", "Kill Switch", if armed { "Armed" } else { "Off" }, false, false, armed, theme, .ToggleKillSwitch)
-fishkit_ui.setting_row(mut v, "auto", "Auto-Sleep Tabs", "Hibernate idle background tabs.", "5 min", true, false, theme, .CycleSleep)
+fishkit_ui.setting_row(mut v, "auto", "Auto-Sleep Tabs", "", "5 min", false, false, theme, .CycleSleep)
 ```
 
 ### Inputs & Status Banners
@@ -235,10 +237,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         fishkit_ui.list_row(mut v, "n0", "gearshape", "General", "", true, false, false, theme, .ToggleSettings)
                     }, |mut v| {
                         fishkit_ui.title_label(mut v, "t", "General", theme)
-                        fishkit_ui.body_label(mut v, "b", "Your app preferences live here.", theme)
                     })
                 } else {
-                    fishkit_ui.title_label(mut v, "h", "Hello Liquid Glass", theme)
+                    fishkit_ui.title_label(mut v, "h", "Home", theme)
                 }
             }
             if s.shell.shelf_open || s.shell.right_w() > fishkit_ui.CONTENT_INSET {
@@ -246,7 +247,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     fishkit_ui.segment_text_tab(mut v, "tab0", "Details", true, theme, .ToggleShelf)
                 }, |mut v| {
                     fishkit_ui.compact_section_label(mut v, "s0", "INFO", theme)
-                    fishkit_ui.compact_row(mut v, "r0", "sparkles", "Status", "Ready", false, true, false, theme, .ToggleRail)
+                    fishkit_ui.compact_row(mut v, "r0", "info.circle", "Status", "Ready", false, false, false, theme, .ToggleRail)
                 })
             }
         }
@@ -315,3 +316,84 @@ pub fn main() -> u8 {
 3. **Separate container and label styles on pill buttons**: never pass container padding to `v.text_box` inside a `v.row` button — `fishkit_ui.pill_button` keeps label `pad: ui.Insets.zero()` so `.Hug` buttons never clip.
 4. **Modifier tracking across mouse release**: `shell_mac.m` delivers `EV_UP` with `mods == 0`. Track held modifier keys (`Cmd`, `Option`, `Control`) via `EV_MODS` and clear them on `EV_BLUR`, never on `EV_UP`.
 5. **Idle wakeups**: never hardcode `wait_ms = 16` in an idle loop. Use `GlassShellState.poll_wait_ms(...)` and skip `step_host_with` when `n == 0 && !need_redraw && !scene.wants_frame() && !still_anim` — native input and `post_event` wake `poll_window` immediately with 0 ms latency.
+
+
+---
+
+## 9. Shared UI Review Gates
+
+Apply this checklist to new or changed screens **after the actual workflow works**,
+before merging. Keep FishKit's native glass identity, compact typography,
+consistent SF Symbols, and app-specific content. The goal is quieter,
+predictable interfaces, not making every screen look identical.
+
+| Gate | FishKit rule |
+| --- | --- |
+| 1. Colour has a purpose | No arbitrary coloured stripes, gradients or repeated accent panels. Use the shared palette for selection, primary actions, warnings and errors; communicate state in text or symbols as well. |
+| 2. Copy earns its space | Prefer a clear label. Pass an empty hint when the title is sufficient. Keep requirements, constraints, consequences, errors and recovery instructions. |
+| 3. Dialogs remain simple | Prefer one sheet/dialog with inline controls; reserve OS-native pickers and separate confirmations for necessary platform or safety flows. Restore focus afterward. |
+| 4. Plain vocabulary | Say "Save", "Open", "Connect", "Delete", not promotional slogans. Error messages identify what failed and a useful next action. |
+| 5. Subtraction pass | Remove unrequested summaries, filler counters, redundant sections, duplicate controls and nested cards. Preserve actual functionality, meaningful metrics and discoverability. |
+| 6. Exceptions stand out | Normal rows and ordinary values use neutral text. Highlight a genuine warning, error, unread count, selection or actionable state. Site/app monograms identify entities; they are not status badges. |
+| 7. Stable geometry | Reserve media, loading, toolbar and native-view slots; loading and refresh must not move nearby controls under a pointer. Explicit resize, user-driven expansion and deliberate brief animation are allowed; avoid reflowing embedded content on each animation frame. |
+| 8. Full-row activation | A row with one primary destination/action should use the full row hit target, with visible hover and focus. Independent controls (close, toggle, context menu) must not also trigger the parent action. Support Tab/keyboard navigation, meaningful accessible names and activation exactly once. |
+| 9. Follow familiar products | Use macOS conventions and the closest established reference (Finder, Safari, iTerm, VS Code, etc.) for layout, shortcuts and interaction. Use appearance references to guide design, not as substitutes for working controls. |
+| 10. One loading state | For each async region choose one neutral geometry-matched placeholder, progress indicator or existing content with refresh status. Avoid competing skeletons/spinners and do not make placeholders interactive. Show actual empty, error or retry states. |
+
+### Component selection
+
+- `list_row` / `compact_row`: use for ordinary navigable or actionable rows;
+  neutral by default (`accent = false`, `danger = false`). Use `checked`
+  for actual selection/check state; do not mark every healthy item as selected.
+  `trailing` is meaningful secondary data, not mandatory decoration.
+- `setting_row`: title + only necessary hint; reserve the coloured value/action
+  treatment for meaningful active/danger state. **The current neutral value still
+  has a soft pill background**; review use in dense preferences. Prefer plain
+  text for passive values, while keeping an actual changing value discoverable.
+- `status_banner`: use when a state needs a persistent summary, warning or
+  recovery action, not for every successful operation. Keep connection status
+  if it affects a task; make normal in-list success quiet.
+- `pill_button`: use one primary action per logical region; secondary and ghost
+  tones for alternatives, danger for truly destructive actions. Preserve labels
+  and confirmation requirements.
+- `symbol_button` / `mini_symbol_button`: appropriate for familiar compact
+  toolbar actions. Prefer ordinary named SF Symbols, not decorative sparkle
+  icons. Include accessibility labels and test focus and hit targets.
+- `hairline` / `vsep`: use sparingly when group boundaries matter; avoid borders
+  nested inside other borders. Retain focus rings and field boundaries.
+- `site_badge` / `monogram_badge`: optional identity fallback when actual imagery
+  is unavailable; do not repeat an identifier elsewhere without a reason.
+
+### Reference audit and acceptance
+
+Source review (Blood 0.0.26-era FishKit): full-width `list_row`,
+`compact_row` and `setting_row` already attach click handlers and descriptions
+to the parent row. The shared palette already distinguishes selection, accent
+and danger without decorative left stripes. Row focus styling is less explicit
+than `symbol_button` and `pill_button` (which set `focus_for`), so verify keyboard
+navigation/activation on the pinned Blood host before claiming parity.
+The existing `ui_tests.blood` `FakeShell` smoke tests assert geometry/node counts;
+they do not prove real-window keyboard access or loading stability. Do not claim
+these checks have passed based on a screenshot or successful compile.
+
+For each UI change, record the affected screens, reference, and evidence:
+- [ ] Remove redundant copy/ornamentation; verify all original features,
+  values and warnings remain.
+- [ ] Test a real representative workflow (including failure and retry).
+- [ ] Use `FakeShell` geometry/state tests for changed reusable controls:
+  check bounds at narrow/default/wide sizes, compare actionable rects before
+  and after asynchronous completion, assert the intended message fires once
+  where supported by the pinned API.
+- [ ] On macOS, test light/dark appearance, Reduce Transparency, narrow and
+  enlarged windows; contrast, labels, focus indicator, keyboard traversal,
+  Enter/Space activation, Escape, contextual actions and native views.
+- [ ] Check hover-peek and inspector transitions while content is loading:
+  no accidental action, lost focus, competing placeholder or unexpected reflow;
+  preserve the adaptive idle event loop.
+- [ ] Report actual results, including tests not run. A headless layout test
+  never replaces the real Mac interaction pass.
+
+Inspired by [Gökhan Kurt's UI cleanup series, part 1](https://x.com/gkurttech/status/2136014514784989589),
+cross-checked against [Flavio Copes' illustrated breakdown](https://flaviocopes.com/unslop-ui/)
+and [Sulat's review workflow](https://news.sulat.com/2026/12/26/unslop-your-ui/).
+The rules above adapt those ideas to native Blood apps, not a web CSS checklist.
