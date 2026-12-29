@@ -22,11 +22,22 @@ need_blood() {
 # packages from <cache>/v1/pkgs/<hash>/ (no repo .blood/); native sources
 # include its headers as "mac/ui_abi.h" / "mac/ui_types.h", resolved with
 # -I here and in tools/compiler.sh (the BLOOD_CC wrapper for blood build).
+# Blood prunes idle cache entries and parallel verify can leave an entry
+# half-materialised, so when the package or its headers are missing the
+# stale entry directory is dropped and `pkg fetch` re-extracts it once.
 # Sets $ui_dir; empty when Blood is missing or packages are unfetched.
 ui_pkg() {
     ui_dir=""
     [[ -x "$blood" ]] || return 0
-    ui_dir="$("$blood" pkg info ui --json 2>/dev/null | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p')"
+    local info hash
+    info="$("$blood" pkg info ui --json 2>/dev/null)"
+    ui_dir="$(printf '%s' "$info" | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p')"
+    if [[ -z "$ui_dir" || ! -f "$ui_dir/mac/ui_abi.h" || ! -f "$ui_dir/mac/ui_types.h" ]]; then
+        hash="$(printf '%s' "$info" | sed -n 's/.*"hash":"blake3:\([0-9a-f]*\)".*/\1/p')"
+        [[ -n "$hash" ]] && rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/$hash"
+        "$blood" pkg fetch >/dev/null 2>&1 || true
+        ui_dir="$("$blood" pkg info ui --json 2>/dev/null | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p')"
+    fi
 }
 
 need_ui_pkg() {
