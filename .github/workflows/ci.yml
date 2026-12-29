@@ -44,11 +44,14 @@ jobs:
       - name: Prefer online self-hosted runners; otherwise use GitHub-hosted runners
         id: select
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The runners API needs Administration: read, which the workflow GITHUB_TOKEN
+          # cannot have; use a PAT secret when present (RUNNER_STATUS_TOKEN, else the
+          # tap PAT HOMEBREW_TAP_TOKEN), falling back to GITHUB_TOKEN.
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN || secrets.HOMEBREW_TAP_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          if ! runners="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[]? | select(.status == "online") | {labels: [.labels[].name]}' 2>/dev/null)"; then
-            echo "::warning::Could not inspect self-hosted runner status; using GitHub-hosted runners"
+          if ! runners="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[]? | select(.status == "online") | {labels: [.labels[].name]}' 2>"$RUNNER_TEMP/runners.err")"; then
+            echo "::warning::Could not inspect self-hosted runner status ($(tr '\n' ' ' < "$RUNNER_TEMP/runners.err")); using GitHub-hosted runners"
             runners=""
           fi
           has_online_runner() {
