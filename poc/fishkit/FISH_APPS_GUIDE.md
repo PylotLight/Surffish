@@ -8,6 +8,7 @@ menu-bar apps, inspectors, and document/two-pane apps).
 
 - **Component & API reference:** [`kit/ui/README.md`](kit/ui/README.md)
 - **Workspace build & verification:** [`README.md`](README.md) / [`lab.sh`](lab.sh)
+- **Shared UI review gates:** [`kit/ui/README.md` §9](kit/ui/README.md#9-shared-ui-review-gates) (required for new and changed screens)
 
 ---
 
@@ -175,3 +176,15 @@ test "sidebar and inspector render without clipping" {
    `first-usable`) and a `FakeShell` contract test locking down key layouts.
 7. **Reuse `fishkit_core` settings/proxy stores** if the app shares preferences
    under `~/Library/Application Support/FishKit/` (versioned `settings.json`).
+
+8. **Make the workflow work, then run the [shared UI review gates](kit/ui/README.md#9-shared-ui-review-gates).**
+   Preserve native glass, accessibility, app identity, and all functionality.
+   Reduce ornamentation and duplicate copy; reserve emphasis for meaningful
+   states. Validate stable loading geometry, full-row and keyboard interaction,
+   single-dialog workflows, and established macOS/app conventions.
+9. **Record evidence before declaring UI parity.** Review the before/after
+   screen against a real product reference, run the relevant headless layout
+   and reducer tests, and exercise real macOS window interaction (including
+   accessibility, focus, resize, loading, and error/retry paths). Explicitly
+   mark tests not run. Apply the gates to each migrated app; do not imply a
+   change to the shared package retroactively validates consumers.
