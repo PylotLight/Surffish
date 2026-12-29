@@ -1,7 +1,7 @@
 // C-only native window accessor from the exact ui revision in package.lock.
 // A package update must revalidate this seam against the new header.
 // Resolved via -I by lab.sh (manual clang) and tools/compiler.sh (blood
-// build BLOOD_CC), from `blood pkg info ui`; Blood 0.0.25 keeps locked
+// build BLOOD_CC), from `blood pkg info ui`; Blood 0.0.26 keeps locked
 // packages in the user cache, not in a repo .blood/ directory.
 #include "mac/ui_abi.h"
 #import <AppKit/AppKit.h>

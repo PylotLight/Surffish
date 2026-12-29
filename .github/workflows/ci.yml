@@ -129,7 +129,7 @@ jobs:
   # Blood + WebKit macOS build, Blood unit tests, 13 headless probes, audit, Swift budget,
   # ad-hoc release zip packaging verification, and macOS CLI ditto unpack test.
   # Preserves poc/fishkit/out/blood (the local Blood toolchain) across runs on the
-  # self-hosted Mac; locked packages live in the user blood cache (Blood 0.0.25).
+  # self-hosted Mac; locked packages live in the user blood cache (Blood 0.0.26).
   fishkit-macos:
     name: "Surffish · CI · blood macos · ${{ github.event_name == 'pull_request' && format('PR #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('manual · {0}', github.ref_name)) || github.ref_name }}"
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
