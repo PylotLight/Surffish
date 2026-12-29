@@ -485,6 +485,19 @@ case "${1:-}" in
         fi
         out/check-session
         ;;
+    test-omnibox)
+        pagehost_obj
+        need_ui_pkg
+        if needs_build out/check-page-omnibox tests/PageOmnibox.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
+                -I"$ui_dir" \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageOmnibox.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-page-omnibox
+        fi
+        out/check-page-omnibox "$out/omnibox-suggestions.png" "$out/omnibox-bar.png"
+        ;;
     test-sleep)
         pagehost_obj
         need_ui_pkg
@@ -746,7 +759,7 @@ case "${1:-}" in
         pagehost_obj
         "$blood" test
         echo "== FishKit fast: parallel probes + Surffish build =="
-        run_parallel test-fixtures test-session test-sleep test-wake test-freshnav test-glance test-newtab test-downloads test-diagnostics test-window-extensions window
+        run_parallel test-fixtures test-session test-omnibox test-sleep test-wake test-freshnav test-glance test-newtab test-downloads test-diagnostics test-window-extensions window
         echo "== FishKit fast: green =="
         ;;
     verify)
@@ -763,7 +776,7 @@ case "${1:-}" in
             echo "== FishKit verify: core headless probes + Blood tests (15) =="
             run_parallel \
                 test-blood test-swift-reducer test-fixtures test-blocking \
-                test-js test-session test-sleep test-wake test-freshnav test-glance test-newtab test-downloads test-diagnostics \
+                test-js test-session test-omnibox test-sleep test-wake test-freshnav test-glance test-newtab test-downloads test-diagnostics \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (5, best-effort on headless VM) =="
             for vm_probe in test-extensions test-host-extensions test-window-extensions test-extension-updates test-stores; do
@@ -779,7 +792,7 @@ case "${1:-}" in
             run_parallel \
                 test-blood test-stores test-blocking test-window-extensions test-extension-updates \
                 test-downloads test-extensions test-host-extensions test-swift-reducer \
-                test-session test-sleep test-wake test-freshnav test-glance test-newtab test-diagnostics test-bramble test-settings \
+                test-session test-omnibox test-sleep test-wake test-freshnav test-glance test-newtab test-diagnostics test-bramble test-settings \
                 test-fixtures test-js
         fi
         cat "$out/logs/test-blood.log"
@@ -837,7 +850,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|test-extension-updates|stage-extensions|test-real-extensions|test-js|test-session|test-sleep|test-wake|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|test-extension-updates|stage-extensions|test-real-extensions|test-js|test-session|test-omnibox|test-sleep|test-wake|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac
