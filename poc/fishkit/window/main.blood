@@ -5,6 +5,7 @@ extern service Pages {
     fn sync_tabs(host: u64, left: u32, right: u32, ids: [u32], selected: u32, material: u32, profile: u32, shield: u32, excs: [u64], split: u32, companion: u32, all: [u32]) = "fish_sync_tabs"
     fn set_insets(host: u64, left: u32, right: u32) = "fish_set_insets"
     fn set_insets_anim(host: u64, left: u32, right: u32, target_left: u32, target_right: u32, animating: u32) = "fish_set_insets_anim"
+    fn set_rail_grip(host: u64, x: u32, visible: u32) = "fish_set_rail_grip"
     fn navigate(host: u64, id: u32, action: u32) = "fish_navigate"
     fn open_url(host: u64, id: u32, url: [u8]) = "fish_open_url"
     fn tab_title(host: u64, id: u32, mut dst: [u8]) -> u64 = "fish_tab_title"
@@ -247,6 +248,7 @@ pub enum Msg {
     SleepInactiveTabs
     CycleAutoSleep
     ToggleHoverPeek
+    ToggleSidebarOverlay
     ToggleGlanceShift
     OpenGlancePreset { preset: u32 }
     ImportBookmarksHtml
@@ -272,6 +274,7 @@ enum EffectTag {
     Profile
     FocusAddress
     PersistSettings
+    Relayout
     ToggleGlanceShift
     ReadAloudStart
     ReadAloudStop
@@ -411,6 +414,11 @@ pub struct State {
     import_note: str = ""
     rail_expanded: bool = true
     rail_anim_w: f32 = 0.0
+    // Last grip position/visibility pushed to PageHost (fish_set_rail_grip):
+    // the overlay rail floats over the page, so the native resize grip is
+    // driven from Blood instead of glued to the page clip's leading edge.
+    last_grip_x: f32 = -1.0
+    last_grip_vis: bool = false
     last_anim_ns: u64 = 0u64
     // Animation frame-pacing accumulator: intervals between presented frames
     // while a window animates, emitted as perf marks when the animation
@@ -488,6 +496,36 @@ fn target_left_w(s: State) -> f32 {
 
 fn left_w(s: State) -> f32 {
     if s.rail_anim_w > 0.0 { s.rail_anim_w } else { target_left_w(s) }
+}
+
+// Left inset of the native page clip. In overlay mode the rail slides over
+// the page instead of re-insetting it, so the clip keeps the collapsed-rail
+// inset and the page frame never moves while the sidebar animates.
+fn page_left_w(s: State) -> f32 {
+    if s.settings.sidebar_overlay { fishkit_ui.RAIL_COLLAPSED_W } else { left_w(s) }
+}
+
+// Drives PageHost's native rail-resize grip: in overlay mode the grip tracks
+// the floating sidebar's right edge (the page clip stays put), so Blood owns
+// its position and visibility through fish_set_rail_grip. Pushed only on
+// change; page-side callers dedupe inside PageHost.
+fn sync_rail_grip(mut s: State) needs { Pages } {
+    if s.host == 0u64 { return }
+    let rw = left_w(s)
+    let grip_x = rw + 2.0
+    let visible = rw >= 140.0
+    if grip_x != s.last_grip_x || visible != s.last_grip_vis {
+        s.last_grip_x = grip_x
+        s.last_grip_vis = visible
+        Pages.set_rail_grip(s.host, grip_x.to_u32(), if visible { 1u32 } else { 0u32 })
+    }
+}
+
+// Id chain to the stage column: overlay mode nests the stage (and the shelf
+// row) inside a workspace stack wrapper, push mode lays them out directly.
+fn stage_wrap_id(s: State) -> ui.Id {
+    let ws = ui.Id.root().child("window_root").child("workspace")
+    if s.settings.sidebar_overlay { ws.child("workspace_inner") } else { ws }
 }
 
 // Sidebar hover reveal: a pinned-open rail always stays expanded. An
@@ -1557,6 +1595,13 @@ fn update_with_effect(mut s: State, move msg: Msg) -> EffectTag {
             s.settings.hover_peek_rail = !s.settings.hover_peek_rail
             .PersistSettings
         }
+        .ToggleSidebarOverlay => {
+            s.settings.sidebar_overlay = !s.settings.sidebar_overlay
+            // Re-base the slide animation; the effect re-lays the workspace
+            // so the page clip (and the native grip) pick up the new mode.
+            s.rail_anim_w = 0.0
+            .Relayout
+        }
         .ToggleGlanceShift => {
             s.settings.glance_shift_click = !s.settings.glance_shift_click
             .ToggleGlanceShift
@@ -1981,7 +2026,7 @@ fn layout(mut s: State) needs { Pages } {
     let shown_selected = if s.palette || s.settings_open || s.overview { 0u32 } else { s.tabs.selected }
     Pages.sync_tabs(
         s.host,
-        left_w(s).to_u32(),
+        page_left_w(s).to_u32(),
         right_w(s).to_u32(),
         ids.view_of(),
         shown_selected,
@@ -1993,6 +2038,7 @@ fn layout(mut s: State) needs { Pages } {
         s.split_companion,
         all_ids.view_of(),
     )
+    sync_rail_grip(mut s)
     persist_session(mut s)
 }
 
@@ -2111,6 +2157,12 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
             Pages.focus_address(s.host)
         }
         .PersistSettings => {
+            persist_settings(s)
+        }
+        .Relayout => {
+            // Sidebar overlay flip: re-lay the workspace and re-push the
+            // page-clip insets + native grip for the new mode.
+            layout(mut s)
             persist_settings(s)
         }
         .ToggleGlanceShift => {
@@ -3431,6 +3483,7 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.list_row(mut v, "rw_200", "sidebar.left", "Compact Sidebar", "200 pt", rw_now <= 210u32, false, false, theme, .SetRailWidth { width: 200u32 })
                     fishkit_ui.list_row(mut v, "rw_240", "sidebar.left", "Standard Sidebar", "240 pt", rw_now > 210u32 && rw_now <= 264u32, false, false, theme, .SetRailWidth { width: 240u32 })
                     fishkit_ui.list_row(mut v, "rw_288", "sidebar.left", "Wide Sidebar", "288 pt", rw_now > 264u32, false, false, theme, .SetRailWidth { width: 288u32 })
+                    fishkit_ui.setting_row(mut v, "sr_overlay", "Overlay Sidebar", "Slide the sidebar over the page instead of pushing it; the page keeps its frame while the sidebar opens.", if s.settings.sidebar_overlay { "On" } else { "Off" }, s.settings.sidebar_overlay, false, theme, .ToggleSidebarOverlay)
                     fishkit_ui.setting_row(mut v, "sr_shelf", "Right Shelf Panel", "Show Library, Proxy, and Page Tools alongside the page.", if s.shelf { "Open" } else { "Hidden" }, s.shelf, false, theme, .Shelf)
                     fishkit_ui.body_label(mut v, "sr_peek_hint", "Hover the left edge to reveal the sidebar; the toolbar button pins it open.", theme)
                 }
@@ -4028,13 +4081,36 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let wide = s.rail_expanded || rw > 72.0
     let p = fishkit_ui.palette(theme)
 
+    // Overlay mode paints the rail in Blood's overlay layer, above the native
+    // page clip: frost glass blurs whatever lies under the panel and the tint
+    // matches the window backing, so the open sidebar reads as the window
+    // frame itself expanding over the content instead of a floating card.
+    // Square corners keep the panel flush: the window's rounded frame clips
+    // the leading edge and the trailing edge stays a clean seam.
+    let rail_style = if s.settings.sidebar_overlay {
+        let tint = match theme {
+            ui.tokens.Theme.Dark => ui.Color.from_rgb(0x161618u32, 0.72)
+            ui.tokens.Theme.Light => ui.Color.from_rgb(0xecececu32, 0.86)
+        }
+        v.style(ui.Style {
+            overlay: true
+            blocks_input: true
+            frost: 0.45
+            bg: .Some(tint)
+            border_w: 1.0
+            border: .Some(p.hairline)
+        })
+    } else {
+        v.style(ui.Style.plain())
+    }
+
     if wide {
         // Calm, airy Liquid Glass sidebar matching Electron Surffish Sidebar.tsx:
         // 1) Pinned tabs icon-only horizontal strip (when present)
         // 2) Vertical tab list + "+ New Tab" / Private row + Reopen Closed
         // 3) Quiet hairline + Space switcher (Home / Work / Play)
         // 4) Quiet bottom footer
-        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
+        v.col("rail_outer", ui.Box { style: rail_style, w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
             // Pinned tabs: icon-only horizontal strip fixed above the tab
             // list (titles stay in the tooltip/accessibility label). Pinned
             // tabs are excluded from the vertical list below.
@@ -4157,7 +4233,7 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
         }
     } else {
         // Sleek 56 pt collapsed Liquid Glass icon rail (traffic lights live in the 44 pt top bar!)
-        v.col("rail_outer", ui.Box { w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
+        v.col("rail_outer", ui.Box { style: rail_style, w: .Fixed { pt: rw }, h: .Fill, gap: 6.0 }.with_pad(ui.Insets { top: 2.0, left: 0.0, right: 0.0, bottom: 8.0 })) { mut v =>
             let c_pins: u64 = 0u64
             let pi0: u64 = 0u64
             for i in 0u64..s.tabs.count() {
@@ -4276,17 +4352,39 @@ fn window_draw(s: State, mut v: ui.View<Msg>) {
             draw_read_strip(s, mut v, theme)
         }
 
-        v.row("workspace", ui.Box.fill()) { mut v =>
-            draw_sidebar(s, mut v, theme)
-
-            let stage_pad = ui.Insets {
-                top: 0.0
-                left: 0.0
-                right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }
-                bottom: fishkit_ui.CONTENT_INSET
+        if s.settings.sidebar_overlay {
+            // Overlay mode: the stage and shelf keep the full workspace width
+            // while the sidebar slides over them in Blood's overlay layer.
+            v.stack("workspace", ui.Box.fill()) { mut v =>
+                v.row("workspace_inner", ui.Box.fill()) { mut v =>
+                    draw_stage(s, mut v, theme, fishkit_ui.RAIL_COLLAPSED_W)
+                    if s.shelf {
+                        draw_shelf(s, mut v, theme)
+                    }
+                }
+                draw_sidebar(s, mut v, theme)
             }
-            v.col("stage", ui.Box.fill().with_pad(stage_pad)) { mut v =>
-                if s.settings_open {
+        } else {
+            v.row("workspace", ui.Box.fill()) { mut v =>
+                draw_sidebar(s, mut v, theme)
+                draw_stage(s, mut v, theme, 0.0)
+                if s.shelf {
+                    draw_shelf(s, mut v, theme)
+                }
+            }
+        }
+    }
+}
+
+fn draw_stage(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme, left_pad: f32) {
+    let stage_pad = ui.Insets {
+        top: 0.0
+        left: left_pad
+        right: if s.shelf { 0.0 } else { fishkit_ui.CONTENT_INSET }
+        bottom: fishkit_ui.CONTENT_INSET
+    }
+    v.col("stage", ui.Box.fill().with_pad(stage_pad)) { mut v =>
+        if s.settings_open {
                     draw_settings_page(s, mut v, theme)
                 } else if s.overview {
                     draw_overview_page(s, mut v, theme)
@@ -4311,12 +4409,6 @@ fn window_draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
-
-            if s.shelf {
-                draw_shelf(s, mut v, theme)
-            }
-        }
-    }
 }
 
 fn pinned_tile_rect_in_scene(scene: ui.Scene<Msg>, wide: bool, pin_count: u64, tab_index: u64) -> Option<ui.Rect> {
@@ -4800,14 +4892,20 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
     if next_left != s.rail_anim_w || next_right != s.shelf_anim_w {
         s.rail_anim_w = next_left
         s.shelf_anim_w = next_right
+        // Overlay mode keeps the page clip pinned at the collapsed-rail inset
+        // while the rail animates over it; push mode freezes the page width
+        // across the slide exactly as before.
+        let anim_left = if s.settings.sidebar_overlay { fishkit_ui.RAIL_COLLAPSED_W } else { s.rail_anim_w }
+        let anim_target = if s.settings.sidebar_overlay { fishkit_ui.RAIL_COLLAPSED_W } else { t_left_now }
         Pages.set_insets_anim(
             s.host,
-            s.rail_anim_w.to_u32(),
+            anim_left.to_u32(),
             s.shelf_anim_w.to_u32(),
-            t_left_now.to_u32(),
+            anim_target.to_u32(),
             t_right_now.to_u32(),
             if still_anim { 1u32 } else { 0u32 },
         )
+        sync_rail_grip(mut s)
         need_redraw = true
     }
     let was_anim = s.last_anim_ns != 0u64
@@ -4984,6 +5082,24 @@ test "panel widths stay inside the minimum window and preserve selected page" {
     assert left_w(s) == fishkit_core.RAIL_WIDTH_DEFAULT && right_w(s) == fishkit_ui.CONTENT_INSET
 }
 
+test "overlay sidebar pins the page clip while the rail slides over it" {
+    let s = State { host: 0u64 }
+    update(mut s, .Open)
+    // Overlay mode is the default: the page inset ignores the rail state.
+    assert s.settings.sidebar_overlay
+    assert page_left_w(s) == fishkit_ui.RAIL_COLLAPSED_W
+    update(mut s, .ToggleRail)
+    assert page_left_w(s) == fishkit_ui.RAIL_COLLAPSED_W
+    update(mut s, .ToggleRail)
+    assert s.rail_expanded && left_w(s) == fishkit_core.RAIL_WIDTH_DEFAULT
+    assert page_left_w(s) == fishkit_ui.RAIL_COLLAPSED_W
+    // Push mode tracks the rail again, and toggling back re-pins the page.
+    update(mut s, .ToggleSidebarOverlay)
+    assert !s.settings.sidebar_overlay && page_left_w(s) == left_w(s)
+    update(mut s, .ToggleSidebarOverlay)
+    assert s.settings.sidebar_overlay && page_left_w(s) == fishkit_ui.RAIL_COLLAPSED_W
+}
+
 test "unlimited rail lists >8 tabs, pins, reopens closed, and preserves selection" {
     let s = State { host: 0u64 }
     for _i in 0u32..10u32 {
@@ -5006,7 +5122,7 @@ test "shelf tabs render Notes, Proxy, Library, Downloads, and Settings panels cl
         let scene = ui.Scene.new<Msg>(1100.0, 760.0)
         scene.prefer(.Instant)
         let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
-        let expected = fishkit_ui.content_rect(1100.0, 760.0, left_w(state), right_w(state))
+        let expected = fishkit_ui.content_rect(1100.0, 760.0, page_left_w(state), right_w(state))
         assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
     }
 }
@@ -5149,7 +5265,7 @@ test "tab overview renders per-Space tiles, hides the surface, and selects or cl
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
     // The overview replaces the native surface.
     assert scene.surface(1u32) is .None
-    let ov = ui.Id.root().child("window_root").child("workspace").child("stage").child("ov")
+    let ov = stage_wrap_id(s).child("stage").child("ov")
     assert scene.rect_of(ov.child("ov_head").child("ov_new")) is .Some(_)
     assert scene.rect_of(ov.child("ov_head").child("ov_x")) is .Some(_)
     // 5 tabs → 4 tiles in row 0 and 1 tile in row 1, padded to the grid width.
@@ -5247,7 +5363,7 @@ test "update check mirrors the pulled status and routes the release page" {
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
     let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
-    let set = ui.Id.root().child("window_root").child("workspace").child("stage").child("settings_page").child("set_body")
+    let set = stage_wrap_id(s2).child("stage").child("settings_page").child("set_body")
     assert scene.rect_of(set.child("upd_row").child("upd_status")) is .Some(_)
     assert scene.rect_of(set.child("upd_row").child("upd_open")) is .Some(_)
     // An up-to-date status swaps the pill back to "Check Now".
@@ -5309,7 +5425,7 @@ test "extension update check arms, plans updates, and renders update rows" {
     let scene = ui.Scene.new<Msg>(1100.0, 760.0)
     scene.prefer(.Instant)
     let _ = scene.step_with(s2, mut sh, ui.OutlineText {}, window_draw)
-    let set = ui.Id.root().child("window_root").child("workspace").child("stage").child("settings_page").child("set_body")
+    let set = stage_wrap_id(s2).child("stage").child("settings_page").child("set_body")
     assert scene.rect_of(set.child("sr_ext_upd")) is .Some(_)
     assert scene.rect_of(set.child("sd_ext_upd")) is .Some(_)
     assert scene.rect_of(set.child("ext_upd_0")) is .Some(_)
@@ -5435,7 +5551,7 @@ test "committed Metal surface agrees with the AppKit page constraints across siz
                 let scene = ui.Scene.new<Msg>(size.0, size.1)
                 scene.prefer(.Instant)
                 let _ = scene.step_with(state, mut sh, ui.OutlineText {}, window_draw)
-                let expected = fishkit_ui.content_rect(size.0, size.1, left_w(state), right_w(state))
+                let expected = fishkit_ui.content_rect(size.0, size.1, page_left_w(state), right_w(state))
                 assert scene.surface(1u32) is .Some(slot) && slot.visible && slot.rect == expected
             }
         }
@@ -5780,7 +5896,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     let topbar = root.child("topbar")
     let ws = root.child("workspace")
     let rail_id = ws.child("rail_outer")
-    let shelf_diag = ws.child("shelf_outer").child("diagnostics")
+    let shelf_diag = stage_wrap_id(s).child("shelf_outer").child("diagnostics")
 
     // Expanded sidebar + topbar contract (no fav_grid, no reopen row, toggle only in footer)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
@@ -5860,7 +5976,7 @@ test "layout and anti-regression contract across sidebar, topbar, shelf, and ext
     s.settings_section = .General
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, window_draw)
-    let set_body = ws.child("stage").child("settings_page").child("set_body")
+    let set_body = stage_wrap_id(s).child("stage").child("settings_page").child("set_body")
     assert scene.rect_of(set_body.child("sr_reopen")) is .None
 
     // Settings -> Extensions: no baked catalog, direct store & install rows present
@@ -6075,7 +6191,7 @@ test "notes shelf panel hosts the multiline notes surface slot inside the shelf"
         assert sl.rect.x >= shelf_x - 0.5 && sl.rect.x + sl.rect.w <= 1100.0 + 0.5
         assert sl.rect.y >= fishkit_ui.TOOLBAR_HEIGHT - 0.5 && sl.rect.y + sl.rect.h <= 760.0 + 0.5
         // The panel signposts itself with a NOTES header above the surface.
-        let notes_id = ui.Id.root().child("window_root").child("workspace").child("shelf_outer").child("diagnostics")
+        let notes_id = stage_wrap_id(s).child("shelf_outer").child("diagnostics")
         let hdr_at = scene.rect_of(notes_id.child("nt_hdr"))
         assert hdr_at is .Some(_)
         if hdr_at is .Some(r) {

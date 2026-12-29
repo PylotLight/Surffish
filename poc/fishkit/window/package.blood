@@ -9,7 +9,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_set_insets_anim", "fish_layout", "fish_navigate", "fish_detach",
+            "fish_attach", "fish_sync_tabs", "fish_set_insets", "fish_set_insets_anim", "fish_set_rail_grip", "fish_layout", "fish_navigate", "fish_detach",
             "fish_enabled", "fish_exception", "fish_save", "fish_host_id", "fish_rule_state", "fish_rule_count",
             "fish_session_count", "fish_session_selected", "fish_session_url", "fish_save_session_urls",
             "fish_ext_revision", "fish_download_revision", "fish_perf_mark", "fish_perf_mark_value",

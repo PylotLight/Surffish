@@ -1103,6 +1103,13 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSTextField *errorCode;
 @property(nonatomic, strong) NSView *clip;
 @property(nonatomic, strong) FishRailGrip *railGrip;
+// Leading-edge constant driving the rail-resize grip. Blood owns it once
+// fish_set_rail_grip fires (overlay sidebar): the grip tracks the floating
+// sidebar's edge instead of the page clip's leading anchor.
+@property(nonatomic, strong) NSLayoutConstraint *gripX;
+// Set by fish_set_rail_grip; while set the inset functions stop flipping
+// grip visibility on their own.
+@property(nonatomic, assign) BOOL gripManual;
 @property(nonatomic, strong) NSStackView *navCluster;
 @property(nonatomic, strong) FishToolbarButton *backBtn;
 @property(nonatomic, strong) FishToolbarButton *fwdBtn;
@@ -3453,6 +3460,8 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [owner postCmd:FISH_CMD_RESIZE_RAIL arg:clamped];
     };
     [root addSubview:_railGrip];
+    _railGrip.hidden = YES;
+    _gripX = [_railGrip.trailingAnchor constraintEqualToAnchor:root.leadingAnchor constant:2];
     _left = [_clip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor];
     _right = [_clip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor];
     _addressWidth = [_addressBox.widthAnchor constraintEqualToConstant:480];
@@ -3539,7 +3548,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [_fwdBtn.heightAnchor constraintEqualToConstant:28],
         [_reloadBtn.widthAnchor constraintEqualToConstant:28],
         [_reloadBtn.heightAnchor constraintEqualToConstant:28],
-        [_railGrip.trailingAnchor constraintEqualToAnchor:_clip.leadingAnchor constant:2],
+        _gripX,
         [_railGrip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_railGrip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
         [_railGrip.widthAnchor constraintEqualToConstant:7],
@@ -11701,7 +11710,7 @@ void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
     if (![NSThread isMainThread] || !active) return;
     active.left.constant = (CGFloat)left;
     active.right.constant = -(CGFloat)right;
-    active.railGrip.hidden = left < 140;
+    if (!active.gripManual) active.railGrip.hidden = left < 140;
     [active.clip.superview layoutSubtreeIfNeeded];
 }
 
@@ -11727,7 +11736,7 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
         [CATransaction setDisableActions:YES];
         active.left.constant = (CGFloat)left;
         active.right.constant = -(CGFloat)right;
-        active.railGrip.hidden = YES;
+        if (!active.gripManual) active.railGrip.hidden = YES;
         [active.clip.superview layoutSubtreeIfNeeded];
         [CATransaction commit];
     } else {
@@ -11735,13 +11744,28 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
         active.insetAnimating = NO;
         active.left.constant = (CGFloat)left;
         active.right.constant = -(CGFloat)right;
-        active.railGrip.hidden = left < 140;
+        if (!active.gripManual) active.railGrip.hidden = left < 140;
         [active.clip.superview layoutSubtreeIfNeeded];
         if (wasAnimating) {
             // refresh re-snaps every page frame (and re-applies the split
             // halves) against the post-animation clip bounds.
             [active refresh];
         }
+    }
+}
+
+// Overlay sidebar: Blood drives the rail-resize grip from the animated rail
+// width (the page clip stays pinned), so the grip is no longer glued to the
+// clip's leading edge. First call latches manual mode for the host.
+void fish_set_rail_grip(uint64_t host, uint32_t x, uint32_t visible) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
+    active.gripManual = YES;
+    active.gripX.constant = (CGFloat)x;
+    BOOL wantHidden = visible == 0u;
+    if (active.railGrip.hidden != wantHidden) {
+        active.railGrip.hidden = wantHidden;
+        [active.clip.superview layoutSubtreeIfNeeded];
     }
 }
 
@@ -11757,11 +11781,11 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         BOOL wasAnimating = active.insetAnimating;
         if (wasAnimating) active.insetAnimating = NO;
         BOOL insetsChanged = active.left.constant != (CGFloat)left || active.right.constant != -(CGFloat)right;
-        BOOL gripChanged = active.railGrip.hidden != (left < 140);
+        BOOL gripChanged = !active.gripManual && active.railGrip.hidden != (left < 140);
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
         active.addressBox.hidden = NO;
-        active.railGrip.hidden = left < 140;
+        if (!active.gripManual) active.railGrip.hidden = left < 140;
         active.splitActive = split != 0;
         active.splitCompanion = companion;
         NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
