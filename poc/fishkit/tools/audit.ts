@@ -12,11 +12,11 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "427981f4d5a53da52eaa1f70b75170bd23c2de46";
+const REVISION = "5e39bf1df33b6f948a10ad29dc8060682bf0233d";
 const COMPILER =
-  "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6";
+  "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b";
 const SHADERS =
-  "271414402d5dec651b8db4edc2fac1806031872893bdb504ee961d747f81f0e2";
+  "8072e48672fa21cac4a60ae44a29665785b2779bbbf51b1897da8b0e3a3d6e9e";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
 const APPLE_DEVELOPER =
   /^(?:\/Library\/Developer\/CommandLineTools\/|\/Applications\/Xcode[^/]*\.app\/Contents\/Developer\/)/;
@@ -64,7 +64,7 @@ function isSymlink(file: string): boolean {
 }
 
 // Link-map entries are repo-relative (.blood/…) or absolute user-cache
-// paths (0.0.25 workspace store); resolve both against the window package.
+// paths (0.0.26 workspace store); resolve both against the window package.
 function objectPath(object: string): string {
   return path.isAbsolute(object) ? object : path.join(ROOT, "window", object);
 }
@@ -107,7 +107,7 @@ function packages(): Record<string, string> {
       /^[0-9a-f]{64}$/.test(key) && !(fields["name"]! in hashes),
       "Invalid workspace lock",
     );
-    // Blood 0.0.25 keeps locked packages in the user cache, keyed by the
+    // Blood 0.0.26 keeps locked packages in the user cache, keyed by the
     // lock hash; `blood pkg info --json` reports the resolved root.
     const info = JSON.parse(
       execFileSync(
@@ -275,7 +275,7 @@ function linkInputs(target: string): LinkInputs {
       continue;
     }
     if (/libblood_std-[0-9a-f]{64}\.a\([A-Za-z0-9_.+-]+\.o\)$/.test(object)) {
-      // Blood 0.0.25 links the shared toolchain std archive; its members
+      // Blood 0.0.26 links the shared toolchain std archive; its members
       // are Blood objects like any other.
       blood.push(object);
       continue;
