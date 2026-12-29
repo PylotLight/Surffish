@@ -1117,7 +1117,9 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *suggestions;
 @property(nonatomic, strong) NSMutableArray<NSButton *> *suggestRowButtons;
 @property(nonatomic) NSInteger suggestSelectedIndex;
-@property(nonatomic) NSUInteger lastOmniboxTextLen;
+@property(nonatomic) BOOL suggestUserSelected;
+@property(nonatomic, copy) NSString *omniboxTypedText;
+@property(nonatomic) BOOL omniboxCompletionActive;
 @property(nonatomic) BOOL suppressOmniboxSuggest;
 @property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskHistory;
 @property(nonatomic, strong) NSDate *cachedDiskHistoryMtime;
@@ -2939,6 +2941,8 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _suggestions = nil;
     [_suggestRowButtons removeAllObjects];
     _suggestSelectedIndex = -1;
+    _suggestUserSelected = NO;
+    _omniboxCompletionActive = NO;
 }
 
 - (NSURL *)effectiveURLForPage:(FishPage *)page {
@@ -4804,13 +4808,10 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         NSString *urlLow = urlStr.lowercaseString;
         NSString *titleLow = (title ?: @"").lowercaseString;
         NSInteger score = 0;
-        NSString *inlineHost = nil;
         if (normHost.length && [normHost hasPrefix:q]) {
             score = 120;
-            inlineHost = normHost;
         } else if (hostLow.length && [hostLow hasPrefix:q]) {
             score = 110;
-            inlineHost = hostLow;
         } else if ([urlLow hasPrefix:q]) {
             score = 95;
         } else if (normHost.length && [normHost rangeOfString:q].location != NSNotFound) {
@@ -4829,12 +4830,11 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         NSMutableDictionary<NSString *, id> *item = [@{
             @"url": urlStr,
             @"title": displayTitle,
-            @"subtitle": normHost.length ? normHost : urlStr,
+            @"subtitle": urlStr,
             @"kind": kind,
             @"score": @(score + baseBonus),
         } mutableCopy];
         if (tabID) item[@"tabID"] = tabID;
-        if (inlineHost) item[@"inlineHost"] = inlineHost;
         [scored addObject:item];
     };
 
@@ -4908,13 +4908,81 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
     }
 }
 
-- (void)controlTextDidChange:(NSNotification *)note {
-    if (note.object != _address) return;
-    if (_suppressOmniboxSuggest) return;
-    NSString *typed = _address.stringValue ?: @"";
-    NSInteger prevOmniboxLen = _lastOmniboxTextLen;
-    BOOL growing = typed.length > _lastOmniboxTextLen;
-    _lastOmniboxTextLen = typed.length;
+- (NSString *)omniboxInlineCandidateForURL:(NSString *)url typed:(NSString *)typed {
+    if (!url.length || !typed.length) return nil;
+    NSString *lowerTyped = typed.lowercaseString;
+    BOOL typedHasScheme = [lowerTyped containsString:@"://"] ||
+        [lowerTyped hasPrefix:@"about:"] || [lowerTyped hasPrefix:@"webkit-extension:"];
+    if (typedHasScheme) {
+        return [url.lowercaseString hasPrefix:lowerTyped] ? url : nil;
+    }
+    NSString *stripped = url;
+    if ([stripped.lowercaseString hasPrefix:@"https://"]) stripped = [stripped substringFromIndex:8];
+    else if ([stripped.lowercaseString hasPrefix:@"http://"]) stripped = [stripped substringFromIndex:7];
+    if (stripped.length > typed.length && [stripped.lowercaseString hasPrefix:lowerTyped]) return stripped;
+    if ([url.lowercaseString hasPrefix:lowerTyped]) return url;
+    return nil;
+}
+
+- (void)setOmniboxFieldText:(NSString *)text selection:(NSRange)selection {
+    if (!text) text = @"";
+    _suppressOmniboxSuggest = YES;
+    NSText *editor = _address.currentEditor;
+    if (editor) {
+        editor.string = text;
+        NSRange clamped = selection;
+        if (clamped.location > text.length) clamped.location = text.length;
+        if (clamped.location + clamped.length > text.length) clamped.length = text.length - clamped.location;
+        editor.selectedRange = clamped;
+        [editor scrollRangeToVisible:clamped];
+    } else {
+        _address.stringValue = text;
+    }
+    _suppressOmniboxSuggest = NO;
+}
+
+- (void)revertOmniboxCompletion {
+    if (!_omniboxCompletionActive) return;
+    NSString *typed = _omniboxTypedText ?: @"";
+    _omniboxCompletionActive = NO;
+    [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+}
+
+- (void)applySuggestionPreview {
+    if (_suggestSelectedIndex < 0 || (NSUInteger)_suggestSelectedIndex >= _suggestions.count) {
+        [self revertOmniboxCompletion];
+        return;
+    }
+    NSDictionary<NSString *, id> *item = _suggestions[(NSUInteger)_suggestSelectedIndex];
+    NSString *kind = item[@"kind"] ?: @"";
+    NSString *typed = _omniboxTypedText ?: @"";
+    if ([kind isEqualToString:@"Search"]) {
+        [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+        _omniboxCompletionActive = NO;
+        return;
+    }
+    NSString *url = item[@"url"] ?: @"";
+    if (!url.length) {
+        [self revertOmniboxCompletion];
+        return;
+    }
+    NSString *candidate = [self omniboxInlineCandidateForURL:url typed:typed];
+    if (candidate.length > typed.length && (typed.length >= 2 || _suggestUserSelected)) {
+        [self setOmniboxFieldText:candidate selection:NSMakeRange(typed.length, candidate.length - typed.length)];
+        _omniboxCompletionActive = YES;
+        return;
+    }
+    if (_suggestUserSelected) {
+        [self setOmniboxFieldText:url selection:NSMakeRange(0, url.length)];
+        _omniboxCompletionActive = YES;
+        return;
+    }
+    [self revertOmniboxCompletion];
+}
+
+- (void)updateOmniboxSuggestionsForTyped:(NSString *)typed {
+    _omniboxTypedText = [typed copy];
+    _omniboxCompletionActive = NO;
 
     NSArray<NSDictionary<NSString *, id> *> *matches = [self buildOmniboxSuggestions:typed];
     if (!matches.count || !_address.window) {
@@ -4922,38 +4990,9 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         return;
     }
 
-    // Inline top-host autocomplete when typing forward (e.g. "git" -> "github.com" with "hub.com" selected).
-    NSString *trimmed = [typed stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    // A space key re-fires the completion from the trimmed text, which would
-    // swallow the space; whitespace insertion accepts the completion instead
-    // and keeps the space appended.
-    BOOL insertedWhitespace = growing && prevOmniboxLen >= 0 && prevOmniboxLen < (NSInteger)typed.length &&
-        [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[typed characterAtIndex:(NSUInteger)prevOmniboxLen]];
-    if (growing && trimmed.length >= 2 &&
-        [trimmed rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound &&
-        ![trimmed containsString:@"://"] && ![trimmed containsString:@"/"]) {
-        NSDictionary *top = matches.firstObject;
-        NSString *inlineHost = [top[@"inlineHost"] isKindOfClass:NSString.class] ? top[@"inlineHost"] : nil;
-        if (inlineHost.length > trimmed.length && [inlineHost.lowercaseString hasPrefix:trimmed.lowercaseString]) {
-            NSText *editor = _address.currentEditor;
-            if (editor && editor.selectedRange.location == typed.length && editor.selectedRange.length == 0) {
-                _suppressOmniboxSuggest = YES;
-                NSString *completed = [trimmed stringByAppendingString:[inlineHost substringFromIndex:trimmed.length]];
-                if (insertedWhitespace) {
-                    editor.string = [completed stringByAppendingString:@" "];
-                    editor.selectedRange = NSMakeRange((NSUInteger)(completed.length + 1u), 0);
-                } else {
-                    editor.string = completed;
-                    editor.selectedRange = NSMakeRange(trimmed.length, completed.length - trimmed.length);
-                }
-                _lastOmniboxTextLen = editor.string.length;
-                _suppressOmniboxSuggest = NO;
-            }
-        }
-    }
-
     _suggestions = [matches copy];
-    _suggestSelectedIndex = -1;
+    _suggestSelectedIndex = 0;
+    _suggestUserSelected = NO;
     [_suggestRowButtons removeAllObjects];
 
     NSStackView *stack = [NSStackView new];
@@ -4961,12 +5000,12 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 2;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    CGFloat width = MAX(320.0, (_addressBox ?: _address).bounds.size.width);
-    CGFloat rowH = 30.0;
+    CGFloat width = MAX(420.0, (_addressBox ?: _address).bounds.size.width);
+    CGFloat rowH = 40.0;
     for (NSUInteger i = 0; i < matches.count; i++) {
         NSDictionary *m = matches[i];
         NSString *title = m[@"title"] ?: @"";
-        NSString *sub = m[@"subtitle"] ?: @"";
+        NSString *urlText = m[@"url"] ?: @"";
         NSString *kind = m[@"kind"] ?: @"";
         NSString *badge = [kind isEqualToString:@"Tab"] ? @"Switch to Tab"
             : [kind isEqualToString:@"Bookmark"] ? @"Bookmark"
@@ -5000,35 +5039,56 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         tLbl.translatesAutoresizingMaskIntoConstraints = NO;
         [tLbl setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-        NSString *rightText = badge.length ? badge : sub;
-        NSTextField *sLbl = [NSTextField labelWithString:rightText];
-        sLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
-        sLbl.textColor = [kind isEqualToString:@"Tab"]
-            ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.90]
-            : [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.55];
-        sLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        sLbl.translatesAutoresizingMaskIntoConstraints = NO;
-        [sLbl setContentHuggingPriority:750 forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [sLbl setContentCompressionResistancePriority:500 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSTextField *uLbl = [NSTextField labelWithString:urlText];
+        uLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+        uLbl.textColor = [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.68];
+        uLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        uLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [uLbl setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
         [row addSubview:iv];
         [row addSubview:tLbl];
-        [row addSubview:sLbl];
-        [NSLayoutConstraint activateConstraints:@[
+        [row addSubview:uLbl];
+
+        NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
             [iv.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:8],
             [iv.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
             [iv.widthAnchor constraintEqualToConstant:13],
             [iv.heightAnchor constraintEqualToConstant:13],
             [tLbl.leadingAnchor constraintEqualToAnchor:iv.trailingAnchor constant:8],
-            [tLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-            [sLbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:tLbl.trailingAnchor constant:8],
-            [sLbl.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
-            [sLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [tLbl.topAnchor constraintEqualToAnchor:row.topAnchor constant:5],
+            [uLbl.leadingAnchor constraintEqualToAnchor:tLbl.leadingAnchor],
+            [uLbl.topAnchor constraintEqualToAnchor:tLbl.bottomAnchor constant:1],
         ]];
+
+        if (badge.length) {
+            NSTextField *bLbl = [NSTextField labelWithString:badge];
+            bLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
+            bLbl.textColor = [kind isEqualToString:@"Tab"]
+                ? [NSColor colorWithSRGBRed:0.494 green:0.910 blue:0.855 alpha:0.90]
+                : [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.55];
+            bLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+            bLbl.translatesAutoresizingMaskIntoConstraints = NO;
+            [bLbl setContentHuggingPriority:750 forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [bLbl setContentCompressionResistancePriority:750 forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [row addSubview:bLbl];
+            [constraints addObjectsFromArray:@[
+                [bLbl.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
+                [bLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+                [tLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bLbl.leadingAnchor constant:-8],
+                [uLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bLbl.leadingAnchor constant:-8],
+            ]];
+        } else {
+            [constraints addObjectsFromArray:@[
+                [tLbl.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+                [uLbl.trailingAnchor constraintLessThanOrEqualToAnchor:row.trailingAnchor constant:-8],
+            ]];
+        }
+        [NSLayoutConstraint activateConstraints:constraints];
         [_suggestRowButtons addObject:row];
         [stack addArrangedSubview:row];
     }
-    CGFloat height = 12 + matches.count * (rowH + 2);
+    CGFloat height = 12 + matches.count * rowH + (matches.count > 0 ? (matches.count - 1) * 2 : 0);
     NSVisualEffectView *root = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     root.material = NSVisualEffectMaterialPopover;
     root.blendingMode = NSVisualEffectBlendingModeBehindWindow;
@@ -5055,48 +5115,98 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         NSView *anchorView = _addressBox ?: _address;
         [_suggestPopover showRelativeToRect:anchorView.bounds ofView:anchorView preferredEdge:NSRectEdgeMinY];
     }
+    [self updateSuggestionHighlight];
+    [self applySuggestionPreview];
+}
+
+- (void)setOmniboxTypedTextAndRebuild:(NSString *)typed {
+    if (!typed) typed = @"";
+    [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+    [self updateOmniboxSuggestionsForTyped:typed];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object != _address) return;
+    if (_suppressOmniboxSuggest) return;
+    NSString *typed = _address.stringValue ?: @"";
+    [self updateOmniboxSuggestionsForTyped:typed];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
     if (control != _address) return NO;
+    (void)textView;
     if (commandSelector == @selector(moveDown:)) {
         if (!_suggestions.count) return NO;
-        _suggestSelectedIndex = (_suggestSelectedIndex + 1) % (NSInteger)_suggestions.count;
+        if (_suggestSelectedIndex < 0) _suggestSelectedIndex = 0;
+        else _suggestSelectedIndex = (_suggestSelectedIndex + 1) % (NSInteger)_suggestions.count;
+        _suggestUserSelected = YES;
         [self updateSuggestionHighlight];
+        [self applySuggestionPreview];
         return YES;
     }
     if (commandSelector == @selector(moveUp:)) {
         if (!_suggestions.count) return NO;
-        _suggestSelectedIndex = _suggestSelectedIndex <= 0
-            ? (NSInteger)_suggestions.count - 1
-            : _suggestSelectedIndex - 1;
+        if (_suggestSelectedIndex < 0) _suggestSelectedIndex = (NSInteger)_suggestions.count - 1;
+        else _suggestSelectedIndex = (_suggestSelectedIndex - 1 + (NSInteger)_suggestions.count) % (NSInteger)_suggestions.count;
+        _suggestUserSelected = YES;
         [self updateSuggestionHighlight];
+        [self applySuggestionPreview];
         return YES;
     }
     if (commandSelector == @selector(insertTab:)) {
         if (!_suggestions.count) return NO;
         NSInteger target = _suggestSelectedIndex >= 0 ? _suggestSelectedIndex : 0;
+        if ((NSUInteger)target >= _suggestions.count) target = 0;
         NSDictionary *item = _suggestions[(NSUInteger)target];
         NSString *u = item[@"url"];
         if (u.length) {
-            _suppressOmniboxSuggest = YES;
-            textView.string = u;
-            textView.selectedRange = NSMakeRange(u.length, 0);
-            _lastOmniboxTextLen = u.length;
-            _suppressOmniboxSuggest = NO;
+            [self setOmniboxFieldText:u selection:NSMakeRange(u.length, 0)];
+            [self closeSuggestions];
         }
         return YES;
     }
     if (commandSelector == @selector(insertNewline:)) {
-        if (_suggestPopover.isShown && _suggestSelectedIndex >= 0 && (NSUInteger)_suggestSelectedIndex < _suggestions.count) {
+        if (_suggestPopover.isShown && _suggestUserSelected && _suggestSelectedIndex >= 0 && (NSUInteger)_suggestSelectedIndex < _suggestions.count) {
             [self executeSuggestionAtIndex:_suggestSelectedIndex];
             return YES;
         }
         return NO;
     }
     if (commandSelector == @selector(cancelOperation:)) {
-        if (_suggestPopover.isShown) {
+        if (_suggestPopover.isShown || _omniboxCompletionActive) {
+            [self revertOmniboxCompletion];
             [self closeSuggestions];
+            return YES;
+        }
+        return NO;
+    }
+    if (commandSelector == @selector(deleteBackward:)) {
+        if (_omniboxCompletionActive) {
+            NSString *typed = _omniboxTypedText ?: @"";
+            if (typed.length > 0) {
+                [self setOmniboxTypedTextAndRebuild:[typed substringToIndex:typed.length - 1]];
+                return YES;
+            }
+        }
+        return NO;
+    }
+    if (commandSelector == @selector(deleteWordBackward:)) {
+        if (_omniboxCompletionActive) {
+            NSString *typed = _omniboxTypedText ?: @"";
+            if (typed.length > 0) {
+                NSUInteger end = typed.length;
+                NSCharacterSet *ws = NSCharacterSet.whitespaceCharacterSet;
+                while (end > 0 && [ws characterIsMember:[typed characterAtIndex:end - 1]]) end--;
+                while (end > 0 && ![ws characterIsMember:[typed characterAtIndex:end - 1]]) end--;
+                [self setOmniboxTypedTextAndRebuild:[typed substringToIndex:end]];
+                return YES;
+            }
+        }
+        return NO;
+    }
+    if (commandSelector == @selector(deleteToBeginningOfLine:)) {
+        if (_omniboxCompletionActive) {
+            [self setOmniboxTypedTextAndRebuild:@""];
             return YES;
         }
         return NO;
@@ -5106,7 +5216,8 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
     if (note.object == _address) {
-        _lastOmniboxTextLen = _address.stringValue.length;
+        _omniboxTypedText = [_address.stringValue copy];
+        _omniboxCompletionActive = NO;
         [self updateAddressFocusRing:YES];
     }
 }
@@ -5114,6 +5225,7 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 - (void)controlTextDidEndEditing:(NSNotification *)note {
     if (note.object == _address) {
         [self updateAddressFocusRing:NO];
+        [self revertOmniboxCompletion];
         [self closeSuggestions];
         NSString *trimmed = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         BOOL isFile = [trimmed.lowercaseString hasPrefix:@"file:"];

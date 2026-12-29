@@ -48,6 +48,7 @@ bash lab.sh inspect    # inventory, not a full supply-chain audit
 bash lab.sh audit      # check all built bundles and object maps, write out/audit.json
 bash lab.sh budget     # enforce the Swift/Blood replacement budget (see RESULTS.md)
 bash lab.sh test-session # headless PageHost session save/load probe
+bash lab.sh test-omnibox # headless PageHost omnibox inline URL completion probe
 bash lab.sh test-wake   # headless sleep/wake paint-overlay timeline probe
 bash lab.sh test-freshnav # headless fresh-navigation paint-overlay timeline probe
 bash lab.sh test-glance # headless glance/peek paint-overlay timeline probe
