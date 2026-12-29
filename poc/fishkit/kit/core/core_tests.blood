@@ -478,8 +478,8 @@ test "mark_active and sleep_idle sleep only eligible idle http(s) background tab
     let t_zero = ts.open("https://never.example/", "Never", false, false)
     let t_sel = ts.open("https://selected.example/", "Selected", false, false)
 
-    let _ = ts.update_meta(t_audio, "Audio", "https://audio.example/", false, true, false, false, false)
-    let _ = ts.update_meta(t_fs, "FS", "https://fs.example/", false, false, true, false, false)
+    let _ = ts.update_meta(t_audio, "Audio", "https://audio.example/", false, true, false, false, false, 0u64)
+    let _ = ts.update_meta(t_fs, "FS", "https://fs.example/", false, false, true, false, false, 0u64)
 
     let base: u64 = 1000u64
     let threshold: u64 = 300u64
@@ -526,6 +526,34 @@ test "mark_active and sleep_idle sleep only eligible idle http(s) background tab
     assert !ts.tabs[ix_ext].sleeping
     assert !ts.tabs[ix_zero].sleeping
     assert !ts.tabs[ix_sel].sleeping
+}
+
+test "TabStore.sleep_idle waits out the audio silence grace after a momentary gap" {
+    let ts = TabStore.new()
+    let media = ts.open("https://video.example/watch", "Video", false, false)
+    let other = ts.open("https://other.example/", "Other", false, false)
+    let base: u64 = 1_000_000_000_000u64
+    ts.mark_active(media, base)
+    ts.mark_active(other, base)
+    let _ = ts.select(other)
+    // Audio was observed at base; the flag drops during a track change.
+    assert ts.update_meta(media, "Video", "https://video.example/watch", false, true, false, false, false, base)
+    assert ts.update_meta(media, "Video", "https://video.example/watch", false, false, false, false, false, base + 1_000_000_000u64)
+    let threshold: u64 = 60_000_000_000u64
+    // Past the idle threshold, but still inside the audio grace window.
+    let during = base + 120_000_000_000u64
+    assert ts.sleep_idle(during, threshold, 0u32).is_empty()
+    let .Some(ix) = ts.index_of(media) else { assert false }
+    assert !ts.tabs[ix].sleeping
+    // Once the grace window has fully elapsed the tab becomes eligible.
+    let after = base + AUDIO_SILENCE_GRACE_NS + 1u64
+    let slept = ts.sleep_idle(after, threshold, 0u32)
+    assert slept.len() == 1u64 && slept[0u64] == media
+    assert ts.tabs[ix].sleeping
+    // A native recent-audio abort keeps the tab awake and pushes its idle clock.
+    assert ts.abort_sleep_recent_audio(media, after + 1_000_000_000u64)
+    assert !ts.tabs[ix].sleeping
+    assert ts.tabs[ix].last_active_ns == after + 1_000_000_000u64
 }
 
 test "sleep_after helpers and FishSettings.decode backward compatibility" {
@@ -649,13 +677,13 @@ test "TabStore.update_meta preserves url when empty and wakes sleeping tab on au
     assert ts.tabs[ix].sleeping
 
     // Empty url from unloaded WKWebView must not wipe stored url
-    let changed_empty = ts.update_meta(t1, "Music", "", false, false, false, false, false)
+    let changed_empty = ts.update_meta(t1, "Music", "", false, false, false, false, false, 0u64)
     assert !changed_empty
     assert ts.tabs[ix].url == "https://example.com/music"
     assert ts.tabs[ix].sleeping
 
     // Audio becoming true clears sleeping and reports changed
-    let changed_audio = ts.update_meta(t1, "Music", "", false, true, false, false, false)
+    let changed_audio = ts.update_meta(t1, "Music", "", false, true, false, false, false, 0u64)
     assert changed_audio
     assert ts.tabs[ix].url == "https://example.com/music"
     assert ts.tabs[ix].audio
@@ -742,13 +770,13 @@ test "HistoryStore rejects and scrubs file and malformed file URLs" {
 test "TabStore.update_meta ignores file URLs" {
     let ts = TabStore.new()
     let id = ts.open("https://example.com/", "Example", false, false)
-    let changed = ts.update_meta(id, "Example", "file:///Users/lochy/Surffish.app/Contents/Resources/", false, false, false, false, false)
+    let changed = ts.update_meta(id, "Example", "file:///Users/lochy/Surffish.app/Contents/Resources/", false, false, false, false, false, 0u64)
     assert !changed
     let .Some(ix) = ts.index_of(id) else { assert false }
     assert ts.tabs[ix].url == "https://example.com/"
 
     let blank = ts.open("", "New Tab", false, false)
-    let changed_blank = ts.update_meta(blank, "New Tab", "FILE:///etc/hosts", false, false, false, false, false)
+    let changed_blank = ts.update_meta(blank, "New Tab", "FILE:///etc/hosts", false, false, false, false, false, 0u64)
     assert !changed_blank
     let .Some(bix) = ts.index_of(blank) else { assert false }
     assert ts.tabs[bix].url == ""
