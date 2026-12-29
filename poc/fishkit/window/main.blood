@@ -4082,23 +4082,24 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
     let p = fishkit_ui.palette(theme)
 
     // Overlay mode paints the rail in Blood's overlay layer, above the native
-    // page clip: frost glass blurs whatever lies under the panel and the tint
-    // matches the window backing, so the open sidebar reads as the window
-    // frame itself expanding over the content instead of a floating card.
+    // page clip. The push-mode sidebar reads as one seamless glass frame
+    // because its quads are transparent and the window's native glass shows
+    // through; over the page that glass has to be re-created instead: a near-
+    // full frost (the page's blur under the panel, like the desktop's blur
+    // under the frame) plus only a whisper of wash — no stroke, no opaque
+    // card tint — so the open sidebar keeps reading as the frame itself.
     // Square corners keep the panel flush: the window's rounded frame clips
     // the leading edge and the trailing edge stays a clean seam.
     let rail_style = if s.settings.sidebar_overlay {
-        let tint = match theme {
-            ui.tokens.Theme.Dark => ui.Color.from_rgb(0x161618u32, 0.72)
-            ui.tokens.Theme.Light => ui.Color.from_rgb(0xecececu32, 0.86)
+        let wash = match theme {
+            ui.tokens.Theme.Dark => ui.Color.from_rgb(0x161618u32, 0.34)
+            ui.tokens.Theme.Light => ui.Color.from_rgb(0xecececu32, 0.52)
         }
         v.style(ui.Style {
             overlay: true
             blocks_input: true
-            frost: 0.45
-            bg: .Some(tint)
-            border_w: 1.0
-            border: .Some(p.hairline)
+            frost: 0.88
+            bg: .Some(wash)
         })
     } else {
         v.style(ui.Style.plain())
