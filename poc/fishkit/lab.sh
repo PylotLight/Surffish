@@ -621,7 +621,7 @@ case "${1:-}" in
             exit 1
         fi
         status=0
-        out/check-page-glance "$base/blank?delay=1200" || status=$?
+        out/check-page-glance "$base/blank?delay=1200" "$base/promote?run=promote" || status=$?
         kill $server 2>/dev/null || true
         wait $server 2>/dev/null || true
         exit $status

@@ -293,6 +293,35 @@ export function startServer() {
           },
         );
       }
+      // Glance promotion fixture: a scrollable page with silent looping media
+      // and a load counter so the probe can prove Open in Tab adopts the live
+      // page instead of reloading it.
+      if (pathname === "/promote") {
+        record();
+        return new Response(
+          `<!doctype html><title>Promote Probe Page</title>
+<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">
+<body style="margin:0;background:#123456;color:#fff">
+<h1 id="heading">Promote me</h1>
+<video id="player" muted loop playsinline src="/media.wav"></video>
+<div style="height:3000px">Tall spacer</div>
+<script>
+  const loads = Number(sessionStorage.getItem("promoteLoads") || 0) + 1;
+  sessionStorage.setItem("promoteLoads", String(loads));
+  document.documentElement.dataset.loads = String(loads);
+  const player = document.getElementById("player");
+  player.play().catch(() => {});
+</script>
+</body>`,
+          {
+            headers: {
+              ...headers,
+              "Content-Security-Policy":
+                "default-src 'none'; media-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
+            },
+          },
+        );
+      }
       if (pathname === "/redirect") {
         return new Response(null, {
           status: 302,
