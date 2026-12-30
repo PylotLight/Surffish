@@ -1837,6 +1837,10 @@ fn sync_proxy(mut s: State) needs { Pages } {
 
 fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     if s.host == 0u64 { return }
+    for i in 0u64..s.tabs.retired_favicons.len() {
+        let _ = ui.WindowHost.release_image(s.host, s.tabs.retired_favicons[i].to_u64())
+    }
+    s.tabs.retired_favicons.clear()
     s.current_host = if s.tabs.selected != 0u32 { Pages.host_id(s.host, s.tabs.selected) } else { 0u64 }
     let rstate = Pages.rule_state(s.host)
     s.rule_ready = (rstate & 1u32) != 0u32
@@ -2040,13 +2044,17 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
                 }
             }
             if n == 4096u64 {
-                let tex = ui.WindowHost.image(s.host, 0u64, scratch, 32u64, 32u64).to_u32()
+                // Navigation replaces this tab's pixels in place. A failed
+                // upload must leave the URL eligible for the next sync.
+                let slot = s.tabs.tabs[i].favicon_tex.to_u64()
+                let tex = ui.WindowHost.image(s.host, slot, scratch, 32u64, 32u64).to_u32()
+                if tex == 0u32 { continue }
                 // Record host-cache hits under "https://<host>/" so an awake tab
                 // can still upgrade once tab_favicon captures a page-specific
                 // icon, while draw_tab_icon matches by same host immediately.
                 let rec_url = if from_host_cache { "https://${thost}/" } else { url.clone() }
                 let _ = s.tabs.set_favicon(id, rec_url, tex)
-            } else if s.tabs.tabs[i].pinned && !thost.is_empty() {
+            } else if s.tabs.tabs[i].pinned && !s.tabs.tabs[i].loading && !thost.is_empty() {
                 // Pinned sites should always end up with a real favicon:
                 // prefetch by host when neither the page nor the cache has one.
                 let bytes = std.bytes.of_str(url.clone())
@@ -2158,7 +2166,7 @@ fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
         // prefetch their favicons by host instead (PageHost caches to disk).
         for i in 0u64..s.tabs.count() {
             let tab = s.tabs.tabs[i]
-            if !tab.sleeping || tab.url.is_empty() { continue }
+            if !tab.sleeping || tab.private_tab || tab.url.is_empty() { continue }
             let bytes = std.bytes.of_str(tab.url.clone())
             Pages.favicon_prefetch(s.host, bytes.view_of())
         }
@@ -2182,7 +2190,7 @@ fn restore(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
         }
         for i in 0u64..s.tabs.count() {
             let tab = s.tabs.tabs[i]
-            if !tab.sleeping || tab.url.is_empty() { continue }
+            if !tab.sleeping || tab.private_tab || tab.url.is_empty() { continue }
             let bytes = std.bytes.of_str(tab.url.clone())
             Pages.favicon_prefetch(s.host, bytes.view_of())
         }

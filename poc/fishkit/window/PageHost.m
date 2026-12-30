@@ -1147,6 +1147,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSData *> *faviconHostCache;
 // Hosts probed for a cached favicon without finding one (negative cache).
 @property(nonatomic, strong) NSMutableSet<NSString *> *faviconHostMisses;
+@property(nonatomic, strong) NSCache<NSString *, NSDate *> *faviconRetryAfter;
 @property(nonatomic, strong) NSMutableSet<NSString *> *faviconInFlightHosts;
 @property(nonatomic, strong) dispatch_queue_t faviconIOQueue;
 @property(nonatomic, copy) NSString *webAuthnBridgeToken;
@@ -1469,6 +1470,8 @@ static FishPages *fishPagesFor(uint64_t host) {
     _socksRelayQueue = dispatch_queue_create("com.pylotlight.surffish.socks.relay", DISPATCH_QUEUE_CONCURRENT);
     _faviconHostCache = [NSMutableDictionary dictionary];
     _faviconHostMisses = [NSMutableSet set];
+    _faviconRetryAfter = [NSCache new];
+    _faviconRetryAfter.countLimit = 512;
     _faviconInFlightHosts = [NSMutableSet set];
     _faviconIOQueue = dispatch_queue_create("com.pylotlight.surffish.favicon.io", DISPATCH_QUEUE_SERIAL);
     _suggestRowButtons = [NSMutableArray array];
@@ -5957,11 +5960,12 @@ static NSString *fishFaviconSVGRasterizeScript(void) {
         "return await rasterizeSvgs(candidates||[]);";
 }
 
-static NSURLSession *fishFaviconURLSession(void) {
+- (NSURLSession *)faviconURLSession {
     static NSURLSession *session = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.HTTPShouldSetCookies = NO;
         cfg.timeoutIntervalForRequest = 4.0;
         cfg.timeoutIntervalForResource = 5.0;
         NSString *ua = [NSString stringWithFormat:
@@ -5999,15 +6003,10 @@ static NSURLSession *fishFaviconURLSession(void) {
     if (rgba.length != 32 * 32 * 4) return;
     NSString *norm = fishNormalizedFaviconHost(host);
     if (!norm.length) return;
-    if ([NSThread isMainThread]) {
-        _faviconHostCache[norm] = rgba;
-        [_faviconHostMisses removeObject:norm];
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.faviconHostCache[norm] = rgba;
-            [self.faviconHostMisses removeObject:norm];
-        });
-    }
+    [_faviconRetryAfter removeObjectForKey:norm];
+    if ([_faviconHostCache[norm] isEqualToData:rgba]) return;
+    _faviconHostCache[norm] = rgba;
+    [_faviconHostMisses removeObject:norm];
     NSString *dir = fishFaviconCacheDirPath();
     if (!dir.length || !_faviconIOQueue) return;
     NSString *path = [dir stringByAppendingPathComponent:
@@ -6023,9 +6022,9 @@ static NSURLSession *fishFaviconURLSession(void) {
 }
 
 - (void)captureFaviconForPage:(FishPage *)page {
+    if ([self isPagePrivate:page]) return;
     NSURL *url = page.URL;
-    NSString *scheme = url.scheme.lowercaseString;
-    if (!url.host.length || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) return;
+    if (!allowsHTTP(url)) return;
     NSString *urlStr = url.absoluteString;
     if (page.faviconRGBA && [page.faviconURL isEqualToString:urlStr]) return;
     NSString *host = url.host;
@@ -6046,7 +6045,8 @@ static NSURLSession *fishFaviconURLSession(void) {
         completionHandler:^(id result, NSError *error) {
             FishPages *owner = weakSelf;
             FishPage *favPage = weakPage;
-            if (!owner || owner.detached || !favPage || error || ![result isKindOfClass:NSArray.class]) {
+            if (!owner || owner.detached || ![favPage.URL.absoluteString isEqualToString:urlStr] ||
+                error || ![result isKindOfClass:NSArray.class]) {
                 if (owner && normHost.length) [owner.faviconInFlightHosts removeObject:normHost];
                 return;
             }
@@ -6056,18 +6056,16 @@ static NSURLSession *fishFaviconURLSession(void) {
                 if (![item isKindOfClass:NSString.class]) continue;
                 NSString *cand = (NSString *)item;
                 if (!cand.length) continue;
-                if (fishIsSVGFaviconCandidate(cand)) {
-                    [svgCandidates addObject:cand];
-                } else {
-                    [rasterCandidates addObject:cand];
-                }
+                // Keep the document's candidate order for native decoding.
+                [rasterCandidates addObject:cand];
+                if (fishIsSVGFaviconCandidate(cand)) [svgCandidates addObject:cand];
             }
-            [self storeFaviconRasterCandidates:rasterCandidates
+            [owner storeFaviconRasterCandidates:rasterCandidates
                                  svgCandidates:svgCandidates
                                           host:host
                                       normHost:normHost
                                         urlStr:urlStr
-                                          page:page];
+                                          page:favPage];
         }];
 }
 
@@ -6083,10 +6081,12 @@ static NSURLSession *fishFaviconURLSession(void) {
                                page:(FishPage *)pageOrNil {
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = pageOrNil;
+    BOOL prefetch = pageOrNil == nil;
     {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                 NSData *winner = nil;
-                NSURLSession *session = fishFaviconURLSession();
+                NSURLSession *session = [weakSelf faviconURLSession];
+                if (!session) return;
                 for (NSString *cand in rasterCandidates) {
                     if ([cand.lowercaseString hasPrefix:@"data:image/"]) {
                         NSImage *img = fishDecodeDataURLToImage(cand);
@@ -6113,7 +6113,10 @@ static NSURLSession *fishFaviconURLSession(void) {
                             dispatch_semaphore_signal(sem);
                         }];
                     [task resume];
-                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)));
+                    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)))) {
+                        [task cancel];
+                        continue;
+                    }
                     if (!respData.length) continue;
                     if ([mime containsString:@"svg"]) {
                         NSImage *svgImg = [[NSImage alloc] initWithData:respData];
@@ -6122,7 +6125,7 @@ static NSURLSession *fishFaviconURLSession(void) {
                             winner = svgRgba;
                             break;
                         }
-                        if (pageOrNil) [svgCandidates addObject:cand];
+                        if (weakPage && ![svgCandidates containsObject:cand]) [svgCandidates addObject:cand];
                         continue;
                     }
                     NSImage *img = [[NSImage alloc] initWithData:respData];
@@ -6130,21 +6133,35 @@ static NSURLSession *fishFaviconURLSession(void) {
                     if (winner.length == 32 * 32 * 4) break;
                 }
 
-                if (winner.length == 32 * 32 * 4) {
+                if (prefetch || winner.length == 32 * 32 * 4) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         FishPages *o = weakSelf;
                         FishPage *fp = weakPage;
                         if (o && normHost.length) [o.faviconInFlightHosts removeObject:normHost];
                         if (!o || o.detached) return;
+                        if (prefetch) {
+                            o.faviconPrefetchInFlight -= 1;
+                            [o drainFaviconPrefetchQueue];
+                            if (!winner.length) {
+                                [o.faviconRetryAfter setObject:[NSDate dateWithTimeIntervalSinceNow:60] forKey:normHost];
+                                // A live page may have finished while its host
+                                // was queued. Give its DOM a chance on failure.
+                                for (FishPage *live in o.pages.allValues) {
+                                    if ([fishNormalizedFaviconHost(live.URL.host) isEqualToString:normHost] &&
+                                        ![o isPagePrivate:live]) {
+                                        [o captureFaviconForPage:live];
+                                        break;
+                                    }
+                                }
+                                return;
+                            }
+                        }
                         [o storeFaviconRGBA:winner forHost:host];
-                        // Prefetch has no page to wake on its own: repaint the
-                        // rail so sleeping tabs swap initial avatars for icons.
-                        [o wakeBlood];
                         if (fp && [fp.URL.absoluteString isEqualToString:urlStr]) {
                             fp.faviconRGBA = winner;
                             fp.faviconURL = urlStr;
-                            [o wakeBlood];
                         }
+                        [o wakeBlood];
                     });
                     return;
                 }
@@ -6195,12 +6212,13 @@ static NSURLSession *fishFaviconURLSession(void) {
 // icons decode natively in the shared winner hunt.
 - (void)prefetchFaviconForURLString:(NSString *)urlStr {
     NSURL *url = [NSURL URLWithString:urlStr];
-    NSString *scheme = url.scheme.lowercaseString;
-    if (!url.host.length || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) return;
+    if (!allowsHTTP(url)) return;
     NSString *host = url.host;
     NSString *normHost = fishNormalizedFaviconHost(host);
     if (!normHost.length) return;
-    if ([self.faviconHostMisses containsObject:normHost]) return;
+    // A disk miss is precisely when prefetch is needed. Only a failed
+    // network attempt should suppress repeated requests from sidebar sync.
+    if ([_faviconRetryAfter objectForKey:normHost].timeIntervalSinceNow > 0) return;
     if ([self.faviconInFlightHosts containsObject:normHost]) return;
     if ([self cachedFaviconForHost:host].length == 32 * 32 * 4) return;
     [self.faviconInFlightHosts addObject:normHost];
@@ -6223,40 +6241,29 @@ static NSURLSession *fishFaviconURLSession(void) {
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                            cachePolicy:NSURLRequestUseProtocolCachePolicy
                                                        timeoutInterval:5.0];
-        NSURLSessionDataTask *task = [fishFaviconURLSession() dataTaskWithRequest:req
+        [req setValue:@"bytes=0-65535" forHTTPHeaderField:@"Range"];
+        NSURLSessionDataTask *task = [self.faviconURLSession dataTaskWithRequest:req
             completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            (void)response;
-            (void)error;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                FishPages *owner = weakSelf;
-                if (!owner) return;
-                if (owner.faviconPrefetchInFlight > 0) owner.faviconPrefetchInFlight -= 1;
-                [owner drainFaviconPrefetchQueue];
-            });
             FishPages *owner = weakSelf;
-            if (!owner || owner.detached) {
-                if (owner && normHost.length) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [owner.faviconInFlightHosts removeObject:normHost];
-                    });
-                }
-                return;
-            }
+            if (!owner || owner.detached) return;
+            NSURL *base = response.URL ?: url;
             NSMutableArray<NSString *> *raster = [NSMutableArray array];
             NSMutableArray<NSString *> *apple = [NSMutableArray array];
             NSMutableArray<NSString *> *svg = [NSMutableArray array];
             // Only scan the <head> region (up to 64 KiB) for <link rel="icon">
             // tags instead of decoding and regex-scanning megabytes of HTML.
-            if (data.length > 0) {
+            if (!error && data.length > 0 && [response.MIMEType.lowercaseString containsString:@"html"]) {
                 NSUInteger sliceLen = MIN(data.length, (NSUInteger)(64 * 1024));
                 NSData *headData = (sliceLen == data.length) ? data : [data subdataWithRange:NSMakeRange(0, sliceLen)];
                 NSString *html = [[NSString alloc] initWithData:headData encoding:NSUTF8StringEncoding]
                     ?: [[NSString alloc] initWithData:headData encoding:NSISOLatin1StringEncoding];
-                if (html.length) [owner collectFaviconCandidatesFromHTML:html baseURL:url raster:raster apple:apple svg:svg];
+                if (html.length) [owner collectFaviconCandidatesFromHTML:html baseURL:base raster:raster apple:apple svg:svg];
             }
-            NSString *ico = [NSURL URLWithString:@"/favicon.ico" relativeToURL:url].absoluteString;
-            if (ico.length) [raster addObject:ico];
-            [owner storeFaviconRasterCandidates:raster svgCandidates:svg host:host normHost:normHost urlStr:urlStr page:nil];
+            [raster addObjectsFromArray:apple];
+            [raster addObjectsFromArray:svg];
+            NSString *ico = [NSURL URLWithString:@"/favicon.ico" relativeToURL:base].absoluteString;
+            if (ico.length && ![raster containsObject:ico]) [raster addObject:ico];
+            [owner storeFaviconRasterCandidates:raster svgCandidates:nil host:host normHost:normHost urlStr:urlStr page:nil];
         }];
         [task resume];
     }
@@ -6289,7 +6296,7 @@ static NSURLSession *fishFaviconURLSession(void) {
     };
     NSUInteger linkStart = 0;
     NSTextCheckingResult *linkMatch = nil;
-    while (linkStart < html.length &&
+    while (seen.count < 5 && linkStart < html.length &&
            (linkMatch = [linkRe firstMatchInString:html options:0 range:NSMakeRange(linkStart, html.length - linkStart)])) {
         linkStart = linkMatch.range.location + linkMatch.range.length;
         NSString *tag = [html substringWithRange:linkMatch.range];

@@ -296,6 +296,21 @@ test "tab groups assign, prune empty groups, collapse, rename and persist" {
     assert ts4.count() == 1u64 && ts4.groups.is_empty() && ts4.group_clock == 0u32
 }
 
+test "closing tabs and switching profiles retire each favicon slot once" {
+    let ts = TabStore.new()
+    let a = ts.open("https://a.test/", "A", false, false)
+    let b = ts.open("https://b.test/", "B", false, false)
+    assert ts.set_favicon(a, "https://a.test/", 7u32)
+    assert ts.set_favicon(a, "https://a.test/next", 7u32)
+    assert ts.set_favicon(b, "https://b.test/", 8u32)
+    assert ts.retired_favicons.is_empty()
+    assert ts.close(a)
+    ts.clear_all()
+    ts.clear_all()
+    assert ts.retired_favicons.len() == 2u64
+    assert ts.retired_favicons[0] == 7u32 && ts.retired_favicons[1] == 8u32
+}
+
 test "favicon texture record uploads once per url and resets on navigation" {
     let ts = TabStore.new()
     let t1 = ts.open("https://www.github.com/", "GitHub", false, false)

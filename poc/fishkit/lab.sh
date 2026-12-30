@@ -619,9 +619,17 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
-    test-glance)
+    test-glance|test-favicons)
         pagehost_obj
         need_ui_pkg
+        if needs_build out/check-favicons tests/PageFavicons.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
+            xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
+                -I"$ui_dir" -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageFavicons.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o -o out/check-favicons
+        fi
+        FISHKIT_SUPPORT_DIR="$(mktemp -d "$out/icons.XXXXXX")" out/check-favicons
+        if [[ "$1" == test-favicons ]]; then exit 0; fi
         if needs_build out/check-page-glance tests/PageGlance.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
             xcrun clang -Wall -Werror -fobjc-arc -mmacosx-version-min=26.0 \
                 -I"$ui_dir" \
