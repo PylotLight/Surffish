@@ -8,7 +8,7 @@ menu-bar apps, inspectors, and document/two-pane apps).
 
 - **Component & API reference:** [`kit/ui/README.md`](kit/ui/README.md)
 - **Workspace build & verification:** [`README.md`](README.md) / [`lab.sh`](lab.sh)
-- **Shared UI review gates:** [`kit/ui/README.md` §9](kit/ui/README.md#9-shared-ui-review-gates) (required for new and changed screens)
+- **Shared UI review gates:** [`kit/ui/README.md` §9](kit/ui/README.md#9-shared-ui-review-gates) and [§10 design-system audit](kit/ui/README.md#10-design-system-audit-and-redesign-standard) (required for new and changed screens; §10 defines the proposed next-revision tokens and migration acceptance).
 
 ---
 
@@ -182,9 +182,17 @@ test "sidebar and inspector render without clipping" {
    Reduce ornamentation and duplicate copy; reserve emphasis for meaningful
    states. Validate stable loading geometry, full-row and keyboard interaction,
    single-dialog workflows, and established macOS/app conventions.
+   Apply the [design-system audit](kit/ui/README.md#10-design-system-audit-and-redesign-standard):
+   inventory components and states, enforce the 4/8/12/16/24/32/48 pt spacing
+   scale, use shared type/icon/radius/state roles, and remove redundant UI.
+   Migrate token changes through FishKit first; distinguish proposed targets
+   from the currently shipped API. Preserve intentional native/measured exceptions.
 9. **Record evidence before declaring UI parity.** Review the before/after
    screen against a real product reference, run the relevant headless layout
    and reducer tests, and exercise real macOS window interaction (including
    accessibility, focus, resize, loading, and error/retry paths). Explicitly
-   mark tests not run. Apply the gates to each migrated app; do not imply a
+   mark tests not run. Deliver before/after rationale and same-size screenshots,
+   the updated token/type/icon specification, a working redesigned screen and
+   the actual interaction/contrast/performance test results. Apply the gates
+   to each migrated app; do not imply a
    change to the shared package retroactively validates consumers.
