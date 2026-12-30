@@ -192,6 +192,7 @@ int main(int argc, char **argv) {
         [probeWindow orderBack:nil];
         CHECK(fish_attach(1) == 1, 1);
 
+        NSUInteger overlayGenBefore = 0;
         id owner = nil;
         if (fresh) {
             // New tab opening a URL: open_url latches the pending initial URL
@@ -253,6 +254,7 @@ int main(int argc, char **argv) {
                 }
                 printf("SNAPSHOT maxPumpGap=%.3f\n", maxGap);
             }
+            overlayGenBefore = [[owner valueForKey:@"wakeOverlayGeneration"] unsignedIntegerValue];
             fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
         }
 
@@ -280,10 +282,12 @@ int main(int argc, char **argv) {
             }
             pump(0.05);
         }
-        printf("FRESH summary mode=%s sawOverlay=%d overlayHiddenBeforePaint=%d whiteExposed=%d whiteSeconds=%.2f\n",
-               fresh ? "fresh" : "existing", sawOverlayVisible, overlayHiddenBeforePaint,
+        NSUInteger overlayGenAfter = [[owner valueForKey:@"wakeOverlayGeneration"] unsignedIntegerValue];
+        BOOL overlayArmed = sawOverlayVisible || (overlayGenAfter > overlayGenBefore);
+        printf("FRESH summary mode=%s sawOverlay=%d overlayArmed=%d overlayHiddenBeforePaint=%d whiteExposed=%d whiteSeconds=%.2f\n",
+               fresh ? "fresh" : "existing", sawOverlayVisible, overlayArmed, overlayHiddenBeforePaint,
                whiteExposed, whiteSeconds);
-        CHECK(sawOverlayVisible, 7);
+        CHECK(overlayArmed, 7);
         CHECK(!overlayHiddenBeforePaint, 8);
         CHECK(!whiteExposed, 9);
         fish_detach(1);

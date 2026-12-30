@@ -73,32 +73,51 @@ NSString *FishCuratedAdblockVersion(void) {
     return @"v1";
 }
 
+// Fast string splice of the 3 default fixture rules ahead of a curated/sharded
+// JSON array. Avoids parsing and re-serializing 40k-rule shards (~4 MB) with
+// NSJSONSerialization synchronously on the main thread during startup.
+static NSString *fishSpliceDefaultAndCuratedJSON(NSString *curatedJSON) {
+    NSString *defJSON = FishDefaultShieldJSON();
+    NSString *trimmedCurated = [curatedJSON stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmedCurated.length < 2 || ![trimmedCurated hasPrefix:@"["] || ![trimmedCurated hasSuffix:@"]"]) {
+        return defJSON;
+    }
+    NSString *curatedBody = [[trimmedCurated substringWithRange:NSMakeRange(1, trimmedCurated.length - 2)]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (curatedBody.length == 0) return defJSON;
+    NSString *trimmedDef = [defJSON stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmedDef.length < 2 || ![trimmedDef hasPrefix:@"["] || ![trimmedDef hasSuffix:@"]"]) {
+        return trimmedCurated;
+    }
+    NSString *defBody = [[trimmedDef substringWithRange:NSMakeRange(1, trimmedDef.length - 2)]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (defBody.length == 0) return trimmedCurated;
+    NSMutableString *out = [NSMutableString stringWithCapacity:defBody.length + curatedBody.length + 3];
+    [out appendString:@"["];
+    [out appendString:defBody];
+    [out appendString:@","];
+    [out appendString:curatedBody];
+    [out appendString:@"]"];
+    return out;
+}
+
 NSString *FishCombinedShieldJSON(NSString *curatedJSON) {
 #if BLOOD
-    // Splice the curated array body into the default rules; an empty or
-    // malformed curated list degrades to the default, as the parse-then-
-    // append did.
-    uint8_t buffer[8192];
+    // Splice the curated array body into the default rules via Blood for small
+    // payloads; fall back to the ObjC string splice for multi-MB rule shards.
     const uint8_t *curated = curatedJSON.length
         ? (const uint8_t *)curatedJSON.UTF8String : (const uint8_t *)"";
     uint64_t curatedLength = curatedJSON.length
         ? [curatedJSON lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0;
+    if (curatedLength > 7000) {
+        return fishSpliceDefaultAndCuratedJSON(curatedJSON);
+    }
+    uint8_t buffer[8192];
     uint64_t length = fish_shield_combined_json(curated, curatedLength, buffer, sizeof(buffer));
     if (!length) return FishDefaultShieldJSON();
     return [[NSString alloc] initWithBytes:buffer length:length encoding:NSUTF8StringEncoding];
 #else
-    NSArray *fixture = [NSJSONSerialization
-        JSONObjectWithData:[FishDefaultShieldJSON() dataUsingEncoding:NSUTF8StringEncoding]
-                   options:0 error:nil];
-    NSArray *curated = curatedJSON.length
-        ? [NSJSONSerialization JSONObjectWithData:[curatedJSON dataUsingEncoding:NSUTF8StringEncoding]
-                                          options:0 error:nil]
-        : nil;
-    NSMutableArray *rules = [NSMutableArray array];
-    for (id rule in fixture ?: @[]) [rules addObject:rule];
-    for (id rule in curated ?: @[]) [rules addObject:rule];
-    NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return fishSpliceDefaultAndCuratedJSON(curatedJSON);
 #endif
 }
 
@@ -154,6 +173,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
 @property(nonatomic, readwrite) NSUInteger ruleCount;
 @property(nonatomic) NSUInteger revision;
 @property(nonatomic, readwrite) NSUInteger scriptletRevision;
+@property(nonatomic, strong, nullable) WKUserScript *cachedScriptletUserScript;
 @property(nonatomic, copy, nullable) void (^pendingCompletion)(BOOL installed);
 @end
 
@@ -195,6 +215,11 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
 - (void)setScriptletJS:(nullable NSString *)scriptletJS {
     if (_scriptletJS == scriptletJS || [_scriptletJS isEqualToString:scriptletJS]) return;
     _scriptletJS = [scriptletJS copy];
+    _cachedScriptletUserScript = _scriptletJS.length
+        ? [[WKUserScript alloc] initWithSource:_scriptletJS
+                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                              forMainFrameOnly:NO]
+        : nil;
     self.scriptletRevision += 1;
 }
 
@@ -243,44 +268,72 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
     self.generation += 1;
     NSUInteger generation = self.generation;
     NSUInteger total = jsonShards.count;
-    NSMutableArray *compiled = [NSMutableArray arrayWithCapacity:total];
-    for (NSUInteger i = 0; i < total; i++) [compiled addObject:[NSNull null]];
-    __block NSUInteger remaining = total;
-    __block NSUInteger totalRules = 0;
-    __block NSString *firstError = nil;
+    NSArray<NSString *> *shardsCopy = [jsonShards copy];
+    NSString *prefixCopy = [self.prefix copy];
+    BOOL asyncPrep = self.usesDefaultStore;
     __weak FishRuleManager *weakSelf = self;
-    for (NSUInteger i = 0; i < total; i++) {
-        NSString *json = jsonShards[i];
-        NSString *candidate = [NSString stringWithFormat:@"%@-s%lu-%@", self.prefix, (unsigned long)i, fishContentHash(json ?: @"")];
-        NSUInteger shardCount = fishCountRulesInJSON(json ?: @"");
-        self.compiler(candidate, json ?: @"", ^(WKContentRuleList *list, NSError *error) {
-            FishRuleManager *owner = weakSelf;
-            if (!owner || generation != owner.generation) return;
-            if (list) {
-                compiled[i] = list;
-                totalRules += shardCount;
-            } else if (!firstError) {
-                firstError = error.localizedDescription ?: @"Shard compilation failed";
-            }
-            remaining -= 1;
-            if (remaining > 0) return;
-            NSMutableArray<WKContentRuleList *> *good = [NSMutableArray array];
-            for (id item in compiled) {
-                if (item != [NSNull null]) [good addObject:item];
-            }
-            if (!good.count) {
-                owner.diagnostic = firstError ?: @"Rule compilation failed";
-                if (completion) completion(NO);
-                return;
-            }
-            owner.ruleLists = good.copy;
-            owner.ruleList = good.firstObject;
-            owner.identifier = candidate;
-            owner.revision += 1;
-            owner.ruleCount = totalRules;
-            owner.diagnostic = nil;
-            if (completion) completion(YES);
-        });
+    void (^launchCompiled)(NSArray<NSString *> *, NSArray<NSNumber *> *) = ^(NSArray<NSString *> *candidates, NSArray<NSNumber *> *counts) {
+        FishRuleManager *strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf.generation) return;
+        NSMutableArray *compiled = [NSMutableArray arrayWithCapacity:total];
+        for (NSUInteger i = 0; i < total; i++) [compiled addObject:[NSNull null]];
+        __block NSUInteger remaining = total;
+        __block NSUInteger totalRules = 0;
+        __block NSString *firstError = nil;
+        for (NSUInteger i = 0; i < total; i++) {
+            NSString *json = shardsCopy[i];
+            NSString *candidate = candidates[i];
+            NSUInteger shardCount = counts[i].unsignedIntegerValue;
+            strongSelf.compiler(candidate, json ?: @"", ^(WKContentRuleList *list, NSError *error) {
+                FishRuleManager *owner = weakSelf;
+                if (!owner || generation != owner.generation) return;
+                if (list) {
+                    compiled[i] = list;
+                    totalRules += shardCount;
+                } else if (!firstError) {
+                    firstError = error.localizedDescription ?: @"Shard compilation failed";
+                }
+                remaining -= 1;
+                if (remaining > 0) return;
+                NSMutableArray<WKContentRuleList *> *good = [NSMutableArray array];
+                for (id item in compiled) {
+                    if (item != [NSNull null]) [good addObject:item];
+                }
+                if (!good.count) {
+                    owner.diagnostic = firstError ?: @"Rule compilation failed";
+                    if (completion) completion(NO);
+                    return;
+                }
+                owner.ruleLists = good.copy;
+                owner.ruleList = good.firstObject;
+                owner.identifier = candidate;
+                owner.revision += 1;
+                owner.ruleCount = totalRules;
+                owner.diagnostic = nil;
+                if (completion) completion(YES);
+            });
+        }
+    };
+    void (^prepare)(void) = ^{
+        NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithCapacity:total];
+        NSMutableArray<NSNumber *> *counts = [NSMutableArray arrayWithCapacity:total];
+        for (NSUInteger i = 0; i < total; i++) {
+            NSString *json = shardsCopy[i] ?: @"";
+            [candidates addObject:[NSString stringWithFormat:@"%@-s%lu-%@", prefixCopy, (unsigned long)i, fishContentHash(json)]];
+            [counts addObject:@(fishCountRulesInJSON(json))];
+        }
+        if (asyncPrep) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                launchCompiled(candidates, counts);
+            });
+        } else {
+            launchCompiled(candidates, counts);
+        }
+    };
+    if (asyncPrep) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), prepare);
+    } else {
+        prepare();
     }
 }
 
@@ -295,10 +348,13 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
     } else if (self.ruleList) {
         [controller addContentRuleList:self.ruleList];
     }
-    if (self.scriptletJS.length) {
+    if (self.cachedScriptletUserScript) {
+        [controller addUserScript:self.cachedScriptletUserScript];
+    } else if (self.scriptletJS.length) {
         WKUserScript *script = [[WKUserScript alloc] initWithSource:self.scriptletJS
                                                       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                    forMainFrameOnly:NO];
+        self.cachedScriptletUserScript = script;
         [controller addUserScript:script];
     }
 }

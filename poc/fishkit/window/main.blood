@@ -140,6 +140,7 @@ extern service Pages {
     fn download_set_dir(host: u64, dir: [u8]) = "fish_download_set_dir"
     fn pick_download_dir(host: u64, mut dst: [u8]) -> u64 = "fish_pick_download_dir"
     fn notes_text(host: u64, mut dst: [u8]) -> u64 = "fish_notes_text"
+    fn notes_revision(host: u64) -> u32 = "fish_notes_revision"
     fn notes_set_text(host: u64, bytes: [u8]) = "fish_notes_set_text"
     fn notes_rect(host: u64, x: u32, y: u32, w: u32, h: u32) = "fish_notes_rect"
     fn challenge_count(host: u64) -> u32 = "fish_challenge_count"
@@ -354,6 +355,7 @@ pub struct State {
     library: fishkit_core.LibraryStore = fishkit_core.LibraryStore.new()
     // Mirror of the native multiline notes view; sync() persists drift.
     notes_text: str = ""
+    notes_rev: u32 = 0u32
     last_notes_rect: Option<ui.Rect> = .None
     newtab_pins: fishkit_core.NewTabPinsStore = fishkit_core.NewTabPinsStore.defaults()
     proxy: fishkit_core.ProxyConfig = fishkit_core.ProxyConfig.defaults()
@@ -440,6 +442,8 @@ pub struct State {
     last_sleep_sweep_ns: u64 = 0u64
     history_dirty: bool = false
     last_history_flush_ns: u64 = 0u64
+    session_dirty: bool = false
+    last_session_flush_ns: u64 = 0u64
     // Last persisted native session record ("sel\nurls"); unchanged records
     // skip the payload rebuild and FFI round-trip on every layout.
     last_session_payload: str = ""
@@ -677,6 +681,20 @@ fn read_pending_newtab_pin(host: u64) -> str needs { Pages } {
 fn save_session_state(s: State) needs { std.sys.Fs } {
     if s.support_dir.is_empty() { return }
     let _ = fishkit_core.save_session(s.support_dir, s.persistent, s.tabs)
+}
+
+fn mark_session_dirty(mut s: State) {
+    s.session_dirty = true
+}
+
+fn flush_session_if_dirty(mut s: State, now_ns: u64, force: bool) needs { std.sys.Fs } {
+    if !s.session_dirty || s.support_dir.is_empty() { return }
+    if !force && s.last_session_flush_ns != 0u64 && now_ns >= s.last_session_flush_ns && now_ns - s.last_session_flush_ns < 2_000_000_000u64 {
+        return
+    }
+    save_session_state(s)
+    s.session_dirty = false
+    s.last_session_flush_ns = now_ns
 }
 
 fn read_utf8_buf(n: u64, raw: [u8]) -> str {
@@ -1787,9 +1805,14 @@ fn update(mut s: State, move msg: Msg) {
 fn sync_proxy(mut s: State) needs { Pages } {
     if s.host == 0u64 { return }
     let next_phase = fishkit_core.proxy_phase_from_u32(Pages.ssh_phase(s.host))
-    if next_phase != s.proxy_phase {
+    let phase_changed = next_phase != s.proxy_phase
+    if phase_changed {
         s.proxy_phase = next_phase
         apply_proxy_policy(s)
+    }
+    let panel_open = (s.settings_open && s.settings_section == .Connection) || (s.shelf && s.shelf_tab == .Proxy)
+    if !phase_changed && !panel_open && next_phase == .Stopped && !s.socks_listening {
+        return
     }
     let err_buf: [u8; 512] = [0u8; 512]
     let err_n = Pages.ssh_last_error(s.host, mut err_buf)
@@ -1950,11 +1973,17 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     s.audio = Pages.audio_count(s.host)
     s.fullscreen = Pages.fullscreen_count(s.host)
 
-    // The native notes view is the source of truth; mirror and persist drift.
-    let notes_now = read_notes_text(s.host)
-    if notes_now != s.notes_text {
-        s.notes_text = notes_now.clone()
-        let _ = fishkit_core.save_notes(s.support_dir, fishkit_core.NotesDoc { schema: 2u32, text: move notes_now })
+    // The native notes view is the source of truth; mirror and persist drift
+    // only when PageHost bumps notes_revision so wake sync skips the 16 KiB
+    // copy on every page-load event.
+    let cur_notes_rev = Pages.notes_revision(s.host)
+    if cur_notes_rev != s.notes_rev {
+        s.notes_rev = cur_notes_rev
+        let notes_now = read_notes_text(s.host)
+        if notes_now != s.notes_text {
+            s.notes_text = notes_now.clone()
+            let _ = fishkit_core.save_notes(s.support_dir, fishkit_core.NotesDoc { schema: 2u32, text: move notes_now })
+        }
     }
 
     let url_changed = false
@@ -2026,7 +2055,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
         }
     }
     if url_changed { persist_session(mut s) }
-    if any_tab_changed { save_session_state(s) }
+    if any_tab_changed { mark_session_dirty(mut s) }
 }
 
 fn persist_session(mut s: State) needs { Pages } {
@@ -2477,15 +2506,20 @@ fn apply_effect(mut s: State, eff: EffectTag) needs { Pages, ui.WindowHost, std.
         .Stop => { Pages.navigate(s.host, s.tabs.selected, 4u32) }
     }
     if !effect_skips_session_save(eff) {
-        save_session_state(s)
+        mark_session_dirty(mut s)
     }
-    sync(mut s)
+    let skip_presync = match eff {
+        .Select { .. } | .WakeSelected | .SwitchSpace => true
+        _ => false
+    }
+    if !skip_presync { sync(mut s) }
     layout(mut s)
 }
 
 fn dispatch(mut s: State, move msg: Msg) needs { Pages, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     if !s.alt_context_click && (msg is .Profile) {
         save_session_state(s)
+        s.session_dirty = false
     }
     let prev_selected = s.tabs.selected
     let eff = update_with_effect(mut s, move msg)
@@ -2534,15 +2568,13 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
         s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_next()
         wake_selected_tab(mut s)
-        save_session_state(s)
-        sync(mut s)
+        mark_session_dirty(mut s)
         layout(mut s)
     } else if cmd == fishkit_ui.CMD_PREV_TAB {
         s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
         let _ = s.tabs.select_prev()
         wake_selected_tab(mut s)
-        save_session_state(s)
-        sync(mut s)
+        mark_session_dirty(mut s)
         layout(mut s)
     } else if cmd == fishkit_ui.CMD_TOGGLE_PIN {
         dispatch(mut s, .TogglePin { id: if arg > 0i32 { arg.to_u32() } else { 0u32 } })
@@ -2598,11 +2630,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             layout(mut s)
             if !active_tab_is_private(s) {
                 s.history.record(resolved, fishkit_core.url_host(resolved))
-                if !s.support_dir.is_empty() {
-                    let _ = fishkit_core.save_history(s.support_dir, s.history)
-                }
-                s.history_dirty = false
-                save_session_state(s)
+                s.history_dirty = true
+                mark_session_dirty(mut s)
             }
             sync(mut s)
         }
@@ -2647,7 +2676,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 let _ = s.tabs.open_background(url, lbl, true)
                 s.history.record(url, fishkit_core.url_host(url))
                 s.history_dirty = true
-                save_session_state(s)
+                mark_session_dirty(mut s)
                 sync(mut s)
             } else {
                 s.settings_open = false
@@ -2661,7 +2690,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 layout(mut s)
                 s.history.record(url, fishkit_core.url_host(url))
                 s.history_dirty = true
-                save_session_state(s)
+                mark_session_dirty(mut s)
                 sync(mut s)
             }
         }
@@ -2675,8 +2704,7 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 s.palette = false
                 s.overview = false
                 wake_selected_tab(mut s)
-                save_session_state(s)
-                sync(mut s)
+                mark_session_dirty(mut s)
                 layout(mut s)
             }
         }
@@ -2705,8 +2733,8 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             }
             layout(mut s)
             s.history.record(url, fishkit_core.url_host(url))
-            let _ = fishkit_core.save_history(s.support_dir, s.history)
-            save_session_state(s)
+            s.history_dirty = true
+            mark_session_dirty(mut s)
             sync(mut s)
         }
     } else if cmd == fishkit_ui.CMD_RELOAD_TAB {
@@ -4735,7 +4763,8 @@ fn window_ideal_wait(w: WinCtx, now_ns: u64) -> u64 {
     )
     // Download progress ticks ride on the native wake event, but poll at a
     // steady cadence while anything is in flight too.
-    if s.dl_running > 0u32 && wait > 250u64 { 250u64 } else { wait }
+    let wait = if s.dl_running > 0u32 && wait > 250u64 { 250u64 } else { wait }
+    if s.session_dirty && wait > 2_000u64 { 2_000u64 } else { wait }
 }
 
 // Applies the msgs a route_event call queued (ui.App methods are pure):
@@ -4894,10 +4923,10 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
                     s.tabs.mark_active(s.tabs.selected, ui.WindowHost.now_ns())
                     let _ = s.tabs.select(dragged)
                     wake_selected_tab(mut s)
-                    sync(mut s)
+                    mark_session_dirty(mut s)
                     layout(mut s)
                 } else {
-                    save_session_state(s)
+                    mark_session_dirty(mut s)
                     layout(mut s)
                 }
                 need_redraw = true
@@ -4998,6 +5027,7 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
         }
     }
     flush_history_if_dirty(mut s, now_ns, false)
+    flush_session_if_dirty(mut s, now_ns, false)
     if n > 0u64 || need_redraw || scene.wants_frame() || still_anim {
         if need_redraw { scene.invalidate() }
         let kind = scene.step_host_with(s, mut sh, window_draw)

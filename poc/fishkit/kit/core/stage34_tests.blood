@@ -651,3 +651,16 @@ test "bramble html compat patcher inserts script before first module script and 
     }
     assert patch_bramble_html_compat("<html><head></head></html>") is .None
 }
+
+test "adblock extras bundle host-gates MutationObserver and timers so unrelated sites exit early" {
+    let list = "ads.example##+js(set, adFlag, false)\ncorp.example##div.card:has-text(Sponsored)\n"
+    let out = compile_filter_list(list, 100u32)
+    assert out.scriptlet_js.contains("function hset(o)")
+    assert out.scriptlet_js.contains("if(!MI&&!MD&&!MP)return;")
+    assert out.scriptlet_js.contains("\"ads.example\":1")
+    assert out.scriptlet_js.contains("\"corp.example\":1")
+    assert out.scriptlet_js.contains("if(MP){var pt=0;")
+    assert out.scriptlet_js.contains("MutationObserver")
+    let yt = build_shield_scriptlet_js()
+    assert yt.contains("if(document.hidden&&!deep)return;")
+}

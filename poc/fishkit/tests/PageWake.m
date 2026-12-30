@@ -251,13 +251,26 @@ int main(int argc, char **argv) {
         pump(0.5);
         sample(owner, page, 0.0, "painted");
 
-        // Switch away: captures the outgoing snapshot, then sleep the tab.
+        // Switch away to an already-awake painted tab: must NOT capture a GPU
+        // snapshot on awake switches and must NOT leave the wake overlay up
+        // when switching back to the already-awake painted tab.
         layout(11, 22, 22);
-        pump(0.4);
+        pump(0.25);
         WKWebView *other = fish_extension_page(1, 0);
         CHECK(other != nil, 5);
         owner = other.navigationDelegate;
         sample(owner, other, 0.0, "switched-away");
+        if (!generic) {
+            NSDictionary *snapsAfterAwakeSwitch = [owner valueForKey:@"tabSnapshots"];
+            CHECK(snapsAfterAwakeSwitch.count == 0, 11);
+            // Switching back to already-awake painted tab 11 must be instant
+            // with the wake overlay hidden immediately.
+            layout(11, 22, 11);
+            NSImageView *overlay = [owner valueForKey:@"wakeOverlay"];
+            CHECK(overlay && overlay.hidden, 12);
+            layout(11, 22, 22);
+            pump(0.1);
+        }
 
         if (getenv("WAKE_SLEEP_CAPTURE")) {
             NSMutableDictionary *snaps = [owner valueForKey:@"tabSnapshots"];

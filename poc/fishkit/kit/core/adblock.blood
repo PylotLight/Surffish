@@ -82,7 +82,7 @@ pub const PROCEDURAL_CAP: u32 = 128u32
 //     (their element-hiding probes check computed display on body-level
 //     decoys).
 pub fn build_shield_scriptlet_js() -> str {
-    "(function(){try{if(window.__fishShieldV2)return;window.__fishShieldV2=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;if(o.adParams)delete o.adParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var MARK='\"contentPlaybackContext\":{';var NOAD='\"contentPlaybackContext\":{\"isInlinePlaybackNoAd\":true,';var markBody=function(b){if(typeof b==='string'&&b.indexOf(MARK)!==-1&&b.indexOf('isInlinePlaybackNoAd')===-1)return b.replace(MARK,NOAD);return b;};var origStringify=JSON.stringify;JSON.stringify=function(){var r=origStringify.apply(this,arguments);return typeof r==='string'?markBody(r):r;};if(typeof Proxy!=='undefined'&&typeof Reflect!=='undefined'){try{window.Object.assign=new Proxy(Object.assign,{apply:function(t,th,a){var r=Reflect.apply(t,th,a);if(a.length===3&&r&&typeof r.body==='string'){var nb=markBody(r.body);if(nb!==r.body){try{r.body=nb;}catch(_){}}}return r;}});}catch(_){}}var AD_SEL='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-promoted-sparkles-image-renderer,ytd-promoted-sparkles-text-search-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-action-companion-ad-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-masthead-ad-renderer,ytd-brand-video-shelf-renderer,ytd-brand-video-singleton-renderer,ytd-primetime-promo-renderer,ytd-engagement-panel-section-list-renderer[target-id*=\"ads\"],.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-ad-progress-list,.ytp-ad-player-overlay,.ytp-ad-preview-container,[class*=\"promoted\"]';var deepAll=function(sel,root,out){try{var l=root.querySelectorAll(sel);for(var i=0;i<l.length;i++)out.push(l[i]);var all=root.querySelectorAll('*');for(var j=0;j<all.length;j++){var sr=all[j].shadowRoot;if(sr)deepAll(sel,sr,out);}}catch(_){}};var hide=function(el){try{el.style.display='none';var p=el.closest&&el.closest('ytd-rich-item-renderer,ytd-rich-section-renderer');if(p)p.style.display='none';}catch(_){}};var sweep=function(){try{var app=document.querySelector('ytd-app');var root=app||document;var players=[];deepAll('.html5-video-player',root,players);if(!players.length)deepAll('.html5-video-player',document,players);var p=players[0];if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btns=[];deepAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern',p,btns);if(btns.length)btns[0].click();}var ads=[];deepAll(AD_SEL,root,ads);for(var i=0;i<ads.length;i++)hide(ads[i]);}catch(_){}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep();setInterval(sweep,500);});}else{sweep();setInterval(sweep,500);}window.addEventListener('yt-navigate-finish',sweep);window.addEventListener('yt-page-data-updated',sweep);document.addEventListener('yt-navigate-finish',sweep,true);}}catch(_){}})();"
+    "(function(){try{if(window.__fishShieldV2)return;window.__fishShieldV2=1;var h=location.hostname.toLowerCase();var isYT=h==='youtube.com'||h.endsWith('.youtube.com')||h==='youtube-nocookie.com'||h.endsWith('.youtube-nocookie.com');if(isYT){var prune=function(o){if(!o||typeof o!=='object')return o;try{if(Array.isArray(o.adPlacements))o.adPlacements=[];if(Array.isArray(o.playerAds))o.playerAds=[];if(Array.isArray(o.adSlots))o.adSlots=[];if(o.adBreakHeartbeatParams)delete o.adBreakHeartbeatParams;if(o.adParams)delete o.adParams;}catch(_){}return o;};var origParse=JSON.parse;JSON.parse=function(){var r=origParse.apply(this,arguments);return prune(r);};if(typeof Response!=='undefined'&&Response.prototype&&Response.prototype.json){var origJson=Response.prototype.json;Response.prototype.json=function(){return origJson.apply(this,arguments).then(prune);};}var ytVal;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return ytVal;},set:function(v){ytVal=prune(v);}});var MARK='\"contentPlaybackContext\":{';var NOAD='\"contentPlaybackContext\":{\"isInlinePlaybackNoAd\":true,';var markBody=function(b){if(typeof b==='string'&&b.length>=30&&b.indexOf(MARK)!==-1&&b.indexOf('isInlinePlaybackNoAd')===-1)return b.replace(MARK,NOAD);return b;};var origStringify=JSON.stringify;JSON.stringify=function(){var r=origStringify.apply(this,arguments);return typeof r==='string'?markBody(r):r;};if(typeof Proxy!=='undefined'&&typeof Reflect!=='undefined'){try{window.Object.assign=new Proxy(Object.assign,{apply:function(t,th,a){var r=Reflect.apply(t,th,a);if(a.length===3&&r&&typeof r.body==='string'){var nb=markBody(r.body);if(nb!==r.body){try{r.body=nb;}catch(_){}}}return r;}});}catch(_){}}var AD_SEL='ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-promoted-sparkles-image-renderer,ytd-promoted-sparkles-text-search-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-action-companion-ad-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-masthead-ad-renderer,ytd-brand-video-shelf-renderer,ytd-brand-video-singleton-renderer,ytd-primetime-promo-renderer,ytd-engagement-panel-section-list-renderer[target-id*=\"ads\"],.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-ad-progress-list,.ytp-ad-player-overlay,.ytp-ad-preview-container,[class*=\"promoted\"]';var deepAll=function(sel,root,out){try{var l=root.querySelectorAll(sel);for(var i=0;i<l.length;i++)out.push(l[i]);var all=root.querySelectorAll('*');for(var j=0;j<all.length;j++){var sr=all[j].shadowRoot;if(sr)deepAll(sel,sr,out);}}catch(_){}};var hide=function(el){try{el.style.display='none';var p=el.closest&&el.closest('ytd-rich-item-renderer,ytd-rich-section-renderer');if(p)p.style.display='none';}catch(_){}};var ticks=0;var sweep=function(deep){try{if(document.hidden&&!deep)return;var app=document.querySelector('ytd-app');var root=app||document;var p=root.querySelector('.html5-video-player')||document.querySelector('.html5-video-player');if(!p&&deep){var players=[];deepAll('.html5-video-player',root,players);if(!players.length)deepAll('.html5-video-player',document,players);p=players[0];}if(p&&p.classList.contains('ad-showing')){var v=p.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.muted=true;v.currentTime=v.duration;}var btn=p.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');if(btn)btn.click();}if(deep||(++ticks%6===0)){var ads=[];deepAll(AD_SEL,root,ads);for(var i=0;i<ads.length;i++)hide(ads[i]);}else{var fast=root.querySelectorAll(AD_SEL);for(var k=0;k<fast.length;k++)hide(fast[k]);}}catch(_){}};var navSweep=function(){sweep(true);};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){sweep(true);setInterval(function(){sweep(false);},1000);});}else{sweep(true);setInterval(function(){sweep(false);},1000);}window.addEventListener('yt-navigate-finish',navSweep);window.addEventListener('yt-page-data-updated',navSweep);document.addEventListener('yt-navigate-finish',navSweep,true);}}catch(_){}})();"
 }
 
 priv fn is_pure_ascii(s: str) -> bool {
@@ -590,6 +590,12 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     let imm_parts: Vec<str> = []
     let dom_parts: Vec<str> = []
     let proc_parts: Vec<str> = []
+    let imm_hosts: Vec<str> = []
+    let dom_hosts: Vec<str> = []
+    let proc_hosts: Vec<str> = []
+    let imm_global = false
+    let dom_global = false
+    let proc_global = false
     let nav_parts: Vec<str> = []
     let lines = text.lines()
     // $badfilter cancels a matching network filter regardless of which line
@@ -661,6 +667,13 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                     continue
                 }
                 let cond = domain_cond_js(inc, exc)
+                if inc.is_empty() {
+                    dom_global = true
+                } else {
+                    for hi in 0u64..inc.len() {
+                        if !dom_hosts.contains(inc[hi].clone()) { dom_hosts.push(inc[hi].clone()) }
+                    }
+                }
                 let esc_decls = escape_json_str(decls)
                 dom_parts.push("try{if($cond){var st=document.createElement(\"style\");st.textContent=\"$esc_decls\";var hd=document.head||document.documentElement;if(hd)hd.appendChild(st);}}catch(_){}")
                 stats.style_rules += 1u32
@@ -828,7 +841,25 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
             wrapped.push_str(action)
             wrapped.push_str("}}catch(_){}")
             let wrapped_str = wrapped.to_str() catch { std.Malformed { .. } => continue }
-            if dom_action { dom_parts.push(wrapped_str) } else { imm_parts.push(wrapped_str) }
+            if dom_action {
+                if inc.is_empty() {
+                    dom_global = true
+                } else {
+                    for hi in 0u64..inc.len() {
+                        if !dom_hosts.contains(inc[hi].clone()) { dom_hosts.push(inc[hi].clone()) }
+                    }
+                }
+                dom_parts.push(wrapped_str)
+            } else {
+                if inc.is_empty() {
+                    imm_global = true
+                } else {
+                    for hi in 0u64..inc.len() {
+                        if !imm_hosts.contains(inc[hi].clone()) { imm_hosts.push(inc[hi].clone()) }
+                    }
+                }
+                imm_parts.push(wrapped_str)
+            }
             stats.scriptlet_rules += 1u32
             continue
         }
@@ -861,6 +892,16 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
                 if js.is_empty() {
                     stats.skipped_lines += 1u32
                     continue
+                }
+                let p_inc: Vec<str> = []
+                let p_exc: Vec<str> = []
+                let _ = parse_domain_part(domain_part, mut p_inc, mut p_exc)
+                if p_inc.is_empty() {
+                    proc_global = true
+                } else {
+                    for hi in 0u64..p_inc.len() {
+                        if !proc_hosts.contains(p_inc[hi].clone()) { proc_hosts.push(p_inc[hi].clone()) }
+                    }
                 }
                 proc_parts.push(js)
                 stats.procedural_rules += 1u32
@@ -1118,7 +1159,7 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     let scriptlet_js = if imm_parts.is_empty() && dom_parts.is_empty() && proc_parts.is_empty() {
         ""
     } else {
-        build_extras_bundle(imm_parts, dom_parts, proc_parts)
+        build_extras_bundle_gated(imm_parts, dom_parts, proc_parts, imm_hosts, imm_global, dom_hosts, dom_global, proc_hosts, proc_global)
     }
     let nav_json = if nav_parts.is_empty() {
         "[]"
@@ -1129,28 +1170,68 @@ pub fn compile_filter_list(text: str, max_rules: u32) -> AdblockCompileOutput {
     AdblockCompileOutput { json: "[$joined]", stats, scriptlet_js, nav_json }
 }
 
+priv fn host_gate_expr(hosts: Vec<str>, is_global: bool, has_parts: bool) -> str {
+    if !has_parts { return "false" }
+    if is_global || hosts.is_empty() { return "true" }
+    let out = std.bytes.Bytes.with_capacity(hosts.len() * 18u64 + 16u64)
+    out.push_str("hset({")
+    for i in 0u64..hosts.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_byte(34u8)
+        out.push_str(escape_json_str(hosts[i]))
+        out.push_str("\":1")
+    }
+    out.push_str("})")
+    out.to_str() catch { std.Malformed { .. } => "true" }
+}
+
 // F21: wraps the compiled scriptlet/style parts into one page-JS bundle.
-// The prelude defines the shared helpers (host match, dotted-path set with
-// an assignment-intercepting accessor, JSON prune, element walk); immediate
-// parts run at document start, DOM parts run once the document is ready
-// plus two bounded delayed retries for late-rendered nodes.
+// Host-gates each bucket (imm / dom / proc) via an O(label-depth) suffix lookup
+// so unrelated sites exit in <0.1ms with zero DOMContentLoaded listeners, zero
+// setTimeouts, and zero MutationObserver attached.
 pub fn build_extras_bundle(imm_parts: Vec<str>, dom_parts: Vec<str>, proc_parts: Vec<str>) -> str {
+    build_extras_bundle_gated(imm_parts, dom_parts, proc_parts, [], true, [], true, [], true)
+}
+
+priv fn build_extras_bundle_gated(
+    imm_parts: Vec<str>,
+    dom_parts: Vec<str>,
+    proc_parts: Vec<str>,
+    imm_hosts: Vec<str>,
+    imm_global: bool,
+    dom_hosts: Vec<str>,
+    dom_global: bool,
+    proc_hosts: Vec<str>,
+    proc_global: bool,
+) -> str {
     let imm_js = std.text.join(imm_parts, "")
     let dom_js = std.text.join(dom_parts, "")
     let proc_js = std.text.join(proc_parts, "")
+    let has_imm = !imm_parts.is_empty()
+    let has_dom = !dom_parts.is_empty()
     let has_proc = !proc_parts.is_empty()
-    let prelude = "(function(){try{if(window.__fishExtrasV1)return;window.__fishExtrasV1=1;var H=location.hostname.toLowerCase();function hm(h,d){if(!d)return true;if(h===d)return true;var suf=\".\"+d;return h.length>suf.length&&h.slice(h.length-suf.length)===suf;}function spath(root,path,val){var p=path.split(\".\");var ap=function(o){if(!o||typeof o!==\"object\")return;for(var i=0;i<p.length-1;i++){var k=p[i];if(o[k]==null||typeof o[k]!==\"object\"){try{o[k]={};}catch(_){return;}}o=o[k];}try{o[p[p.length-1]]=val;}catch(_){}};if(p.length===1){try{root[p[0]]=val;}catch(_){}return;}var ex=root[p[0]];if(ex&&typeof ex===\"object\"){ap(ex);return;}var stored=ex;try{Object.defineProperty(root,p[0],{configurable:true,get:function(){return stored;},set:function(v){stored=v;ap(v);}});}catch(_){}}function ppath(o,path){if(!o||typeof o!==\"object\")return;var p=path.split(\".\");for(var i=0;i<p.length-1;i++){if(o[p[i]]==null||typeof o[p[i]]!==\"object\")return;o=o[p[i]];}try{delete o[p[p.length-1]];}catch(_){}}function each(sel,fn){try{var l=document.querySelectorAll(sel);for(var i=0;i<l.length;i++){fn(l[i]);}}catch(_){}}"
-    let mid = std.bytes.Bytes.with_capacity(prelude.len() + imm_js.len() + dom_js.len() + proc_js.len() + 512u64)
+    let mi_expr = host_gate_expr(imm_hosts, imm_global, has_imm)
+    let md_expr = host_gate_expr(dom_hosts, dom_global, has_dom)
+    let mp_expr = host_gate_expr(proc_hosts, proc_global, has_proc)
+    let prelude = "(function(){try{if(window.__fishExtrasV1)return;window.__fishExtrasV1=1;var H=location.hostname.toLowerCase();function hset(o){if(!H)return false;var s=H;for(;;){if(o[s])return true;var i=s.indexOf(\".\");if(i<0)return false;s=s.slice(i+1);}}var MI="
+    let helpers = ";if(!MI&&!MD&&!MP)return;function hm(h,d){if(!d)return true;if(h===d)return true;var suf=\".\"+d;return h.length>suf.length&&h.slice(h.length-suf.length)===suf;}function spath(root,path,val){var p=path.split(\".\");var ap=function(o){if(!o||typeof o!==\"object\")return;for(var i=0;i<p.length-1;i++){var k=p[i];if(o[k]==null||typeof o[k]!==\"object\"){try{o[k]={};}catch(_){return;}}o=o[k];}try{o[p[p.length-1]]=val;}catch(_){}};if(p.length===1){try{root[p[0]]=val;}catch(_){}return;}var ex=root[p[0]];if(ex&&typeof ex===\"object\"){ap(ex);return;}var stored=ex;try{Object.defineProperty(root,p[0],{configurable:true,get:function(){return stored;},set:function(v){stored=v;ap(v);}});}catch(_){}}function ppath(o,path){if(!o||typeof o!==\"object\")return;var p=path.split(\".\");for(var i=0;i<p.length-1;i++){if(o[p[i]]==null||typeof o[p[i]]!==\"object\")return;o=o[p[i]];}try{delete o[p[p.length-1]];}catch(_){}}function each(sel,fn){try{var l=document.querySelectorAll(sel);for(var i=0;i<l.length;i++){fn(l[i]);}}catch(_){}}"
+    let mid = std.bytes.Bytes.with_capacity(prelude.len() + mi_expr.len() + md_expr.len() + mp_expr.len() + helpers.len() + imm_js.len() + dom_js.len() + proc_js.len() + 640u64)
     mid.push_str(prelude)
+    mid.push_str(mi_expr)
+    mid.push_str(",MD=")
+    mid.push_str(md_expr)
+    mid.push_str(",MP=")
+    mid.push_str(mp_expr)
+    mid.push_str(helpers)
     mid.push_str("function imm(){")
     mid.push_str(imm_js)
     mid.push_str("}function dom(){")
     mid.push_str(dom_js)
     mid.push_str("}function proc(){")
     mid.push_str(proc_js)
-    mid.push_str("}imm();if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",function(){dom();proc();});setTimeout(dom,500);setTimeout(dom,1500);setTimeout(proc,500);setTimeout(proc,1500);}else{dom();proc();setTimeout(dom,500);setTimeout(proc,500);}")
+    mid.push_str("}if(MI)imm();if(MD||MP){var runDom=function(){if(MD)dom();if(MP)proc();};if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",runDom,{once:true});setTimeout(runDom,500);setTimeout(runDom,1500);}else{runDom();setTimeout(runDom,500);}}")
     if has_proc {
-        mid.push_str("var pt=0;var pq=function(){if(pt)return;pt=setTimeout(function(){pt=0;proc();},250);};if(typeof MutationObserver!==\"undefined\"){try{new MutationObserver(pq).observe(document.documentElement||document,{childList:true,subtree:true});}catch(_){}}")
+        mid.push_str("if(MP){var pt=0;var pq=function(){if(pt)return;pt=setTimeout(function(){pt=0;proc();},250);};if(typeof MutationObserver!==\"undefined\"){try{new MutationObserver(pq).observe(document.documentElement||document,{childList:true,subtree:true});}catch(_){}}}")
     }
     mid.push_str("}catch(_){}})();")
     mid.to_str() catch { std.Malformed { .. } => "" }
@@ -1237,8 +1318,10 @@ pub fn adblock_source_fingerprint(raw: str) -> str {
     // adds procedural cosmetics and the expanded WebKit trigger fields; v6
     // adds the expanded scriptlet subset and the trusted- alias fix; v7 adds
     // the uBO function-value aliases (noopFunc, trueFunc, ...); v8 omits the
-    // procedural MutationObserver when a list has no procedural rules.
-    "v8:${raw.len()}:${hash}"
+    // procedural MutationObserver when a list has no procedural rules; v9 adds
+    // O(label-depth) host-set gating so unrelated sites exit before scheduling
+    // DOMContentLoaded, timers, or MutationObserver.
+    "v9:${raw.len()}:${hash}"
 }
 
 // Serialises the compile stats into the cache's final line so a cache hit
