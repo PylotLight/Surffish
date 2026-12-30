@@ -16,6 +16,11 @@ pub struct FishSettings {
     pub schema: u32 = 0u32
     pub rail_pinned: bool = true
     pub rail_width: f32 = 220.0
+    // Overlay sidebar: the expanded rail slides over the page in Blood's
+    // overlay layer instead of re-inseting the native page clip, so the page
+    // keeps its rect while the sidebar opens. The clip is masked at the rail
+    // width so the window's own glass frame shows under the rail.
+    pub sidebar_overlay: bool = true
     pub material: u32 = 0u32
     pub shield_enabled: bool = true
     // Legacy fixed exception slots (pre-F21). decode() migrates them into

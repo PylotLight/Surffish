@@ -1102,7 +1102,21 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSTextField *errorURL;
 @property(nonatomic, strong) NSTextField *errorCode;
 @property(nonatomic, strong) NSView *clip;
+// Overlay sidebar: a mask on the page clip's layer that follows the animated
+// rail width, hiding the page under the rail so the window's own glass frame
+// (the single surface behind the Metal view) shows through there. The clip's
+// frame and the WebKit view keep their rect, so the page never moves/reflows.
+@property(nonatomic, strong) CALayer *railMask;
+@property(nonatomic) CGFloat railMaskX;
+@property(nonatomic) BOOL railMaskVisible;
 @property(nonatomic, strong) FishRailGrip *railGrip;
+// Leading-edge constant driving the rail-resize grip. Blood owns it once
+// fish_set_rail_grip fires (overlay sidebar): the grip tracks the floating
+// sidebar's edge instead of the page clip's leading anchor.
+@property(nonatomic, strong) NSLayoutConstraint *gripX;
+// Set by fish_set_rail_grip; while set the inset functions stop flipping
+// grip visibility on their own.
+@property(nonatomic, assign) BOOL gripManual;
 @property(nonatomic, strong) NSStackView *navCluster;
 @property(nonatomic, strong) FishToolbarButton *backBtn;
 @property(nonatomic, strong) FishToolbarButton *fwdBtn;
@@ -1374,6 +1388,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (uint32_t)fillSSHStats:(uint64_t *)dst cap:(uint64_t)cap;
 - (uint32_t)startSSHTest;
 - (uint32_t)revealSSHLog;
+- (void)updateRailMask;
+- (void)clipFrameChanged:(NSNotification *)note;
 - (void)ensureNotesView;
 - (void)setNotesText:(NSString *)text;
 - (void)notesRectX:(int32_t)x y:(int32_t)y width:(int32_t)w height:(int32_t)h;
@@ -1689,6 +1705,40 @@ static FishPages *fishPagesFor(uint64_t host) {
     }
     [self wakeBlood];
 }
+- (void)updateRailMask {
+    if (!_clip || !_clip.layer) return;
+    CGFloat localLeft = _railMaskVisible ? MAX(0.0, _railMaskX - NSMinX(_clip.frame)) : 0.0;
+    if (!_railMaskVisible || localLeft <= 0.5) {
+        if (_clip.layer.mask != nil) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _clip.layer.mask = nil;
+            [CATransaction commit];
+        }
+        _railMask = nil;
+        return;
+    }
+    if (!_railMask) {
+        CALayer *m = [CALayer layer];
+        m.backgroundColor = NSColor.blackColor.CGColor;
+        m.cornerRadius = _clip.layer.cornerRadius > 0.0 ? _clip.layer.cornerRadius : 12.0;
+        m.cornerCurve = kCACornerCurveContinuous;
+        m.maskedCorners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+        _railMask = m;
+    }
+    CGRect b = _clip.bounds;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _railMask.frame = CGRectMake(localLeft, 0.0, MAX(0.0, b.size.width - localLeft), b.size.height);
+    if (_clip.layer.mask != _railMask) _clip.layer.mask = _railMask;
+    [CATransaction commit];
+}
+
+- (void)clipFrameChanged:(NSNotification *)note {
+    (void)note;
+    [self updateRailMask];
+}
+
 - (void)refreshBackdrop:(NSNotification *)note {
     GlassKnobs knobs = {
         .corner_radius = 16.0f,
@@ -3310,6 +3360,11 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _clip.layer.cornerCurve = kCACornerCurveContinuous;
     _clip.layer.masksToBounds = YES;
     _clip.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
+    _clip.postsFrameChangedNotifications = YES;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(clipFrameChanged:)
+                                                 name:NSViewFrameDidChangeNotification
+                                               object:_clip];
 
     _addressBox = [NSView new];
     _addressBox.wantsLayer = YES;
@@ -3453,6 +3508,8 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [owner postCmd:FISH_CMD_RESIZE_RAIL arg:clamped];
     };
     [root addSubview:_railGrip];
+    _railGrip.hidden = YES;
+    _gripX = [_railGrip.trailingAnchor constraintEqualToAnchor:root.leadingAnchor constant:2];
     _left = [_clip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor];
     _right = [_clip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor];
     _addressWidth = [_addressBox.widthAnchor constraintEqualToConstant:480];
@@ -3539,7 +3596,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [_fwdBtn.heightAnchor constraintEqualToConstant:28],
         [_reloadBtn.widthAnchor constraintEqualToConstant:28],
         [_reloadBtn.heightAnchor constraintEqualToConstant:28],
-        [_railGrip.trailingAnchor constraintEqualToAnchor:_clip.leadingAnchor constant:2],
+        _gripX,
         [_railGrip.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
         [_railGrip.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-8],
         [_railGrip.widthAnchor constraintEqualToConstant:7],
@@ -11701,7 +11758,7 @@ void fish_set_insets(uint64_t host, uint32_t left, uint32_t right) {
     if (![NSThread isMainThread] || !active) return;
     active.left.constant = (CGFloat)left;
     active.right.constant = -(CGFloat)right;
-    active.railGrip.hidden = left < 140;
+    if (!active.gripManual) active.railGrip.hidden = left < 140;
     [active.clip.superview layoutSubtreeIfNeeded];
 }
 
@@ -11727,7 +11784,7 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
         [CATransaction setDisableActions:YES];
         active.left.constant = (CGFloat)left;
         active.right.constant = -(CGFloat)right;
-        active.railGrip.hidden = YES;
+        if (!active.gripManual) active.railGrip.hidden = YES;
         [active.clip.superview layoutSubtreeIfNeeded];
         [CATransaction commit];
     } else {
@@ -11735,7 +11792,7 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
         active.insetAnimating = NO;
         active.left.constant = (CGFloat)left;
         active.right.constant = -(CGFloat)right;
-        active.railGrip.hidden = left < 140;
+        if (!active.gripManual) active.railGrip.hidden = left < 140;
         [active.clip.superview layoutSubtreeIfNeeded];
         if (wasAnimating) {
             // refresh re-snaps every page frame (and re-applies the split
@@ -11743,6 +11800,32 @@ void fish_set_insets_anim(uint64_t host, uint32_t left, uint32_t right,
             [active refresh];
         }
     }
+}
+
+// Overlay sidebar: Blood drives the rail-resize grip from the animated rail
+// width (the page clip stays pinned), so the grip is no longer glued to the
+// clip's leading edge. First call latches manual mode for the host.
+void fish_set_rail_grip(uint64_t host, uint32_t x, uint32_t visible) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
+    active.gripManual = YES;
+    active.gripX.constant = (CGFloat)x;
+    BOOL wantHidden = visible == 0u;
+    if (active.railGrip.hidden != wantHidden) {
+        active.railGrip.hidden = wantHidden;
+        [active.clip.superview layoutSubtreeIfNeeded];
+    }
+}
+
+// Overlay sidebar: Blood pushes the animated rail width; the page clip keeps
+// its rect but is masked from that edge rightwards so the window's own glass
+// frame shows under the rail. visible = 0 (push mode) removes the mask.
+void fish_set_rail_mask(uint64_t host, uint32_t x, uint32_t visible) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return;
+    active.railMaskX = (CGFloat)x;
+    active.railMaskVisible = visible != 0u;
+    [active updateRailMask];
 }
 
 void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
@@ -11757,11 +11840,11 @@ void fish_sync_tabs(uint64_t host, uint32_t left, uint32_t right,
         BOOL wasAnimating = active.insetAnimating;
         if (wasAnimating) active.insetAnimating = NO;
         BOOL insetsChanged = active.left.constant != (CGFloat)left || active.right.constant != -(CGFloat)right;
-        BOOL gripChanged = active.railGrip.hidden != (left < 140);
+        BOOL gripChanged = !active.gripManual && active.railGrip.hidden != (left < 140);
         active.left.constant = left;
         active.right.constant = -(CGFloat)right;
         active.addressBox.hidden = NO;
-        active.railGrip.hidden = left < 140;
+        if (!active.gripManual) active.railGrip.hidden = left < 140;
         active.splitActive = split != 0;
         active.splitCompanion = companion;
         NSMutableArray *exceptions = [NSMutableArray arrayWithCapacity:exc_count];
