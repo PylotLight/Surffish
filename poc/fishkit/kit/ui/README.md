@@ -397,3 +397,218 @@ Inspired by [Gökhan Kurt's UI cleanup series, part 1](https://x.com/gkurttech/s
 cross-checked against [Flavio Copes' illustrated breakdown](https://flaviocopes.com/unslop-ui/)
 and [Sulat's review workflow](https://news.sulat.com/2026/12/26/unslop-your-ui/).
 The rules above adapt those ideas to native Blood apps, not a web CSS checklist.
+
+---
+
+## 10. Design-system audit and redesign standard
+
+Apply the four non-negotiable design goals alongside §9: **consistency first,
+strengthen the system, remove cognitive friction, and edit aggressively**.
+Review every component, colour, interaction state and hierarchy, not just the
+happy-path screenshot. This is the target design contract for the next FishKit
+revision; §3–6 describe the currently shipped API. The proposals below are not
+yet implemented or visually validated. Keep native Liquid Glass, platform
+conventions and app functionality. Do not introduce a new look per app.
+
+### 10.1 Spacing and geometry
+
+All authored layout padding, margins and gaps must resolve to semantic tokens
+from **0 / 4 / 8 / 12 / 16 / 24 / 32 / 48 pt** (logical points, not physical
+pixels). Zero means no gap. Use multiples of 4 for fixed component dimensions;
+do not confuse a control's size with a spacing token.
+
+| Token | Value | Use |
+| --- | ---: | --- |
+| space.xs | 4 | Related text lines, small icon/control separation |
+| space.sm | 8 | Compact row padding, toolbar/control gaps |
+| space.md | 12 | Regular row horizontal padding, compact group inset |
+| space.lg | 16 | Default content inset, label/action separation |
+| space.xl | 24 | Section separation, spacious panel inset |
+| space.2xl | 32 | Major groups and spacious page margins |
+| space.3xl | 48 | Distinct page-level regions only |
+
+Target control sizes: compact row/input/button 28 pt, regular 32 pt, prominent
+40 pt; toolbar 44 pt stays, inline icon hit box 24 pt, toolbar icon hit box
+28 pt, collapsed rail tile 36 pt. Keep the 56 pt collapsed rail and 220 pt
+expanded default; normalize the 350 pt maximum to 352 and settings navigation
+186 to 188 pt. The 68 pt traffic-light reserve is a platform-geometry token
+rather than a gap. Existing user-resized widths, native safe areas, text
+measurement/line metrics, 1-device-pixel separators, and interpolated animation
+positions are not arbitrary layout spacing; document them as measured or
+platform-derived exceptions. Do not snap live drag or animation every 4 pt.
+Keep geometry constants synchronized with native sibling constraints.
+
+### 10.2 Type and icon hierarchy
+
+Use the macOS system face via the Blood host, with semantic type roles (size /
+target line height / weight). Use actual font metrics and validate text fits;
+line heights are layout targets, not a claim that the current Blood API exposes
+an explicit line-height setter. Respect text scaling and scripts needing taller
+line metrics.
+
+| Role | Size / line height (pt) | Weight and usage |
+| --- | --- | --- |
+| Caption / metadata | 11 / 16 | Regular, secondary text; never critical instructions |
+| Compact body | 12 / 16 | Regular; inspector, dense rows |
+| Body / control | 13 / 20 | Regular; medium for action labels, selected rows |
+| Section | 14 / 20 | Semibold, sentence case |
+| Page title | 20 / 28 | Semibold, one per main region |
+| Display | 24 / 32 | Semibold, rare empty-state/onboarding headline |
+
+Use monospaced/tabular figures where alignment conveys meaning (logs, metrics,
+code), not for all UI copy. Align icon slots and label baselines across rows;
+leading alignment for prose, trailing for comparable values. Do not use
+uppercase, tiny text or colour alone to manufacture hierarchy. Remove duplicate
+headings where the navigation label already supplies context.
+
+Use SF Symbols for macOS chrome: regular-weight monochrome glyphs, semantic
+names, consistent 16 pt slot/glyph target for regular controls, 12 pt inline,
+20 pt for prominent rail icons. Reserve filled/stronger-weight symbols for a
+selected or meaningful state. Use the same symbol and accessible action name
+for the same action everywhere. Allow native optical alignment inside a fixed
+slot; do not pad each symbol differently to compensate. Favicons, app icons
+and data visualizations are identity/content, not substitute action glyphs.
+Icon-only actions need a tooltip and accessible name, and unfamiliar actions
+need visible copy. Avoid mixed emoji, imagery and icon stroke styles in chrome.
+
+### 10.3 Colour, surface, elevation and states
+
+Retain the teal accent and the native material modes. Introduce semantic
+foreground, surface, border, focus and state roles instead of repeating literal
+colours in apps. Current palette has extremely faint dark hover (1.8%),
+selection (3.6%) and divider (2.4%) overlays; these must be tested against
+real composited glass, not judged solely on RGBA values.
+
+Candidate starting tokens (opaque fallback/reference surface, sRGB):
+
+| Role | Dark | Light |
+| --- | --- | --- |
+| surface.base | #171C23 | #F5F7FA |
+| text.primary | #F4F8FC | #16202C |
+| text.secondary | #D4DCE6 | #36485C |
+| text.tertiary | #AAB8C8 | #526478 |
+| accent / focus | #7EE8DA | #0E7569 |
+| danger | #F87171 | #B91C1C |
+| warning | #FBBF24 | #92400E |
+| success | #86EFAC | #166534 |
+| border.control | #8191A3 | #687A8B |
+
+The above foregrounds have at least 4.5:1 contrast on their respective opaque
+reference backgrounds (control boundary at least 3:1). These calculations do
+not certify the translucent materials, state fills or arbitrary backdrop
+combinations; measure rendered colours in light/dark, bright/dark/busy
+wallpapers and Reduce Transparency. Use a more opaque local backing when
+needed. Aim for 4.5:1 for normal meaningful text and 3:1 for meaningful
+control boundaries and indicators; test focus visibly against adjacent colours.
+
+Start neutral overlays at dark white / light ink (#16202C), 6% hover, 12%
+pressed, 10% selected; retain selected identity during hover/press (dedicated
+combined variant, rather than replacing selection with neutral hover). Use
+semantic accent tint at 12% for selected/secondary emphasis, and an accent
+solid with contrasting on-accent text (#171C23 dark / #FFFFFF light) for the
+single prominent primary action. Warning/danger/success tint 12% with readable
+semantic text plus icon/label; success remains quiet unless important. Define
+a distinct disabled treatment with an accessible disabled state and no click
+dispatch; never confuse disabled with ordinary secondary metadata. Focus uses
+an explicit 2 pt high-contrast ring, independent of hover or selection;
+validate host support and add a shared fallback if necessary. Disabled controls
+may have lower contrast but explain the prerequisite when not obvious.
+
+Use radii 4 (small badge), 8 (controls/rows/segments), 12 (group/banner), 16
+(window/surface), and a computed half-height radius only for intentional pills.
+Borderless resting navigation and ordinary rows; use one visible control
+boundary for editable inputs, restrained hairlines for actual group boundaries.
+Use no per-row shadows: E0 flush content, E1 native continuous glass chrome,
+E2 only detached menus/popovers/sheets. E2 uses native platform elevation;
+if a custom overlay needs fallback, start with 0/4/16 pt soft black at 20%
+dark/12% light, then verify visually. No shadow on every nested card. Do not
+simulate glass with repeated blur layers or permanent animations.
+
+### 10.4 Current source audit → target redesign
+
+Source inspection of `tokens.blood`, `components.blood`, `chrome.blood`,
+and `shell.blood` identifies these concrete migrations. This covers the
+shared primitives and shell, not every app-specific consumer or runtime state.
+
+| Current implementation | Proposed change / rationale |
+| --- | --- |
+| `symbol_button` 28 pt with explicit focus; `mini_symbol_button` 22 pt with 6 pt radius; `rail_icon_tile` 34 pt with 9 pt radius | Keep 28; normalize mini to 24, rail to 36; all 8 pt radius and fixed symbol slots. Every action gets focus and accessible state; larger predictable targets. |
+| `list_row` 32 pt with 10 pt padding/gap; `compact_row` 26 pt, radius 7, gap 8 | Regular 32/pad 12/gap 8; compact 28/pad 8/gap 8; both radius 8. Preserve full-row hit area, selected/check semantics and trailing slot. Shared baseline & alignment; explicit focus. |
+| `setting_row` 12×10 pt pad, 2 pt text gap, 13.5 pt title, 10 pt radius and every value in a pill | 12×8 pt pad, 4 pt gap, 13/20 title, radius 8. Plain trailing value when passive; visible toggle, chevron, picker or action when interactive. Split passive/read-only from actionable rows; never register a no-op click. Avoid redundant hint. |
+| `pill_button` compact 26 pt, 9 pt horizontal pad, 7 pt radius and 11.5/12.5 pt fonts; primary is faint tinted | Compact 28/8 pad and regular 32/12 pad, 8 pt radius, 12/13 pt labels. Strong primary variant, secondary/ghost/destructive variants, persistent selection/focus/disabled states. |
+| `text_input` 26/32, 4/5 vertical pad, 8/10 horizontal, 1 pt hairline | 28/32, vertical 4/4, horizontal 8/12, radius 8. Visible editable boundary, focus, invalid and disabled indicators; retain field text and native IME. Verify the existing Metal text-centering constraint and long labels. |
+| `status_banner` 9×7 or 12×10 pad, 7/10 icon gap, 1.5 text gap, radius 9/10 | Compact 8/regular 12 pad, 8 icon gap, 4 text gap, radius 12. Strong exception state, one recovery action; ordinary connected status in a plain row. |
+| `segment_icon_tab` vs `segment_text_tab`: 26 pt and radii 12 vs 8 | Both 28 or regular 32, radius 8, consistent selected/pressed/focus states. Logical group keyboard navigation and accessible selected state. |
+| `title_label` 18; section labels 10/10.5 with irregular padding; `body_label` 12, 10×2 pad | Semantic roles above; use consistent parent inset and 4/8 pts for text grouping. Keep typography independent of incidental container padding. |
+| `hairline` / `vsep` always 1 pt; very faint palette hairline | Explicit divider token, reference 1 device pixel where supported; only at meaningful boundaries. Separate field border and focus from decorative separator. |
+| `monogram_badge` proportional radius and font; `site_badge` 18 pt with vivid hash colour and low-opacity sleeping treatment | 16/20 pt identity slots, radius 4/8, contrast-tested mono foreground chosen for each hash colour. Keep sleep meaning via non-colour indicator or label when needed; do not wash out essential identification. |
+| `topbar_frame` padding 10; shelf bottom 6 and header gap 3; settings left pad 20, nav 186, body gap 6 | Toolbar pad 8, shelf bottom 8/header gap 4, settings inset 16/24, nav 188, body gap 8. Retain native light reserve, stage ownership, adaptive idle/event loop and explicit user-resize. |
+| Palette shallow hover/press/selected contrast; only symbol/pill explicitly use `focus_for`, no general disabled variants | Centralize role-based state derivation and accessible interaction contract. Confirm actual host keyboard semantics rather than assume lack of `focus_for` proves a broken widget. |
+
+Before/after layout concept for a preference section (illustrative, not a
+screenshot of current Surffish):
+
+```text
+BEFORE                                AFTER
+Connection                            Connection
+[ Connection status: Connected ]      Connected · nas
+[ Host ]             [ nas ]          Host                    nas ›
+[ Local port ]       [ 1088 ]         Local port             1088 ›
+[ Connect ] [ Disconnect ]            [ Disconnect ]
+[ Everything is working normally ]    (one status; no repeated success copy)
+```
+
+Use the trailing affordance only where the whole row really opens an editor
+(plain text for noneditable values). Preserve connection details, diagnostics
+when requested, and confirmation if disconnect has consequences. If offline,
+replace the existing status with failure/retry in the same region, not a second
+card. Do not remove functionality in the name of visual simplicity.
+
+### 10.5 Interaction and editing review
+
+- **Affordance / mapping (Don Norman):** controls look and behave like their
+  actual action. Place controls beside the object affected; use familiar
+  Mac mappings and predictable keyboard shortcuts.
+- **Feedback / constraints:** show pending, completed and failed results in
+  the affected region. Disable impossible actions with an intelligible reason,
+  keep destructive actions explicit, and support undo/recovery where feasible.
+- **Don't Make Me Think (Steve Krug):** use descriptive verbs, natural order,
+  visible current state, and one obvious next step. No hover-only critical
+  action or unlabeled mystery icon. Observe a person performing the task
+  without coaching; a pause to decode a control is an audit finding.
+- **Subtraction:** challenge every label, border, card, icon, separator and
+  competing action. Remove duplicates first, then consolidate overlapping
+  controls. Preserve discoverability, meaningful data, error recovery and
+  accessibility. One clear hierarchy, one primary action per region.
+
+### 10.6 Delivery gate and implementation order
+
+1. Inventory all shared components and app-owned deviations, every density,
+   material and state (rest, hover, pressed, focus, selected, disabled,
+   pending, empty, error/retry; combined states too). Record alignment,
+   spacing, borders, gaps, hierarchy, semantic role and keyboard behaviour.
+2. Introduce named layout/type/radius/state/elevation tokens in
+   `tokens.blood`; migrate the shared components and scaffolds together.
+   Preserve current call signatures through a transition where possible;
+   add explicit variants instead of app-specific style literals. Document
+   every intentional platform/measured exception. Verify Blood's pinned API
+   before adding optional fields or relying on native focus/elevation support.
+3. Audit one real settings page and one dense inspector as reference
+   consumers; take before/after screenshots at identical window sizes and
+   states. Show what was removed, why, which tokens changed, and what task
+   became easier. Only then apply to other Fish apps. Keep the app-specific
+   surfaces (web content, note editor, terminal grid, table data) distinct.
+4. Add token/geometry and state regression tests alongside `ui_tests.blood`
+   (no undocumented spacing literals in shared layout; no clipping at
+   narrow/large size; focus and disabled activation behaviour where supported;
+   stable loading slots). Real Mac pass: keyboard/VoiceOver, light/dark,
+   Reduce Transparency, contrast, hover/selection combinations, scaled text,
+   native views and live resize; check idle/render performance did not regress.
+5. Deliver the audit table, updated token/type/icon spec, real before/after
+   images, working redesigned screen, and checked/unchecked test results.
+   Do not mark migration complete until the task works and visual/interaction
+   checks pass. §9 remains mandatory. A document or mockup alone is not a
+   completed redesign.
+
+Additional inspiration: [Yasir Ahmad Noori's design audit prompt](https://fixupx.com/yasirahmadnoori/status/2137899655421956531)
+(user-supplied prompt text; the linked post could not be independently read).
