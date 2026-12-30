@@ -12,9 +12,9 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "5e39bf1df33b6f948a10ad29dc8060682bf0233d";
+const REVISION = "c3b7430d145ebedb7248e0b92a86780d14c8c211";
 const COMPILER =
-  "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b";
+  "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef";
 const SHADERS =
   "8072e48672fa21cac4a60ae44a29665785b2779bbbf51b1897da8b0e3a3d6e9e";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
@@ -64,7 +64,7 @@ function isSymlink(file: string): boolean {
 }
 
 // Link-map entries are repo-relative (.blood/…) or absolute user-cache
-// paths (0.0.26 workspace store); resolve both against the window package.
+// paths (0.0.28 workspace store); resolve both against the window package.
 function objectPath(object: string): string {
   return path.isAbsolute(object) ? object : path.join(ROOT, "window", object);
 }
@@ -107,7 +107,7 @@ function packages(): Record<string, string> {
       /^[0-9a-f]{64}$/.test(key) && !(fields["name"]! in hashes),
       "Invalid workspace lock",
     );
-    // Blood 0.0.26 keeps locked packages in the user cache, keyed by the
+    // Blood 0.0.28 keeps locked packages in the user cache, keyed by the
     // lock hash; `blood pkg info --json` reports the resolved root.
     const info = JSON.parse(
       execFileSync(
@@ -275,7 +275,7 @@ function linkInputs(target: string): LinkInputs {
       continue;
     }
     if (/libblood_std-[0-9a-f]{64}\.a\([A-Za-z0-9_.+-]+\.o\)$/.test(object)) {
-      // Blood 0.0.26 links the shared toolchain std archive; its members
+      // Blood 0.0.28 links the shared toolchain std archive; its members
       // are Blood objects like any other.
       blood.push(object);
       continue;

@@ -667,7 +667,7 @@ pub fn shield_combined_json(curated: [u8], mut out: [u8]) -> u64 {
     let inner = default_rules[1..default_rules.len() - 1].clone()
     let curated_text = std.bytes.to_str(curated) catch { _ => "" }
     let trimmed = curated_text.trim()
-    let body = inner
+    let body = inner.clone()
     if trimmed.len() > 1 && trimmed.starts_with("[") && trimmed.ends_with("]") {
         let curated_inner = trimmed[1..trimmed.len() - 1].clone()
         let cleaned = curated_inner.trim()
