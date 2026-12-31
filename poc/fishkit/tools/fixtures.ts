@@ -130,6 +130,12 @@ export function startServer() {
           { headers },
         );
       }
+      if (pathname === "/sleep/pixel.png") {
+        await Bun.sleep(3000);
+        return new Response(pixel, {
+          headers: { "Content-Type": "image/png", "Cache-Control": "no-store" },
+        });
+      }
       if (pathname === "/sleep") {
         record();
         return new Response(
@@ -138,8 +144,16 @@ export function startServer() {
 <h1 id="heading">Content survives sleep</h1>
 <input id="field" type="text" value="">
 <div style="height:3000px">Tall spacer</div>
+<img src="/sleep/pixel.png" width="1" height="1" alt="">
 </body>`,
-          { headers },
+          {
+            headers: {
+              ...headers,
+              "Content-Security-Policy": headers[
+                "Content-Security-Policy"
+              ].replace("img-src data:", "img-src 'self'"),
+            },
+          },
         );
       }
       if (pathname === "/wake") {

@@ -134,12 +134,22 @@ int main(int argc, char **argv) {
         // A clean tab sleeps, then wakes with its content and scroll restored.
         evalJS(still, @"document.getElementById('field').value = ''; window.scrollTo(0, 500);");
         pump(0.2);
+        // Reselect while the WebKit probe is outstanding. The old callback
+        // must not retire this live page or publish a stale scroll position.
+        fish_sleep_tab(1, 11);
+        layout(11, 22, 11);
+        pump(0.2);
+        CHECK(fish_extension_page(1, 0) == still && !still.hidden, 22);
+        id owner = still.navigationDelegate;
+        CHECK(![[owner valueForKey:@"savedScrollPositions"] objectForKey:@11], 23);
+        layout(11, 22, 22);
         fish_sleep_tab(1, 11);
         layout(22, 0, 22);
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
         while ([deadline timeIntervalSinceNow] > 0 && titleLen(11) > 0) pump(0.05);
         CHECK(titleLen(11) == 0, 7);
 
+        NSTimeInterval wakeStart = NSProcessInfo.processInfo.systemUptime;
         layout(11, 22, 11);
         WKWebView *woken = fish_extension_page(1, 0);
         CHECK(woken != nil, 8);
@@ -154,6 +164,16 @@ int main(int argc, char **argv) {
             pump(0.1);
         }
         CHECK(scrollY > 300.0, 10);
+        // The fixture deliberately holds one image open. The document
+        // should be scrolled and usable before the load event.
+        NSImageView *overlay = [owner valueForKey:@"wakeOverlay"];
+        while (!overlay.hidden && woken.loading && [scrollDeadline timeIntervalSinceNow] > 0) pump(0.01);
+        CHECK(overlay.hidden && woken.loading, 24);
+        printf("Wake to restored scroll and visible content: %.0f ms\n",
+               (NSProcessInfo.processInfo.systemUptime - wakeStart) * 1000);
+        layout(11, 22, 22);
+        layout(11, 22, 11);
+        CHECK(overlay.hidden && !woken.hidden && fish_extension_page(1, 0) == woken, 25);
 
         // A background tab playing audible media must never sleep.
         NSString *base = [urlStr hasSuffix:@"/sleep"] ? [urlStr substringToIndex:urlStr.length - 6] : urlStr;

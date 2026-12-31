@@ -99,6 +99,7 @@ pub const CMD_NEW_WINDOW: i32 = 52i32
 pub const CMD_ABORT_SLEEP_DIRTY: i32 = 53i32
 pub const CMD_CHECK_EXTENSION_UPDATES: i32 = 54i32
 pub const CMD_ABORT_SLEEP_RECENT_AUDIO: i32 = 55i32
+pub const CMD_DELETE_HISTORY_URL: i32 = 56i32
 
 // Smooth critically-damped width interpolation for sidebar & shelf transitions.
 pub fn step_width_anim(current: f32, target: f32, factor: f32) -> f32 {

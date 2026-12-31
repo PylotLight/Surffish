@@ -14,10 +14,14 @@ void fish_layout(uint64_t host, uint32_t left, uint32_t right, uint32_t count,
                  const uint64_t *excs, uint64_t exc_count,
                  uint32_t split, uint32_t companion);
 WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
+uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap);
+uint64_t fish_pending_history_delete(uint64_t host, uint8_t *dst, uint64_t cap);
 
 @interface NSObject (FishOmniboxProbe)
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector;
 - (void)controlTextDidChange:(NSNotification *)note;
+- (NSString *)displayURLStringForPage:(WKWebView *)page;
+- (NSString *)suggestionURL;
 @end
 
 static NSWindow *probeWindow;
@@ -36,7 +40,9 @@ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t cou
 
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     (void)host; (void)kind; (void)mods; (void)a; (void)b;
-    return 0;
+    // Report the Blood command as accepted so navigate: parks its input in
+    // fish_pending_input instead of issuing a real WKWebView load.
+    return 1;
 }
 
 static void layout(uint32_t a, uint32_t b, uint32_t selected) {
@@ -76,6 +82,46 @@ static void enterText(NSTextView *editor, NSString *text) {
     editor.string = @"";
     editor.selectedRange = NSMakeRange(0, 0);
     [editor insertText:text replacementRange:NSMakeRange(0, 0)];
+}
+
+static NSEvent *returnKeyEvent(NSWindow *window) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                            location:NSZeroPoint
+                       modifierFlags:0
+                           timestamp:0
+                        windowNumber:window.windowNumber
+                             context:nil
+                          characters:@"\r"
+         charactersIgnoringModifiers:@"\r"
+                         isARepeat:NO
+                           keyCode:36];
+}
+
+static NSString *drainPendingInput(void) {
+    uint8_t buf[4096] = {0};
+    uint64_t n = fish_pending_input(1, buf, sizeof(buf));
+    if (!n) return @"";
+    return [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static NSString *drainPendingHistoryDelete(void) {
+    uint8_t buf[4096] = {0};
+    uint64_t n = fish_pending_history_delete(1, buf, sizeof(buf));
+    if (!n) return @"";
+    return [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Finds the trailing "x" delete control inside a suggestion row.
+static NSButton *findDeleteButton(NSArray<NSButton *> *rows, NSString **urlOut) {
+    for (NSButton *row in rows) {
+        for (NSView *v in row.subviews) {
+            if ([v respondsToSelector:@selector(suggestionURL)]) {
+                if (urlOut) *urlOut = [v valueForKey:@"suggestionURL"];
+                return (NSButton *)v;
+            }
+        }
+    }
+    return nil;
 }
 
 static BOOL saveViewPNG(NSView *view, NSString *path) {
@@ -232,9 +278,90 @@ int main(int argc, char **argv) {
         enterText(editor, @"git");
         CHECK(![owner control:address textView:editor doCommandBySelector:@selector(insertNewline:)], 51);
 
+        // --- Regression: a real Return submits the visible inline completion,
+        // not the three typed prefix characters. -----------------------------
+        [probeWindow makeFirstResponder:address];
+        editor = (NSTextView *)address.currentEditor;
+        enterText(editor, @"git");
+        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish"], 52);
+        (void)drainPendingInput();
+        [editor keyDown:returnKeyEvent(probeWindow)];
+        CHECK([owner valueForKey:@"suggestions"] == nil, 53);
+        NSString *submitted = drainPendingInput();
+        CHECK([submitted isEqualToString:@"github.com/PylotLight/Surffish"], 54);
+
+        // --- Regression: clicking the page after arrow-selecting a suggestion
+        // dismisses without navigating and restores the loaded page's URL. ----
+        [probeWindow makeFirstResponder:address];
+        editor = (NSTextView *)address.currentEditor;
+        enterText(editor, @"git");
+        CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveDown:)], 55);
+        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish/issues"], 56);
+        (void)drainPendingInput();
+        [probeWindow makeFirstResponder:page];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        CHECK([drainPendingInput() length] == 0, 57);
+        NSString *displayURL = [owner displayURLStringForPage:page];
+        CHECK([address.stringValue isEqualToString:displayURL], 58);
+
+        // The same holds for a plain inline preview (no arrow selection).
+        [probeWindow makeFirstResponder:address];
+        editor = (NSTextView *)address.currentEditor;
+        enterText(editor, @"git");
+        (void)drainPendingInput();
+        [probeWindow makeFirstResponder:page];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+        CHECK([drainPendingInput() length] == 0, 59);
+        CHECK([address.stringValue isEqualToString:[owner displayURLStringForPage:page]], 60);
+
+        // --- Regression: the row "x" deletes a history suggestion. ----------
+        WKWebsiteDataStore *store = [owner valueForKey:@"store"];
+        NSString *histKey = store.persistent ? @"fishkit.history.persistent"
+                                             : @"fishkit.history.ephemeral";
+        NSString *doomedURL = @"https://remove-me.example/omnibox-x";
+        NSMutableArray *seedHist =
+            [[NSUserDefaults.standardUserDefaults arrayForKey:histKey] mutableCopy] ?: [NSMutableArray array];
+        [seedHist addObject:doomedURL];
+        [NSUserDefaults.standardUserDefaults setObject:seedHist forKey:histKey];
+
+        [probeWindow makeFirstResponder:address];
+        editor = (NSTextView *)address.currentEditor;
+        enterText(editor, @"remove-me");
+        NSArray<NSButton *> *delRows = [owner valueForKey:@"suggestRowButtons"];
+        NSString *xURL = nil;
+        NSButton *xButton = findDeleteButton(delRows, &xURL);
+        CHECK(xButton != nil, 61);
+        CHECK([xURL isEqualToString:doomedURL], 62);
+        NSView *content = xButton.window.contentView;
+        [content layoutSubtreeIfNeeded];
+        NSPoint center = [xButton convertPoint:NSMakePoint(NSMidX(xButton.bounds), NSMidY(xButton.bounds))
+                                       toView:content.superview];
+        CHECK([content hitTest:center] == xButton, 72);
+        (void)drainPendingHistoryDelete();
+        [xButton performClick:nil];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        CHECK([address.stringValue isEqualToString:@"remove-me"], 66);
+        CHECK([drainPendingInput() length] == 0, 67);
+        BOOL stillSuggested = NO;
+        for (NSDictionary *item in [owner valueForKey:@"suggestions"]) {
+            if ([item[@"url"] isEqualToString:doomedURL]) stillSuggested = YES;
+        }
+        CHECK(!stillSuggested, 64);
+        NSArray *histAfter = [NSUserDefaults.standardUserDefaults arrayForKey:histKey];
+        CHECK(![histAfter containsObject:doomedURL], 65);
+        // Two clicks can arrive before Blood drains the first command.
+        enterText(editor, @"https://example.com");
+        NSButton *second = findDeleteButton([owner valueForKey:@"suggestRowButtons"], &xURL);
+        CHECK([xURL isEqualToString:@"https://example.com/surffish-guide"], 68);
+        [second performClick:nil];
+        CHECK([address.stringValue isEqualToString:@"https://example.com"], 71);
+        CHECK([drainPendingHistoryDelete() isEqualToString:doomedURL], 63);
+        CHECK([drainPendingHistoryDelete() isEqualToString:xURL], 69);
+        CHECK([drainPendingHistoryDelete() length] == 0, 70);
+
         fish_detach(1);
         [fm removeItemAtPath:support error:nil];
-        printf("Passed PageHost omnibox inline URL completion, arrow preview, dismissal and editing probe\n");
+        printf("Passed PageHost omnibox inline completion, Enter commit, click-away dismissal and row delete probe\n");
         return 0;
     }
 }

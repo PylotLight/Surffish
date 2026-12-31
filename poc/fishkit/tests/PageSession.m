@@ -2,6 +2,7 @@
 // with stubbed Blood ui seams and exercises session save/load, the reorder
 // index and the profile split without a scene or a window server.
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #include "mac/ui_types.h"
 
 uint32_t fish_attach(uint64_t host);
@@ -18,6 +19,12 @@ void fish_open_url(uint64_t host, uint32_t identity, const uint8_t *urlBytes, ui
 uint64_t fish_tab_url(uint64_t host, uint32_t identity, uint8_t *dst, uint64_t cap);
 void fish_focus_address(uint64_t host);
 void fish_mark_private(uint64_t host, uint32_t identity);
+WKWebView *fish_extension_page(uint64_t host, uint32_t slot);
+void fish_sleep_tab(uint64_t host, uint32_t identity);
+
+@interface NSObject (SessionProbe)
+- (void)rebuildExtensionPages;
+@end
 
 static NSWindow *probeWindow;
 
@@ -102,8 +109,49 @@ int main(void) {
         layout(88, 99, 99, 0);
         CHECK(fish_session_count(1, 0) == 1, 16);
 
+        // Model first paint before the outstanding load finishes. Switching
+        // back must reveal the same live view without arming a timeout.
+        layout(11, 22, 22, 0);
+        WKWebView *first = fish_extension_page(1, 0);
+        id owner = first.navigationDelegate;
+        [first loadHTMLString:@"<body>Already visible</body>" baseURL:nil];
+        CHECK(first.isLoading, 17);
+        [first setValue:@YES forKey:@"painted"];
+        layout(11, 22, 11, 0);
+        NSImageView *overlay = [owner valueForKey:@"wakeOverlay"];
+        CHECK(overlay && overlay.hidden && !first.hidden, 18);
+        CHECK(fish_extension_page(1, 0) == first, 19);
+
+        // A sleeping tab closed without changing the awake order must be
+        // swept even after several identical layouts.
+        fish_sleep_tab(1, 33);
+        NSMutableSet *asleep = [owner valueForKey:@"sleepingTabIDs"];
+        CHECK([asleep containsObject:@33], 20);
+        layout(11, 22, 22, 0);
+        CHECK(![asleep containsObject:@33], 21);
+        layout(11, 22, 11, 0);
+        CHECK(overlay.hidden && !first.hidden, 22);
+
+        // Restore a selected page behind a pinned page while the extension
+        // controller is still loading. Neither view should be built twice.
+        [owner setValue:[WKWebExtensionController new] forKey:@"extController"];
+        [owner setValue:@YES forKey:@"extLoading"];
+        fish_open_url(1, 111, (const uint8_t *)u1, strlen(u1));
+        fish_open_url(1, 222, (const uint8_t *)u1, strlen(u1));
+        layout(111, 222, 222, 0);
+        WKWebView *pinned = fish_extension_page(1, 0);
+        WKWebView *selected = fish_extension_page(1, 1);
+        CHECK(pinned.hidden && !selected.hidden, 23);
+        CHECK([[owner valueForKey:@"pendingInitialURLs"] count] == 2, 24);
+        [owner setValue:@NO forKey:@"extLoading"];
+        [owner rebuildExtensionPages];
+        CHECK([[owner valueForKey:@"pendingInitialURLs"] count] == 0, 25);
+        CHECK(fish_extension_page(1, 0) == pinned && fish_extension_page(1, 1) == selected, 26);
+        // The probe never registered an extension window with this controller.
+        [owner setValue:nil forKey:@"extController"];
+
         fish_detach(1);
-        printf("Passed PageHost session save, load, reorder index, profile split, pending URL guard, and private exclusion\n");
+        printf("Passed PageHost session, profile isolation, painted tab switching and deferred restore checks\n");
         return 0;
     }
 }

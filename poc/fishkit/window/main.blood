@@ -18,6 +18,7 @@ extern service Pages {
     fn support_dir(mut dst: [u8]) -> u64 = "fish_support_dir"
     fn is_dev_profile() -> u32 = "fish_is_dev_profile"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
+    fn pending_history_delete(host: u64, mut dst: [u8]) -> u64 = "fish_pending_history_delete"
     fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
     fn set_newtab_pins(host: u64, json: [u8]) = "fish_set_newtab_pins"
     fn pending_newtab_pin(host: u64, mut dst: [u8]) -> u64 = "fish_pending_newtab_pin"
@@ -779,6 +780,12 @@ fn cleanup_bramble_stage(stage_dir: str) needs { std.sys.Fs } {
 fn read_pending_input(host: u64) -> str needs { Pages } {
     let scratch: [u8; 2048] = [0u8; 2048]
     let n = Pages.pending_input(host, mut scratch)
+    read_utf8_buf(n, scratch)
+}
+
+fn read_pending_history_delete(host: u64) -> str needs { Pages } {
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = Pages.pending_history_delete(host, mut scratch)
     read_utf8_buf(n, scratch)
 }
 
@@ -2642,6 +2649,14 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
                 mark_session_dirty(mut s)
             }
             sync(mut s)
+        }
+    } else if cmd == fishkit_ui.CMD_DELETE_HISTORY_URL {
+        // Omnibox row "x": drop one history URL from the canonical store and
+        // persist immediately so the native disk cache cannot resurrect it.
+        let doomed = read_pending_history_delete(s.host)
+        if !doomed.is_empty() && s.history.remove_url(doomed) {
+            s.history_dirty = true
+            flush_history_if_dirty(mut s, ui.WindowHost.now_ns(), true)
         }
     } else if cmd == fishkit_ui.CMD_OPEN_URL_TAB {
         let url = read_pending_new_tab_url(s.host)

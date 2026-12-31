@@ -306,6 +306,13 @@ int main(int argc, char **argv) {
         // Wake the sleeping tab and sample what the clip shows while it reloads.
         NSDate *start = [NSDate date];
         layout(11, 22, 11);
+        if (!generic) {
+            NSImageView *overlay = [owner valueForKey:@"wakeOverlay"];
+            NSImage *preview = overlay.image;
+            layout(11, 22, 22);
+            layout(11, 22, 11);
+            CHECK(!overlay.hidden && overlay.image == preview, 13);
+        }
         int samples = generic ? 160 : 100;
         BOOL overlayHiddenBeforePaint = NO;
         BOOL whiteExposed = NO;
@@ -329,6 +336,7 @@ int main(int argc, char **argv) {
         CHECK(sawOverlayVisible, 7);
         CHECK(!overlayHiddenBeforePaint, 8);
         CHECK(!whiteExposed, 9);
+        if (!generic) CHECK([[owner valueForKey:@"wakeOverlay"] isHidden], 14);
         fish_detach(1);
         printf("Passed PageHost wake timeline probe\n");
         return 0;

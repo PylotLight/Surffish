@@ -88,6 +88,7 @@ static const int64_t FISH_CMD_READ_EVENT = 50;
 static const int64_t FISH_CMD_CHECK_UPDATES = 51;
 static const int64_t FISH_CMD_NEW_WINDOW = 52;
 static const int64_t FISH_CMD_CHECK_EXTENSION_UPDATES = 54;
+static const int64_t FISH_CMD_DELETE_HISTORY_URL = 56;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -238,6 +239,15 @@ static NSString *const kFishReadAloudStopScript =
     if (!enabled) _hovered = NO;
     [self updateHoverBackground];
 }
+@end
+
+// Trailing "x" control on a history omnibox row. Carries the exact stored URL
+// so deletion works even if the popover is torn down before the action fires.
+@interface FishSuggestionDeleteButton : NSButton
+@property(nonatomic, copy) NSString *suggestionURL;
+@end
+
+@implementation FishSuggestionDeleteButton
 @end
 
 static uint64_t fishCopyUTF8(NSString *str, uint8_t *dst, uint64_t cap) {
@@ -838,17 +848,18 @@ static void fishPerf(NSString *name) {
 // script names, so navigating between hosts with different matches re-arms.
 @property(nonatomic) NSUInteger appliedUserscriptRevision;
 @property(nonatomic) NSUInteger appliedUserscriptSig;
-// Scroll position captured when a tab sleeps, replayed once the restored
-// page finishes loading so waking a tab lands where the user left it.
+// Scroll position captured when a tab sleeps and replayed as layout becomes available.
 @property(nonatomic) BOOL restoreScrollPending;
+@property(nonatomic, copy) NSString *wakePreviewURL;
 @property(nonatomic) CGFloat restoreScrollX;
 @property(nonatomic) CGFloat restoreScrollY;
 // Paint tracking: a page is painted once the visible-content probe succeeds.
 // The wake overlay stays up until then so a blank white web view is never
 // exposed while a restored or slow page renders.
 @property(nonatomic) BOOL painted;
-@property(nonatomic) BOOL paintHandled;
 @property(nonatomic) NSUInteger paintGeneration;
+@property(nonatomic) BOOL paintWatchActive;
+@property(nonatomic) NSUInteger sleepGeneration;
 // YES when FishPages installed its _isPlayingAudio KVO observer on this page.
 @property(nonatomic) BOOL audioObserved;
 // Uptime of the last moment WebKit reported audible playback on this page;
@@ -1021,6 +1032,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *privateTabIDs;
 @property(nonatomic, strong) WKWebsiteDataStore *clearing;
 @property(nonatomic, copy) NSString *pendingInput;
+@property(nonatomic, strong) NSMutableArray<NSString *> *pendingHistoryDeletes;
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabURLs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *pendingInitialURLs;
 @property(nonatomic, strong) NSMutableSet<WKWebView *> *popupRedirectors;
@@ -1140,6 +1152,10 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, copy) NSString *omniboxTypedText;
 @property(nonatomic) BOOL omniboxCompletionActive;
 @property(nonatomic) BOOL suppressOmniboxSuggest;
+// Set when address editing ends without an explicit submit (click-away,
+// abort). AppKit still sends the field action after the end-editing delegate
+// returns; addressAction: consumes this flag and ignores that action.
+@property(nonatomic) BOOL suppressAddressAction;
 @property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskHistory;
 @property(nonatomic, strong) NSDate *cachedDiskHistoryMtime;
 @property(nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *cachedDiskBookmarks;
@@ -1255,7 +1271,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 // System memory-pressure source; critical warnings drop every tab preview.
 @property(nonatomic, strong) dispatch_source_t memorySource;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *sleepingTabIDs;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *pendingTabSnapshotIDs;
+@property(nonatomic, copy) NSData *lastSweptTabIDs;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *audioSleepAbortIDs;
 @property(nonatomic, strong) NSImageView *wakeOverlay;
 @property(nonatomic) uint32_t wakeOverlayTabID;
@@ -1359,7 +1375,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)refreshAndWake:(BOOL)shouldWake;
 - (void)drainFaviconPrefetchQueue;
 - (void)restackPagesInOrder:(const uint32_t *)order count:(uint32_t)count;
-- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key force:(BOOL)force completion:(void (^)(void))completion;
+- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key completion:(void (^)(void))completion;
 - (void)forgetTabSnapshot:(NSNumber *)key;
 - (void)evictTabSnapshotsOverBudget;
 - (void)restoreScrollForPage:(FishPage *)page;
@@ -2300,7 +2316,9 @@ static FishPages *fishPagesFor(uint64_t host) {
         [self finishPaintWatchForPage:page];
         return;
     }
-    if (page != self.current && page.hidden) return;
+    // Commit, selection and load completion can all request the same watch.
+    if (page.paintWatchActive || (page != self.current && page.hidden)) return;
+    page.paintWatchActive = YES;
     NSUInteger gen = ++page.paintGeneration;
     [self watchPaintForPage:page generation:gen retry:0];
 }
@@ -2356,20 +2374,17 @@ static FishPages *fishPagesFor(uint64_t host) {
         if (!owner || owner.detached || !fp || fp.paintGeneration != gen) return;
         if (!error && [result respondsToSelector:@selector(intValue)] && [result intValue] != 0) {
             fp.painted = YES;
+            fp.wakePreviewURL = nil;
         }
     }];
 }
 
 - (void)finishPaintWatchForPage:(FishPage *)page {
     if (_detached || !page) return;
+    page.paintWatchActive = NO;
     page.painted = YES;
-    if (page.paintHandled) return;
-    page.paintHandled = YES;
-    NSNumber *key = nil;
-    for (NSNumber *k in _pages.allKeys) {
-        if (_pages[k] == page) { key = k; break; }
-    }
-    if (key && _wakeOverlayTabID == key.unsignedIntValue && !_wakeOverlay.hidden) {
+    page.wakePreviewURL = nil;
+    if (_wakeOverlayTabID && _pages[@(_wakeOverlayTabID)] == page && !_wakeOverlay.hidden) {
         // The async watch already waited for WebKit's compositor rAF after
         // visible content appeared, so hide immediately with no extra stall.
         [self hideWakeOverlayAnimated:NO];
@@ -2436,12 +2451,25 @@ static FishPages *fishPagesFor(uint64_t host) {
     page.restoreScrollPending = NO;
     CGFloat x = page.restoreScrollX;
     CGFloat y = page.restoreScrollY;
-    if (x <= 0.0 && y <= 0.0) return;
+    if (x == 0.0 && y == 0.0) return;
+    // Start at commit so a slow image can't hold the reader at the top.
+    // Retry as the document grows, but yield immediately to user input.
     NSString *js = [NSString stringWithFormat:
-        @"(function(){var x=%f,y=%f,n=0;function go(){try{window.scrollTo(x,y);}catch(e){}"
-        @"if(n++<12&&Math.abs(window.scrollY-y)>2)setTimeout(go,100);}go();})()",
+        @"(()=>{const x=%f,y=%f,ctl=new AbortController(),opts={capture:true,signal:ctl.signal};"
+        "const observer=new ResizeObserver(go);let timer;"
+        "function stop(){ctl.abort();observer.disconnect();clearTimeout(timer);}"
+        "function go(){if(ctl.signal.aborted||!document.body)return;"
+        "window.scrollTo({left:x,top:y,behavior:'instant'});"
+        "if(Math.abs(scrollX-x)<=2&&Math.abs(scrollY-y)<=2)stop();}"
+        "for(const e of ['wheel','pointerdown','keydown','touchstart'])addEventListener(e,stop,opts);"
+        "function start(){if(document.body)observer.observe(document.body);go();}"
+        "function loaded(){clearTimeout(timer);timer=setTimeout(stop,1200);go();}"
+        "timer=setTimeout(stop,15000);"
+        "if(document.body)start();else document.addEventListener('DOMContentLoaded',start,opts);"
+        "if(!ctl.signal.aborted){if(document.readyState==='complete')loaded();else addEventListener('load',loaded,opts);}"
+        "})()",
         (double)x, (double)y];
-    [page evaluateJavaScript:js completionHandler:nil];
+    [page evaluateJavaScript:js inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld completionHandler:nil];
 }
 
 - (void)silenceAndStopWebView:(WKWebView *)web {
@@ -2618,8 +2646,8 @@ static NSTimeInterval fishAudioSilenceGrace(void) {
 // Returns 1 when the page holds unsaved input, form state, media position or
 // an opaque cross-origin frame whose form state cannot be inspected. Such a
 // tab must stay alive: unloading it would discard typed text the page never
-// persisted.
-static NSString *fishDirtyFormScript(void) {
+// persisted. A clean page returns its scroll position in the same round trip.
+static NSString *fishSleepProbeScript(void) {
     return @"(() => {"
         "const queue = [document];"
         "const seen = new Set();"
@@ -2694,7 +2722,7 @@ static NSString *fishDirtyFormScript(void) {
         "  }"
         "}"
         "if (document.designMode === 'on') return 1;"
-        "return 0;"
+        "return [window.scrollX,window.scrollY];"
         "})()";
 }
 
@@ -2760,7 +2788,7 @@ static NSString *fishPaintWatchAsyncScript(void) {
     dispatch_once(&once, ^{
         cached = [NSString stringWithFormat:
             @"return await new Promise(function(resolve){"
-            "var done=false,obs=null,timer=0,fallback=0,scheduled=false;"
+            "var done=false,ready=false,obs=null,timer=0,fallback=0,scheduled=false;"
             "function cleanup(){"
             "if(obs){try{obs.disconnect();}catch(e){}obs=null;}"
             "if(timer){clearTimeout(timer);timer=0;}"
@@ -2777,24 +2805,25 @@ static NSString *fishPaintWatchAsyncScript(void) {
             "}"
             "%@"
             "function check(){"
-            "if(done)return;"
+            "if(done||ready)return;"
             "if(hasVisibleContent()){"
+            "ready=true;"
             "cleanup();"
             "afterTwoFrames(function(){finish(1);});"
             "}"
             "}"
             "function scheduleCheck(){"
-            "if(done||scheduled)return;scheduled=true;"
-            "var run=function(){scheduled=false;check();};"
+            "if(done||ready||scheduled)return;scheduled=true;"
+            "var ran=false,run=function(){if(ran)return;ran=true;scheduled=false;check();};"
             "if(typeof requestAnimationFrame==='function'){requestAnimationFrame(run);setTimeout(run,32);}"
             "else setTimeout(run,16);"
             "}"
-            "check();if(done)return;"
+            "check();if(ready)return;"
             "try{obs=new MutationObserver(scheduleCheck);"
             "obs.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','hidden']});}catch(e){}"
             "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scheduleCheck,{once:true});"
             "window.addEventListener('load',scheduleCheck,{once:true});"
-            "function tick(){if(done)return;check();if(!done)timer=setTimeout(tick,180);}"
+            "function tick(){if(done||ready)return;check();if(!ready)timer=setTimeout(tick,180);}"
             "timer=setTimeout(tick,120);"
             "fallback=setTimeout(function(){finish(0);},2200);"
             "});",
@@ -2834,10 +2863,8 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     return page.intendedURL.absoluteString ?: @"";
 }
 
-// Captures a preview of `page` into the per-tab snapshot cache. The cache
-// backs the wake overlay for both sleeping and awake tab switches, so a
-// switch never exposes a blank web view while WebKit repaints or reloads.
-- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key force:(BOOL)force completion:(void (^)(void))completion {
+// Capture only on sleep. Switching between awake tabs needs no GPU readback.
+- (void)captureTabSnapshotForPage:(FishPage *)page key:(NSNumber *)key completion:(void (^)(void))completion {
     if (_detached || !page || !key) {
         if (completion) completion();
         return;
@@ -2852,17 +2879,10 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         if (completion) completion();
         return;
     }
-    if (!force && _tabSnapshots[key]) {
-        if (completion) completion();
-        return;
-    }
-    if ([_pendingTabSnapshotIDs containsObject:key]) {
-        if (completion) completion();
-        return;
-    }
-    [_pendingTabSnapshotIDs addObject:key];
     NSString *snapURL = fishPageSnapshotURL(page);
     __weak FishPages *weakSelf = self;
+    __weak FishPage *weakPage = page;
+    NSUInteger generation = page.sleepGeneration;
     WKSnapshotConfiguration *sc = [WKSnapshotConfiguration new];
     sc.snapshotWidth = @(MIN(page.bounds.size.width, 640.0));
     if ([sc respondsToSelector:@selector(setAfterScreenUpdates:)]) sc.afterScreenUpdates = NO;
@@ -2873,10 +2893,9 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                 if (completion) completion();
                 return;
             }
-            [owner.pendingTabSnapshotIDs removeObject:key];
-            BOOL known = [owner.orderList containsObject:key] || [owner.sleepingTabIDs containsObject:key];
-            BOOL blank = fishSnapshotIsBlank(img);
-            if (img && !err && known && !blank) {
+            FishPage *source = weakPage;
+            if (source && owner.pages[key] == source && source.sleepGeneration == generation &&
+                [owner.sleepingTabIDs containsObject:key] && img && !err && !fishSnapshotIsBlank(img)) {
                 [owner forgetTabSnapshot:key];
                 owner.tabSnapshots[key] = img;
                 owner.tabSnapshotURLs[key] = snapURL;
@@ -2890,10 +2909,6 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         if ([NSThread isMainThread]) apply();
         else dispatch_async(dispatch_get_main_queue(), apply);
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        FishPages *owner = weakSelf;
-        if (owner && !owner.detached) [owner.pendingTabSnapshotIDs removeObject:key];
-    });
 }
 
 - (void)sleepTabWithIdentity:(uint32_t)identity {
@@ -2905,6 +2920,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     }
     FishPage *page = _pages[key];
     if (!page) {
+        if (![_sleepingTabIDs containsObject:key]) _lastSweptTabIDs = nil;
         [_sleepingTabIDs addObject:key];
         return;
     }
@@ -2913,138 +2929,82 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [self abortSleepForRecentAudio:identity key:key];
         return;
     }
+    _lastSweptTabIDs = nil;
     [_sleepingTabIDs addObject:key];
+    NSUInteger generation = ++page.sleepGeneration;
     __weak FishPages *weakSelf = self;
     __weak FishPage *weakPage = page;
+    // Reselecting a tab cancels the pending sleep. A subsequent sleep of
+    // the same view must not be completed by callbacks from the first one.
+    BOOL (^stillSleeping)(void) = ^BOOL{
+        FishPages *owner = weakSelf;
+        FishPage *p = weakPage;
+        return owner && !owner.detached && p && p.sleepGeneration == generation &&
+            owner.selected != identity && owner.pages[key] == p && [owner.sleepingTabIDs containsObject:key];
+    };
     [self checkPageAudible:key page:page completion:^(BOOL audible) {
-        void (^checkAndSleep)(void) = ^{
-            FishPages *owner = weakSelf;
-            FishPage *snapPage = weakPage;
-            if (!owner || owner.detached || owner.selected == identity || owner.pages[key] != snapPage) {
-                [owner.sleepingTabIDs removeObject:key];
+        if (!stillSleeping()) return;
+        FishPages *owner = weakSelf;
+        FishPage *p = weakPage;
+        if (audible) {
+            [owner abortSleepForAudio:identity key:key page:p];
+            return;
+        }
+        if ([owner pageWasRecentlyAudible:p]) {
+            [owner abortSleepForRecentAudio:identity key:key];
+            return;
+        }
+        [p evaluateJavaScript:fishSleepProbeScript()
+                      inFrame:nil
+               inContentWorld:WKContentWorld.defaultClientWorld
+            completionHandler:^(id value, NSError *error) {
+            if (!stillSleeping()) return;
+            FishPages *host = weakSelf;
+            FishPage *candidate = weakPage;
+            // Fail closed on a dirty document or an unavailable web process.
+            if (error || ![value isKindOfClass:NSArray.class] || [value count] != 2 ||
+                ![value[0] isKindOfClass:NSNumber.class] || ![value[1] isKindOfClass:NSNumber.class]) {
+                [host.sleepingTabIDs removeObject:key];
+                [host postCmd:FISH_CMD_ABORT_SLEEP_DIRTY arg:(int64_t)identity];
                 return;
             }
-            if (audible) {
-                [owner abortSleepForAudio:identity key:key page:snapPage];
+            NSPoint offset = NSMakePoint([value[0] doubleValue], [value[1] doubleValue]);
+            if ([host pageReportsPlayingAudio:candidate available:NULL]) {
+                [host abortSleepForAudio:identity key:key page:candidate];
                 return;
             }
-            if ([owner pageWasRecentlyAudible:snapPage]) {
-                [owner abortSleepForRecentAudio:identity key:key];
+            if ([host pageWasRecentlyAudible:candidate]) {
+                [host abortSleepForRecentAudio:identity key:key];
                 return;
             }
-            void (^proceed)(void) = ^{
-                FishPages *sOwner = weakSelf;
-                FishPage *sPage = weakPage;
-                if (!sOwner || sOwner.detached || sOwner.selected == identity || sOwner.pages[key] != sPage) {
-                    [sOwner.sleepingTabIDs removeObject:key];
+            __block BOOL finished = NO;
+            void (^finish)(void) = ^{
+                if (finished || !stillSleeping()) return;
+                finished = YES;
+                FishPages *target = weakSelf;
+                FishPage *view = weakPage;
+                if ([target pageReportsPlayingAudio:view available:NULL]) {
+                    [target abortSleepForAudio:identity key:key page:view];
                     return;
                 }
-                // Audio may have started while the dirty-form probe was in
-                // flight; re-check before pausing media or unloading.
-                if ([sOwner pageReportsPlayingAudio:sPage available:NULL]) {
-                    [sOwner abortSleepForAudio:identity key:key page:sPage];
+                if ([target pageWasRecentlyAudible:view]) {
+                    [target abortSleepForRecentAudio:identity key:key];
                     return;
                 }
-                if ([sOwner pageWasRecentlyAudible:sPage]) {
-                    [sOwner abortSleepForRecentAudio:identity key:key];
-                    return;
-                }
-                id st = sPage.interactionState;
-                if (st) sOwner.savedInteractionStates[key] = st;
-                NSURL *u = sPage.URL ?: sPage.intendedURL;
-                if (u && allowsHTTP(u)) sOwner.savedSleepURLs[key] = u;
-                if ([sPage respondsToSelector:@selector(pauseAllMediaPlaybackWithCompletionHandler:)]) {
-                    [sPage pauseAllMediaPlaybackWithCompletionHandler:nil];
-                }
-                __block BOOL finished = NO;
-                __block NSInteger remaining = 2;
-                void (^finish)(void) = ^{
-                    if (finished) return;
-                    remaining -= 1;
-                    if (remaining > 0) return;
-                    finished = YES;
-                    FishPages *fOwner = weakSelf;
-                    FishPage *fPage = weakPage;
-                    if (!fOwner || fOwner.detached) return;
-                    if (fPage && [fOwner.sleepingTabIDs containsObject:key] && fOwner.selected != identity && fOwner.pages[key] == fPage) {
-                        if ([fOwner pageReportsPlayingAudio:fPage available:NULL]) {
-                            [fOwner abortSleepForAudio:identity key:key page:fPage];
-                            return;
-                        }
-                        if ([fOwner pageWasRecentlyAudible:fPage]) {
-                            [fOwner abortSleepForRecentAudio:identity key:key];
-                            return;
-                        }
-                        [fOwner removePage:key];
-                    }
-                };
-                // Capture the scroll offset before the view goes away; the wake
-                // path replays it once the restored page finishes loading.
-                [sPage evaluateJavaScript:@"JSON.stringify([window.scrollX, window.scrollY])"
-                        completionHandler:^(id result, NSError *error) {
-                    FishPages *rOwner = weakSelf;
-                    if (rOwner && !rOwner.detached && [result isKindOfClass:NSString.class]) {
-                        NSData *data = [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding];
-                        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-                        if ([parsed isKindOfClass:NSArray.class] && [(NSArray *)parsed count] == 2) {
-                            NSArray *arr = (NSArray *)parsed;
-                            rOwner.savedScrollPositions[key] = [NSValue valueWithPoint:NSMakePoint([arr[0] doubleValue], [arr[1] doubleValue])];
-                        }
-                    }
-                    finish();
-                }];
-                if (sPage.bounds.size.width > 16.0 && sPage.bounds.size.height > 16.0) {
-                    sPage.hidden = YES;
-                    [sOwner captureTabSnapshotForPage:sPage key:key force:YES completion:finish];
-                } else {
-                    finish();
-                }
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    FishPages *tOwner = weakSelf;
-                    FishPage *tPage = weakPage;
-                    if (!tOwner || tOwner.detached || finished) return;
-                    finished = YES;
-                    if (tPage && [tOwner.sleepingTabIDs containsObject:key] && tOwner.selected != identity && tOwner.pages[key] == tPage) {
-                        if ([tOwner pageReportsPlayingAudio:tPage available:NULL]) {
-                            [tOwner abortSleepForAudio:identity key:key page:tPage];
-                            return;
-                        }
-                        if ([tOwner pageWasRecentlyAudible:tPage]) {
-                            [tOwner abortSleepForRecentAudio:identity key:key];
-                            return;
-                        }
-                        [tOwner removePage:key];
-                    }
-                });
+                // Only publish state once the snapshot is ready and the
+                // view is actually about to be released.
+                target.savedInteractionStates[key] = view.interactionState;
+                NSURL *url = view.URL ?: view.intendedURL;
+                if (url && allowsHTTP(url)) target.savedSleepURLs[key] = url;
+                target.savedScrollPositions[key] = [NSValue valueWithPoint:offset];
+                [target removePage:key];
             };
-            [snapPage evaluateJavaScript:fishDirtyFormScript()
-                       completionHandler:^(id value, NSError *error) {
-                void (^afterDirty)(void) = ^{
-                    FishPages *dOwner = weakSelf;
-                    FishPage *dPage = weakPage;
-                    if (!dOwner || dOwner.detached || dOwner.selected == identity || dOwner.pages[key] != dPage) {
-                        [dOwner.sleepingTabIDs removeObject:key];
-                        return;
-                    }
-                    // If the probe failed we cannot prove the page is clean, so
-                    // keep it alive rather than risk discarding typed data.
-                    BOOL dirty = YES;
-                    if (!error && [value respondsToSelector:@selector(intValue)]) {
-                        dirty = [value intValue] != 0;
-                    }
-                    if (dirty) {
-                        [dOwner.sleepingTabIDs removeObject:key];
-                        [dOwner postCmd:FISH_CMD_ABORT_SLEEP_DIRTY arg:(int64_t)identity];
-                        return;
-                    }
-                    proceed();
-                };
-                if ([NSThread isMainThread]) afterDirty();
-                else dispatch_async(dispatch_get_main_queue(), afterDirty);
-            }];
-        };
-        if ([NSThread isMainThread]) checkAndSleep();
-        else dispatch_async(dispatch_get_main_queue(), checkAndSleep);
+            [host captureTabSnapshotForPage:candidate key:key completion:finish];
+            if (!finished) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), finish);
+            }
+        }];
     }];
 }
 
@@ -3515,7 +3475,9 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
                 NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular],
             }];
     _address.target = self;
-    _address.action = @selector(navigate:);
+    // Routed through addressAction: so a focus-loss end-editing can suppress
+    // the action AppKit sends after controlTextDidEndEditing:.
+    _address.action = @selector(addressAction:);
     _address.delegate = self;
     _address.translatesAutoresizingMaskIntoConstraints = NO;
     [_address setAccessibilityLabel:@"Address"];
@@ -3696,11 +3658,11 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _tabSnapshotURLs = [NSMutableDictionary dictionary];
     _tabSnapshotOrder = [NSMutableArray array];
     _sleepingTabIDs = [NSMutableSet set];
-    _pendingTabSnapshotIDs = [NSMutableSet set];
     _audioSleepAbortIDs = [NSMutableSet set];
     _privateStore = WKWebsiteDataStore.nonPersistentDataStore;
     _privateTabIDs = [NSMutableSet set];
     _pendingNewTabURLs = [NSMutableArray array];
+    _pendingHistoryDeletes = [NSMutableArray array];
     _pendingInitialURLs = [NSMutableDictionary dictionary];
     _faviconPrefetchQueue = [NSMutableArray array];
     _popupRedirectors = [NSMutableSet set];
@@ -4052,7 +4014,6 @@ static const void *fishAudioContext = &fishAudioContext;
         [_savedSleepURLs removeObjectForKey:key];
         [_savedScrollPositions removeObjectForKey:key];
         [self forgetTabSnapshot:key];
-        [_pendingTabSnapshotIDs removeObject:key];
         [_pendingInitialURLs removeObjectForKey:key];
     }
     _audioCount = (uint32_t)_audioPlaying.count;
@@ -4448,7 +4409,6 @@ static NSString *fishStripNewlines(id val) {
     // flips it when the page's video goes fullscreen.
     [self observePage:page];
     page.painted = NO;
-    page.paintHandled = NO;
     page.paintGeneration = 0;
     page.hidden = (identity != _selected);
     _pages[@(identity)] = page;
@@ -4500,6 +4460,7 @@ static NSString *fishStripNewlines(id val) {
         // content instead of leaving a blank view.
         if (target && allowsHTTP(target)) {
             page.intendedURL = target;
+            page.wakePreviewURL = target.absoluteString;
             if (_extLoading) {
                 _pendingInitialURLs[@(identity)] = target;
                 return;
@@ -4578,60 +4539,33 @@ static NSString *fishStripNewlines(id val) {
     [page loadHTMLString:page.fixture baseURL:nil];
 }
 
-typedef struct {
-    __unsafe_unretained NSView *views[512];
-    NSInteger ranks[512];
-    NSInteger count;
-} FishRestackContext;
-
-static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) {
-    FishRestackContext *ctx = (FishRestackContext *)context;
-    NSView *a = (NSView *)viewA;
-    NSView *b = (NSView *)viewB;
-    NSInteger ra = 1000000, rb = 1000000;
-    for (NSInteger i = 0; i < ctx->count; i++) {
-        if (ctx->views[i] == a) { ra = ctx->ranks[i]; break; }
-    }
-    for (NSInteger i = 0; i < ctx->count; i++) {
-        if (ctx->views[i] == b) { rb = ctx->ranks[i]; break; }
-    }
-    if (ra < rb) return NSOrderedAscending;
-    if (ra > rb) return NSOrderedDescending;
-    return NSOrderedSame;
+static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
+    NSMapTable *ranks = (__bridge NSMapTable *)context;
+    return [[ranks objectForKey:a] compare:[ranks objectForKey:b]];
 }
 
 - (void)restackPagesInOrder:(const uint32_t *)order count:(uint32_t)count {
-    if (!_clip) return;
-    NSArray<NSView *> *subviews = _clip.subviews;
-    if (subviews.count == 0) return;
-    NSMutableDictionary<NSNumber *, NSNumber *> *rankByKey = [NSMutableDictionary dictionaryWithCapacity:count];
-    for (uint32_t i = 0; i < count; i++) rankByKey[@(order[i])] = @(i);
-    FishRestackContext ctx;
-    ctx.count = 0;
+    // Key directly by view. Scanning all pages per subview and again per
+    // comparison made restoring a tab quadratic in the number of live tabs.
+    NSMapTable<NSView *, NSNumber *> *ranks = [NSMapTable strongToStrongObjectsMapTable];
+    for (uint32_t i = 0; i < count; i++) {
+        FishPage *page = _pages[@(order[i])];
+        if (page) [ranks setObject:@(i) forKey:page];
+    }
     BOOL already = YES;
     NSInteger lastPageRank = -1;
-    for (NSView *view in subviews) {
-        NSInteger rank = 1000 + ctx.count;
-        if ([view isKindOfClass:FishPage.class]) {
-            NSNumber *key = nil;
-            for (NSNumber *k in _pages.allKeys) {
-                if (_pages[k] == view) { key = k; break; }
-            }
-            NSNumber *r = key ? rankByKey[key] : nil;
-            if (r) {
-                rank = r.integerValue;
-                if (rank < lastPageRank) already = NO;
-                lastPageRank = rank;
-            }
+    NSUInteger nextOverlayRank = count;
+    for (NSView *view in _clip.subviews) {
+        NSNumber *rank = [ranks objectForKey:view];
+        if (!rank) {
+            [ranks setObject:@(nextOverlayRank++) forKey:view];
+            continue;
         }
-        if (ctx.count < 512) {
-            ctx.views[ctx.count] = view;
-            ctx.ranks[ctx.count] = rank;
-            ctx.count += 1;
-        }
+        if (rank.integerValue < lastPageRank) already = NO;
+        lastPageRank = rank.integerValue;
     }
     if (already) return;
-    [_clip sortSubviewsUsingFunction:fishRestackCompare context:&ctx];
+    [_clip sortSubviewsUsingFunction:fishRestackCompare context:(__bridge void *)ranks];
     [self raiseOverlays];
 }
 
@@ -4645,30 +4579,33 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
     // only when the rail actually moved a tab.
     BOOL reordered = count != (uint32_t)_orderList.count;
     for (uint32_t i = 0; !reordered && i < count; i++) reordered = order[i] != _orderList[i].unsignedIntValue;
-    NSMutableSet<NSNumber *> *live = [NSMutableSet setWithCapacity:count];
-    [_orderList removeAllObjects];
-    for (uint32_t i = 0; i < count; i++) {
-        NSNumber *key = @(order[i]);
-        [_orderList addObject:key];
-        [live addObject:key];
+    if (reordered) {
+        [_orderList removeAllObjects];
+        for (uint32_t i = 0; i < count; i++) [_orderList addObject:@(order[i])];
     }
     // Closed-tab sweep: Blood passes the full tab list (sleeping included),
     // so a saved-sleep identity missing from it has left the store for good.
     // Drop the retained state instead of leaking previews, interaction states
-    // and URLs for tabs that will never wake again. Layout runs after every
-    // effect, so the sweep bails before building the known set when nothing
-    // is sleeping.
-    if (known && knownCount && _sleepingTabIDs.count) {
+    // and URLs for tabs that will never wake again. Selection alone leaves
+    // this packed ID list intact, even when waking a sleeping tab.
+    NSUInteger knownBytes = (NSUInteger)knownCount * sizeof(*known);
+    if (known && _sleepingTabIDs.count && (!_lastSweptTabIDs || _lastSweptTabIDs.length != knownBytes ||
+        (knownBytes && memcmp(_lastSweptTabIDs.bytes, known, knownBytes) != 0))) {
+        _lastSweptTabIDs = [NSData dataWithBytes:known length:knownBytes];
         NSMutableSet<NSNumber *> *knownSet = [NSMutableSet setWithCapacity:knownCount];
         for (uint32_t i = 0; i < knownCount; i++) [knownSet addObject:@(known[i])];
         for (NSNumber *key in [_sleepingTabIDs allObjects]) {
-            if ([knownSet containsObject:key] || _pages[key]) continue;
+            if ([knownSet containsObject:key]) continue;
+            if (_pages[key]) {
+                // The snapshot is still in flight. Sweep again after removal.
+                _lastSweptTabIDs = nil;
+                continue;
+            }
             [_sleepingTabIDs removeObject:key];
             [_savedInteractionStates removeObjectForKey:key];
             [_savedSleepURLs removeObjectForKey:key];
             [_savedScrollPositions removeObjectForKey:key];
             [self forgetTabSnapshot:key];
-            [_pendingTabSnapshotIDs removeObject:key];
             [_audioSleepAbortIDs removeObject:key];
             [_pendingInitialURLs removeObjectForKey:key];
         }
@@ -4694,20 +4631,24 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
             FishPage *targetPage = _pages[@(selected)];
             BOOL targetAwake = targetPage != nil;
             BOOL targetLoading = targetAwake && targetPage.isLoading;
-            if (targetAwake && !targetPage.painted && !targetLoading && fishIsInternalNewTabURL(targetPage.URL)) {
+            if (targetAwake && !targetPage.painted && !targetLoading && !targetPage.intendedURL && fishIsInternalNewTabURL(targetPage.URL)) {
                 targetPage.painted = YES;
             }
             BOOL targetPainted = targetAwake && targetPage.painted;
-            if (targetAwake && targetPainted && !targetLoading) {
-                // Already-awake, already-painted tab: reveal its live GPU
-                // surface immediately with zero snapshot overlay or fade.
+            if (targetPainted || targetPage.failure) {
+                // A painted document is usable while subresources load.
+                // Its paint watch may already have finished before selection.
                 [self hideWakeOverlayAnimated:NO];
             } else {
                 // Waking a sleeping tab or switching to an unpainted/loading
                 // tab: use its cached sleep snapshot when waking, or the dark
                 // placeholder until the event-driven paint watch resolves.
                 NSImage *snap = nil;
-                if (!targetAwake) {
+                if (targetPage.wakePreviewURL.length) {
+                    // A rapid switch away and back can land on the new view
+                    // before it paints. Keep the same URL-checked preview.
+                    snap = [self snapshotForTab:selected expectedURL:targetPage.wakePreviewURL];
+                } else if (!targetAwake) {
                     NSString *expectedURL = _savedSleepURLs[@(selected)].absoluteString
                         ?: _pendingInitialURLs[@(selected)].absoluteString ?: @"";
                     snap = [self snapshotForTab:selected expectedURL:expectedURL];
@@ -4719,13 +4660,16 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
             }
         }
     }
-    for (NSNumber *key in _pages.allKeys) {
-        if (!switching && ![live containsObject:key] &&
-            ([_sleepingTabIDs containsObject:key] || [_audioSleepAbortIDs containsObject:key])) {
-            _pages[key].hidden = YES;
-            continue;
+    if (reordered || switching || _pages.count != count) {
+        NSSet *live = [NSSet setWithArray:_orderList];
+        for (NSNumber *key in _pages.allKeys) {
+            if (!switching && [live containsObject:key]) continue;
+            if (!switching && ([_sleepingTabIDs containsObject:key] || [_audioSleepAbortIDs containsObject:key])) {
+                _pages[key].hidden = YES;
+                continue;
+            }
+            [self removePage:key];
         }
-        if (switching || ![live containsObject:key]) [self removePage:key];
     }
     if (switching) {
         NSString *storeUUIDStr = fishIsDevProfile()
@@ -4754,6 +4698,13 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         [self syncExtensionSelection];
         [self refreshAndWake:NO];
         return;
+    }
+    // Start the foreground request before constructing background pinned
+    // views. The legacy restore queue and extension latch consume rail order.
+    if (selected && !_pages[@(selected)] && !_restoreQueue.count && !_extOptionsLatch &&
+        _pendingInitialURLs[@(selected)]) {
+        NSUInteger index = [_orderList indexOfObject:@(selected)];
+        if (index != NSNotFound) [self ensurePage:selected atIndex:index];
     }
     for (uint32_t i = 0; i < count; i++) {
         NSNumber *ok = @(order[i]);
@@ -4787,6 +4738,17 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
     }
     [self saveSession:_store.isPersistent];
     if (changed && self.current) [_clip.window makeFirstResponder:self.current.failure ? (NSResponder *)_retry : self.current];
+}
+
+// Field action entry point. AppKit sends this after every editing end,
+// including a click-away resign; controlTextDidEndEditing: arms the suppress
+// flag for non-submit endings so that dismissal never navigates/searches.
+- (void)addressAction:(NSTextField *)sender {
+    if (_suppressAddressAction) {
+        _suppressAddressAction = NO;
+        return;
+    }
+    [self navigate:sender];
 }
 
 - (void)navigate:(NSTextField *)sender {
@@ -4964,16 +4926,23 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
             return;
         }
         [seen addObject:urlStr];
+        // Keep only the seven visible matches. Insert after ties so equally
+        // ranked history rows stay in most-recent-first order.
+        score += baseBonus;
+        NSUInteger rank = 0;
+        while (rank < scored.count && [scored[rank][@"score"] integerValue] >= score) rank++;
+        if (rank >= 7) return;
         NSString *displayTitle = title.length ? title : (normHost.length ? normHost : urlStr);
         NSMutableDictionary<NSString *, id> *item = [@{
             @"url": urlStr,
             @"title": displayTitle,
             @"subtitle": urlStr,
             @"kind": kind,
-            @"score": @(score + baseBonus),
+            @"score": @(score),
         } mutableCopy];
         if (tabID) item[@"tabID"] = tabID;
-        [scored addObject:item];
+        [scored insertObject:item atIndex:rank];
+        if (scored.count > 7) [scored removeLastObject];
     };
 
     // 1. Open tabs (non-private unless current tab is private)
@@ -4998,14 +4967,6 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
             consider(entry, @"", @"History", nil, 0);
         }
     }
-
-    [scored sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        NSInteger sa = [a[@"score"] integerValue];
-        NSInteger sb = [b[@"score"] integerValue];
-        if (sa != sb) return sa > sb ? NSOrderedAscending : NSOrderedDescending;
-        return NSOrderedSame;
-    }];
-    if (scored.count > 7) [scored removeObjectsInRange:NSMakeRange(7, scored.count - 7)];
 
     if (![q hasPrefix:@"http://"] && ![q hasPrefix:@"https://"]) {
         [scored addObject:@{
@@ -5041,7 +5002,9 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         return;
     }
     if (choice.length) {
-        _address.stringValue = choice;
+        // Commit through the field editor as well so its stale selected
+        // completion cannot overwrite the choice when editing ends.
+        [self setOmniboxFieldText:choice selection:NSMakeRange(choice.length, 0)];
         [self navigate:_address];
     }
 }
@@ -5148,6 +5111,9 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         NSString *badge = [kind isEqualToString:@"Tab"] ? @"Switch to Tab"
             : [kind isEqualToString:@"Bookmark"] ? @"Bookmark"
             : [kind isEqualToString:@"Search"] ? @"Search" : @"";
+        // Only plain history entries are removable from the omnibox; open
+        // tabs, bookmarks and the search row keep their own actions.
+        BOOL canDelete = [kind isEqualToString:@"History"];
 
         NSButton *row = [NSButton buttonWithTitle:@"" target:self action:@selector(chooseSuggestion:)];
         row.tag = (NSInteger)i;
@@ -5184,9 +5150,27 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         uLbl.translatesAutoresizingMaskIntoConstraints = NO;
         [uLbl setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
+        FishSuggestionDeleteButton *delBtn = nil;
+        if (canDelete) {
+            delBtn = [FishSuggestionDeleteButton buttonWithImage:
+                [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Remove from history"]
+                                                          target:self
+                                                          action:@selector(deleteSuggestion:)];
+            delBtn.suggestionURL = urlText;
+            delBtn.bordered = NO;
+            delBtn.toolTip = @"Remove from History";
+            delBtn.contentTintColor = [NSColor colorWithSRGBRed:0.80 green:0.86 blue:0.93 alpha:0.62];
+            delBtn.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:10.0
+                                                                                          weight:NSFontWeightSemibold];
+            delBtn.translatesAutoresizingMaskIntoConstraints = NO;
+            // Keep the X above the row button's cell tracking.
+            [delBtn setButtonType:NSButtonTypeMomentaryChange];
+        }
+
         [row addSubview:iv];
         [row addSubview:tLbl];
         [row addSubview:uLbl];
+        if (delBtn) [row addSubview:delBtn];
 
         NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
             [iv.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:8],
@@ -5215,6 +5199,15 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
                 [bLbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
                 [tLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bLbl.leadingAnchor constant:-8],
                 [uLbl.trailingAnchor constraintLessThanOrEqualToAnchor:bLbl.leadingAnchor constant:-8],
+            ]];
+        } else if (delBtn) {
+            [constraints addObjectsFromArray:@[
+                [delBtn.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-8],
+                [delBtn.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+                [delBtn.widthAnchor constraintEqualToConstant:20],
+                [delBtn.heightAnchor constraintEqualToConstant:20],
+                [tLbl.trailingAnchor constraintLessThanOrEqualToAnchor:delBtn.leadingAnchor constant:-6],
+                [uLbl.trailingAnchor constraintLessThanOrEqualToAnchor:delBtn.leadingAnchor constant:-6],
             ]];
         } else {
             [constraints addObjectsFromArray:@[
@@ -5354,6 +5347,7 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 
 - (void)controlTextDidBeginEditing:(NSNotification *)note {
     if (note.object == _address) {
+        _suppressAddressAction = NO;
         _omniboxTypedText = [_address.stringValue copy];
         _omniboxCompletionActive = NO;
         [self updateAddressFocusRing:YES];
@@ -5361,20 +5355,81 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)note {
-    if (note.object == _address) {
-        [self updateAddressFocusRing:NO];
-        [self revertOmniboxCompletion];
+    if (note.object != _address) return;
+    [self updateAddressFocusRing:NO];
+
+    // AppKit reports how the editing session ended. Return is an explicit
+    // submit: preserve the inline-completed text so the action sent right
+    // after this delegate reads exactly what the bar showed. Every other end
+    // (clicking the page, focus moving elsewhere, abort) is a dismissal and
+    // must not navigate or search.
+    NSInteger movement = [note.userInfo[@"NSTextMovement"] integerValue];
+    if (movement == NSReturnTextMovement) {
+        _suppressAddressAction = NO;
         [self closeSuggestions];
-        NSString *trimmed = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        BOOL isFile = [trimmed.lowercaseString hasPrefix:@"file:"];
-        if (!_pendingInput && (!trimmed.length || isFile)) {
-            _address.stringValue = [self displayURLStringForPage:self.current];
+        return;
+    }
+
+    // The action AppKit sends after this callback must be ignored.
+    _suppressAddressAction = YES;
+    [self revertOmniboxCompletion];
+    [self closeSuggestions];
+
+    NSString *trimmed = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL isFile = [trimmed.lowercaseString hasPrefix:@"file:"];
+    // A plain focus loss (click on the page) abandons the edit entirely, so
+    // restore the loaded page's URL instead of leaving a stale query/preview.
+    BOOL abandonedByFocusLoss = (movement == NSOtherTextMovement);
+    if (!_pendingInput && (!trimmed.length || isFile || abandonedByFocusLoss)) {
+        _address.stringValue = [self displayURLStringForPage:self.current];
+    }
+}
+
+// Removes one history suggestion from every local source the omnibox merges
+// (native defaults fallback + Blood's history.json disk cache), asks Blood to
+// drop it from the canonical store, then rebuilds the open popover in place.
+- (void)deleteOmniboxHistoryURL:(NSString *)url {
+    if (!url.length) return;
+
+    NSString *defaultsKey = fishHistoryKey(_store.isPersistent);
+    NSArray *stored = [fishDefaults() arrayForKey:defaultsKey];
+    if ([stored isKindOfClass:NSArray.class]) {
+        NSMutableArray *kept = [NSMutableArray arrayWithCapacity:stored.count];
+        for (id entry in stored) {
+            if ([entry isKindOfClass:NSString.class] && ![(NSString *)entry isEqualToString:url]) {
+                [kept addObject:entry];
+            }
         }
+        [fishDefaults() setObject:kept forKey:defaultsKey];
+    }
+
+    if ([_cachedDiskHistory isKindOfClass:NSArray.class]) {
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *keptDisk =
+            [NSMutableArray arrayWithCapacity:_cachedDiskHistory.count];
+        for (NSDictionary<NSString *, NSString *> *entry in _cachedDiskHistory) {
+            if (![entry[@"url"] isEqualToString:url]) [keptDisk addObject:entry];
+        }
+        _cachedDiskHistory = keptDisk;
+    }
+
+    // Blood owns history.json; the command removes the entry in its store and
+    // force-flushes so the file watcher cannot resurrect the deleted row.
+    [_pendingHistoryDeletes addObject:url];
+    if (![self postCmd:FISH_CMD_DELETE_HISTORY_URL arg:0]) [_pendingHistoryDeletes removeLastObject];
+
+    if (_suggestPopover.isShown) {
+        [self setOmniboxTypedTextAndRebuild:_omniboxTypedText];
     }
 }
 
 - (void)chooseSuggestion:(NSButton *)sender {
     [self executeSuggestionAtIndex:sender.tag];
+}
+
+- (void)deleteSuggestion:(FishSuggestionDeleteButton *)sender {
+    NSString *url = sender.suggestionURL;
+    if (!url.length) return;
+    [self deleteOmniboxHistoryURL:url];
 }
 
 // F13: find-in-page over the current page. WKFindResult reports a hit flag,
@@ -5682,7 +5737,7 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
     if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.painted = NO;
-    page.paintHandled = NO;
+    page.paintWatchActive = NO;
     page.paintGeneration += 1;
     page.pending = navigation;
     page.downloadTransition = NO;
@@ -5762,9 +5817,9 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         page.failureCode = 0;
         page.failureURL = nil;
         if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
-        [self restoreScrollForPage:page];
     }
     if (error) {
+        page.wakePreviewURL = nil;
         if (page == self.current && _wakeOverlayTabID == _selected && !_wakeOverlay.hidden) {
             [self hideWakeOverlayAnimated:NO];
         }
@@ -5813,8 +5868,14 @@ static NSComparisonResult fishRestackCompare(id viewA, id viewB, void *context) 
         fishPage.urlBeforeDownload = nil;
         fishPage.downloadTransition = NO;
         fishPage.painted = NO;
-        fishPage.paintHandled = NO;
+        fishPage.paintWatchActive = NO;
         fishPage.paintGeneration += 1;
+        if (fishPage.wakePreviewURL && fishPage.URL && ![fishPage.wakePreviewURL isEqualToString:fishPage.URL.absoluteString]) {
+            fishPage.wakePreviewURL = nil;
+            fishPage.restoreScrollPending = NO;
+            if (page == self.current && _wakeOverlayTabID == _selected) _wakeOverlay.image = nil;
+        }
+        [self restoreScrollForPage:fishPage];
         NSString *committedURL = fishPage.URL.absoluteString;
         if (committedURL.length) {
             __weak FishPages *weakSelf = self;
@@ -6425,7 +6486,7 @@ static NSString *fishFaviconSVGRasterizeScript(void) {
     if (![view isKindOfClass:FishPage.class]) return;
     FishPage *page = (FishPage *)view;
     page.painted = NO;
-    page.paintHandled = NO;
+    page.paintWatchActive = NO;
     page.paintGeneration += 1;
     page.pending = nil;
     page.failure = @"Web content process stopped";
@@ -8544,13 +8605,12 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     return slot < _orderList.count ? _orderList[slot].unsignedIntValue : 0;
 }
 
-// Captures each live page's load intent, retires the views and recreates
-// them over the loaded context. The new views carry the controller and the
-// content script runs from document start again; extension views stay
-// extension views over the fresh context's configuration.
+// Start the selected page first when extension setup releases queued loads.
 - (void)loadPendingInitialURLs {
     if (_pendingInitialURLs.count == 0) return;
-    NSArray<NSNumber *> *keys = [_pendingInitialURLs.allKeys copy];
+    NSMutableArray<NSNumber *> *keys = [_pendingInitialURLs.allKeys mutableCopy];
+    NSUInteger selectedIndex = [keys indexOfObject:@(_selected)];
+    if (selectedIndex != NSNotFound) [keys exchangeObjectAtIndex:0 withObjectAtIndex:selectedIndex];
     for (NSNumber *key in keys) {
         FishPage *page = _pages[key];
         NSURL *url = _pendingInitialURLs[key];
@@ -8579,7 +8639,13 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
         NSURL *url = page.intendedURL;
         if (!url && page.URL && allowsHTTP(page.URL)) url = page.URL;
         BOOL isInternalNewTab = (!url && !page.extensionView && fishIsInternalNewTabURL(page.URL));
-        if (!isInternalNewTab) {
+        // During startup these views were created with this very controller
+        // and haven't navigated yet. Their first load will run the newly
+        // registered content scripts without tearing down the whole session.
+        BOOL queued = !page.extensionView && _pendingInitialURLs[key] &&
+            (!page.URL || [page.URL.absoluteString isEqualToString:@"about:blank"]) &&
+            (page.isPrivateTab || page.configuration.webExtensionController == _extController);
+        if (!isInternalNewTab && !queued) {
             anyNeedsRebuild = YES;
             break;
         }
@@ -10387,7 +10453,6 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     if (!page) return NO;
     if ([_privateTabIDs containsObject:@(identity)]) return NO;
     BOOL wasPainted = _glancePainted;
-    BOOL wasHandled = _glancePaintHandled;
     // Retire any page already occupying the identity (e.g. promoting into
     // the selected tab) before the glance page takes its place.
     FishPage *existing = _pages[@(identity)];
@@ -10418,7 +10483,6 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     page.failureURL = nil;
     page.retryURL = nil;
     page.painted = wasPainted;
-    page.paintHandled = wasHandled;
     page.paintGeneration += 1;
     [self observePage:page];
     _pages[@(identity)] = page;
@@ -10556,7 +10620,6 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     [_tabSnapshotOrder removeAllObjects];
     _tabSnapshotBytes = 0;
     [_sleepingTabIDs removeAllObjects];
-    [_pendingTabSnapshotIDs removeAllObjects];
     [_audioSleepAbortIDs removeAllObjects];
     [_playbackInFlight removeAllObjects];
     [_storeBanner removeFromSuperview];
@@ -12103,6 +12166,16 @@ uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap) {
     uint64_t written = fishCopyUTF8(active.pendingInput, dst, cap);
     active.pendingInput = nil;
     return written;
+}
+
+uint64_t fish_pending_history_delete(uint64_t host, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active.pendingHistoryDeletes.count) return 0;
+    NSString *url = active.pendingHistoryDeletes.firstObject;
+    [active.pendingHistoryDeletes removeObjectAtIndex:0];
+    // A truncated prefix could delete a different URL.
+    if ([url lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > cap) return 0;
+    return fishCopyUTF8(url, dst, cap);
 }
 
 void fish_copy_text(const uint8_t *src, uint64_t len) {

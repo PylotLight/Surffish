@@ -64,6 +64,26 @@ pub fn HistoryStore.suggest(h: HistoryStore, query: str, limit: u64) -> Vec<Hist
     move out
 }
 
+// Drops every entry whose URL matches exactly. Backs the omnibox row "x"
+// delete control. Returns true when at least one entry was removed.
+pub fn HistoryStore.remove_url(mut h: HistoryStore, url: str) -> bool {
+    if url.is_empty() { return false }
+    let kept: Vec<HistoryEntry> = []
+    let removed = false
+    for i in 0u64..h.entries.len() {
+        if h.entries[i].url == url {
+            removed = true
+        } else {
+            kept.push(HistoryEntry {
+                url: h.entries[i].url.clone(),
+                title: h.entries[i].title.clone(),
+            })
+        }
+    }
+    h.entries = move kept
+    removed
+}
+
 pub fn HistoryStore.encode(h: HistoryStore) -> str {
     std.json.encode(h)
 }
