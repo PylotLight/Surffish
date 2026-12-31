@@ -597,6 +597,7 @@ case "${1:-}" in
                 tests/PageFreshNav.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
                 -o out/check-page-freshnav
         fi
+        out/check-page-freshnav --sparse
         bun tools/fixtures.ts > "$out/page-freshnav.log" 2>&1 &
         server=$!
         base=""

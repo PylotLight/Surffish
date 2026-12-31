@@ -2465,7 +2465,11 @@ static FishPages *fishPagesFor(uint64_t host) {
         "function start(){if(document.body)observer.observe(document.body);go();}"
         "function loaded(){clearTimeout(timer);timer=setTimeout(stop,1200);go();}"
         "timer=setTimeout(stop,15000);"
-        "if(document.body)start();else document.addEventListener('DOMContentLoaded',start,opts);"
+        // At commit the parser may not have created body yet. Observe layout
+        // immediately so deferred scripts cannot hold up a scrollable page.
+        "if(document.body)start();else{"
+        "if(document.documentElement)observer.observe(document.documentElement);"
+        "document.addEventListener('DOMContentLoaded',start,opts);}"
         "if(!ctl.signal.aborted){if(document.readyState==='complete')loaded();else addEventListener('load',loaded,opts);}"
         "})()",
         (double)x, (double)y];
@@ -2769,6 +2773,21 @@ static NSString *fishPaintPredicateBody(void) {
         "if(hasText(el)&&!white(cs.color))return true;"
         "}"
         "}"
+        // A short article or narrow column can miss all seven points.
+        // Bound both traversal and geometry reads on large app shells.
+        "if(!b)return false;"
+        "var walk=document.createTreeWalker(b),range=document.createRange(),reads=0;"
+        "for(var k=0;k<48&&reads<4;k++){"
+        "var node=walk.nextNode();if(!node)break;"
+        "if(node.nodeType!==3||node.nodeValue.trim().length<32)continue;"
+        "var parent=node.parentElement;"
+        "if(!parent||!parent.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;"
+        "if(white(getComputedStyle(parent).color))continue;"
+        "reads++;range.selectNodeContents(node);"
+        "var rect=range.getBoundingClientRect();"
+        "var l=Math.max(0,rect.left),r=Math.min(w,rect.right),t=Math.max(0,rect.top),d=Math.min(h,rect.bottom);"
+        "if(r-l>=16&&d-t>=4&&document.elementFromPoint((l+r)/2,(t+d)/2)===parent)return true;"
+        "}"
         "return false;"
         "}";
 }
@@ -2790,6 +2809,7 @@ static NSString *fishPaintWatchAsyncScript(void) {
             @"return await new Promise(function(resolve){"
             "var done=false,ready=false,obs=null,timer=0,fallback=0,scheduled=false;"
             "function cleanup(){"
+            "document.removeEventListener('load',resourceLoaded,true);"
             "if(obs){try{obs.disconnect();}catch(e){}obs=null;}"
             "if(timer){clearTimeout(timer);timer=0;}"
             "if(fallback){clearTimeout(fallback);fallback=0;}"
@@ -2819,8 +2839,11 @@ static NSString *fishPaintWatchAsyncScript(void) {
             "else setTimeout(run,16);"
             "}"
             "check();if(ready)return;"
+            // Image decoding can change the predicate without a DOM mutation.
+            "function resourceLoaded(e){if(e.target.tagName==='IMG')scheduleCheck();}"
+            "document.addEventListener('load',resourceLoaded,true);"
             "try{obs=new MutationObserver(scheduleCheck);"
-            "obs.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','hidden']});}catch(e){}"
+            "obs.observe(document.documentElement||document,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['style','class','hidden']});}catch(e){}"
             "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scheduleCheck,{once:true});"
             "window.addEventListener('load',scheduleCheck,{once:true});"
             "function tick(){if(done||ready)return;check();if(!ready)timer=setTimeout(tick,180);}"

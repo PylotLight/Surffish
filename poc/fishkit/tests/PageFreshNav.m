@@ -176,11 +176,12 @@ static void sample(id owner, WKWebView *page, double t, const char *label) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) {
-            printf("usage: check-page-freshnav URL [fresh|existing]\n");
+            printf("usage: check-page-freshnav URL [fresh|existing] | --sparse\n");
             return 2;
         }
         NSString *urlStr = [NSString stringWithUTF8String:argv[1]];
-        BOOL fresh = argc >= 3 && strcmp(argv[2], "fresh") == 0;
+        BOOL sparse = [urlStr isEqualToString:@"--sparse"];
+        BOOL fresh = sparse || (argc >= 3 && strcmp(argv[2], "fresh") == 0);
         NSApplication *app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyProhibited;
         probeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 800, 480)
@@ -197,7 +198,7 @@ int main(int argc, char **argv) {
         if (fresh) {
             // New tab opening a URL: open_url latches the pending initial URL
             // before layout creates the page, matching CMD_OPEN_URL_TAB.
-            fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
+            if (!sparse) fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
             layout(11, 22, 11);
             WKWebView *page = fish_extension_page(1, 0);
             CHECK(page != nil, 2);
@@ -258,6 +259,27 @@ int main(int argc, char **argv) {
             fish_open_url(1, 11, (const uint8_t *)urlStr.UTF8String, urlStr.length);
         }
 
+        if (sparse) {
+            // White document with readable copy entirely above the sampling grid.
+            WKWebView *page = fish_extension_page(1, 0);
+            [page loadHTMLString:@"<!doctype html><title>Sparse</title><body style='margin:0;color:black;background:white'>"
+                "<p id='copy' style='margin:0;font:12px monospace;opacity:0'>"
+                "A short article that is ready to read before the rest of the page loads.</p>"
+                baseURL:[NSURL URLWithString:@"https://sparse.invalid/"]];
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+            while ((page.loading || ![page.title isEqual:@"Sparse"]) && deadline.timeIntervalSinceNow > 0) pump(0.01);
+            CHECK([evalJS(page, @"!!document.getElementById('copy')") isEqual:@"1"], 10);
+            NSImageView *overlay = [owner valueForKey:@"wakeOverlay"];
+            pump(0.15);
+            CHECK(!overlay.hidden, 11);
+            NSDate *shown = [NSDate date];
+            evalJS(page, @"document.getElementById('copy').style.opacity='1'");
+            while (!overlay.hidden && -shown.timeIntervalSinceNow < 3) pump(0.01);
+            printf("Sparse text visible after %.0f ms\n", -shown.timeIntervalSinceNow * 1000);
+            CHECK(overlay.hidden && -shown.timeIntervalSinceNow < 1.5, 12);
+            fish_detach(1);
+            return 0;
+        }
         NSDate *start = [NSDate date];
         BOOL overlayHiddenBeforePaint = NO;
         BOOL whiteExposed = NO;
