@@ -6,8 +6,8 @@ mkdir -p out
 out="$PWD/out"
 project="$PWD"
 blood="$out/blood/blood"
-version=0.0.28
-digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+version=0.0.29
+digest=f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86
 swift=(xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx26.0)
 bridge=(-D BLOOD out/libfishcore.a)
 

@@ -12,9 +12,9 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "c3b7430d145ebedb7248e0b92a86780d14c8c211";
+const REVISION = "e81cbcb1b714fe58b5f7105029795fb684385674";
 const COMPILER =
-  "b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef";
+  "35f0db7266cd6dc1ffde7cace64f7223c98fa2ed9daa71ffd3661e1b618c04b2";
 const SHADERS =
   "8072e48672fa21cac4a60ae44a29665785b2779bbbf51b1897da8b0e3a3d6e9e";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
