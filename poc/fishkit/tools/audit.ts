@@ -12,7 +12,7 @@ import path from "node:path";
 
 export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
-const REVISION = "e81cbcb1b714fe58b5f7105029795fb684385674";
+const REVISION = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309";
 const COMPILER =
   "35f0db7266cd6dc1ffde7cace64f7223c98fa2ed9daa71ffd3661e1b618c04b2";
 const SHADERS =
