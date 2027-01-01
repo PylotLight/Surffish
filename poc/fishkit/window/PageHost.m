@@ -304,6 +304,39 @@ static BOOL fishIsInlineFrameURL(NSURL *url) {
     return [name isEqualToString:@"about:srcdoc"] || [name isEqualToString:@"about:blank"];
 }
 
+static BOOL fishIsMouseEvent(NSEvent *ev) {
+    if (!ev) return NO;
+    switch (ev.type) {
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeLeftMouseUp:
+        case NSEventTypeOtherMouseDown:
+        case NSEventTypeOtherMouseUp:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+// WebKit can omit modifier flags on window.open / JS-triggered navigations
+// started from a Cmd-click; fall back to the active mouse event in the same
+// window when one is present.
+static NSEventModifierFlags fishLinkModifierFlags(WKNavigationAction *action, NSWindow *window) {
+    NSEventModifierFlags flags = action.modifierFlags;
+    NSEvent *ev = NSApp.currentEvent;
+    if (fishIsMouseEvent(ev) && window && ev.window == window) {
+        flags |= ev.modifierFlags;
+    }
+    return flags;
+}
+
+static BOOL fishLinkIsMiddleClick(WKNavigationAction *action, NSWindow *window) {
+    if (action.buttonNumber == 2) return YES;
+    NSEvent *ev = NSApp.currentEvent;
+    return fishIsMouseEvent(ev) && window && ev.window == window &&
+        (ev.type == NSEventTypeOtherMouseDown || ev.type == NSEventTypeOtherMouseUp) &&
+        ev.buttonNumber == 2;
+}
+
 static BOOL fishIsInternalNewTabURL(NSURL *url) {
     if (!url) return YES;
     NSString *scheme = url.scheme.lowercaseString;
@@ -1046,6 +1079,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSURL *> *pendingInitialURLs;
 @property(nonatomic, strong) NSMutableSet<WKWebView *> *popupRedirectors;
 @property(nonatomic, strong) NSMutableSet<WKWebView *> *privatePopupRedirectors;
+@property(nonatomic, strong) NSMutableSet<WKWebView *> *backgroundPopupRedirectors;
 @property(nonatomic, copy) NSString *newTabPinsJSON;
 @property(nonatomic, strong) NSMutableArray<NSString *> *pendingNewTabPinActions;
 @property(nonatomic, strong) FishNewTabBridge *newTabBridge;
@@ -3699,6 +3733,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _faviconPrefetchQueue = [NSMutableArray array];
     _popupRedirectors = [NSMutableSet set];
     _privatePopupRedirectors = [NSMutableSet set];
+    _backgroundPopupRedirectors = [NSMutableSet set];
     if (!_newTabPinsJSON.length) _newTabPinsJSON = @"{\"schema\":1,\"pins\":[]}";
     if (!_pendingNewTabPinActions) _pendingNewTabPinActions = [NSMutableArray array];
     if (!_newTabBridge) {
@@ -5517,12 +5552,14 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     if ([_popupRedirectors containsObject:page]) {
         if (url && allowsHTTP(url)) {
             BOOL srcPriv = [_privatePopupRedirectors containsObject:page];
+            BOOL openInBg = [_backgroundPopupRedirectors containsObject:page];
             [_popupRedirectors removeObject:page];
             [_privatePopupRedirectors removeObject:page];
+            [_backgroundPopupRedirectors removeObject:page];
             [self silenceAndStopWebView:page];
             [page removeFromSuperview];
             [_pendingNewTabURLs addObject:url.absoluteString];
-            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:(srcPriv ? 2 : 0)];
+            [self postCmd:FISH_CMD_OPEN_URL_TAB arg:((openInBg ? 1 : 0) | (srcPriv ? 2 : 0))];
             reply(WKNavigationActionPolicyCancel);
             return;
         }
@@ -5532,6 +5569,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         }
         [_popupRedirectors removeObject:page];
         [_privatePopupRedirectors removeObject:page];
+        [_backgroundPopupRedirectors removeObject:page];
         [self silenceAndStopWebView:page];
         [page removeFromSuperview];
         reply(WKNavigationActionPolicyCancel);
@@ -5570,18 +5608,21 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         (!mainFrameAction && fishIsInlineFrameURL(url)) ||
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
     if (allowed && page != _glanceWeb && page != _extPopupWebView && _glanceShiftClick &&
-        action.navigationType == WKNavigationTypeLinkActivated &&
-        (action.modifierFlags & NSEventModifierFlagShift) != 0 &&
-        (action.modifierFlags & NSEventModifierFlagCommand) == 0 && allowsHTTP(url)) {
-        [self openGlanceURL:url];
-        reply(WKNavigationActionPolicyCancel);
-        return;
+        action.navigationType == WKNavigationTypeLinkActivated && allowsHTTP(url)) {
+        NSEventModifierFlags flags = fishLinkModifierFlags(action, page.window);
+        if ((flags & NSEventModifierFlagShift) != 0 &&
+            (flags & NSEventModifierFlagCommand) == 0) {
+            [self openGlanceURL:url];
+            reply(WKNavigationActionPolicyCancel);
+            return;
+        }
     }
     if (allowed && page != _glanceWeb && page != _extPopupWebView &&
         action.navigationType == WKNavigationTypeLinkActivated && allowsHTTP(url)) {
-        BOOL cmdHeld = (action.modifierFlags & NSEventModifierFlagCommand) != 0;
-        BOOL shiftHeld = (action.modifierFlags & NSEventModifierFlagShift) != 0;
-        BOOL middleClick = (action.buttonNumber == 2);
+        NSEventModifierFlags flags = fishLinkModifierFlags(action, page.window);
+        BOOL cmdHeld = (flags & NSEventModifierFlagCommand) != 0;
+        BOOL shiftHeld = (flags & NSEventModifierFlagShift) != 0;
+        BOOL middleClick = fishLinkIsMiddleClick(action, page.window);
         if (cmdHeld || middleClick) {
             BOOL openInBg = !shiftHeld;
             BOOL srcPriv = [page isKindOfClass:FishPage.class] && [self isPagePrivate:(FishPage *)page];
@@ -5635,11 +5676,12 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         [self startDownloadForURL:url];
         return nil;
     }
+    NSEventModifierFlags flags = fishLinkModifierFlags(navigationAction, webView.window);
+    BOOL cmdHeld = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL shiftHeld = (flags & NSEventModifierFlagShift) != 0;
+    BOOL middleClick = fishLinkIsMiddleClick(navigationAction, webView.window);
+    BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
     if (url && allowsHTTP(url)) {
-        BOOL cmdHeld = (navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0;
-        BOOL shiftHeld = (navigationAction.modifierFlags & NSEventModifierFlagShift) != 0;
-        BOOL middleClick = (navigationAction.buttonNumber == 2);
-        BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
         [_pendingNewTabURLs addObject:url.absoluteString];
         [self postCmd:FISH_CMD_OPEN_URL_TAB arg:((openInBg ? 1 : 0) | (srcPriv ? 2 : 0))];
         return nil;
@@ -5654,6 +5696,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         redir.UIDelegate = self;
         [_popupRedirectors addObject:redir];
         if (srcPriv) [_privatePopupRedirectors addObject:redir];
+        if (openInBg) [_backgroundPopupRedirectors addObject:redir];
         [_clip addSubview:redir];
         __weak FishPages *weakSelf = self;
         __weak WKWebView *weakRedir = redir;
@@ -5663,6 +5706,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
             if (!owner || !r || ![owner.popupRedirectors containsObject:r]) return;
             [owner.popupRedirectors removeObject:r];
             [owner.privatePopupRedirectors removeObject:r];
+            [owner.backgroundPopupRedirectors removeObject:r];
             [owner silenceAndStopWebView:r];
             [r removeFromSuperview];
         });
@@ -10621,6 +10665,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     }
     [_popupRedirectors removeAllObjects];
     [_privatePopupRedirectors removeAllObjects];
+    [_backgroundPopupRedirectors removeAllObjects];
     _newTabBridge.owner = nil;
     [_pendingInitialURLs removeAllObjects];
     [_faviconPrefetchQueue removeAllObjects];

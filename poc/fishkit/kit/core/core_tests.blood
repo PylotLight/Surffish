@@ -492,6 +492,18 @@ test "open_background inserts after selected unpinned tab, preserves selection, 
     assert ts.tabs[ts.count() - 1u64].id == bg_other_space
     assert ts.tabs[ts.count() - 1u64].space == 1u32
     assert ts.tabs[ts.count() - 1u64].sleeping
+
+    // When selected tab is in a group in the active space, background tab inherits that group
+    ts.active_space = 0u32
+    let g = ts.new_group("Work")
+    assert ts.group_tab(first, g)
+    assert ts.select(first)
+    let .Some(first_ix) = ts.index_of(first) else { assert false }
+    let bg_grouped = ts.open_background("https://grouped.example/", "Grouped", true)
+    assert ts.selected == first
+    assert ts.tabs[first_ix + 1u64].id == bg_grouped
+    assert ts.tabs[first_ix + 1u64].group == g
+    assert ts.tabs[first_ix + 1u64].sleeping
 }
 
 test "mark_active and sleep_idle sleep only eligible idle http(s) background tabs" {

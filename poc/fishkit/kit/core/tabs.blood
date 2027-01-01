@@ -308,24 +308,35 @@ pub fn TabStore.open_background(mut s: TabStore, url: str, title: str, sleeping:
     } else {
         title.clone()
     }
+    if s.selected == 0u32 {
+        let tab = Tab {
+            id,
+            title: move label,
+            url: url.clone(),
+            pinned: false,
+            private_tab: false,
+            sleeping: false,
+            space: s.active_space,
+        }
+        s.tabs.push(move tab)
+        s.selected = id
+        return id
+    }
+    let insert_at = s.tabs.len()
+    let group = 0u32
+    if s.selected_index() is .Some(sel_ix) && !s.tabs[sel_ix].pinned && s.tabs[sel_ix].space == s.active_space {
+        insert_at = sel_ix + 1u64
+        group = s.tabs[sel_ix].group
+    }
     let tab = Tab {
         id,
         title: move label,
         url: url.clone(),
         pinned: false,
         private_tab: false,
-        sleeping: if s.selected == 0u32 { false } else { sleeping },
+        sleeping,
         space: s.active_space,
-    }
-    if s.selected == 0u32 {
-        s.tabs.push(move tab)
-        s.selected = id
-        return id
-    }
-    let insert_at = if s.selected_index() is .Some(sel_ix) && !s.tabs[sel_ix].pinned && s.tabs[sel_ix].space == s.active_space {
-        sel_ix + 1u64
-    } else {
-        s.tabs.len()
+        group,
     }
     s.tabs.push(move tab)
     let i = s.tabs.len() - 1u64
