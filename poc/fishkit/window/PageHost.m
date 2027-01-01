@@ -295,6 +295,15 @@ static BOOL allowsHTTP(NSURL *url) {
         [@[@"http", @"https"] containsObject:url.scheme.lowercaseString];
 }
 
+// WebKit navigates an iframe to about:srcdoc for inline HTML. Compare the
+// opaque URL before the query or fragment (NSURL.path can be nil here).
+static BOOL fishIsInlineFrameURL(NSURL *url) {
+    if (![url.scheme.lowercaseString isEqualToString:@"about"]) return NO;
+    NSString *name = [url.absoluteString componentsSeparatedByCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"?#"]].firstObject.lowercaseString;
+    return [name isEqualToString:@"about:srcdoc"] || [name isEqualToString:@"about:blank"];
+}
+
 static BOOL fishIsInternalNewTabURL(NSURL *url) {
     if (!url) return YES;
     NSString *scheme = url.scheme.lowercaseString;
@@ -5558,6 +5567,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     // F12: webkit-extension URLs are the fixture's options page, loaded
     // inside a regular tab with the extension controller attached.
     BOOL allowed = [url.absoluteString isEqual:@"about:blank"] || [url.absoluteString hasPrefix:@"about:blank#"] ||
+        (!mainFrameAction && fishIsInlineFrameURL(url)) ||
         bundledFile || allowsHTTP(url) || [url.scheme isEqual:@"webkit-extension"];
     if (allowed && page != _glanceWeb && page != _extPopupWebView && _glanceShiftClick &&
         action.navigationType == WKNavigationTypeLinkActivated &&
@@ -6840,9 +6850,8 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
 }
 
 // ------------------------------------------------------------------- F15
-// W03's certificate case and the media-capture permission prompt: answer
-// like the Swift hosts (Basic credential / grant) and count into the
-// diagnostics mirror Blood polls. Server trust keeps the designed default
+// Count authentication and media-capture requests in the diagnostics
+// mirror Blood polls. Server trust keeps the designed default
 // check — verified chains proceed untouched — while an unverifiable one
 // (self-signed home-router certs, unknown issuers) asks once per host.
 
@@ -6856,9 +6865,9 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
     }
     self.challengeCount += 1;
     [self wakeBlood];
-    reply(NSURLSessionAuthChallengeUseCredential,
-          [NSURLCredential credentialWithUser:@"fishkit" password:@"net"
-                                   persistence:NSURLCredentialPersistenceForSession]);
+    // A 401 can negotiate a system-managed scheme such as PrivateToken.
+    // Let WebKit choose how to respond without supplying a fixture password.
+    reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
 }
 
 - (void)answerServerTrustChallenge:(NSURLAuthenticationChallenge *)challenge

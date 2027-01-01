@@ -1,6 +1,6 @@
 // F15: headless PageHost probe for the certificate and permission mirrors.
 // Compiles the real native adapter with stubbed Blood ui seams and drives the
-// fixture's /challenge (401 → Basic credential → committed page) and /capture
+// fixture's /challenge (401 without an automatic credential) and /capture
 // navigations. The media-capture query parks headlessly (its TCC context needs
 // a real window), so /capture pins the committed page and the zero mirror.
 // F18 adds the /media fixture: the playback mirror through the host's poll
@@ -184,7 +184,7 @@ int main(void) {
                   fish_audio_count(1) == 0 && fish_fullscreen_count(1) == 0, 2);
 
         // --- the restore latch loads /challenge: the 401 raises a Basic
-        // challenge, the credential answers it and the page commits.
+        // challenge. Any Authorization header would commit "Challenged" instead.
         [defaults setObject:@{ @"urls": @[ [base stringByAppendingString:@"/challenge"] ],
                               @"selected": @0 }
                       forKey:@"fishkit.session.ephemeral"];
@@ -192,10 +192,10 @@ int main(void) {
         fish_layout(1, 58, 8, 1, 11, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 1, 0, 0, 0, 0);
         WKWebView *page = fish_extension_page(1, 0);
         CHECK(page != nil, 4);
-        CHECK(settle(@"challenge answered", 30, ^BOOL {
+        CHECK(settle(@"challenge without a synthetic credential", 30, ^BOOL {
             return fish_challenge_count(1) == 1 &&
                 [page.URL.lastPathComponent isEqual:@"challenge"] &&
-                [page.title isEqual:@"Challenged"];
+                [page.title isEqual:@"Authentication required"];
         }), 5);
 
         // --- a second navigation to /capture. Its inline getUserMedia parks
@@ -210,6 +210,16 @@ int main(void) {
         }), 6);
         CHECK(fish_permission_count(1) == 0, 8);
         CHECK(fish_challenge_count(1) == 1, 7);
+
+        // Inline widgets must be able to initialise a child document. Only
+        // the child script can mark the parent ready, even if the iframe
+        // fires a load event after a cancelled navigation.
+        [page loadHTMLString:@"<title>Waiting</title>"
+                              "<iframe srcdoc=\"<script>parent.document.title='Frame ready'</script>\"></iframe>"
+                     baseURL:[NSURL URLWithString:base]];
+        CHECK(settle(@"inline frame runs", 10, ^BOOL {
+            return [page.title isEqual:@"Frame ready"];
+        }), 45);
 
         // --- F18: the media fixture. The muted looping video is not audible,
         // so the host's audibility check keeps the mirror at zero; unmuting

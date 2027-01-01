@@ -1103,9 +1103,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
         downloads.fail(index)
         refresh()
     }
-    // F15: W03's certificate case and the §12 permission prompt. The challenge
-    // is answered with the fixture's Basic credential; the capture prompt is
-    // granted and both record into the diagnostics shelf.
+    // F15: record the challenge and leave authentication to WebKit.
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping @MainActor (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         challengeCount += 1
@@ -1113,8 +1111,7 @@ final class Lab: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldD
             NSURLAuthenticationMethodHTTPBasic
             ? "Basic \(challenge.protectionSpace.realm ?? "realm")"
             : challenge.protectionSpace.authenticationMethod
-        completionHandler(.useCredential,
-                          URLCredential(user: "fishkit", password: "net", persistence: .none))
+        completionHandler(.performDefaultHandling, nil)
         refresh()
     }
     func webView(_ webView: WKWebView,

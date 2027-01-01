@@ -247,13 +247,16 @@ export function startServer() {
       }
       if (pathname === "/challenge") {
         if (!request.headers.get("Authorization")) {
-          return new Response(null, {
-            status: 401,
-            headers: {
-              "Cache-Control": "no-store",
-              "WWW-Authenticate": 'Basic realm="FishKit"',
+          return new Response(
+            `<!doctype html><title>Authentication required</title>`,
+            {
+              status: 401,
+              headers: {
+                ...headers,
+                "WWW-Authenticate": 'Basic realm="FishKit"',
+              },
             },
-          });
+          );
         }
         record();
         return new Response(
@@ -419,6 +422,11 @@ if (import.meta.main) {
         `http://127.0.0.1:${server.port}/challenge`,
       );
       assert.equal(challenge.status, 401);
+      assert(
+        (await challenge.text()).includes(
+          "<title>Authentication required</title>",
+        ),
+      );
       assert(
         (challenge.headers.get("WWW-Authenticate") ?? "").includes("FishKit"),
       );
