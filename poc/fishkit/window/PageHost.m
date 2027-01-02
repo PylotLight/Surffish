@@ -20,6 +20,7 @@
 #include <os/lock.h>
 #include <poll.h>
 #include <signal.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -414,6 +415,17 @@ static BOOL fishIsContentBlockerFailure(NSString *domain, NSInteger code, NSStri
     if ([domain isEqualToString:@"WebKitErrorDomain"] && (code == 102 || code == 104 || code == 204)) return YES;
     NSString *low = message.lowercaseString ?: @"";
     return [low containsString:@"content blocker"] || [low containsString:@"content rule"];
+}
+
+static BOOL fishIsCertificateErrorCode(NSInteger code) {
+    return code == NSURLErrorServerCertificateUntrusted ||
+        code == NSURLErrorServerCertificateHasBadDate ||
+        code == NSURLErrorServerCertificateHasUnknownRoot ||
+        code == NSURLErrorServerCertificateNotYetValid;
+}
+
+static BOOL fishIsCertificateFailure(NSString *domain, NSInteger code) {
+    return [domain isEqualToString:NSURLErrorDomain] && fishIsCertificateErrorCode(code);
 }
 
 static NSString *fishFailureSymbol(NSString *domain, NSInteger code) {
@@ -1201,6 +1213,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSTextField *errorCode;
 @property(nonatomic, strong) NSButton *openOnceBtn;
 @property(nonatomic, strong) NSButton *allowSiteBtn;
+@property(nonatomic, strong) NSButton *allowCertBtn;
 @property(nonatomic, strong) NSStackView *errorActions;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *temporaryShieldBypass;
 @property(nonatomic) uint64_t pendingShieldAllow;
@@ -1307,6 +1320,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 // unverifiable chain (persisted in fishkit.certTrustedHosts), plus the
 // challenges queued behind an in-flight "Continue?" prompt per host.
 @property(nonatomic, strong) NSMutableSet<NSString *> *trustedCertHosts;
+@property(nonatomic, strong) NSMutableSet<NSString *> *unverifiedCertHosts;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingCertChallenges;
 // F18: playback and fullscreen mirrors — how many pages are currently
 // playing audio and in fullscreen. Playback state is request-based (no
@@ -1507,6 +1521,9 @@ static FishPages *fishPagesFor(uint64_t host) {
 - (void)loadPendingInitialURLs;
 - (void)swapPage:(uint32_t)identity toExtension:(BOOL)extension target:(NSURL *)target;
 - (void)loadURL:(NSURL *)url;
+- (void)allowCert:(id)sender;
+- (BOOL)certificateFailureForPage:(FishPage *)page;
+- (void)updateErrorViewForPage:(FishPage *)page;
 - (uint32_t)openExtensionOptions;
 - (uint32_t)identityAtSlot:(NSUInteger)slot;
 - (void)appendSSHLog:(NSString *)line;
@@ -2381,6 +2398,43 @@ static void fishInspectorSend(id inspector, SEL selector) {
     _pendingShieldAllowName = [url.host copy];
     [self applyShield];
     if (![self postCmd:FISH_CMD_ALLOW_SHIELD_HOST arg:0]) _pendingShieldAllow = 0;
+    [self loadURL:url];
+}
+
+- (BOOL)certificateFailureForPage:(FishPage *)page {
+    if (!page.failure.length) return NO;
+    if (fishIsCertificateFailure(page.failureDomain, page.failureCode)) return YES;
+    if (![page.failureDomain isEqualToString:NSURLErrorDomain] ||
+        page.failureCode != NSURLErrorSecureConnectionFailed) {
+        return NO;
+    }
+    NSURL *url = [self blockedFailureURL];
+    NSString *host = url.host.lowercaseString;
+    return host.length && [_unverifiedCertHosts containsObject:host];
+}
+
+- (void)allowCert:(id)sender {
+    (void)sender;
+    FishPage *page = self.current;
+    if (![self certificateFailureForPage:page]) return;
+    NSURL *url = [self blockedFailureURL];
+    NSString *host = url.host.lowercaseString;
+    if (!host.length) return;
+    if (![url.scheme.lowercaseString isEqualToString:@"https"]) {
+        NSURL *failed = page.failureURL.length ? [NSURL URLWithString:page.failureURL] : nil;
+        if ([failed.scheme.lowercaseString isEqualToString:@"https"] && failed.host.length) {
+            url = failed;
+            host = failed.host.lowercaseString;
+        } else if ([page.intendedURL.scheme.lowercaseString isEqualToString:@"https"] &&
+                   page.intendedURL.host.length) {
+            url = page.intendedURL;
+            host = page.intendedURL.host.lowercaseString;
+        } else {
+            return;
+        }
+    }
+    [self rememberTrustedCertHost:host];
+    page.triedHTTPFallback = NO;
     [self loadURL:url];
 }
 
@@ -3319,6 +3373,10 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     if (!failed) {
         _retry.keyEquivalent = @"";
         _openOnceBtn.keyEquivalent = @"";
+        _allowCertBtn.keyEquivalent = @"";
+        _openOnceBtn.hidden = YES;
+        _allowSiteBtn.hidden = YES;
+        _allowCertBtn.hidden = YES;
         return;
     }
     NSString *domain = page.failureDomain ?: @"";
@@ -3342,10 +3400,13 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _errorIcon.toolTip = page.failure;
     _retry.toolTip = page.failure;
     BOOL blocked = fishIsContentBlockerFailure(domain, code, page.failure);
+    BOOL cert = [self certificateFailureForPage:page];
     _openOnceBtn.hidden = !blocked;
     _allowSiteBtn.hidden = !blocked;
-    _retry.keyEquivalent = blocked ? @"" : @"\r";
+    _allowCertBtn.hidden = !cert;
+    _retry.keyEquivalent = (blocked || cert) ? @"" : @"\r";
     _openOnceBtn.keyEquivalent = blocked ? @"\r" : @"";
+    _allowCertBtn.keyEquivalent = cert ? @"\r" : @"";
 }
 
 - (void)refresh {
@@ -3967,6 +4028,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
             [_trustedCertHosts addObject:host];
         }
     }
+    _unverifiedCertHosts = [NSMutableSet set];
     _pendingCertChallenges = [NSMutableDictionary dictionary];
     _userscripts = [NSMutableArray array];
     _extTabs = [NSMutableDictionary dictionary];
@@ -4086,7 +4148,13 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _allowSiteBtn.controlSize = NSControlSizeLarge;
     _allowSiteBtn.toolTip = @"Allow this site and reload";
 
-    _errorActions = [NSStackView stackViewWithViews:@[_retry, _openOnceBtn, _allowSiteBtn]];
+    _allowCertBtn = [NSButton buttonWithTitle:@"Allow" target:self action:@selector(allowCert:)];
+    _allowCertBtn.bezelStyle = NSBezelStyleRounded;
+    _allowCertBtn.controlSize = NSControlSizeLarge;
+    _allowCertBtn.toolTip = @"Accept this site’s certificate and reload";
+    _allowCertBtn.hidden = YES;
+
+    _errorActions = [NSStackView stackViewWithViews:@[_retry, _openOnceBtn, _allowSiteBtn, _allowCertBtn]];
     _errorActions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     _errorActions.alignment = NSLayoutAttributeCenterY;
     _errorActions.spacing = 8.0;
@@ -6234,7 +6302,15 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
             error.code == NSURLErrorCannotConnectToHost ||
             error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection
         );
-        if (isTLSOrConnFail && !page.triedHTTPFallback && [failed isKindOfClass:NSURL.class] &&
+        NSString *failHost = [failed isKindOfClass:NSURL.class] ? failed.host.lowercaseString : nil;
+        BOOL certFail = [error.domain isEqualToString:NSURLErrorDomain] && (
+            fishIsCertificateErrorCode(error.code) ||
+            (error.code == NSURLErrorSecureConnectionFailed && failHost.length &&
+             [_unverifiedCertHosts containsObject:failHost])
+        );
+        // Certificate failures stay on HTTPS so the error page can offer Allow.
+        // Other TLS/connect failures still try HTTP once for HTTP-only hosts.
+        if (isTLSOrConnFail && !certFail && !page.triedHTTPFallback && [failed isKindOfClass:NSURL.class] &&
             [failed.scheme.lowercaseString isEqualToString:@"https"] && failed.host.length) {
             NSURLComponents *comps = [NSURLComponents componentsWithURL:failed resolvingAgainstBaseURL:NO];
             comps.scheme = @"http";
@@ -6257,9 +6333,11 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         page.failureURL = [failed isKindOfClass:NSURL.class] ? failed.absoluteString : (page.URL.absoluteString ?: page.intendedURL.absoluteString);
         if ([failed isKindOfClass:NSURL.class] && allowsHTTP(failed)) page.retryURL = failed;
     } else if (!error) {
+        page.failure = nil;
         page.failureDomain = nil;
         page.failureCode = 0;
         page.failureURL = nil;
+        page.retryURL = nil;
         if ([page.URL.scheme.lowercaseString isEqualToString:@"https"]) page.triedHTTPFallback = NO;
     }
     if (error) {
@@ -7308,6 +7386,7 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         reply(NSURLSessionAuthChallengePerformDefaultHandling, nil);
         return;
     }
+    [_unverifiedCertHosts addObject:host];
     if ([self.trustedCertHosts containsObject:host]) {
         reply(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
         return;
@@ -7327,6 +7406,12 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
 }
 
 - (void)promptUntrustedCertForHost:(NSString *)host queue:(NSMutableArray *)queue {
+    const char *promptMode = getenv("FISHKIT_CERT_PROMPT");
+    if (promptMode && strcmp(promptMode, "deny") == 0) {
+        [_pendingCertChallenges removeObjectForKey:host];
+        [self finishCertQueue:queue accepted:NO];
+        return;
+    }
     NSWindow *win = _clip.window;
     if (!win) {
         [_pendingCertChallenges removeObjectForKey:host];
@@ -12526,6 +12611,22 @@ uint32_t fish_challenge_count(uint64_t host) {
     FishPages *active = fishPagesFor(host);
     if (![NSThread isMainThread] || !active) return 0;
     return active.challengeCount;
+}
+
+uint32_t fish_cert_allow_visible(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active || !active.current) return 0;
+    [active updateErrorViewForPage:active.current];
+    return active.errorView && !active.errorView.hidden &&
+        active.allowCertBtn && !active.allowCertBtn.hidden ? 1 : 0;
+}
+
+uint32_t fish_cert_allow(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    if (!fish_cert_allow_visible(host)) return 0;
+    [active allowCert:nil];
+    return 1;
 }
 
 uint32_t fish_permission_count(uint64_t host) {
