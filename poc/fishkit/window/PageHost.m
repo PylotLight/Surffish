@@ -1199,7 +1199,6 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSTextField *errorReason;
 @property(nonatomic, strong) NSTextField *errorURL;
 @property(nonatomic, strong) NSTextField *errorCode;
-@property(nonatomic, strong) NSButton *retry;
 @property(nonatomic, strong) NSButton *openOnceBtn;
 @property(nonatomic, strong) NSButton *allowSiteBtn;
 @property(nonatomic, strong) NSStackView *errorActions;
