@@ -33,6 +33,13 @@ int fish_omnibox_backspace_completion(const char *text, size_t sel_loc, size_t s
                                       const char *typed, int completion_active,
                                       char *out_text, size_t cap, size_t *out_caret);
 
+// Chrome/Safari: a deletion never rewrites the field with an inline
+// completion. The next inserted character may complete again.
+int fish_omnibox_allow_inline_completion(int deletion_edit);
+
+// 1 when `after` is `before` with only characters removed.
+int fish_omnibox_is_deletion_edit(const char *before, const char *after);
+
 #ifdef __cplusplus
 }
 #endif

@@ -223,11 +223,11 @@ int main(int argc, char **argv) {
         CHECK([address.stringValue isEqualToString:@"git"], 21);
         CHECK(editor.selectedRange.location == 3 && editor.selectedRange.length == 0, 22);
 
-        // A second Backspace deletes one character of the typed prefix.
+        // A second Backspace deletes one character and does not re-complete.
         CHECK(![owner control:address textView:editor doCommandBySelector:@selector(deleteBackward:)], 73);
         [editor deleteBackward:nil];
-        NSString *typedAfterDelete = [owner valueForKey:@"omniboxTypedText"];
-        CHECK([typedAfterDelete isEqualToString:@"gi"] || [address.stringValue hasPrefix:@"gi"], 74);
+        CHECK([address.stringValue isEqualToString:@"gi"], 74);
+        CHECK(editor.selectedRange.length == 0, 83);
 
         // Arrow keys fill the real suggestion URL with the caret at the end.
         enterText(editor, @"git");
@@ -279,16 +279,23 @@ int main(int argc, char **argv) {
               editor.selectedRange.length == 0, 49);
         CHECK([owner valueForKey:@"suggestions"] != nil, 50);
 
-        // Option+Delete stops at URL separators. A full URL with no matching
-        // suggestion leaves the popover closed, so Escape is not required.
+        // Option+Delete from a URL that matches a seeded bookmark must leave
+        // the shortened text in the field. Suggestions may update, but the
+        // deletion must not inline-complete the bookmark back in.
         (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
-        // Use a URL that cannot prefix-complete to the seeded bookmark after
-        // the last path segment is removed.
-        enterText(editor, @"https://word-delete.test/alpha/beta");
+        enterText(editor, @"https://github.com/foo");
         (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
         editor.selectedRange = NSMakeRange(editor.string.length, 0);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/foo"], 78);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(deleteWordBackward:)], 79);
-        CHECK([address.stringValue isEqualToString:@"https://word-delete.test/alpha/"], 80);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/"], 80);
+        CHECK(editor.selectedRange.length == 0, 84);
+        suggestions = [owner valueForKey:@"suggestions"];
+        CHECK(suggestions.count >= 1, 85);
+        CHECK([suggestions[0][@"url"] isEqualToString:@"https://github.com/PylotLight/Surffish"], 86);
+        // The next inserted character resumes inline completion.
+        [editor insertText:@"P" replacementRange:editor.selectedRange];
+        CHECK([address.stringValue hasPrefix:@"https://github.com/P"], 87);
 
         // Cmd+Z / undo: must never crash, even with an active completion.
         enterText(editor, @"git");

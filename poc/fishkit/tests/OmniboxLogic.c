@@ -52,6 +52,24 @@ int main(void) {
     handled = fish_omnibox_backspace_completion("git", 3, 0, "git", 0, restored, sizeof restored, &caret);
     expect_true(!handled, "plain caret deletes one character via the field");
 
+    expect_true(!fish_omnibox_allow_inline_completion(1),
+                "deletion does not inline-complete");
+    expect_true(fish_omnibox_allow_inline_completion(0),
+                "insertion may inline-complete");
+    expect_true(fish_omnibox_is_deletion_edit("https://github.com/foo", "https://github.com/"),
+                "option-delete from a matching github URL is a deletion");
+    expect_true(!fish_omnibox_is_deletion_edit("https://github.com/", "https://github.com/x"),
+                "typing a character is not a deletion");
+    expect_true(fish_omnibox_matches("https://github.com/", "PylotLight/Surffish",
+                                    "https://github.com/PylotLight/Surffish", "github.com"),
+                "the shortened github URL still matches the seeded bookmark");
+    n = fish_omnibox_inline_candidate("https://github.com/PylotLight/Surffish",
+                                      "https://github.com/", out, sizeof out);
+    expect_true(n > 0, "that shortened URL would complete if completion were allowed");
+    expect_true(!fish_omnibox_allow_inline_completion(
+                    fish_omnibox_is_deletion_edit("https://github.com/foo", "https://github.com/")),
+                "after deleting foo the field must stay https://github.com/");
+
     if (g_fails) {
         fprintf(stderr, "%d omnibox logic checks failed\n", g_fails);
         return 1;

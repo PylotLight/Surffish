@@ -1230,6 +1230,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, copy) NSString *omniboxTypedText;
 @property(nonatomic) BOOL omniboxCompletionActive;
 @property(nonatomic) BOOL omniboxHoldTyped;
+@property(nonatomic) BOOL omniboxDeletionPending;
+@property(nonatomic, copy) NSString *omniboxLastFieldText;
 @property(nonatomic) BOOL suppressOmniboxSuggest;
 // Set when address editing ends without an explicit submit (click-away,
 // abort). AppKit still sends the field action after the end-editing delegate
@@ -5454,11 +5456,33 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     [self updateOmniboxSuggestionsForTyped:typed];
 }
 
+- (void)markOmniboxDeletion {
+    _omniboxHoldTyped = YES;
+    _omniboxDeletionPending = YES;
+}
+
+- (BOOL)omniboxCurrentEventIsDeletion {
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type != NSEventTypeKeyDown) return NO;
+    NSEventModifierFlags flags = event.modifierFlags;
+    if ((flags & NSEventModifierFlagCommand) &&
+        [[event.charactersIgnoringModifiers lowercaseString] isEqualToString:@"x"]) {
+        return YES;
+    }
+    unsigned short code = event.keyCode;
+    return code == 51 || code == 117; // Delete / Forward Delete
+}
+
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object != _address) return;
     if (_suppressOmniboxSuggest) return;
     NSString *typed = _address.stringValue ?: @"";
-    _omniboxHoldTyped = NO;
+    BOOL deletion = _omniboxDeletionPending || [self omniboxCurrentEventIsDeletion];
+    _omniboxDeletionPending = NO;
+    _omniboxLastFieldText = [typed copy];
+    // Deletion refreshes the suggestion list but leaves the field text alone.
+    // Inline completion resumes on the next inserted character.
+    _omniboxHoldTyped = !fish_omnibox_allow_inline_completion(deletion ? 1 : 0);
     [self updateOmniboxSuggestionsForTyped:typed];
 }
 
@@ -5519,17 +5543,22 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
                                                   (_omniboxTypedText ?: @"").UTF8String, 1,
                                                   restored, sizeof restored, &caret)) {
                 NSString *typed = [NSString stringWithUTF8String:restored] ?: @"";
+                [self markOmniboxDeletion];
                 [self setOmniboxTypedTextAndRebuild:typed];
+                _omniboxDeletionPending = NO;
                 return YES;
             }
         }
+        [self markOmniboxDeletion];
         return NO;
     }
     const char *utf8 = text.UTF8String ?: "";
     size_t start = fish_omnibox_word_start(utf8, sel.location);
     if (start >= sel.location) return sel.location == 0;
     NSString *next = [text stringByReplacingCharactersInRange:NSMakeRange(start, sel.location - start) withString:@""];
+    [self markOmniboxDeletion];
     [self setOmniboxTypedTextAndRebuild:next];
+    _omniboxDeletionPending = NO;
     return YES;
 }
 
@@ -5613,21 +5642,38 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
                                               _omniboxCompletionActive ? 1 : 0,
                                               restored, sizeof restored, &caret)) {
             NSString *typed = [NSString stringWithUTF8String:restored] ?: @"";
-            _omniboxHoldTyped = YES;
+            [self markOmniboxDeletion];
             _omniboxCompletionActive = NO;
             [self setOmniboxTypedTextAndRebuild:typed];
+            _omniboxDeletionPending = NO;
             return YES;
         }
+        // The field will delete one character; do not inline-complete afterward.
+        [self markOmniboxDeletion];
         return NO;
     }
-    if (commandSelector == @selector(deleteWordBackward:)) {
-        return [self omniboxDeleteWordBackward:textView];
+    if (commandSelector == @selector(deleteWordBackward:) ||
+        commandSelector == @selector(deleteWordForward:)) {
+        if (commandSelector == @selector(deleteWordBackward:)) {
+            return [self omniboxDeleteWordBackward:textView];
+        }
+        [self markOmniboxDeletion];
+        return NO;
     }
-    if (commandSelector == @selector(deleteToBeginningOfLine:)) {
-        if (_omniboxCompletionActive || textView.string.length) {
+    if (commandSelector == @selector(deleteToBeginningOfLine:) ||
+        commandSelector == @selector(deleteToEndOfLine:)) {
+        if (commandSelector == @selector(deleteToBeginningOfLine:) &&
+            (_omniboxCompletionActive || textView.string.length)) {
+            [self markOmniboxDeletion];
             [self setOmniboxTypedTextAndRebuild:@""];
+            _omniboxDeletionPending = NO;
             return YES;
         }
+        [self markOmniboxDeletion];
+        return NO;
+    }
+    if (commandSelector == @selector(cut:)) {
+        [self markOmniboxDeletion];
         return NO;
     }
     return NO;
@@ -5639,6 +5685,8 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         _omniboxTypedText = [_address.stringValue copy];
         _omniboxCompletionActive = NO;
         _omniboxHoldTyped = NO;
+        _omniboxDeletionPending = NO;
+        _omniboxLastFieldText = [_address.stringValue copy];
         NSTextView *editor = (NSTextView *)_address.currentEditor;
         if ([editor isKindOfClass:NSTextView.class]) {
             editor.allowsUndo = YES;

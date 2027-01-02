@@ -294,3 +294,8 @@ pub fn omnibox_backspace_completion(text: str, sel_loc: u64, sel_len: u64, typed
     let whole = sel_loc == 0u64 && sel_len == text.len()
     if suffix || whole { typed.clone() } else { "" }
 }
+
+// Chrome/Safari: deletions refresh suggestions but never rewrite the field.
+pub fn omnibox_allow_inline_completion(deletion_edit: bool) -> bool {
+    !deletion_edit
+}

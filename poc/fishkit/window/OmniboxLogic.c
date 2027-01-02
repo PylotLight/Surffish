@@ -120,3 +120,21 @@ int fish_omnibox_backspace_completion(const char *text, size_t sel_loc, size_t s
     if (out_caret) *out_caret = typed_len;
     return 1;
 }
+
+int fish_omnibox_allow_inline_completion(int deletion_edit) {
+    return deletion_edit ? 0 : 1;
+}
+
+int fish_omnibox_is_deletion_edit(const char *before, const char *after) {
+    if (!before || !after) return 0;
+    size_t blen = strlen(before);
+    size_t alen = strlen(after);
+    if (alen >= blen) return 0;
+    size_t i = 0;
+    size_t j = 0;
+    while (i < blen && j < alen) {
+        if (before[i] == after[j]) j++;
+        i++;
+    }
+    return j == alen;
+}

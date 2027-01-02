@@ -39,6 +39,9 @@ test "omnibox suggestion matching, word delete, and completion backspace" {
     assert omnibox_word_start("foo-bar", 7u64) == 4u64
     assert omnibox_backspace_completion("github.com/PylotLight/Surffish", 3u64, 27u64, "git", true) == "git"
     assert omnibox_backspace_completion("git", 3u64, 0u64, "git", false) == ""
+    assert !omnibox_allow_inline_completion(true)
+    assert omnibox_allow_inline_completion(false)
+    assert omnibox_suggestion_matches("https://github.com/", "PylotLight/Surffish", "https://github.com/PylotLight/Surffish", "github.com")
 }
 
 test "clean_link strips tracking parameters and preserves real params and hash" {
