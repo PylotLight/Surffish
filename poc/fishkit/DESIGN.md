@@ -206,7 +206,9 @@ from a stale callback. Track live pages, observers and pending requests.
   context with a legitimate extension request. No universal app bridge
   exposed to page scripts. Preserve default certificate checks: an
   unverifiable chain asks once per host, and Continue records the host in
-  `fishkit.certTrustedHosts` so later loads skip the prompt.
+  `fishkit.certTrustedHosts` so later loads skip the prompt. If that load
+  still fails, the error page offers **Allow**, which records the same host
+  exception and reloads over HTTPS.
 - Implement the window/tab/action/controller delegates required by the
   pinned SDK. Stable extension identifier, explicit permissions/host grants,
   allowlisted local packages, profile isolation. Record unsupported manifest

@@ -749,6 +749,39 @@ case "${1:-}" in
         wait $server 2>/dev/null || true
         exit $status
         ;;
+    test-certs)
+        pagehost_obj
+        need_ui_pkg
+        if needs_build out/check-page-certs tests/PageCerts.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then
+            xcrun clang -Wall -Werror -std=c23 -fobjc-arc -mmacosx-version-min=26.0 \
+                -I"$ui_dir" \
+                -framework AppKit -framework Network -framework QuartzCore -framework WebKit \
+                -framework LocalAuthentication -framework Security \
+                tests/PageCerts.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o \
+                -o out/check-page-certs
+        fi
+        cert_dir="$project/../../scripts/fixtures/certs"
+        python3 "$project/tools/cert-fixture.py" "$cert_dir/self-signed.pem" "$cert_dir/self-signed.key" > "$out/page-certs.log" 2>&1 &
+        server=$!
+        base=""
+        for _ in $(seq 1 200); do
+            base=$(grep -oE 'https://127\.0\.0\.1:[0-9]+' "$out/page-certs.log" | head -1 || true)
+            if [[ -n $base ]]; then break; fi
+            sleep 0.05
+        done
+        if [[ -z $base ]]; then
+            echo "Certificate fixture server did not report a loopback URL" >&2
+            cat "$out/page-certs.log" >&2 || true
+            kill $server 2>/dev/null || true
+            wait $server 2>/dev/null || true
+            exit 1
+        fi
+        status=0
+        FISHKIT_CERT_PROMPT=deny out/check-page-certs "$base" || status=$?
+        kill $server 2>/dev/null || true
+        wait $server 2>/dev/null || true
+        exit $status
+        ;;
     test-bramble)
         shield_headers
         if needs_build out/check-bramble lab/ExtensionHost.swift tests/Bramble.swift window/BrambleKeys.h out/BrambleKeys.o; then
@@ -794,7 +827,7 @@ case "${1:-}" in
         pagehost_obj
         "$blood" test
         echo "== FishKit fast: parallel probes + Surffish build =="
-        run_parallel test-fixtures test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-downloads test-diagnostics test-window-extensions window
+        run_parallel test-fixtures test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-downloads test-diagnostics test-certs test-window-extensions window
         echo "== FishKit fast: green =="
         ;;
     verify)
@@ -808,10 +841,10 @@ case "${1:-}" in
         pagehost_obj
         quickjs_objs
         if [[ "${FISHKIT_HEADLESS_VM:-0}" == "1" ]]; then
-            echo "== FishKit verify: core headless probes + Blood tests (17) =="
+            echo "== FishKit verify: core headless probes + Blood tests (18) =="
             run_parallel \
                 test-blood test-swift-reducer test-fixtures test-blocking \
-                test-js test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-downloads test-diagnostics \
+                test-js test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-downloads test-diagnostics test-certs \
                 test-bramble test-settings
             echo "== FishKit verify: serial WebKit extension/store probes (5, best-effort on headless VM) =="
             for vm_probe in test-extensions test-host-extensions test-window-extensions test-extension-updates test-stores; do
@@ -823,11 +856,11 @@ case "${1:-}" in
                 fi
             done
         else
-            echo "== FishKit verify: parallel headless probes + Blood tests (22) =="
+            echo "== FishKit verify: parallel headless probes + Blood tests (23) =="
             run_parallel \
                 test-blood test-stores test-blocking test-window-extensions test-extension-updates \
                 test-downloads test-extensions test-host-extensions test-swift-reducer \
-                test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-diagnostics test-bramble test-settings \
+                test-session test-omnibox test-sleep test-wake test-railmask test-freshnav test-glance test-newtab test-diagnostics test-certs test-bramble test-settings \
                 test-fixtures test-js
         fi
         cat "$out/logs/test-blood.log"
@@ -885,7 +918,7 @@ case "${1:-}" in
         echo "Dependency inventory only; static provenance requires separate review."
         ;;
     *)
-        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|test-extension-updates|stage-extensions|test-real-extensions|test-js|test-session|test-omnibox|test-sleep|test-wake|test-railmask|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
+        echo "Usage: bash lab.sh {bootstrap|doctor|fast|test|build|control|window|status|inspect|audit|budget|fixtures|test-fixtures|test-blocking|test-extensions|test-host-extensions|test-window-extensions|test-extension-updates|stage-extensions|test-real-extensions|test-js|test-session|test-omnibox|test-sleep|test-wake|test-railmask|test-freshnav|test-glance|test-newtab|test-downloads|test-diagnostics|test-certs|test-bramble|test-settings|test-stores|verify|report|perf|cost}" >&2
         exit 2
         ;;
 esac
