@@ -183,6 +183,21 @@ static NSString *const kFishReadAloudStopScript =
 }
 @end
 
+// A JS popup (window.open with window features): a floating card hosting a
+// real FishPage, so WebKit keeps the opener chain and popups like the Google
+// Pay sheet render and postMessage back exactly like a popup window in other
+// browsers instead of becoming a blank tab.
+@class FishPage;
+@interface FishPopupEntry : NSObject
+@property(nonatomic, strong) FishGlanceBackdrop *backdrop;
+@property(nonatomic, strong) NSView *card;
+@property(nonatomic, strong) NSTextField *titleLabel;
+@property(nonatomic, strong) FishPage *web;
+@end
+
+@implementation FishPopupEntry
+@end
+
 @interface FishRailGrip : NSView
 @property(nonatomic, copy) void (^onDragWidth)(CGFloat width);
 @end
@@ -1113,6 +1128,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 // Rule lists currently attached to the shared extension configuration's
 // controller, so applyShield can re-sync it only when they move.
 @property(nonatomic, copy, nullable) NSArray<WKContentRuleList *> *extRuleListsApplied;
+// Open JS popup cards (window.open with window features).
+@property(nonatomic, strong) NSMutableArray<FishPopupEntry *> *popupEntries;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -2219,6 +2236,11 @@ static void fishInspectorSend(id inspector, SEL selector) {
         NSArray<FishUserScript *> *matched =
             [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
         [self applyShieldToPage:page protected:wantProtected userscripts:matched];
+    }
+    for (FishPopupEntry *entry in _popupEntries) {
+        [self applyShieldToPage:entry.web
+                       protected:[self protectedHost:entry.web.URL.host]
+                      userscripts:[self userscriptsMatchingHost:entry.web.URL.host skipExtension:NO]];
     }
     // The shared extension configuration's controller carries its rule lists
     // into every tab that opts into the extension controller (private tabs
@@ -5724,6 +5746,9 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
 
 - (void)webViewDidClose:(WKWebView *)webView {
     if (webView == _extPopupWebView) [self closeExtensionPopup];
+    for (FishPopupEntry *entry in [self.popupEntries copy]) {
+        if (entry.web == webView) [self closePopupEntry:entry];
+    }
 }
 
 // Tier 1A: target="_blank" and window.open open a real tab in Blood's rail.
@@ -5746,6 +5771,14 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     BOOL shiftHeld = (flags & NSEventModifierFlagShift) != 0;
     BOOL middleClick = fishLinkIsMiddleClick(navigationAction, webView.window);
     BOOL openInBg = (cmdHeld && !shiftHeld) || middleClick;
+    // window.open with window features is a popup window request (Google Pay
+    // sheets, OAuth popups): host it in a floating card, not a blank tab.
+    if (url && allowsHTTP(url) && windowFeatures != nil &&
+        ((windowFeatures.width != nil && windowFeatures.width.doubleValue > 0) ||
+         (windowFeatures.height != nil && windowFeatures.height.doubleValue > 0))) {
+        FishPopupEntry *entry = [self openPopupEntryForURL:url features:windowFeatures srcPriv:srcPriv config:configuration];
+        return entry.web;
+    }
     if (url && allowsHTTP(url)) {
         [_pendingNewTabURLs addObject:url.absoluteString];
         [self postCmd:FISH_CMD_OPEN_URL_TAB arg:((openInBg ? 1 : 0) | (srcPriv ? 2 : 0))];
@@ -6553,6 +6586,11 @@ static NSString *fishFaviconSVGRasterizeScript(void) {
     if (![page isKindOfClass:FishPage.class]) return;
     if (!fishUsableMarked) { fishUsableMarked = YES; fishPerf(@"first-usable"); }
     FishPage *fishPage = (FishPage *)page;
+    for (FishPopupEntry *entry in _popupEntries) {
+        if (entry.web != page) continue;
+        NSString *host = page.URL.host.length ? page.URL.host : page.title;
+        if (host.length) entry.titleLabel.stringValue = host;
+    }
     if (fishIsInternalNewTabURL(fishPage.URL)) {
         [self pushNewTabStateToPage:fishPage];
     } else if (![self isPagePrivate:fishPage]) {
@@ -10361,6 +10399,179 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _glanceTitle.toolTip = text.length ? text : nil;
 }
 
+// Tier 1A: window.open with window features opens a floating popup card
+// sized from the features instead of a blank tab. The card hosts a real
+// FishPage returned from createWebViewWithConfiguration so WebKit keeps the
+// opener chain; the sheet posts its result back to its opener from there.
+- (FishPopupEntry *)openPopupEntryForURL:(NSURL *)url
+                                features:(WKWindowFeatures *)features
+                                 srcPriv:(BOOL)srcPriv
+                              config:(WKWebViewConfiguration *)configuration {
+    NSView *root = _clip.superview;
+    if (!root) return nil;
+    CGFloat wantW = (features.width != nil && features.width.doubleValue > 0)
+        ? features.width.doubleValue : 480;
+    CGFloat wantH = (features.height != nil && features.height.doubleValue > 0)
+        ? features.height.doubleValue : 640;
+    CGFloat maxW = MAX(360, root.bounds.size.width - 160);
+    CGFloat maxH = MAX(420, root.bounds.size.height - 160);
+    CGFloat width = MIN(MAX(wantW, 360), maxW);
+    CGFloat height = MIN(MAX(wantH, 420), maxH);
+
+    FishPopupEntry *entry = [FishPopupEntry new];
+    FishGlanceBackdrop *backdrop = [FishGlanceBackdrop new];
+    backdrop.wantsLayer = YES;
+    backdrop.layer.backgroundColor = [NSColor colorWithSRGBRed:0.03 green:0.05 blue:0.08 alpha:0.56].CGColor;
+    backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak FishPages *weakSelf = self;
+    __weak FishPopupEntry *weakEntry = entry;
+    backdrop.onDismiss = ^{ [weakSelf closePopupEntry:weakEntry]; };
+
+    NSView *card = [NSView new];
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = 14.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.masksToBounds = YES;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.18].CGColor;
+    card.layer.backgroundColor = [NSColor colorWithSRGBRed:0.067 green:0.082 blue:0.110 alpha:1.0].CGColor;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSVisualEffectView *header = [NSVisualEffectView new];
+    header.material = NSVisualEffectMaterialHUDWindow;
+    header.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    header.state = NSVisualEffectStateActive;
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSView *urlBox = [NSView new];
+    urlBox.wantsLayer = YES;
+    urlBox.layer.cornerRadius = 10.0;
+    urlBox.layer.cornerCurve = kCACornerCurveContinuous;
+    urlBox.layer.backgroundColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.09].CGColor;
+    urlBox.layer.borderWidth = 0.5;
+    urlBox.layer.borderColor = [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.14].CGColor;
+    urlBox.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSTextField *title = [NSTextField labelWithString:url.host ?: url.absoluteString];
+    title.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    title.textColor = [NSColor colorWithSRGBRed:0.97 green:0.99 blue:1.0 alpha:0.98];
+    title.alignment = NSTextAlignmentLeft;
+    title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    title.usesSingleLineMode = YES;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [title setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [title setAccessibilityLabel:@"Popup URL"];
+    [urlBox addSubview:title];
+
+    NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close Popup"] target:self action:@selector(popupCloseAction:)];
+    closeBtn.bordered = NO;
+    closeBtn.contentTintColor = [NSColor colorWithSRGBRed:0.95 green:0.98 blue:1.0 alpha:0.88];
+    closeBtn.toolTip = @"Close Popup";
+    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:urlBox];
+    [header addSubview:closeBtn];
+
+    FishPage *web = [[FishPage alloc] initWithFrame:NSZeroRect configuration:configuration];
+    fishApplyDarkWebViewDefaults(web);
+    web.extensionView = NO;
+    web.isPrivateTab = srcPriv;
+    web.downloadOwner = (id<FishDownloadStarting>)self;
+    web.appliedShieldInitialized = YES;
+    web.appliedShieldRevision = _rules.revision;
+    web.appliedScriptletRevision = _rules.scriptletRevision;
+    web.appliedShieldProtected = _shield;
+    web.appliedUserscriptRevision = _userscriptRevision;
+    web.appliedUserscriptSig = [FishPages userscriptSignature:@[]];
+    web.navigationDelegate = self;
+    web.UIDelegate = self;
+    web.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [card addSubview:header];
+    [backdrop addSubview:card];
+    [root addSubview:backdrop];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [backdrop.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [backdrop.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [backdrop.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [backdrop.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [card.centerXAnchor constraintEqualToAnchor:backdrop.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:backdrop.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:width],
+        [card.heightAnchor constraintEqualToConstant:height],
+        [header.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [header.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [header.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [header.heightAnchor constraintEqualToConstant:38],
+        [urlBox.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:10],
+        [urlBox.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-10],
+        [urlBox.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [urlBox.heightAnchor constraintEqualToConstant:28],
+        [title.leadingAnchor constraintEqualToAnchor:urlBox.leadingAnchor constant:10],
+        [title.trailingAnchor constraintEqualToAnchor:urlBox.trailingAnchor constant:-10],
+        [title.centerYAnchor constraintEqualToAnchor:urlBox.centerYAnchor],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-10],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [closeBtn.widthAnchor constraintEqualToConstant:24],
+        [closeBtn.heightAnchor constraintEqualToConstant:24],
+    ]];
+
+    entry.backdrop = backdrop;
+    entry.card = card;
+    entry.titleLabel = title;
+    entry.web = web;
+    if (!_popupEntries) _popupEntries = [NSMutableArray array];
+    [self.popupEntries addObject:entry];
+    NSWindow *win = root.window;
+    if (win) [win makeKeyAndOrderFront:nil];
+    // WebKit's createNewPage rejects a returned web view that already has a
+    // superview, so the card adopts it on the next main-loop turn.
+    __weak FishPage *weakWeb = web;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        FishPage *adopted = weakWeb;
+        if (!adopted || !entry.card) return;
+        [entry.card addSubview:adopted];
+        [NSLayoutConstraint activateConstraints:@[
+            [adopted.topAnchor constraintEqualToAnchor:entry.card.topAnchor constant:38],
+            [adopted.leadingAnchor constraintEqualToAnchor:entry.card.leadingAnchor],
+            [adopted.trailingAnchor constraintEqualToAnchor:entry.card.trailingAnchor],
+            [adopted.bottomAnchor constraintEqualToAnchor:entry.card.bottomAnchor],
+        ]];
+    });
+    return entry;
+}
+
+- (void)closePopupEntry:(FishPopupEntry *)entry {
+    if (!entry) return;
+    [self.popupEntries removeObject:entry];
+    if (entry.web) {
+        entry.web.navigationDelegate = nil;
+        entry.web.UIDelegate = nil;
+        [self silenceAndStopWebView:entry.web];
+        entry.web = nil;
+    }
+    [entry.card removeFromSuperview];
+    [entry.backdrop removeFromSuperview];
+    if (!_detached && self.current && !self.current.hidden) {
+        [_clip.window makeFirstResponder:self.current];
+    }
+    [self wakeBlood];
+}
+
+- (void)popupCloseAction:(id)sender {
+    (void)sender;
+    NSView *button = [sender isKindOfClass:NSView.class] ? (NSView *)sender : nil;
+    NSView *header = button.superview;
+    NSView *card = header.superview;
+    for (FishPopupEntry *entry in [self.popupEntries copy]) {
+        if (entry.card == card) [self closePopupEntry:entry];
+    }
+}
+
+- (void)closeAllPopupEntries {
+    for (FishPopupEntry *entry in [self.popupEntries copy]) [self closePopupEntry:entry];
+}
+
 - (void)openGlanceURL:(NSURL *)url {
     if (!url || !allowsHTTP(url)) return;
     NSView *root = _clip.superview;
@@ -10723,6 +10934,7 @@ static BOOL fishSendAllBlocking(int fd, const uint8_t *buf, size_t len) {
     _edgeUpMon = nil;
     _extPopupKeyMon = nil;
     [self closeGlance];
+    [self closeAllPopupEntries];
     [self stopSSHKeepingBroker:NO];
     for (WKWebView *r in _popupRedirectors.allObjects) {
         [self silenceAndStopWebView:r];
