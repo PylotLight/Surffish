@@ -282,11 +282,13 @@ int main(int argc, char **argv) {
         // Option+Delete stops at URL separators. A full URL with no matching
         // suggestion leaves the popover closed, so Escape is not required.
         (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
-        enterText(editor, @"https://github.com/foo");
+        // Use a URL that cannot prefix-complete to the seeded bookmark after
+        // the last path segment is removed.
+        enterText(editor, @"https://word-delete.test/alpha/beta");
         (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
         editor.selectedRange = NSMakeRange(editor.string.length, 0);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(deleteWordBackward:)], 79);
-        CHECK([address.stringValue isEqualToString:@"https://github.com/"], 80);
+        CHECK([address.stringValue isEqualToString:@"https://word-delete.test/alpha/"], 80);
 
         // Cmd+Z / undo: must never crash, even with an active completion.
         enterText(editor, @"git");
