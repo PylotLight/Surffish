@@ -14,7 +14,7 @@ export const ROOT = new URL("..", import.meta.url).pathname;
 export const OUT = path.join(ROOT, "out");
 const REVISION = "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309";
 const COMPILER =
-  "35f0db7266cd6dc1ffde7cace64f7223c98fa2ed9daa71ffd3661e1b618c04b2";
+  "f2e9986967b3ada0822e812c0e2bb3642258170ad10f06b35ed996df7ad625c8";
 const SHADERS =
   "8072e48672fa21cac4a60ae44a29665785b2779bbbf51b1897da8b0e3a3d6e9e";
 const SYSTEM = ["/usr/lib/", "/System/Library/"];
