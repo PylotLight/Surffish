@@ -91,6 +91,7 @@ static const int64_t FISH_CMD_CHECK_UPDATES = 51;
 static const int64_t FISH_CMD_NEW_WINDOW = 52;
 static const int64_t FISH_CMD_CHECK_EXTENSION_UPDATES = 54;
 static const int64_t FISH_CMD_DELETE_HISTORY_URL = 56;
+static const int64_t FISH_CMD_ALLOW_SHIELD_HOST = 57;
 
 // F25: reader view extraction — a readability-lite pass over the live page.
 // Prefers <article>/<main>/[role=main], otherwise scores block containers by
@@ -404,9 +405,15 @@ static NSString *fishFailureReason(NSString *domain, NSInteger code, NSString *f
     if ([domain isEqualToString:@"WebKitErrorDomain"]) {
         if (code == 102) return @"The page was blocked by a content rule (Ad & Tracker Shield).";
         if (code == 101) return @"The page couldn’t be loaded.";
-        if (code == 204) return @"The page was blocked by a content rule.";
+        if (code == 104 || code == 204) return @"The URL was blocked by a content blocker.";
     }
     return fallback.length ? fallback : @"The page didn’t load.";
+}
+
+static BOOL fishIsContentBlockerFailure(NSString *domain, NSInteger code, NSString *message) {
+    if ([domain isEqualToString:@"WebKitErrorDomain"] && (code == 102 || code == 104 || code == 204)) return YES;
+    NSString *low = message.lowercaseString ?: @"";
+    return [low containsString:@"content blocker"] || [low containsString:@"content rule"];
 }
 
 static NSString *fishFailureSymbol(NSString *domain, NSInteger code) {
@@ -422,7 +429,7 @@ static NSString *fishFailureSymbol(NSString *domain, NSInteger code) {
             return @"lock.slash";
         }
     }
-    if ([domain isEqualToString:@"WebKitErrorDomain"] && (code == 102 || code == 204)) {
+    if ([domain isEqualToString:@"WebKitErrorDomain"] && (code == 102 || code == 104 || code == 204)) {
         return @"shield.slash";
     }
     return @"exclamationmark.triangle";
@@ -1192,6 +1199,13 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic, strong) NSTextField *errorReason;
 @property(nonatomic, strong) NSTextField *errorURL;
 @property(nonatomic, strong) NSTextField *errorCode;
+@property(nonatomic, strong) NSButton *openOnceBtn;
+@property(nonatomic, strong) NSButton *allowSiteBtn;
+@property(nonatomic, strong) NSStackView *errorActions;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *temporaryShieldBypass;
+@property(nonatomic) uint64_t pendingShieldAllow;
+@property(nonatomic, copy) NSString *pendingShieldAllowName;
+@property(nonatomic) BOOL temporaryShieldBypassLoadStarted;
 @property(nonatomic, strong) NSView *clip;
 // Overlay sidebar: a mask on the page clip's layer that follows the animated
 // rail width, hiding the page under the rail so the window's own glass frame
@@ -2154,12 +2168,16 @@ static void fishInspectorSend(id inspector, SEL selector) {
 
 - (BOOL)protectedHost:(NSString *)host {
     if (!host.length) return _shield;
-    return _shield && ![_exceptions containsObject:@(FishHostID(host))];
+    if (!_shield) return NO;
+    uint64_t hostID = FishHostID(host);
+    if ([_temporaryShieldBypass containsObject:@(hostID)]) return NO;
+    return ![_exceptions containsObject:@(hostID)];
 }
 
 - (void)setShield:(BOOL)shield exceptions:(NSArray<NSNumber *> *)exceptions {
     _shield = shield;
     _exceptions = [NSMutableSet set];
+    if (!_temporaryShieldBypass) _temporaryShieldBypass = [NSMutableSet set];
     for (NSNumber *id in exceptions) {
         if (id.unsignedLongLongValue) [_exceptions addObject:id];
     }
@@ -2334,6 +2352,44 @@ static void fishInspectorSend(id inspector, SEL selector) {
 }
 - (void)back:(id)sender { [self.current goBack]; }
 - (void)forward:(id)sender { [self.current goForward]; }
+- (NSURL *)blockedFailureURL {
+    FishPage *page = self.current;
+    if (page.retryURL) return page.retryURL;
+    if (page.failureURL.length) return [NSURL URLWithString:page.failureURL];
+    return page.intendedURL ?: page.URL;
+}
+
+- (void)openBlockedOnce:(id)sender {
+    (void)sender;
+    NSURL *url = [self blockedFailureURL];
+    if (!url.host.length) return;
+    if (!_temporaryShieldBypass) _temporaryShieldBypass = [NSMutableSet set];
+    [_temporaryShieldBypass addObject:@(FishHostID(url.host))];
+    _temporaryShieldBypassLoadStarted = NO;
+    [self applyShield];
+    [self loadURL:url];
+}
+
+- (void)allowBlockedSite:(id)sender {
+    (void)sender;
+    NSURL *url = [self blockedFailureURL];
+    if (!url.host.length) return;
+    uint64_t hostID = FishHostID(url.host);
+    if (!_exceptions) _exceptions = [NSMutableSet set];
+    [_exceptions addObject:@(hostID)];
+    _pendingShieldAllow = hostID;
+    _pendingShieldAllowName = [url.host copy];
+    [self applyShield];
+    if (![self postCmd:FISH_CMD_ALLOW_SHIELD_HOST arg:0]) _pendingShieldAllow = 0;
+    [self loadURL:url];
+}
+
+- (void)clearTemporaryShieldBypass {
+    if (!_temporaryShieldBypass.count) return;
+    [_temporaryShieldBypass removeAllObjects];
+    [self applyShield];
+}
+
 - (void)reload:(id)sender {
     FishPage *page = self.current;
     if (page.retryURL) [self loadURL:page.retryURL];
@@ -3260,8 +3316,11 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
 - (void)updateErrorViewForPage:(FishPage *)page {
     BOOL failed = page.failure.length > 0;
     _errorView.hidden = !failed;
-    _retry.keyEquivalent = failed ? @"\r" : @"";
-    if (!failed) return;
+    if (!failed) {
+        _retry.keyEquivalent = @"";
+        _openOnceBtn.keyEquivalent = @"";
+        return;
+    }
     NSString *domain = page.failureDomain ?: @"";
     NSInteger code = page.failureCode;
     NSString *reason = fishFailureReason(domain, code, page.failure);
@@ -3282,6 +3341,11 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _errorIcon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:36.0 weight:NSFontWeightRegular];
     _errorIcon.toolTip = page.failure;
     _retry.toolTip = page.failure;
+    BOOL blocked = fishIsContentBlockerFailure(domain, code, page.failure);
+    _openOnceBtn.hidden = !blocked;
+    _allowSiteBtn.hidden = !blocked;
+    _retry.keyEquivalent = blocked ? @"" : @"\r";
+    _openOnceBtn.keyEquivalent = blocked ? @"\r" : @"";
 }
 
 - (void)refresh {
@@ -4012,7 +4076,22 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     _retry.bezelStyle = NSBezelStyleRounded;
     _retry.controlSize = NSControlSizeLarge;
 
-    _errorStack = [NSStackView stackViewWithViews:@[_errorIcon, _errorTitle, _errorReason, _errorURL, _errorCode, _retry]];
+    _openOnceBtn = [NSButton buttonWithTitle:@"Open Once" target:self action:@selector(openBlockedOnce:)];
+    _openOnceBtn.bezelStyle = NSBezelStyleRounded;
+    _openOnceBtn.controlSize = NSControlSizeLarge;
+    _openOnceBtn.toolTip = @"Load this blocked URL once without the content blocker";
+
+    _allowSiteBtn = [NSButton buttonWithTitle:@"Allow Site" target:self action:@selector(allowBlockedSite:)];
+    _allowSiteBtn.bezelStyle = NSBezelStyleRounded;
+    _allowSiteBtn.controlSize = NSControlSizeLarge;
+    _allowSiteBtn.toolTip = @"Allow this site and reload";
+
+    _errorActions = [NSStackView stackViewWithViews:@[_retry, _openOnceBtn, _allowSiteBtn]];
+    _errorActions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _errorActions.alignment = NSLayoutAttributeCenterY;
+    _errorActions.spacing = 8.0;
+
+    _errorStack = [NSStackView stackViewWithViews:@[_errorIcon, _errorTitle, _errorReason, _errorURL, _errorCode, _errorActions]];
     _errorStack.orientation = NSUserInterfaceLayoutOrientationVertical;
     _errorStack.alignment = NSLayoutAttributeCenterX;
     _errorStack.spacing = 10.0;
@@ -6111,6 +6190,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     page.failureCode = 0;
     page.failureURL = nil;
     page.retryURL = nil;
+    if (_temporaryShieldBypass.count && page == self.current) _temporaryShieldBypassLoadStarted = YES;
     page.faviconRGBA = nil;
     page.faviconURL = nil;
     for (NSNumber *k in _pages.allKeys) {
@@ -6202,6 +6282,12 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         [self checkBackgroundPagePainted:page];
     }
     if (page == self.current) [self refresh];
+    // A one-shot bypass lasts only for the blocked load. Restore the shield
+    // after that navigation finishes or fails again.
+    if (_temporaryShieldBypassLoadStarted && page == self.current) {
+        _temporaryShieldBypassLoadStarted = NO;
+        [self clearTemporaryShieldBypass];
+    }
 }
 - (void)webView:(WKWebView *)page didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
@@ -12714,6 +12800,21 @@ uint64_t fish_pending_input(uint64_t host, uint8_t *dst, uint64_t cap) {
     uint64_t written = fishCopyUTF8(active.pendingInput, dst, cap);
     active.pendingInput = nil;
     return written;
+}
+
+uint64_t fish_pending_shield_allow(uint64_t host) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    return active.pendingShieldAllow;
+}
+
+uint64_t fish_pending_shield_allow_name(uint64_t host, uint8_t *dst, uint64_t cap) {
+    FishPages *active = fishPagesFor(host);
+    if (![NSThread isMainThread] || !active) return 0;
+    uint64_t n = fishCopyUTF8(active.pendingShieldAllowName ?: @"", dst, cap);
+    active.pendingShieldAllow = 0;
+    active.pendingShieldAllowName = nil;
+    return n;
 }
 
 uint64_t fish_pending_history_delete(uint64_t host, uint8_t *dst, uint64_t cap) {

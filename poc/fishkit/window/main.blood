@@ -19,6 +19,8 @@ extern service Pages {
     fn is_dev_profile() -> u32 = "fish_is_dev_profile"
     fn pending_input(host: u64, mut dst: [u8]) -> u64 = "fish_pending_input"
     fn pending_history_delete(host: u64, mut dst: [u8]) -> u64 = "fish_pending_history_delete"
+    fn pending_shield_allow(host: u64) -> u64 = "fish_pending_shield_allow"
+    fn pending_shield_allow_name(host: u64, mut dst: [u8]) -> u64 = "fish_pending_shield_allow_name"
     fn pending_new_tab_url(host: u64, mut dst: [u8]) -> u64 = "fish_pending_new_tab_url"
     fn set_newtab_pins(host: u64, json: [u8]) = "fish_set_newtab_pins"
     fn pending_newtab_pin(host: u64, mut dst: [u8]) -> u64 = "fish_pending_newtab_pin"
@@ -2653,6 +2655,16 @@ fn handle_native_cmd(mut s: State, cmd: i32, arg: i32) needs { Pages, ui.WindowH
             }
             sync(mut s)
         }
+    } else if cmd == fishkit_ui.CMD_ALLOW_SHIELD_HOST {
+        let hid = Pages.pending_shield_allow(s.host)
+        let scratch: [u8; 256] = [0u8; 256]
+        let n = Pages.pending_shield_allow_name(s.host, mut scratch)
+        let name = read_utf8_buf(n, scratch)
+        if hid != 0u64 && !has_exception(s, hid) {
+            let _ = s.settings.allow_exception(hid, name)
+        }
+        persist_settings(s)
+        layout(mut s)
     } else if cmd == fishkit_ui.CMD_DELETE_HISTORY_URL {
         // Omnibox row "x": drop one history URL from the canonical store and
         // persist immediately so the native disk cache cannot resurrect it.
@@ -5365,6 +5377,9 @@ test "shield toggles and per-host exceptions round-trip" {
     assert s.settings.exceptions.len() == 2u64 && has_exception(s, 7u64) && has_exception(s, 9u64)
     update(mut s, .RemoveException { index: 0u32 })
     assert !has_exception(s, 7u64) && has_exception(s, 9u64) && s.settings.exceptions.len() == 1u64
+    assert s.settings.allow_exception(7u64, "allowed.example")
+    assert has_exception(s, 7u64)
+    assert !s.settings.allow_exception(7u64, "allowed.example")
 }
 
 test "sidebar hover reveal expands at the left edge and collapses past the rail" {
