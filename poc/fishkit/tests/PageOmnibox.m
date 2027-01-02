@@ -216,62 +216,91 @@ int main(int argc, char **argv) {
         CHECK(editor.selectedRange.location == 4 && editor.selectedRange.length == 0, 17);
         CHECK([owner valueForKey:@"suggestions"] == nil, 18);
 
-        // Backspace while an inline completion is active deletes the typed
-        // prefix, not the selected completion.
+        // First Backspace drops only the inline-completion selection.
         enterText(editor, @"git");
         CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish"], 19);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(deleteBackward:)], 20);
-        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish"], 21);
-        CHECK(editor.selectedRange.location == 2 && editor.selectedRange.length == 28, 22);
+        CHECK([address.stringValue isEqualToString:@"git"], 21);
+        CHECK(editor.selectedRange.location == 3 && editor.selectedRange.length == 0, 22);
 
-        // Arrow keys move the highlight and show each suggestion's URL in the
-        // bar; the second suggestion is the issues URL, then the search row.
+        // A second Backspace deletes one character and does not re-complete.
+        CHECK(![owner control:address textView:editor doCommandBySelector:@selector(deleteBackward:)], 73);
+        [editor deleteBackward:nil];
+        CHECK([address.stringValue isEqualToString:@"gi"], 74);
+        CHECK(editor.selectedRange.length == 0, 83);
+
+        // Arrow keys fill the real suggestion URL with the caret at the end.
         enterText(editor, @"git");
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveDown:)], 23);
-        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish/issues"], 24);
-        CHECK(editor.selectedRange.location == 3 && editor.selectedRange.length == 34, 25);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish"], 24);
+        CHECK(editor.selectedRange.location == address.stringValue.length &&
+              editor.selectedRange.length == 0, 25);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveDown:)], 26);
-        CHECK([address.stringValue isEqualToString:@"git"], 27);
-        CHECK(editor.selectedRange.location == 3 && editor.selectedRange.length == 0, 28);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish/issues"], 27);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveUp:)], 29);
-        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish/issues"], 30);
-        CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveUp:)], 31);
-        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish"], 32);
-        CHECK(editor.selectedRange.location == 3 && editor.selectedRange.length == 27, 33);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish"], 30);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)], 34);
         CHECK([address.stringValue isEqualToString:@"git"], 35);
+        CHECK([owner valueForKey:@"suggestions"] != nil, 28);
 
-        // A non-prefix match (title contains "surffish") keeps the typed text
-        // editable in the bar while the highlighted row shows the full URL.
+        // Electron substring matching: "hub" still finds github.com.
+        enterText(editor, @"hub");
+        suggestions = [owner valueForKey:@"suggestions"];
+        CHECK(suggestions.count >= 1, 75);
+        CHECK([suggestions[0][@"url"] isEqualToString:@"https://github.com/PylotLight/Surffish"], 76);
+
+        // A non-prefix match keeps the typed text editable while the row
+        // shows the full URL. Bookmarks rank above history.
         enterText(editor, @"surffish");
         CHECK([address.stringValue isEqualToString:@"surffish"], 36);
         CHECK(editor.selectedRange.location == 8 && editor.selectedRange.length == 0, 37);
         suggestions = [owner valueForKey:@"suggestions"];
         CHECK(suggestions.count >= 2, 38);
-        CHECK([suggestions[0][@"url"] isEqualToString:@"https://example.com/surffish-guide"], 39);
+        CHECK([suggestions[0][@"url"] isEqualToString:@"https://github.com/PylotLight/Surffish"], 39);
         rows = [owner valueForKey:@"suggestRowButtons"];
-        CHECK(rowShowsText(rows[0], @"https://example.com/surffish-guide"), 40);
+        CHECK(rowShowsText(rows[0], @"https://github.com/PylotLight/Surffish"), 40);
         printf("omnibox non-prefix: bar=%s row=[%s]\n",
                address.stringValue.UTF8String, rowText(rows[0]).UTF8String);
 
-        // Arrowing to a non-prefix suggestion shows its full URL in the bar
-        // with the whole URL selected; Escape restores the typed query.
+        // Arrowing fills the real URL, caret at the end; Escape restores the query.
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveDown:)], 41);
         CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish"], 42);
-        CHECK(editor.selectedRange.location == 0 &&
-              editor.selectedRange.length == address.stringValue.length, 43);
+        CHECK(editor.selectedRange.location == address.stringValue.length &&
+              editor.selectedRange.length == 0, 43);
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)], 44);
         CHECK([address.stringValue isEqualToString:@"surffish"], 45);
         CHECK(editor.selectedRange.location == 8 && editor.selectedRange.length == 0, 46);
 
-        // Tab accepts the highlighted suggestion's full URL into the bar and
-        // closes the popover.
+        // Tab walks suggestions the same way Down does and fills the URL.
         enterText(editor, @"git");
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(insertTab:)], 47);
         CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish"], 48);
         CHECK(editor.selectedRange.location == address.stringValue.length &&
               editor.selectedRange.length == 0, 49);
-        CHECK([owner valueForKey:@"suggestions"] == nil, 50);
+        CHECK([owner valueForKey:@"suggestions"] != nil, 50);
+
+        // Option+Delete from a URL that matches a seeded bookmark must leave
+        // the shortened text in the field. Suggestions may update, but the
+        // deletion must not inline-complete the bookmark back in.
+        (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
+        enterText(editor, @"https://github.com/foo");
+        (void)[owner control:address textView:editor doCommandBySelector:@selector(cancelOperation:)];
+        editor.selectedRange = NSMakeRange(editor.string.length, 0);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/foo"], 78);
+        CHECK([owner control:address textView:editor doCommandBySelector:@selector(deleteWordBackward:)], 79);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/"], 80);
+        CHECK(editor.selectedRange.length == 0, 84);
+        suggestions = [owner valueForKey:@"suggestions"];
+        CHECK(suggestions.count >= 1, 85);
+        CHECK([suggestions[0][@"url"] isEqualToString:@"https://github.com/PylotLight/Surffish"], 86);
+        // The next inserted character resumes inline completion.
+        [editor insertText:@"P" replacementRange:editor.selectedRange];
+        CHECK([address.stringValue hasPrefix:@"https://github.com/P"], 87);
+
+        // Cmd+Z / undo: must never crash, even with an active completion.
+        enterText(editor, @"git");
+        CHECK([owner control:address textView:editor doCommandBySelector:@selector(undo:)], 81);
+        CHECK(address.stringValue.length > 0, 82);
 
         // Enter without an explicit arrow selection falls through to the
         // field's navigate action (the bar's URL), not a suggestion switch.
@@ -296,7 +325,7 @@ int main(int argc, char **argv) {
         editor = (NSTextView *)address.currentEditor;
         enterText(editor, @"git");
         CHECK([owner control:address textView:editor doCommandBySelector:@selector(moveDown:)], 55);
-        CHECK([address.stringValue isEqualToString:@"github.com/PylotLight/Surffish/issues"], 56);
+        CHECK([address.stringValue isEqualToString:@"https://github.com/PylotLight/Surffish"], 56);
         (void)drainPendingInput();
         [probeWindow makeFirstResponder:page];
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];

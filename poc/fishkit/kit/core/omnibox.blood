@@ -253,3 +253,49 @@ pub fn clean_link(url: str) -> str {
         "$base?$joined$fragment"
     }
 }
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return false }
+    ascii_lower(hay).contains(ascii_lower(needle))
+}
+
+// Electron suggestion match: query is a substring of title, URL, or host.
+pub fn omnibox_suggestion_matches(query: str, title: str, url: str, host: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() { return false }
+    contains_ci(title, q) || contains_ci(url, q) || contains_ci(host, q)
+}
+
+priv fn is_omnibox_word_break(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        || b == 47u8 || b == 46u8 || b == 63u8 || b == 35u8 || b == 58u8
+        || b == 38u8 || b == 61u8 || b == 45u8 || b == 95u8 || b == 43u8
+        || b == 64u8 || b == 37u8 || b == 44u8 || b == 59u8 || b == 92u8
+}
+
+// Start of the URL section Option+Delete should remove. The deleted range is
+// [result, caret).
+pub fn omnibox_word_start(text: str, caret: u64) -> u64 {
+    let i = if caret > text.len() { text.len() } else { caret }
+    while i > 0u64 && is_omnibox_word_break(text.byte(i - 1u64)) {
+        i -= 1u64
+    }
+    while i > 0u64 && !is_omnibox_word_break(text.byte(i - 1u64)) {
+        i -= 1u64
+    }
+    i
+}
+
+// First Backspace on an inline-completion selection drops only the suggested
+// suffix and restores the typed prefix.
+pub fn omnibox_backspace_completion(text: str, sel_loc: u64, sel_len: u64, typed: str, completion_active: bool) -> str {
+    if !completion_active || sel_len == 0u64 { return "" }
+    let suffix = sel_loc + sel_len == text.len()
+    let whole = sel_loc == 0u64 && sel_len == text.len()
+    if suffix || whole { typed.clone() } else { "" }
+}
+
+// Chrome/Safari: deletions refresh suggestions but never rewrite the field.
+pub fn omnibox_allow_inline_completion(deletion_edit: bool) -> bool {
+    !deletion_edit
+}

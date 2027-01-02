@@ -32,6 +32,8 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly) NSUInteger ruleCount;
 @property(nonatomic, readonly) NSUInteger revision;
 @property(nonatomic, readonly) NSUInteger scriptletRevision;
+/// YES while a WKContentRuleList compile or cache lookup is in flight.
+@property(nonatomic, readonly) BOOL compiling;
 - (instancetype)init;
 - (instancetype)initWithIdentifierPrefix:(NSString *)prefix
                                 compiler:(nullable FishRuleCompiler)compiler NS_DESIGNATED_INITIALIZER;

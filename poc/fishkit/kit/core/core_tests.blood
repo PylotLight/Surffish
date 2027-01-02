@@ -29,6 +29,21 @@ test "omnibox resolves urls, https-only upgrades, bangs, and search" {
     assert resolve_omnibox("blood language", "ddg", true) == "https://duckduckgo.com/?q=blood+language"
 }
 
+test "omnibox suggestion matching, word delete, and completion backspace" {
+    assert omnibox_suggestion_matches("hub", "GitHub", "https://github.com/PylotLight/Surffish", "github.com")
+    assert omnibox_suggestion_matches("surffish", "PylotLight/Surffish", "https://github.com/PylotLight/Surffish", "github.com")
+    assert !omnibox_suggestion_matches("zzz", "GitHub", "https://github.com/", "github.com")
+    assert !omnibox_suggestion_matches("  ", "GitHub", "https://github.com/", "github.com")
+    assert omnibox_word_start("https://github.com/PylotLight/Surffish", 38u64) == 30u64
+    assert omnibox_word_start("github.com/foo", 14u64) == 11u64
+    assert omnibox_word_start("foo-bar", 7u64) == 4u64
+    assert omnibox_backspace_completion("github.com/PylotLight/Surffish", 3u64, 27u64, "git", true) == "git"
+    assert omnibox_backspace_completion("git", 3u64, 0u64, "git", false) == ""
+    assert !omnibox_allow_inline_completion(true)
+    assert omnibox_allow_inline_completion(false)
+    assert omnibox_suggestion_matches("https://github.com/", "PylotLight/Surffish", "https://github.com/PylotLight/Surffish", "github.com")
+}
+
 test "clean_link strips tracking parameters and preserves real params and hash" {
     let raw = "https://example.com/post?utm_source=x&id=42&fbclid=abc&ref_src=tw#sec"
     assert clean_link(raw) == "https://example.com/post?id=42#sec"
@@ -105,6 +120,8 @@ test "history store records MRU, dedupes, and suggests by prefix, host, and titl
     assert m2.len() == 1u64 && m2[0u64].url == "https://duckduckgo.com/"
     let m3 = h.suggest("lang", 5u64)
     assert m3.len() == 1u64
+    let m4 = h.suggest("hub", 5u64)
+    assert m4.len() == 1u64 && m4[0u64].url == "https://github.com/anomalyco/blood"
 
     let round = HistoryStore.decode(h.encode())
     assert round.entries.len() == 2u64

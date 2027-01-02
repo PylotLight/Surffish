@@ -476,7 +476,9 @@ pub struct State {
     current_host: u64 = 0u64
     rule_ready: bool = false
     rule_error: bool = false
+    rule_compiling: bool = false
     rule_count: u32 = 0u32
+    adblock_compile_pending: bool = false
     bramble: str = "off"
     ext_loaded: bool = false
     ext_popup: bool = false
@@ -1852,6 +1854,7 @@ fn sync(mut s: State) needs { Pages, ui.WindowHost, std.sys.Fs } {
     let rstate = Pages.rule_state(s.host)
     s.rule_ready = (rstate & 1u32) != 0u32
     s.rule_error = (rstate & 2u32) != 0u32
+    s.rule_compiling = (rstate & 4u32) != 0u32
     s.rule_count = Pages.rule_count(s.host)
     let diag_buf: [u8; 512] = [0u8; 512]
     let diag_n = Pages.rule_diagnostic(s.host, mut diag_buf)
@@ -3272,8 +3275,8 @@ fn draw_shelf(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                         mut v,
                         "sh_toggle",
                         if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" },
-                        if s.settings.shield_enabled { "Ad Shield Active" } else { "Ad Shield Paused" },
-                        "${s.rule_count}",
+                        if s.rule_compiling { "Compiling content blocker..." } else if s.settings.shield_enabled { "Ad Shield Active" } else { "Ad Shield Paused" },
+                        if s.rule_compiling { "..." } else { "${s.rule_count}" },
                         false,
                         s.settings.shield_enabled,
                         !s.settings.shield_enabled,
@@ -3592,7 +3595,10 @@ fn draw_settings_page(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
                     fishkit_ui.body_label(mut v, "sd_pr", "Native WebKit content-blocking rules and transport protection.", theme)
                     fishkit_ui.hairline(mut v, "phr1", theme)
 
-                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_procedural_rules} procedural, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    fishkit_ui.setting_row(mut v, "sr_sh", "Ad & Tracker Shield", "Multi-slot native WKContentRuleList (${s.rule_count} rules across ${s.adblock_shards} slot(s)) + YouTube scriptlets. Latest compile: ${s.adblock_network_rules} network, ${s.adblock_cosmetic_rules} cosmetic, ${s.adblock_procedural_rules} procedural, ${s.adblock_scriptlets} scriptlet, ${s.adblock_nav_rules} param-clean, ${s.adblock_skipped} skipped.", if s.rule_compiling { "Compiling..." } else if s.settings.shield_enabled { "On" } else { "Off" }, s.settings.shield_enabled, !s.settings.shield_enabled, theme, .Shield)
+                    if s.rule_compiling {
+                        fishkit_ui.body_label(mut v, "sd_rule_compiling", "Compiling content blocker rules. The window stays usable while this finishes.", theme)
+                    }
                     if s.rule_error && !s.rule_diagnostic.is_empty() {
                         fishkit_ui.body_label(mut v, "sd_rule_err", "Rule compile: ${s.rule_diagnostic} — last known good rules stay active.", theme)
                     }
@@ -3987,7 +3993,7 @@ fn draw_topbar(s: State, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
 
         // Quiet right-aligned utility strip
         fishkit_ui.symbol_button(mut v, "tb_bm", if is_bm { "star.fill" } else { "star" }, if is_bm { "Remove Bookmark" } else { "Bookmark Page" }, if is_bm { .Accent } else { .Muted }, false, theme, .ToggleBookmark)
-        fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, "Ad Shield", shield_tone, false, theme, .Shield)
+        fishkit_ui.symbol_button(mut v, "shield", if s.settings.shield_enabled { "shield.fill" } else { "shield.slash" }, if s.rule_compiling { "Compiling content blocker..." } else { "Ad Shield" }, shield_tone, false, theme, .Shield)
         // Pinned extension buttons (real extension icon when available,
         // e.g. Bramble's own mark), then the puzzle Extensions popover button.
         let p = fishkit_ui.palette(theme)
@@ -4780,7 +4786,7 @@ fn window_ideal_wait(w: WinCtx, now_ns: u64) -> u64 {
         w.still_anim,
         w.scene.wants_frame(),
         hover_pending,
-        !s.startup_deferred_done,
+        !s.startup_deferred_done || s.adblock_compile_pending,
         live_proxy_visible,
         has_sleepable_background_tab(s, now_ns),
     )
@@ -4869,6 +4875,13 @@ fn step_window(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State,
             sync_proxy(mut s)
             apply_proxy_policy(s)
         }
+        // Paint the window first, then compile on the next turn so enabling
+        // or launching the shield never freezes the UI with no status.
+        s.adblock_compile_pending = true
+        s.rule_compiling = true
+        need_redraw = true
+    } else if s.adblock_compile_pending {
+        s.adblock_compile_pending = false
         let ad_start_mark = std.bytes.of_str("startup-adblock-start")
         Pages.perf_mark(host, ad_start_mark.view_of())
         compile_cached_adblock_lists(mut s)
