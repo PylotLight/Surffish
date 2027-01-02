@@ -133,7 +133,7 @@ pagehost_obj() {
     shield_headers
     [[ "${FISHKIT_SKIP_PREBUILD:-0}" == "1" && -f "$out/PageHost.o" ]] && return 0
     need_ui_pkg
-    compile_objc window/PageHost.m out/PageHost.o window/ShieldRules.h window/BrambleKeys.h "$ui_dir/mac/ui_abi.h"
+    compile_objc window/PageHost.m out/PageHost.o window/ShieldRules.h window/BrambleKeys.h window/OmniboxLogic.h window/OmniboxLogic.c "$ui_dir/mac/ui_abi.h"
 }
 
 quickjs_objs() {
@@ -497,6 +497,8 @@ case "${1:-}" in
         out/check-session
         ;;
     test-omnibox)
+        cc -std=c11 -Wall -Werror -Iwindow window/OmniboxLogic.c tests/OmniboxLogic.c -o out/check-omnibox-logic
+        out/check-omnibox-logic
         pagehost_obj
         need_ui_pkg
         if needs_build out/check-page-omnibox tests/PageOmnibox.m out/PageHost.o out/ShieldRules.o out/BrambleKeys.o "$ui_dir/mac/ui_types.h"; then

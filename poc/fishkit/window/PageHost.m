@@ -26,6 +26,8 @@
 #include <unistd.h>
 #import "ShieldRules.h"
 #import "BrambleKeys.h"
+#import "OmniboxLogic.h"
+#include "OmniboxLogic.c"
 
 // Blood UI event wake seam: implemented by shell_mac.m in FishWindow (returns 1)
 // and stubbed to return 0 in standalone PageHost probes.
@@ -444,6 +446,13 @@ static NSString *fishSafariApplicationNameForUserAgent(void) {
     return cached;
 }
 
+static void fishEnableElementFullscreen(WKWebViewConfiguration *config) {
+    if (!config) return;
+    // HTML5 element fullscreen (X/Twitter expand, video.requestFullscreen)
+    // is off by default in WKWebView until this preference is set.
+    @try { [config.preferences setValue:@YES forKey:@"elementFullscreenEnabled"]; } @catch (NSException *e) { (void)e; }
+}
+
 static void fishApplyDarkWebViewDefaults(WKWebView *web) {
     if (!web) return;
     web.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -453,6 +462,7 @@ static void fishApplyDarkWebViewDefaults(WKWebView *web) {
     if ([web respondsToSelector:@selector(setInspectable:)]) {
         web.inspectable = YES;
     }
+    fishEnableElementFullscreen(web.configuration);
 }
 
 static BOOL fishIsDevProfile(void) {
@@ -1219,6 +1229,7 @@ static FishPages *fishPagesFor(uint64_t host) {
 @property(nonatomic) BOOL suggestUserSelected;
 @property(nonatomic, copy) NSString *omniboxTypedText;
 @property(nonatomic) BOOL omniboxCompletionActive;
+@property(nonatomic) BOOL omniboxHoldTyped;
 @property(nonatomic) BOOL suppressOmniboxSuggest;
 // Set when address editing ends without an explicit submit (click-away,
 // abort). AppKit still sends the field action after the end-editing delegate
@@ -1286,6 +1297,8 @@ static FishPages *fishPagesFor(uint64_t host) {
 // KVO), so the host polls with NSH's policy; fullscreenState is KVO.
 @property(nonatomic) uint32_t audioCount;
 @property(nonatomic) uint32_t fullscreenCount;
+@property(nonatomic) BOOL shieldApplying;
+@property(nonatomic) NSUInteger shieldApplyGeneration;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *audioPlaying;
 // Keys with a JS audibility eval in flight; the playback timer skips them so
 // a slow eval cannot stack a second WebKit request for the same page.
@@ -2230,12 +2243,55 @@ static void fishInspectorSend(id inspector, SEL selector) {
     page.appliedShieldProtected = protected;
 }
 
-- (void)applyShield {
+- (BOOL)pageNeedsShieldApply:(FishPage *)page {
+    if (!page) return NO;
+    BOOL wantProtected = [self protectedHost:page.URL.host];
+    NSArray<FishUserScript *> *matched =
+        [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
+    NSUInteger userScriptSig = [FishPages userscriptSignature:matched];
+    return !(page.appliedShieldInitialized &&
+             page.appliedShieldRevision == _rules.revision &&
+             page.appliedScriptletRevision == _rules.scriptletRevision &&
+             page.appliedUserscriptRevision == _userscriptRevision &&
+             page.appliedUserscriptSig == userScriptSig &&
+             page.appliedShieldProtected == wantProtected);
+}
+
+- (void)applyShieldToRemainingPages:(NSUInteger)generation {
+    if (_detached || generation != _shieldApplyGeneration) return;
     for (FishPage *page in _pages.allValues) {
+        if (page == self.current) continue;
         BOOL wantProtected = [self protectedHost:page.URL.host];
         NSArray<FishUserScript *> *matched =
             [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
         [self applyShieldToPage:page protected:wantProtected userscripts:matched];
+    }
+    _shieldApplying = NO;
+    [self wakeBlood];
+}
+
+- (void)applyShield {
+    FishPage *current = self.current;
+    if (current) {
+        BOOL wantProtected = [self protectedHost:current.URL.host];
+        NSArray<FishUserScript *> *matched =
+            [self userscriptsMatchingHost:current.URL.host skipExtension:current.extensionView];
+        [self applyShieldToPage:current protected:wantProtected userscripts:matched];
+    }
+    BOOL restPending = NO;
+    for (FishPage *page in _pages.allValues) {
+        if (page != current && [self pageNeedsShieldApply:page]) {
+            restPending = YES;
+            break;
+        }
+    }
+    if (restPending) {
+        _shieldApplying = YES;
+        NSUInteger generation = ++_shieldApplyGeneration;
+        __weak FishPages *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf applyShieldToRemainingPages:generation];
+        });
     }
     for (FishPopupEntry *entry in _popupEntries) {
         [self applyShieldToPage:entry.web
@@ -3300,6 +3356,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
 - (WKWebView *)readerView {
     if (!_readerView) {
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+        fishEnableElementFullscreen(cfg);
         _readerView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
         _readerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         _readerView.hidden = YES;
@@ -3490,7 +3547,11 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     (void)note;
     if (_detached) return;
     active = self;
+    if (_clip.window) {
+        _clip.window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    }
     [self installMenu];
+    [self installEditMenu];
 }
 
 - (void)updateAddressFocusRing:(BOOL)focused {
@@ -3969,6 +4030,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
         [_errorStack.bottomAnchor constraintEqualToAnchor:_errorView.bottomAnchor constant:-26.0],
     ]];
     [self installMenu];
+    [self installEditMenu];
     [self updateNavButtons];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
         selector:@selector(refreshBackdrop:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
@@ -4001,6 +4063,7 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     }
     NSWindow *window = root.window;
     if (window) {
+        window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(windowFrameChanged:) name:NSWindowDidResizeNotification object:window];
         [center addObserver:self selector:@selector(windowLiveResizeEnded:) name:NSWindowDidEndLiveResizeNotification object:window];
@@ -4055,6 +4118,9 @@ static NSString *fishPageSnapshotURL(FishPage *page) {
     NSWindow *window = _clip.window;
     if (!window || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
     if (window.miniaturized) return;
+    // Element fullscreen (video expand) must not be clamped back to the
+    // visible frame while WebKit owns the presentation.
+    if (_fullscreenCount > 0) return;
     NSScreen *screen = window.screen ?: NSScreen.mainScreen;
     if (!screen) return;
     NSRect visible = screen.visibleFrame;
@@ -4493,11 +4559,13 @@ static NSString *fishStripNewlines(id val) {
         WKWebViewConfiguration *configuration = _extContext.webViewConfiguration;
         if (configuration) {
             @try { [configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException *e) { (void)e; }
+            fishEnableElementFullscreen(configuration);
             return configuration;
         }
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     @try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; } @catch (NSException *e) { (void)e; }
+    fishEnableElementFullscreen(config);
     config.websiteDataStore = privateTab ? (_privateStore ?: WKWebsiteDataStore.nonPersistentDataStore) : _store;
     config.webExtensionController = privateTab ? nil : _extController;
     if (!extension) {
@@ -5046,92 +5114,65 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
 
 - (NSArray<NSDictionary<NSString *, id> *> *)buildOmniboxSuggestions:(NSString *)input {
     NSString *trimmed = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSString *q = trimmed.lowercaseString;
-    if (!q.length) return @[];
+    if (!trimmed.length) return @[];
     [self refreshOmniboxDiskCaches];
 
-    NSMutableArray<NSDictionary<NSString *, id> *> *scored = [NSMutableArray array];
+    NSMutableArray<NSDictionary<NSString *, id> *> *matches = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    void (^consider)(NSString *, NSString *, NSString *, NSNumber *, NSInteger) =
-    ^(NSString *urlStr, NSString *title, NSString *kind, NSNumber *tabID, NSInteger baseBonus) {
+    void (^consider)(NSString *, NSString *, NSString *, NSNumber *) =
+    ^(NSString *urlStr, NSString *title, NSString *kind, NSNumber *tabID) {
+        if (matches.count >= 7) return;
         if (!urlStr.length || [seen containsObject:urlStr]) return;
         NSURL *u = [NSURL URLWithString:urlStr];
         if (!u || !allowsHTTP(u)) return;
         NSString *normHost = fishNormalizedFaviconHost(u.host);
-        NSString *hostLow = u.host.lowercaseString ?: @"";
-        NSString *urlLow = urlStr.lowercaseString;
-        NSString *titleLow = (title ?: @"").lowercaseString;
-        NSInteger score = 0;
-        if (normHost.length && [normHost hasPrefix:q]) {
-            score = 120;
-        } else if (hostLow.length && [hostLow hasPrefix:q]) {
-            score = 110;
-        } else if ([urlLow hasPrefix:q]) {
-            score = 95;
-        } else if (normHost.length && [normHost rangeOfString:q].location != NSNotFound) {
-            score = 75;
-        } else if (titleLow.length && [titleLow hasPrefix:q]) {
-            score = 70;
-        } else if (titleLow.length && [titleLow rangeOfString:q].location != NSNotFound) {
-            score = 55;
-        } else if ([urlLow rangeOfString:q].location != NSNotFound) {
-            score = 45;
-        } else {
+        NSString *host = normHost.length ? normHost : (u.host ?: @"");
+        if (!fish_omnibox_matches(trimmed.UTF8String, (title ?: @"").UTF8String,
+                                  urlStr.UTF8String, host.UTF8String)) {
             return;
         }
         [seen addObject:urlStr];
-        // Keep only the seven visible matches. Insert after ties so equally
-        // ranked history rows stay in most-recent-first order.
-        score += baseBonus;
-        NSUInteger rank = 0;
-        while (rank < scored.count && [scored[rank][@"score"] integerValue] >= score) rank++;
-        if (rank >= 7) return;
-        NSString *displayTitle = title.length ? title : (normHost.length ? normHost : urlStr);
+        NSString *displayTitle = title.length ? title : (host.length ? host : urlStr);
         NSMutableDictionary<NSString *, id> *item = [@{
             @"url": urlStr,
             @"title": displayTitle,
             @"subtitle": urlStr,
             @"kind": kind,
-            @"score": @(score),
         } mutableCopy];
         if (tabID) item[@"tabID"] = tabID;
-        [scored insertObject:item atIndex:rank];
-        if (scored.count > 7) [scored removeLastObject];
+        [matches addObject:item];
     };
 
-    // 1. Open tabs (non-private unless current tab is private)
+    // Electron ranking: bookmarks, then open tabs, then history (MRU).
+    for (NSDictionary<NSString *, NSString *> *bm in _cachedDiskBookmarks) {
+        consider(bm[@"url"], bm[@"title"], @"Bookmark", nil);
+    }
     for (NSNumber *key in _orderList) {
         if (key.unsignedIntValue == _selected) continue;
         FishPage *p = _pages[key];
         if (!p || !p.URL || !allowsHTTP(p.URL)) continue;
         if ([self isPagePrivate:p]) continue;
-        consider(p.URL.absoluteString, p.title, @"Tab", key, 18);
+        consider(p.URL.absoluteString, p.title, @"Tab", key);
     }
-    // 2. Bookmarks
-    for (NSDictionary<NSString *, NSString *> *bm in _cachedDiskBookmarks) {
-        consider(bm[@"url"], bm[@"title"], @"Bookmark", nil, 14);
-    }
-    // 3. Disk history (most recent first)
     for (NSDictionary<NSString *, NSString *> *he in _cachedDiskHistory) {
-        consider(he[@"url"], he[@"title"], @"History", nil, 0);
+        consider(he[@"url"], he[@"title"], @"History", nil);
     }
-    // 4. In-memory NSUserDefaults history fallback
     for (NSString *entry in (NSArray<NSString *> *)[fishDefaults() arrayForKey:fishHistoryKey(_store.isPersistent)]) {
         if ([entry isKindOfClass:NSString.class]) {
-            consider(entry, @"", @"History", nil, 0);
+            consider(entry, @"", @"History", nil);
         }
     }
 
+    NSString *q = trimmed.lowercaseString;
     if (![q hasPrefix:@"http://"] && ![q hasPrefix:@"https://"]) {
-        [scored addObject:@{
+        [matches addObject:@{
             @"url": trimmed,
             @"title": [NSString stringWithFormat:@"Search for \"%@\"", trimmed],
             @"subtitle": @"Search",
             @"kind": @"Search",
-            @"score": @(0),
         }];
     }
-    return scored;
+    return matches;
 }
 
 - (void)updateSuggestionHighlight {
@@ -5165,34 +5206,35 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
 
 - (NSString *)omniboxInlineCandidateForURL:(NSString *)url typed:(NSString *)typed {
     if (!url.length || !typed.length) return nil;
-    NSString *lowerTyped = typed.lowercaseString;
-    BOOL typedHasScheme = [lowerTyped containsString:@"://"] ||
-        [lowerTyped hasPrefix:@"about:"] || [lowerTyped hasPrefix:@"webkit-extension:"];
-    if (typedHasScheme) {
-        return [url.lowercaseString hasPrefix:lowerTyped] ? url : nil;
-    }
-    NSString *stripped = url;
-    if ([stripped.lowercaseString hasPrefix:@"https://"]) stripped = [stripped substringFromIndex:8];
-    else if ([stripped.lowercaseString hasPrefix:@"http://"]) stripped = [stripped substringFromIndex:7];
-    if (stripped.length > typed.length && [stripped.lowercaseString hasPrefix:lowerTyped]) return stripped;
-    if ([url.lowercaseString hasPrefix:lowerTyped]) return url;
-    return nil;
+    char buf[4096];
+    size_t n = fish_omnibox_inline_candidate(url.UTF8String, typed.UTF8String, buf, sizeof buf);
+    if (!n) return nil;
+    return [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
 }
 
 - (void)setOmniboxFieldText:(NSString *)text selection:(NSRange)selection {
     if (!text) text = @"";
     _suppressOmniboxSuggest = YES;
     NSText *editor = _address.currentEditor;
-    if (editor) {
-        editor.string = text;
-        NSRange clamped = selection;
-        if (clamped.location > text.length) clamped.location = text.length;
-        if (clamped.location + clamped.length > text.length) clamped.length = text.length - clamped.location;
-        editor.selectedRange = clamped;
-        [editor scrollRangeToVisible:clamped];
-    } else {
+    NSUndoManager *undo = editor.undoManager ?: _address.undoManager;
+    BOOL undoWasEnabled = undo.undoRegistrationEnabled;
+    if (undoWasEnabled) [undo disableUndoRegistration];
+    @try {
+        if (editor) {
+            editor.string = text;
+            NSRange clamped = selection;
+            if (clamped.location > text.length) clamped.location = text.length;
+            if (NSMaxRange(clamped) > text.length) clamped.length = text.length - clamped.location;
+            editor.selectedRange = clamped;
+            [editor scrollRangeToVisible:clamped];
+        } else {
+            _address.stringValue = text;
+        }
+    } @catch (NSException *e) {
+        (void)e;
         _address.stringValue = text;
     }
+    if (undoWasEnabled) [undo enableUndoRegistration];
     _suppressOmniboxSuggest = NO;
 }
 
@@ -5221,14 +5263,16 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         [self revertOmniboxCompletion];
         return;
     }
-    NSString *candidate = [self omniboxInlineCandidateForURL:url typed:typed];
-    if (candidate.length > typed.length && (typed.length >= 2 || _suggestUserSelected)) {
-        [self setOmniboxFieldText:candidate selection:NSMakeRange(typed.length, candidate.length - typed.length)];
+    // Arrow-to-fill (Electron): put the suggestion's real URL in the bar with
+    // the caret at the end so the completed text can be edited or deleted.
+    if (_suggestUserSelected) {
+        [self setOmniboxFieldText:url selection:NSMakeRange(url.length, 0)];
         _omniboxCompletionActive = YES;
         return;
     }
-    if (_suggestUserSelected) {
-        [self setOmniboxFieldText:url selection:NSMakeRange(0, url.length)];
+    NSString *candidate = [self omniboxInlineCandidateForURL:url typed:typed];
+    if (candidate.length > typed.length) {
+        [self setOmniboxFieldText:candidate selection:NSMakeRange(typed.length, candidate.length - typed.length)];
         _omniboxCompletionActive = YES;
         return;
     }
@@ -5299,8 +5343,8 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
 
         NSTextField *uLbl = [NSTextField labelWithString:urlText];
         uLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
-        uLbl.textColor = [NSColor colorWithSRGBRed:0.78 green:0.84 blue:0.90 alpha:0.68];
-        uLbl.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        uLbl.textColor = [NSColor colorWithSRGBRed:0.86 green:0.91 blue:0.96 alpha:0.86];
+        uLbl.lineBreakMode = NSLineBreakByTruncatingTail;
         uLbl.translatesAutoresizingMaskIntoConstraints = NO;
         [uLbl setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
@@ -5401,7 +5445,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         [_suggestPopover showRelativeToRect:anchorView.bounds ofView:anchorView preferredEdge:NSRectEdgeMinY];
     }
     [self updateSuggestionHighlight];
-    [self applySuggestionPreview];
+    if (!_omniboxHoldTyped) [self applySuggestionPreview];
 }
 
 - (void)setOmniboxTypedTextAndRebuild:(NSString *)typed {
@@ -5414,40 +5458,125 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
     if (note.object != _address) return;
     if (_suppressOmniboxSuggest) return;
     NSString *typed = _address.stringValue ?: @"";
+    _omniboxHoldTyped = NO;
     [self updateOmniboxSuggestionsForTyped:typed];
+}
+
+- (void)installEditMenu {
+    if (!NSApp) return;
+    if (!NSApp.mainMenu) NSApp.mainMenu = [NSMenu new];
+    if ([NSApp.mainMenu itemWithTitle:@"Edit"]) return;
+    NSMenuItem *editItem = [NSApp.mainMenu addItemWithTitle:@"Edit" action:nil keyEquivalent:@""];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    editItem.submenu = edit;
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    NSMenuItem *redo = [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [edit addItem:NSMenuItem.separatorItem];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+}
+
+- (BOOL)omniboxHandleUndoRedo:(BOOL)redo textView:(NSTextView *)textView {
+    @try {
+        if (!redo && (_omniboxCompletionActive || _suggestUserSelected)) {
+            NSString *typed = _omniboxTypedText ?: @"";
+            _suggestUserSelected = NO;
+            _suggestSelectedIndex = _suggestions.count ? 0 : -1;
+            _omniboxHoldTyped = YES;
+            [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+            _omniboxCompletionActive = NO;
+            [self updateSuggestionHighlight];
+            return YES;
+        }
+        NSUndoManager *undo = textView.undoManager ?: _address.undoManager;
+        if (!undo) return YES;
+        if (redo) {
+            if (undo.canRedo) [undo redo];
+        } else if (undo.canUndo) {
+            [undo undo];
+        }
+        NSString *now = textView.string ?: (_address.stringValue ?: @"");
+        if (now.length > 4096) now = [now substringToIndex:4096];
+        [self updateOmniboxSuggestionsForTyped:now];
+        return YES;
+    } @catch (NSException *e) {
+        (void)e;
+        return YES;
+    }
+}
+
+- (BOOL)omniboxDeleteWordBackward:(NSTextView *)textView {
+    NSString *text = textView.string ?: @"";
+    NSRange sel = textView.selectedRange;
+    if (sel.length > 0) {
+        if (_omniboxCompletionActive) {
+            char restored[4096];
+            size_t caret = 0;
+            if (fish_omnibox_backspace_completion(text.UTF8String, sel.location, sel.length,
+                                                  (_omniboxTypedText ?: @"").UTF8String, 1,
+                                                  restored, sizeof restored, &caret)) {
+                NSString *typed = [NSString stringWithUTF8String:restored] ?: @"";
+                [self setOmniboxTypedTextAndRebuild:typed];
+                return YES;
+            }
+        }
+        return NO;
+    }
+    const char *utf8 = text.UTF8String ?: "";
+    size_t start = fish_omnibox_word_start(utf8, sel.location);
+    if (start >= sel.location) return sel.location == 0;
+    NSString *next = [text stringByReplacingCharactersInRange:NSMakeRange(start, sel.location - start) withString:@""];
+    [self setOmniboxTypedTextAndRebuild:next];
+    return YES;
+}
+
+- (void)omniboxMoveSuggestion:(NSInteger)direction {
+    NSInteger count = (NSInteger)_suggestions.count;
+    if (count <= 0) return;
+    NSInteger current = _suggestUserSelected ? _suggestSelectedIndex : -1;
+    NSInteger next;
+    if (direction > 0) next = current >= count - 1 ? -1 : current + 1;
+    else next = current <= 0 ? (current == -1 ? count - 1 : -1) : current - 1;
+    if (next < 0) {
+        _suggestUserSelected = NO;
+        _suggestSelectedIndex = 0;
+        NSString *typed = _omniboxTypedText ?: @"";
+        [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+        _omniboxCompletionActive = NO;
+        [self updateSuggestionHighlight];
+        [self applySuggestionPreview];
+        return;
+    }
+    _suggestSelectedIndex = next;
+    _suggestUserSelected = YES;
+    [self updateSuggestionHighlight];
+    [self applySuggestionPreview];
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
     if (control != _address) return NO;
-    (void)textView;
+    if (commandSelector == @selector(undo:)) {
+        return [self omniboxHandleUndoRedo:NO textView:textView];
+    }
+    if (commandSelector == @selector(redo:)) {
+        return [self omniboxHandleUndoRedo:YES textView:textView];
+    }
     if (commandSelector == @selector(moveDown:)) {
         if (!_suggestions.count) return NO;
-        if (_suggestSelectedIndex < 0) _suggestSelectedIndex = 0;
-        else _suggestSelectedIndex = (_suggestSelectedIndex + 1) % (NSInteger)_suggestions.count;
-        _suggestUserSelected = YES;
-        [self updateSuggestionHighlight];
-        [self applySuggestionPreview];
+        [self omniboxMoveSuggestion:1];
         return YES;
     }
     if (commandSelector == @selector(moveUp:)) {
         if (!_suggestions.count) return NO;
-        if (_suggestSelectedIndex < 0) _suggestSelectedIndex = (NSInteger)_suggestions.count - 1;
-        else _suggestSelectedIndex = (_suggestSelectedIndex - 1 + (NSInteger)_suggestions.count) % (NSInteger)_suggestions.count;
-        _suggestUserSelected = YES;
-        [self updateSuggestionHighlight];
-        [self applySuggestionPreview];
+        [self omniboxMoveSuggestion:-1];
         return YES;
     }
     if (commandSelector == @selector(insertTab:)) {
         if (!_suggestions.count) return NO;
-        NSInteger target = _suggestSelectedIndex >= 0 ? _suggestSelectedIndex : 0;
-        if ((NSUInteger)target >= _suggestions.count) target = 0;
-        NSDictionary *item = _suggestions[(NSUInteger)target];
-        NSString *u = item[@"url"];
-        if (u.length) {
-            [self setOmniboxFieldText:u selection:NSMakeRange(u.length, 0)];
-            [self closeSuggestions];
-        }
+        [self omniboxMoveSuggestion:1];
         return YES;
     }
     if (commandSelector == @selector(insertNewline:)) {
@@ -5458,6 +5587,16 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         return NO;
     }
     if (commandSelector == @selector(cancelOperation:)) {
+        if (_suggestUserSelected) {
+            NSString *typed = _omniboxTypedText ?: @"";
+            _suggestUserSelected = NO;
+            _suggestSelectedIndex = 0;
+            _omniboxHoldTyped = YES;
+            [self setOmniboxFieldText:typed selection:NSMakeRange(typed.length, 0)];
+            _omniboxCompletionActive = NO;
+            [self updateSuggestionHighlight];
+            return YES;
+        }
         if (_suggestPopover.isShown || _omniboxCompletionActive) {
             [self revertOmniboxCompletion];
             [self closeSuggestions];
@@ -5465,32 +5604,27 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         }
         return NO;
     }
-    if (commandSelector == @selector(deleteBackward:)) {
-        if (_omniboxCompletionActive) {
-            NSString *typed = _omniboxTypedText ?: @"";
-            if (typed.length > 0) {
-                [self setOmniboxTypedTextAndRebuild:[typed substringToIndex:typed.length - 1]];
-                return YES;
-            }
+    if (commandSelector == @selector(deleteBackward:) || commandSelector == @selector(deleteForward:)) {
+        NSRange sel = textView.selectedRange;
+        char restored[4096];
+        size_t caret = 0;
+        if (fish_omnibox_backspace_completion((textView.string ?: @"").UTF8String, sel.location, sel.length,
+                                              (_omniboxTypedText ?: @"").UTF8String,
+                                              _omniboxCompletionActive ? 1 : 0,
+                                              restored, sizeof restored, &caret)) {
+            NSString *typed = [NSString stringWithUTF8String:restored] ?: @"";
+            _omniboxHoldTyped = YES;
+            _omniboxCompletionActive = NO;
+            [self setOmniboxTypedTextAndRebuild:typed];
+            return YES;
         }
         return NO;
     }
     if (commandSelector == @selector(deleteWordBackward:)) {
-        if (_omniboxCompletionActive) {
-            NSString *typed = _omniboxTypedText ?: @"";
-            if (typed.length > 0) {
-                NSUInteger end = typed.length;
-                NSCharacterSet *ws = NSCharacterSet.whitespaceCharacterSet;
-                while (end > 0 && [ws characterIsMember:[typed characterAtIndex:end - 1]]) end--;
-                while (end > 0 && ![ws characterIsMember:[typed characterAtIndex:end - 1]]) end--;
-                [self setOmniboxTypedTextAndRebuild:[typed substringToIndex:end]];
-                return YES;
-            }
-        }
-        return NO;
+        return [self omniboxDeleteWordBackward:textView];
     }
     if (commandSelector == @selector(deleteToBeginningOfLine:)) {
-        if (_omniboxCompletionActive) {
+        if (_omniboxCompletionActive || textView.string.length) {
             [self setOmniboxTypedTextAndRebuild:@""];
             return YES;
         }
@@ -5504,6 +5638,12 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         _suppressAddressAction = NO;
         _omniboxTypedText = [_address.stringValue copy];
         _omniboxCompletionActive = NO;
+        _omniboxHoldTyped = NO;
+        NSTextView *editor = (NSTextView *)_address.currentEditor;
+        if ([editor isKindOfClass:NSTextView.class]) {
+            editor.allowsUndo = YES;
+        }
+        [self installEditMenu];
         [self updateAddressFocusRing:YES];
     }
 }
@@ -5757,6 +5897,7 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
             forNavigationAction:(WKNavigationAction *)navigationAction
                  windowFeatures:(WKWindowFeatures *)windowFeatures {
     (void)windowFeatures;
+    fishEnableElementFullscreen(configuration);
     BOOL srcPriv = [webView isKindOfClass:FishPage.class] && [self isPagePrivate:(FishPage *)webView];
     NSURL *url = navigationAction.request.URL;
     // target=_blank / window.open download links download in place via a
@@ -6752,6 +6893,7 @@ static BOOL fishIsExtPackageMIMEOrName(NSString *mime, NSString *nameOrURL) {
         return NO;
     }
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+    fishEnableElementFullscreen(configuration);
     configuration.websiteDataStore = _store ?: WKWebsiteDataStore.defaultDataStore;
     WKWebView *view = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
     view.navigationDelegate = self;
@@ -8597,6 +8739,7 @@ static NSString *const EXTENSION_WEBAUTHN_RELAX_JS =
     }
     @try {
         [controller.configuration.webViewConfiguration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+        fishEnableElementFullscreen(controller.configuration.webViewConfiguration);
     } @catch (NSException *e) {
         (void)e;
     }
@@ -11510,6 +11653,7 @@ static NSString *fishDiscoverBrambleProxyPath(void) {
         if (configuration.windowType == WKWebExtensionWindowTypePopup && configuration.tabURLs.count > 0) {
             [owner closeExtensionPopup];
             WKWebViewConfiguration *cfg = extensionContext.webViewConfiguration ?: [owner configurationForExtension:NO privateTab:NO];
+            fishEnableElementFullscreen(cfg);
             WKWebView *web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
             fishApplyDarkWebViewDefaults(web);
             web.UIDelegate = owner;
@@ -11830,7 +11974,9 @@ uint64_t fish_host_id(uint64_t host, uint32_t identity) {
 uint32_t fish_rule_state(uint64_t host) {
     FishPages *active = fishPagesFor(host);
     if (![NSThread isMainThread] || !active) return 0;
-    return (active.rules.ruleList ? 1 : 0) | (active.rules.diagnostic ? 2 : 0);
+    return (active.rules.ruleList ? 1u : 0u) |
+        (active.rules.diagnostic ? 2u : 0u) |
+        ((active.rules.compiling || active.shieldApplying) ? 4u : 0u);
 }
 
 // F10: FishWindow session restore. fish_session_count arms the URL latch in
@@ -12933,6 +13079,7 @@ uint32_t fish_compile_custom_rules(uint64_t host, const uint8_t *json, uint64_t 
         if (!custom.length) return 0;
         NSString *combined = FishCombinedShieldJSON(custom);
         __weak FishPages *weakSelf = active;
+        [active wakeBlood];
         [active.rules compileRulesJSON:combined completion:^(BOOL installed) {
             (void)installed;
             FishPages *owner = weakSelf;
@@ -12960,6 +13107,7 @@ uint32_t fish_compile_rule_shards(uint64_t host, const uint8_t *payload, uint64_
         }
         if (!shards.count) return 0;
         __weak FishPages *weakSelf = active;
+        [active wakeBlood];
         [active.rules compileRuleShards:shards completion:^(BOOL installed) {
             (void)installed;
             FishPages *owner = weakSelf;

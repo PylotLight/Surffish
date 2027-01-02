@@ -52,7 +52,9 @@ pub fn HistoryStore.suggest(h: HistoryStore, query: str, limit: u64) -> Vec<Hist
         let url_lo = ascii_lower(h.entries[i].url)
         let host_lo = url_host(h.entries[i].url)
         let title_lo = ascii_lower(h.entries[i].title)
-        if url_lo.starts_with(q) || host_lo.starts_with(q)
+        // Electron matched history when the query was a substring of the
+        // URL, host, or title, not only a prefix.
+        if url_lo.contains(q) || host_lo.contains(q)
             || (!title_lo.is_empty() && title_lo.contains(q)) {
             out.push(HistoryEntry {
                 url: h.entries[i].url.clone(),

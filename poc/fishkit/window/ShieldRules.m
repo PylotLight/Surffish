@@ -173,6 +173,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
 @property(nonatomic, readwrite) NSUInteger ruleCount;
 @property(nonatomic) NSUInteger revision;
 @property(nonatomic, readwrite) NSUInteger scriptletRevision;
+@property(nonatomic, readwrite) BOOL compiling;
 @property(nonatomic, strong, nullable) WKUserScript *cachedScriptletUserScript;
 @property(nonatomic, copy, nullable) void (^pendingCompletion)(BOOL installed);
 @end
@@ -230,6 +231,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
 - (void)compileRulesJSON:(NSString *)json completion:(nullable void (^)(BOOL installed))completion {
     self.generation += 1;
     NSUInteger generation = self.generation;
+    self.compiling = YES;
     self.pendingCompletion = completion;
     NSString *candidate = [NSString stringWithFormat:@"%@-%@", self.prefix, fishContentHash(json ?: @"")];
     __weak FishRuleManager *weakSelf = self;
@@ -241,6 +243,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
         }
         void (^pending)(BOOL) = owner.pendingCompletion;
         owner.pendingCompletion = nil;
+        owner.compiling = NO;
         if (error || !list) {
             owner.diagnostic = error.localizedDescription ?: @"Rule compilation failed";
             if (pending) pending(NO);
@@ -266,6 +269,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
         return;
     }
     self.generation += 1;
+    self.compiling = YES;
     NSUInteger generation = self.generation;
     NSUInteger total = jsonShards.count;
     NSArray<NSString *> *shardsCopy = [jsonShards copy];
@@ -300,6 +304,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
                     if (item != [NSNull null]) [good addObject:item];
                 }
                 if (!good.count) {
+                    owner.compiling = NO;
                     owner.diagnostic = firstError ?: @"Rule compilation failed";
                     if (completion) completion(NO);
                     return;
@@ -310,6 +315,7 @@ static NSUInteger fishCountRulesInJSON(NSString *json) {
                 owner.revision += 1;
                 owner.ruleCount = totalRules;
                 owner.diagnostic = nil;
+                owner.compiling = NO;
                 if (completion) completion(YES);
             });
         }
