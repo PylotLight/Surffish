@@ -1110,6 +1110,9 @@ static FishPages *fishPagesFor(uint64_t host) {
 // F28: update check — "" / "checking" / "up-to-date" / "available:<tag>" /
 // "error:<what>", pulled by Blood on sync.
 @property(nonatomic, copy) NSString *updateStatus;
+// Rule lists currently attached to the shared extension configuration's
+// controller, so applyShield can re-sync it only when they move.
+@property(nonatomic, copy, nullable) NSArray<WKContentRuleList *> *extRuleListsApplied;
 - (NSString *)newTabPinsJSON __attribute__((objc_method_family(none)));
 - (FishNewTabBridge *)newTabBridge __attribute__((objc_method_family(none)));
 // Stage 3 / Step 5B: shared SOCKS5 middleman broker + OpenSSH supervisor + logs.
@@ -2216,6 +2219,21 @@ static void fishInspectorSend(id inspector, SEL selector) {
         NSArray<FishUserScript *> *matched =
             [self userscriptsMatchingHost:page.URL.host skipExtension:page.extensionView];
         [self applyShieldToPage:page protected:wantProtected userscripts:matched];
+    }
+    // The shared extension configuration's controller carries its rule lists
+    // into every tab that opts into the extension controller (private tabs
+    // opt out and never see them). No page revisits that controller, so sync
+    // it with the global shield or tabs keep inheriting stale lists after the
+    // shield moves — the "content blocker prevented" messages with the shield
+    // off were this leak.
+    WKUserContentController *extController = _extContext.webViewConfiguration.userContentController;
+    if (extController) {
+        NSArray<WKContentRuleList *> *wanted = _shield ? _rules.ruleLists : @[];
+        if (![_extRuleListsApplied isEqualToArray:wanted]) {
+            [extController removeAllContentRuleLists];
+            for (WKContentRuleList *list in wanted) [extController addContentRuleList:list];
+            _extRuleListsApplied = wanted;
+        }
     }
 }
 
