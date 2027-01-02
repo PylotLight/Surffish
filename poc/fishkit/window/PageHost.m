@@ -890,6 +890,11 @@ static void fishPerf(NSString *name) {
 // script names, so navigating between hosts with different matches re-arms.
 @property(nonatomic) NSUInteger appliedUserscriptRevision;
 @property(nonatomic) NSUInteger appliedUserscriptSig;
+// YES while this tab's docked Web Inspector is wanted open. The dock lives at
+// window level, so tab switches close the outgoing dock and re-dock the
+// incoming tab's inspector when this flag is set; otherwise every tab's
+// inspector stacks in the same dock area.
+@property(nonatomic) BOOL inspectorOpen;
 // Scroll position captured when a tab sleeps and replayed as layout becomes available.
 @property(nonatomic) BOOL restoreScrollPending;
 @property(nonatomic, copy) NSString *wakePreviewURL;
@@ -2026,23 +2031,61 @@ static FishPages *fishPagesFor(uint64_t host) {
     checkExtUpdates.target = self; checkExtUpdates.tag = FISH_CMD_CHECK_EXTENSION_UPDATES;
 }
 
+// WebKit's docked inspector for a WKWebView, via the private _inspector
+// accessor. nil when this WebKit build does not expose one.
+static id fishPageInspector(FishPage *page) {
+    if (!page) return nil;
+    SEL inspSel = NSSelectorFromString(@"_inspector");
+    if (![page respondsToSelector:inspSel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(page, inspSel);
+}
+
+static BOOL fishInspectorIsVisible(id inspector) {
+    SEL visSel = NSSelectorFromString(@"isVisible");
+    if (!inspector || ![inspector respondsToSelector:visSel]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(inspector, visSel);
+}
+
+static void fishInspectorSend(id inspector, SEL selector) {
+    if (!inspector || ![inspector respondsToSelector:selector]) return;
+    ((void (*)(id, SEL))objc_msgSend)(inspector, selector);
+}
+
+// Close the outgoing tab's dock and re-dock the incoming tab's inspector when
+// the user had left it open there. The dock is a window-level view: without
+// this the previous tab's inspector follows every tab, and two open docks
+// stack on top of each other.
+- (void)redockInspectorFrom:(nullable FishPage *)from to:(nullable FishPage *)to {
+    id prev = fishPageInspector(from);
+    if (fishInspectorIsVisible(prev)) fishInspectorSend(prev, NSSelectorFromString(@"close"));
+    if (!to || !to.inspectorOpen) return;
+    id next = fishPageInspector(to);
+    if (!fishInspectorIsVisible(next)) fishInspectorSend(next, NSSelectorFromString(@"show"));
+}
+
+- (void)closeDockedInspectorForPage:(FishPage *)page {
+    if (!page) return;
+    page.inspectorOpen = NO;
+    id inspector = fishPageInspector(page);
+    if (fishInspectorIsVisible(inspector)) {
+        fishInspectorSend(inspector, NSSelectorFromString(@"close"));
+    }
+}
+
 - (void)toggleInspector:(id)sender {
     (void)sender;
     FishPage *page = self.current;
     if (!page) return;
-    SEL inspSel = NSSelectorFromString(@"_inspector");
-    if (![page respondsToSelector:inspSel]) return;
-    id inspector = ((id (*)(id, SEL))objc_msgSend)(page, inspSel);
+    id inspector = fishPageInspector(page);
     if (!inspector) return;
-    SEL visSel = NSSelectorFromString(@"isVisible");
     SEL showSel = NSSelectorFromString(@"show");
     SEL closeSel = NSSelectorFromString(@"close");
-    BOOL visible = [inspector respondsToSelector:visSel]
-        && ((BOOL (*)(id, SEL))objc_msgSend)(inspector, visSel);
-    if (visible && [inspector respondsToSelector:closeSel]) {
+    if (fishInspectorIsVisible(inspector) && [inspector respondsToSelector:closeSel]) {
         ((void (*)(id, SEL))objc_msgSend)(inspector, closeSel);
+        page.inspectorOpen = NO;
     } else if ([inspector respondsToSelector:showSel]) {
         ((void (*)(id, SEL))objc_msgSend)(inspector, showSel);
+        page.inspectorOpen = YES;
     }
 }
 
@@ -4086,6 +4129,7 @@ static const void *fishAudioContext = &fishAudioContext;
     _audioCount = (uint32_t)_audioPlaying.count;
     [self recountFullscreen];
     [self detachExtensionTab:key];
+    [self closeDockedInspectorForPage:page];
     page.pending = nil;
     [self silenceAndStopWebView:page];
     [page removeFromSuperview];
@@ -4686,6 +4730,9 @@ static NSComparisonResult fishRestackCompare(id a, id b, void *context) {
         if (_readAloudActive) [self stopReadAloud];
         [_details close];
         [self closeSuggestions];
+        // The docked inspector follows its tab: close the outgoing dock and
+        // re-dock the incoming tab's inspector when the user left it open.
+        [self redockInspectorFrom:_pages[@(_selected)] to:_pages[@(selected)]];
         if (_address.currentEditor) {
             [_clip.window makeFirstResponder:nil];
             [_address abortEditing];
