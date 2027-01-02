@@ -98,6 +98,17 @@ pub fn FishSettings.toggle_exception(mut s: FishSettings, host: u64, name: str) 
     true
 }
 
+// Adds `host` as an allowed site when it is not already excepted. Unlike
+// toggle_exception, a second call leaves the existing slot in place.
+pub fn FishSettings.allow_exception(mut s: FishSettings, host: u64, name: str) -> bool {
+    if host == 0u64 || FishSettings.has_exception(s, host) { return false }
+    let count = s.exceptions.len()
+    if count.to_u32() >= EXCEPTION_CAP { return false }
+    s.exceptions.push(host)
+    s.exception_hosts.push(name.clone())
+    true
+}
+
 pub fn FishSettings.remove_exception(mut s: FishSettings, index: u64) -> bool {
     let count = s.exceptions.len()
     if index >= count { return false }

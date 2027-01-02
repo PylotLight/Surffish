@@ -669,6 +669,10 @@ test "sleep_after helpers and FishSettings.decode backward compatibility" {
     assert base.exception_hosts.len() == 1u64 && base.exception_hosts[0u64] == "example.com"
     let removed = base.toggle_exception(7u64, "")
     assert removed && !base.has_exception(7u64) && base.exceptions.is_empty() && base.exception_hosts.is_empty()
+    assert base.allow_exception(7u64, "example.com")
+    assert base.has_exception(7u64)
+    assert !base.allow_exception(7u64, "example.com")
+    let _ = base.toggle_exception(7u64, "")
     let t1 = base.toggle_exception(1u64, "a.example")
     let t2 = base.toggle_exception(2u64, "b.example")
     assert t1 && t2 && base.exception_index(2u64) == 1u64
